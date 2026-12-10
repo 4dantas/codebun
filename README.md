@@ -68,7 +68,7 @@ cb login claude    # or codex, antigravity, cursor, if one is signed out
 
 ### From a release
 
-Each [release](https://github.com/4dantas/codebun/releases) has `cb` binaries for Linux x64, Linux arm64 and macOS arm64, a Linux desktop bundle and `SHA256SUMS`.
+Each [release](https://github.com/4dantas/codebun/releases) has `cb` binaries for Linux x64 and arm64, a Linux desktop bundle and `SHA256SUMS`.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS

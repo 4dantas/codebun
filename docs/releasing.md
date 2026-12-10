@@ -26,7 +26,7 @@ On a `v*` tag, `.github/workflows/release.yml`:
 
 1. checks the tag against the versioned files;
 2. runs the full CI (`check.yml`);
-3. builds `cb` for Linux x64, Linux arm64 and macOS arm64, and checks each binary reports the tag's version;
+3. builds `cb` for Linux x64 and Linux arm64, and checks each binary reports the tag's version;
 4. builds the Linux desktop bundle (`CodeBun-linux-x64.tar.gz`);
 5. attaches the files and `SHA256SUMS` to a GitHub release with notes generated from the merged pull requests, grouped by label (`.github/release.yml`).
 
