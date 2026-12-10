@@ -1,0 +1,36 @@
+import { expect, test } from "bun:test";
+import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { readVersions, versionedFiles, writeVersion } from "../scripts/release-version";
+
+const root = join(import.meta.dir, "..");
+
+test("every versioned file carries the same version", async () => {
+  const versions = await readVersions();
+  expect(versions.every(({ version }) => version !== undefined)).toBe(true);
+  expect(new Set(versions.map(({ version }) => version)).size).toBe(1);
+});
+
+test("writeVersion moves every versioned file to the new version", async () => {
+  const copy = await mkdtemp(join(tmpdir(), "codebun-release-version-"));
+  try {
+    for (const { path } of versionedFiles) {
+      await mkdir(dirname(join(copy, path)), { recursive: true });
+      await cp(join(root, path), join(copy, path));
+    }
+    await writeVersion("1.2.3-rc.1", copy);
+    const versions = await readVersions(copy);
+    expect(versions.map(({ version }) => version)).toEqual(versionedFiles.map(() => "1.2.3-rc.1"));
+    for (const invalid of ["next", "01.2.3", "1.2.3-rc..1", "1.2.3-01"])
+      await expect(writeVersion(invalid, copy)).rejects.toThrow("Not a semantic version");
+    const lastFile = join(copy, versionedFiles.at(-1)!.path);
+    await Bun.write(lastFile, "no version here");
+    await expect(writeVersion("2.0.0", copy)).rejects.toThrow("No version found");
+    expect((await readVersions(copy)).slice(0, -1).map(({ version }) => version)).toEqual(
+      versionedFiles.slice(0, -1).map(() => "1.2.3-rc.1"),
+    );
+  } finally {
+    await rm(copy, { recursive: true, force: true });
+  }
+});

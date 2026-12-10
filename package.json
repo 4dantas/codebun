@@ -10,6 +10,7 @@
     "test": "LC_ALL=pt_BR.UTF-8 bun test",
     "typecheck": "tsc --noEmit",
     "build": "bun scripts/build.ts",
+    "release:version": "bun scripts/release-version.ts",
     "install:local": "bun scripts/install.ts",
     "smoke": "bun scripts/smoke.ts",
     "format": "prettier --write src tests scripts/*.ts",

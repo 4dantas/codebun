@@ -1,0 +1,118 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Check the tag matches every versioned file
+        run: bun scripts/release-version.ts --check "$GITHUB_REF_NAME"
+
+  check:
+    needs: version
+    uses: ./.github/workflows/check.yml
+
+  cli:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: bun-linux-x64
+          - runner: ubuntu-24.04-arm
+            target: bun-linux-arm64
+          - runner: macos-latest
+            target: bun-darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/build.ts --target=${{ matrix.target }}
+      - name: Check the binary reports the released version
+        shell: bash
+        run: |
+          binary="dist/cb-${{ matrix.target }}"
+          binary="${binary/bun-/}"
+          test "$("$binary" --version)" = "cb ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/cb-*
+          if-no-files-found: error
+
+  desktop:
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-x11-dev
+          rustup update stable --no-self-update
+      - name: Compile the native interface
+        run: cargo +stable build --release --locked --jobs 2 --manifest-path desktop/native/Cargo.toml
+      - name: Bundle the runtime, host and interface
+        run: bun desktop/scripts/bundle.ts --ui=desktop/native/target/release/codebun-ui --out=desktop/build/CodeBun
+      - name: Archive the application
+        working-directory: desktop/build
+        run: |
+          tar -czf CodeBun-linux-x64.tar.gz CodeBun
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf CodeBun-linux-x64.tar.gz -C "$RUNNER_TEMP/unpacked"
+          test -x "$RUNNER_TEMP/unpacked/CodeBun/Resources/app/native/codebun-ui"
+          test -x "$RUNNER_TEMP/unpacked/CodeBun/bin/bun"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-x64
+          path: desktop/build/CodeBun-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [cli, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: release
+        run: sha256sum * > SHA256SUMS
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            channel=(--prerelease)
+          else
+            channel=(--draft)
+          fi
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "CodeBun $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag \
+            "${channel[@]}"
