@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../domain/version";
 import { t } from "../../i18n/core";
 import { RpcProcess } from "./rpc";
 import type { ModelOption } from "../../domain/types";
@@ -44,7 +45,7 @@ export async function withInitializedAppServer<T>(
   try {
     await rpc.request(
       "initialize",
-      { clientInfo: { name: clientName, version: "0.1.0" } },
+      { clientInfo: { name: clientName, version: CODEBUN_VERSION } },
       15000,
     );
     rpc.notify("initialized");

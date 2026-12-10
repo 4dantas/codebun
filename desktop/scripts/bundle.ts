@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../src/domain/version";
 import { chmod, copyFile, cp, mkdir, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -8,7 +9,7 @@ export const defaultBuild = join(desktop, "build/CodeBun");
 export const app = {
 	name: "CodeBun",
 	identifier: "dev.codebun.desktop",
-	version: "0.1.0",
+	version: CODEBUN_VERSION,
 	description:
 		"Agentic IDE for native Codex, Claude Code and Antigravity agents",
 };

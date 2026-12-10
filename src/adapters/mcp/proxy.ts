@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../domain/version";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -105,7 +106,7 @@ async function defaultConnectUpstream(
   config: PortableMcp,
   timeoutMs: number,
 ): Promise<UpstreamClient> {
-  const client = new Client({ name: "codebun-proxy", version: "0.1.0" });
+  const client = new Client({ name: "codebun-proxy", version: CODEBUN_VERSION });
   const transport =
     config.type === "stdio"
       ? stdioTransport(name, config)
@@ -193,7 +194,7 @@ export class McpProxyHub {
       ((name, config) => defaultConnectUpstream(name, config, this.timeoutMs));
 
     this.server = new Server(
-      { name: "codebun-proxy", version: "0.1.0" },
+      { name: "codebun-proxy", version: CODEBUN_VERSION },
       { capabilities: { tools: {}, prompts: {}, resources: {} } },
     );
     this.registerHandlers();

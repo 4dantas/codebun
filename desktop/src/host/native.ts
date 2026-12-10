@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../../src/domain/version";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { errorMessage, type EngineId } from "../../../src/domain/types";
@@ -77,7 +78,7 @@ function nativeWindowPorts(
   const bridgeBundle = join(import.meta.dir, "bridge.js");
   const bundledAssets = join(import.meta.dir, "../remote");
   return {
-    version: "0.1.0",
+    version: CODEBUN_VERSION,
     updates: Bun.env.CODEBUN_NO_UPDATE
       ? undefined
       : {

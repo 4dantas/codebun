@@ -4,7 +4,8 @@ import { nameProcess, namedTool } from "./adapters/process/process-name";
 import { fileURLToPath } from "node:url";
 import { nativeAdapters } from "./adapters/engines";
 import { errorMessage, isEngine } from "./domain/types";
-export const VERSION = "0.1.0";
+import { CODEBUN_VERSION } from "./domain/version";
+export const VERSION = CODEBUN_VERSION;
 export function invocation() {
   const executable = namedTool("codebun-mcp", [process.execPath]).cmd[0]!;
   return process.execPath.endsWith("bun")

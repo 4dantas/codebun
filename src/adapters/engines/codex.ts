@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../domain/version";
 import { t } from "../../i18n/core";
 import { replaceCatalogue } from "../../application/models";
 import { nativeAuthStatus, loginHint } from "../auth/native";
@@ -113,7 +114,7 @@ export class CodexAdapter implements EngineAdapter {
     options: SessionOptions,
   ): Promise<NativeSession> {
     await rpc.request("initialize", {
-      clientInfo: { name: "codebun", title: "CodeBun", version: "0.1.0" },
+      clientInfo: { name: "codebun", title: "CodeBun", version: CODEBUN_VERSION },
     });
     rpc.notify("initialized");
     const account = await rpc.request("account/read", {});

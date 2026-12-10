@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../domain/version";
 import {
   cursorPickerCapabilities,
   cursorEffort,
@@ -169,7 +170,7 @@ async function startAcpSession(
   const name = agentManifests[agent.engine].name;
   const init = await rpc.request("initialize", {
     protocolVersion: 1,
-    clientInfo: { name: "codebun", version: "0.1.0" },
+    clientInfo: { name: "codebun", version: CODEBUN_VERSION },
     clientCapabilities: {
       fs: { readTextFile: true, writeTextFile: true },
       terminal: false,

@@ -1,3 +1,4 @@
+import { CODEBUN_VERSION } from "../../domain/version";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { attendantTools, controlRequest, taskCallTools } from "./control";
@@ -40,7 +41,7 @@ async function forwardToControl(
 }
 
 export async function startBridge() {
-  const server = new McpServer({ name: "codebun", version: "0.1.0" });
+  const server = new McpServer({ name: "codebun", version: CODEBUN_VERSION });
   const register = server.tool.bind(server) as (...args: any[]) => unknown;
   const role = process.env.CODEBUN_CONTROL_ROLE;
   const tool: RegisterTool = (name, description, schema, timeoutMs) =>
