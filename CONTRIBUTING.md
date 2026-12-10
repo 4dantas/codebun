@@ -65,7 +65,7 @@ bun scripts/goal-smoke.ts --live
 
 ## Review and merge
 
-1. CI must pass on Linux and macOS.
+1. CI must pass. It runs on Linux, the platform CodeBun supports.
 2. A maintainer reviews. Answer comments with new commits rather than force-pushing, so the review history stays readable.
 3. The maintainer squash-merges: `main` gets one commit per pull request, titled with the pull request title.
 4. The maintainer adds a label (`feature`, `bug`, `documentation`, `breaking-change`) so the change lands in the right section of the release notes.

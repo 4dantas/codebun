@@ -114,13 +114,13 @@ testLinux("native helper aliases have a CodeBun comm and command line", async ()
   process.env.CODEBUN_STATE_DIR = directory;
   try {
     for (const name of ["codebun-record", "codebun-tts", "codebun-audio", "codebun-notify"]) {
-      const command = namedTool(name, ["sleep", "10"]);
+      const command = namedTool(name, [process.execPath, "-e", "await Bun.sleep(10_000)"]);
       const child = Bun.spawn({ ...command, stdout: "ignore", stderr: "ignore" });
       try {
         await until(() => readProcessFile(child.pid, "comm").trim() === name && readProcessFile(child.pid, "cmdline").includes(name));
         expect(readProcessFile(child.pid, "comm").trim()).toBe(name);
         expect(readProcessFile(child.pid, "cmdline")).toContain(name);
-        expect(namedTool(name, ["sleep", "10"])).toEqual(command);
+        expect(namedTool(name, [process.execPath, "-e", "await Bun.sleep(10_000)"])).toEqual(command);
       } finally {
         child.kill();
         await child.exited;

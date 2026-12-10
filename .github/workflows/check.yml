@@ -11,11 +11,7 @@ permissions:
   contents: read
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -44,14 +40,11 @@ jobs:
       - run: bun run build
       - run: ./dist/cb --version
       - name: Install native dependencies
-        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-x11-dev mesa-vulkan-drivers
           rustup update stable --no-self-update
       - name: Test the native desktop
-        if: matrix.os == 'ubuntu-latest'
         run: cargo +stable test --locked --jobs 4 --manifest-path desktop/native/Cargo.toml
       - name: Unused code report (knip)
-        if: matrix.os == 'ubuntu-latest'
         run: bunx knip@5.88.1 --no-progress --no-exit-code
