@@ -1,0 +1,48 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug, triage]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a project folder
+        2. Ask Claude Code to …
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CodeBun version
+      description: Output of `cb --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      multiple: true
+      options: [Codex, Claude Code, Antigravity, Cursor, Not agent related]
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Distribution, Wayland or X11, and the agent CLI version
+      placeholder: Fedora 43, Wayland, claude 2.3.1
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Remove tokens, paths and anything private before pasting.
+      render: text
