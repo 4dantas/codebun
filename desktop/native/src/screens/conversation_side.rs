@@ -1,0 +1,746 @@
+use crate::design::kit;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use crate::conversation::chat::PreviewState;
+use crate::conversation::chat::browser::BrowserView;
+use crate::conversation::chat::changes::{ChangesEvent, SessionChanges};
+use crate::conversation::chat::links::FileLink;
+use crate::conversation::chat::markdown::document_view;
+use crate::conversation::agent::context::{basename, field, is_image};
+use crate::conversation::bars::BtwPanel;
+use crate::design::i18n::pick;
+use crate::host::model::{Model, ModelEvent};
+use crate::design::kit::file_icon;
+use crate::screens::files::{DocumentRef, open_document};
+use crate::design::kit::segmented;
+use crate::screens::previews;
+use crate::screens::whiteboard::{self, board::Board};
+use crate::design::theme::Theme;
+
+enum Body {
+    Loading,
+    Document(AnyView),
+    Image,
+    Text(SharedString),
+    Note(SharedString),
+}
+
+struct Item {
+    path: String,
+    line: Option<u32>,
+    body: Body,
+    source: Option<SharedString>,
+    code: bool,
+}
+
+const MIN_CHAT_WIDTH: Pixels = px(360.);
+
+fn has_source_view(path: &str) -> bool {
+    is_markdown(path)
+        || matches!(
+            previews::kind(std::path::Path::new(path)),
+            Some(previews::Kind::Html | previews::Kind::Mermaid | previews::Kind::Table(_))
+        )
+}
+
+fn folder(path: &str, roots: &[&str]) -> String {
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    roots
+        .iter()
+        .filter_map(|root| {
+            let rest = parent.strip_prefix(root.trim_end_matches('/'))?;
+            let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or(root);
+            Some(format!("{name}{rest}"))
+        })
+        .min_by_key(String::len)
+        .unwrap_or_else(|| parent.to_owned())
+}
+
+fn previewable(path: &str) -> bool {
+    previews::kind(std::path::Path::new(path)).is_some() || is_image(path) || is_markdown(path)
+}
+
+fn is_pdf(path: &str) -> bool {
+    matches!(previews::kind(std::path::Path::new(path)), Some(previews::Kind::Pdf))
+}
+
+fn is_markdown(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ["md", "mdx", "markdown"].iter().any(|k| ext.eq_ignore_ascii_case(k)))
+}
+
+fn fenced(path: &str, text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let lang = basename(path).rsplit_once('.').map_or("", |(_, ext)| ext);
+    format!("{fence}{lang}\n{text}\n{fence}")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Changes,
+    Browser,
+    Preview,
+    Whiteboard,
+}
+
+pub struct ChatSide {
+    model: Entity<Model>,
+    conversation: String,
+    changes: Entity<SessionChanges>,
+    browser: Entity<BrowserView>,
+    section: Option<Section>,
+    has_changes_tab: bool,
+    has_browser_tab: bool,
+    items: Vec<Item>,
+    active: usize,
+    open: bool,
+    maximized: bool,
+    pub width: f32,
+    copied: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ChatSide {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let events = cx.subscribe_in(&model, window, |this, model, event: &ModelEvent, window, cx| match event {
+            ModelEvent::Changed(changed) => {
+                let conversation = model.read(cx).store.conversation_id().unwrap_or_default();
+                if changed.snapshot && conversation != this.conversation {
+                    this.conversation = conversation.to_owned();
+                    whiteboard::discard_pending_speech(&this.model, cx);
+                    this.items.clear();
+                    this.has_changes_tab = false;
+                    this.has_browser_tab = false;
+                    this.browser.update(cx, |browser, cx| browser.reset(window, cx));
+                    this.changed(cx);
+                }
+                if this.open && model.read(cx).store.ui.inspector {
+                    this.open = false;
+                    this.changed(cx);
+                }
+                this.sync_panel_visibility(cx);
+            }
+            ModelEvent::Other(name, payload) if name == "agent:file" => this.follow(payload, false, window, cx),
+            ModelEvent::Other(name, payload) if name == "whiteboardSpeech" => whiteboard::accept_speech(&this.model, payload, cx),
+            ModelEvent::Other(name, payload) if name == "panelShow" => this.show_for_agent(payload, window, cx),
+            ModelEvent::Other(name, payload) if name == "agent:whiteboard" => this.toggle_whiteboard(payload["open"] == true, cx),
+            ModelEvent::Other(name, payload) if name == "agent:browse" => this.browse(payload["url"].as_str(), window, cx),
+            ModelEvent::Other(name, _) if name == "agent:changes" => this.show_changes(cx),
+            ModelEvent::Other(name, _) if name == "agent:preview" => {
+                if this.open {
+                    this.open = false;
+                    this.changed(cx);
+                } else if let Some(section) = this.section {
+                    this.activate(section, cx);
+                } else {
+                    this.show_changes(cx);
+                }
+            }
+            _ => {}
+        });
+        let changes = cx.new(|cx| SessionChanges::new(model.clone(), previewable, cx));
+        let browser = cx.new(|cx| BrowserView::new(model.clone(), window, cx));
+        let previews = cx.subscribe_in(&changes, window, |this, _, event: &ChangesEvent, window, cx| match event {
+            ChangesEvent::Preview(path) => this.show(path.clone(), None, window, cx),
+        });
+        cx.set_global(PreviewState::default());
+        if let Ok(paths) = std::env::var("CODEBUN_UI_PREVIEW") {
+            cx.defer_in(window, move |this: &mut Self, window, cx| {
+                for path in paths.split(',').filter(|path| !path.is_empty()) {
+                    this.show(path.to_owned(), None, window, cx);
+                }
+            });
+        }
+        Self {
+            conversation: model.read(cx).store.conversation_id().unwrap_or_default().to_owned(),
+            model,
+            changes,
+            browser,
+            section: None,
+            has_changes_tab: false,
+            has_browser_tab: false,
+            items: Vec::new(),
+            active: 0,
+            open: false,
+            maximized: false,
+            width: 520.,
+            copied: false,
+            _subscriptions: vec![events, previews],
+        }
+    }
+
+    fn activate(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = Some(section);
+        self.open = true;
+        self.model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.inspector = false));
+        self.changed(cx);
+    }
+
+    fn show_changes(&mut self, cx: &mut Context<Self>) {
+        self.has_changes_tab = true;
+        self.activate(Section::Changes, cx);
+    }
+
+    fn browse(&mut self, url: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_browser_tab = true;
+        self.activate(Section::Browser, cx);
+        if let Some(url) = url {
+            self.browser.update(cx, |browser, cx| browser.open(url, window, cx));
+        }
+    }
+
+    fn show_for_agent(&mut self, payload: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if field(payload, "conversationId") != self.conversation {
+            return;
+        }
+        match payload["url"].as_str() {
+            Some(url) => self.browse(Some(url), window, cx),
+            None => self.follow(payload, true, window, cx),
+        }
+    }
+
+    fn toggle_whiteboard(&mut self, is_open: bool, cx: &mut Context<Self>) {
+        if is_open {
+            self.maximized = false;
+            self.activate(Section::Whiteboard, cx);
+        } else {
+            self.changed(cx);
+        }
+    }
+
+    fn sync_panel_visibility(&mut self, cx: &mut Context<Self>) {
+        let store = &self.model.read(cx).store;
+        let is_chat_shown = store.ui.view == "agent";
+        let is_board_visible = store.ui.view == "excalidraw" || (is_chat_shown && self.open && self.section == Some(Section::Whiteboard));
+        if !is_board_visible && store.snapshot.pointer("/voice/whiteboardRecording").and_then(Value::as_str).is_some() {
+            self.model.read(cx).call("whiteboardCancel", Value::Null, cx).detach();
+        }
+        let is_shown = self.open && self.section == Some(Section::Browser) && is_chat_shown;
+        let keeps_page = self.open && self.has_browser_tab;
+        self.browser.update(cx, |browser, cx| browser.set_shown(is_shown, keeps_page, cx));
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.active = self.active.min(self.items.len().saturating_sub(1));
+        let available = [
+            (Section::Preview, !self.items.is_empty()),
+            (Section::Whiteboard, whiteboard::docked(&self.model, cx).is_some()),
+            (Section::Changes, self.has_changes_tab),
+            (Section::Browser, self.has_browser_tab),
+        ];
+        self.section = select_section(self.section, &available);
+        if self.section.is_none() {
+            self.open = false;
+        }
+        let are_changes_visible = self.open && self.section == Some(Section::Changes);
+        self.changes.update(cx, |changes, cx| changes.set_visible(are_changes_visible, cx));
+        self.sync_panel_visibility(cx);
+        cx.set_global(PreviewState { open: self.open });
+        cx.notify();
+    }
+
+    fn follow(&mut self, payload: &Value, is_from_agent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let link = FileLink {
+            path: field(payload, "path").to_owned(),
+            line: payload["line"].as_u64().map(|line| line as u32),
+        };
+        let preview = is_from_agent || payload["preview"] == true;
+        let chat = self.model.read(cx).store.ui.view == "agent";
+        let store = &self.model.read(cx).store;
+        let mut input = json!({ "path": link.path });
+        if let Some(root) = store.snapshot.pointer("/conversation/workspace/activeRootId").and_then(Value::as_str) {
+            input["rootId"] = root.into();
+        }
+        let answer = self.model.read(cx).call("fileResolve", input, cx);
+        let origin = self.conversation.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.conversation != origin {
+                    return;
+                }
+                let locale = this.model.read(cx).store.locale().to_owned();
+                let found = match answer {
+                    Ok(found) if found.is_object() => found,
+                    Ok(_) => {
+                        let note = pick(&locale, "Não deu para achar esse arquivo no projeto", "Couldn't find that file in the project");
+                        return crate::conversation::agent::toast(note, window, cx);
+                    }
+                    Err(error) => return crate::conversation::agent::toast(error, window, cx),
+                };
+                let path = field(&found, "path").to_owned();
+                let folder = found["directory"] == true;
+                if is_from_agent && folder {
+                    return;
+                }
+                if !is_from_agent && (folder || !chat || !(preview || previewable(&path))) {
+                    let document = DocumentRef { path, line: link.line, reveal: folder };
+                    return open_document(document, &this.model, cx);
+                }
+                this.show(path, link.line, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show(&mut self, path: String, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let at = match self.items.iter().position(|item| item.path == path) {
+            Some(at) => {
+                self.items[at].line = line;
+                at
+            }
+            None => {
+                self.items.push(Item { path: path.clone(), line, body: Body::Loading, source: None, code: false });
+                self.items.len() - 1
+            }
+        };
+        self.active = at;
+        self.maximized = false;
+        self.load(path, window, cx);
+        self.activate(Section::Preview, cx);
+    }
+
+    fn load(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+            item.source = None;
+        }
+        let code = self.items.iter().any(|item| item.path == path && item.code);
+        if code {
+            self.read_source(path.clone(), cx, |_, _, _| {});
+        }
+        let body = if let Some(view) = previews::document(&path, self.model.clone(), window, cx) {
+            if let Ok(board) = view.clone().downcast::<Board>() {
+                board.update(cx, |board, cx| board.set_read_only(true, cx));
+            }
+            Some(Body::Document(view))
+        } else if is_image(&path) {
+            Some(Body::Image)
+        } else {
+            None
+        };
+        if let Some(body) = body {
+            if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+                item.body = body;
+            }
+            return;
+        }
+        let answer = self.model.read(cx).call("fileRead", json!({ "path": path }), cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                let locale = this.model.read(cx).store.locale().to_owned();
+                let Some(item) = this.items.iter_mut().find(|item| item.path == path) else { return };
+                if let Ok(file) = &answer
+                    && file["binary"] != true
+                {
+                    item.source = Some(field(file, "text").to_owned().into());
+                }
+                item.body = match answer {
+                    Ok(file) if file["binary"] == true => Body::Note(
+                        pick(&locale, "Arquivo binário: prévia de texto indisponível.", "Binary file: text preview unavailable.").into(),
+                    ),
+                    Ok(file) if is_markdown(&path) => Body::Text(field(&file, "text").to_owned().into()),
+                    Ok(file) => Body::Text(fenced(&path, field(&file, "text")).into()),
+                    Err(error) => Body::Note(error.into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.items.remove(at);
+        if self.active > at {
+            self.active -= 1;
+        }
+        self.changed(cx);
+    }
+
+    fn read_source(
+        &mut self,
+        path: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, SharedString, &mut Context<Self>) + 'static,
+    ) {
+        if let Some(text) = self.items.iter().find(|item| item.path == path).and_then(|item| item.source.clone()) {
+            return then(self, text, cx);
+        }
+        let answer = self.model.read(cx).call("fileRead", json!({ "path": path }), cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(file) = answer.await else { return };
+            if file["binary"] == true {
+                return;
+            }
+            let text: SharedString = field(&file, "text").to_owned().into();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(item) = this.items.iter_mut().find(|item| item.path == path) {
+                    item.source = Some(text.clone());
+                }
+                then(this, text, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_code(&mut self, code: bool, cx: &mut Context<Self>) {
+        let item = &mut self.items[self.active];
+        item.code = code;
+        let path = item.path.clone();
+        if code {
+            self.read_source(path, cx, |_, _, _| {});
+        }
+        cx.notify();
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let path = self.items[self.active].path.clone();
+        self.read_source(path, cx, |this, text, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            this.copied = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.copied = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
+    }
+
+    fn panel(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let locale = self.model.read(cx).store.locale().to_owned();
+        let locale = locale.as_str();
+        let tabs = self.panel_tabs(locale, theme, cx);
+        let section = match (self.section, self.items.get(self.active)) {
+            (Some(Section::Preview), Some(item)) => self.preview(item, locale, theme, cx).into_any_element(),
+            (Some(Section::Browser), _) => self.browser.clone().into_any_element(),
+            (Some(Section::Whiteboard), _) => whiteboard::docked(&self.model, cx).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element),
+            (Some(Section::Changes), _) => self.changes.clone().into_any_element(),
+            _ => Empty.into_any_element(),
+        };
+        let wide = BtwPanel::wide(window, theme);
+        let room = window.viewport_size().width - window.client_inset().unwrap_or_default() * 2. - theme.sidebar_width - MIN_CHAT_WIDTH;
+        let width = if self.maximized { room } else { px(self.width).min(room) }.max(px(320.));
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .map(|panel| match wide {
+                true => panel.h_full().w(width),
+                false => panel.w_full().h(px(self.width.min(480.))).border_b_1().border_color(theme.line_subtle),
+            })
+            .child(tabs)
+            .child(div().mx(px(10.)).h(px(1.)).flex_shrink_0().bg(theme.line_subtle))
+            .child(div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(section))
+    }
+
+    fn preview(&self, item: &Item, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let store = &self.model.read(cx).store;
+        let roots: Vec<String> = store
+            .snapshot
+            .pointer("/conversation/workspace/folders")
+            .and_then(Value::as_array)
+            .map(|folders| folders.iter().filter_map(|f| f["path"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let header = self.preview_header(&roots, locale, theme, cx);
+        let body = self.preview_body(item, locale, theme);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+    }
+
+    fn preview_header(&self, roots: &[&str], locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let item = &self.items[self.active];
+        let name = basename(&item.path).to_owned();
+        let (path, line) = (item.path.clone(), item.line);
+        let button = |id: &'static str, glyph: &str, label: &'static str| kit::icon_button(id, glyph, label, theme);
+
+        let title = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(10.))
+            .child(file_icon(&name, theme.icon.md, theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme.text_sm.size)
+                            .line_height(theme.text_sm.line)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg)
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme.text_xs.size)
+                            .line_height(theme.text_xs.line)
+                            .text_color(theme.subtle)
+                            .child(folder(&item.path, roots)),
+                    ),
+            );
+        let switch = has_source_view(&item.path).then(|| {
+            let view = cx.entity();
+            segmented(
+                "preview-mode",
+                &[(false, pick(locale, "Prévia", "Preview")), (true, pick(locale, "Código", "Code"))],
+                Some(item.code),
+                theme,
+                move |code, _, cx| view.update(cx, |this, cx| this.set_code(code, cx)),
+            )
+        });
+        let copy = (!matches!(item.body, Body::Image | Body::Note(_)) && !is_pdf(&item.path)).then(|| {
+            let (glyph, label) =
+                if self.copied { ("Check", pick(locale, "Copiado", "Copied")) } else { ("Copy", pick(locale, "Copiar conteúdo", "Copy contents")) };
+            button("preview-copy", glyph, label).on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
+        });
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.))
+            .h(px(52.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .child(title)
+            .children(switch)
+            .child(div().flex().flex_shrink_0().items_center().gap(px(2.)).children(copy)
+                .child(button("preview-open", "ExternalLink", pick(locale, "Abrir em Arquivos", "Open in Files")).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        let document = DocumentRef { path: path.clone(), line, reveal: false };
+                        open_document(document, &this.model, cx);
+                    }),
+                ))
+                .child(button("preview-reload", "RefreshCw", pick(locale, "Recarregar", "Reload")).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        let path = this.items[this.active].path.clone();
+                        this.load(path, window, cx);
+                        cx.notify();
+                    },
+                ))))
+    }
+
+    fn panel_tabs(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let changes = self.has_changes_tab.then(|| self.section_tab(Section::Changes, "GitCompareArrows", pick(locale, "Alterações", "Changes"), theme, cx));
+        let browser = self.has_browser_tab.then(|| self.section_tab(Section::Browser, "Globe", pick(locale, "Navegador", "Browser"), theme, cx));
+        let board = whiteboard::docked(&self.model, cx).is_some().then(|| self.section_tab(Section::Whiteboard, "PenTool", pick(locale, "Quadro", "Whiteboard"), theme, cx));
+        let files: Vec<Stateful<Div>> = (0..self.items.len()).map(|index| self.file_tab(index, locale, theme, cx)).collect();
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.))
+            .py(px(8.))
+            .pr(px(8.))
+            .child(
+                div()
+                    .id("preview-tabs")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .px(px(10.))
+                    .overflow_x_scroll()
+                    .children(changes)
+                    .children(browser)
+                    .children(board)
+                    .children(files),
+            )
+            .child(self.panel_controls(locale, theme, cx))
+    }
+
+    fn section_tab(&self, section: Section, glyph: &str, label: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = match section {
+            Section::Changes => "panel-changes",
+            Section::Browser => "panel-browser",
+            Section::Preview => "panel-preview",
+            Section::Whiteboard => "panel-whiteboard",
+        };
+        let locale = self.model.read(cx).store.locale();
+        let close_label = match section {
+            Section::Whiteboard => pick(locale, "Fechar quadro", "Close whiteboard"),
+            _ => pick(locale, "Fechar aba", "Close tab"),
+        };
+        panel_tab(id.into(), self.section == Some(section), theme)
+            .pl(px(8.))
+            .pr(px(2.))
+            .child(kit::icon(glyph, theme.icon.sm, theme.muted))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.activate(section, cx)))
+            .child(kit::icon_button(SharedString::from(format!("{id}-close")), "X", close_label, theme).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_section(section, window, cx);
+                },
+            )))
+    }
+
+    fn close_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        match section {
+            Section::Changes => self.has_changes_tab = false,
+            Section::Browser => {
+                self.has_browser_tab = false;
+                self.browser.update(cx, |browser, cx| browser.reset(window, cx));
+            }
+            Section::Whiteboard => whiteboard::close_dock(&self.model, cx),
+            Section::Preview => return,
+        }
+        self.changed(cx);
+    }
+
+    fn file_tab(&self, index: usize, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let name = basename(&self.items[index].path).to_owned();
+        panel_tab(("preview-tab", index).into(), self.section == Some(Section::Preview) && index == self.active, theme)
+            .pl(px(8.))
+            .pr(px(2.))
+            .child(file_icon(&name, theme.icon.sm, theme))
+            .child(name)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.active = index;
+                this.activate(Section::Preview, cx);
+            }))
+            .child(kit::icon_button(("preview-close", index), "X", pick(locale, "Fechar", "Close"), theme).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close(index, cx);
+                },
+            )))
+    }
+
+    fn panel_controls(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (maximize_glyph, maximize_label) = match self.maximized {
+            true => ("Minimize2", pick(locale, "Restaurar tamanho", "Restore size")),
+            false => ("Maximize2", pick(locale, "Maximizar", "Maximize")),
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(2.))
+            .child(kit::icon_button("preview-max", maximize_glyph, maximize_label, theme).on_click(cx.listener(|this, _, _, cx| {
+                this.maximized = !this.maximized;
+                cx.notify();
+            })))
+            .child(kit::icon_button("preview-hide", "X", pick(locale, "Fechar painel", "Close panel"), theme).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.open = false;
+                    this.changed(cx);
+                },
+            )))
+    }
+
+    fn preview_body(&self, item: &Item, locale: &str, theme: &Theme) -> AnyElement {
+        let text_view = |text: String| {
+            div()
+                .size_full()
+                .p(px(14.))
+                .text_size(theme.text_sm.size)
+                .child(document_view(SharedString::from(format!("preview:{}", item.path)), text.into(), &self.model).scrollable(true))
+                .into_any_element()
+        };
+        match (&item.body, item.code, &item.source) {
+            (_, true, Some(source)) => text_view(fenced(&item.path, source)),
+            (_, true, None) | (Body::Loading, _, _) => note(pick(locale, "Carregando…", "Loading…").into(), theme).into_any_element(),
+            (Body::Note(text), _, _) => note(text.clone(), theme).into_any_element(),
+            (Body::Document(view), _, _) => div().size_full().child(view.clone()).into_any_element(),
+            (Body::Image, _, _) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(12.))
+                .child(img(PathBuf::from(&item.path)).max_w_full().max_h_full().object_fit(ObjectFit::ScaleDown))
+                .into_any_element(),
+            (Body::Text(text), _, _) => text_view(text.to_string()),
+        }
+    }
+}
+
+fn select_section(current: Option<Section>, available: &[(Section, bool)]) -> Option<Section> {
+    current.filter(|section| available.contains(&(*section, true)))
+        .or_else(|| available.iter().find_map(|(section, is_open)| is_open.then_some(*section)))
+}
+
+fn panel_tab(id: ElementId, is_active: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .h(theme.control.sm)
+        .rounded(theme.radius_md)
+        .border_1()
+        .border_color(if is_active { theme.line } else { theme.surface })
+        .text_size(theme.text_xs.size)
+        .text_color(if is_active { theme.fg } else { theme.muted })
+        .when(is_active, |tab| tab.bg(theme.app))
+        .when(!is_active, |tab| tab.hover(|style| style.bg(theme.hover)))
+        .cursor_pointer()
+}
+
+fn note(text: SharedString, theme: &Theme) -> Div {
+    div().p(px(16.)).text_size(theme.text_sm.size).text_color(theme.muted).child(text)
+}
+
+impl Render for ChatSide {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx).clone();
+        let preview = self.open.then(|| self.panel(&theme, window, cx));
+        let wide = BtwPanel::wide(window, &theme);
+        div()
+            .flex()
+            .flex_shrink_0()
+            .map(|side| if wide { side.h_full() } else { side.w_full().flex_col() })
+            .children(preview)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Section, fenced, folder, has_source_view, previewable, select_section};
+
+    #[test]
+    fn closing_a_tab_selects_an_open_tab_or_leaves_the_panel_empty() {
+        let available = [(Section::Preview, true), (Section::Changes, false), (Section::Browser, true)];
+        assert!(select_section(Some(Section::Browser), &available) == Some(Section::Browser));
+        assert!(select_section(Some(Section::Changes), &available) == Some(Section::Preview));
+        assert!(select_section(Some(Section::Preview), &[(Section::Changes, false), (Section::Browser, false)]).is_none());
+    }
+
+    #[test]
+    fn rich_files_open_beside_the_chat_and_code_is_fenced() {
+        assert!(previewable("/p/a.pdf") && previewable("/p/README.md") && previewable("/p/x.PNG"));
+        assert!(!previewable("/p/a.rs"));
+        assert_eq!(fenced("/p/a.rs", "x ``` y"), "````rs\nx ``` y\n````");
+    }
+
+    #[test]
+    fn the_header_names_the_folder_from_its_root_and_offers_code_where_it_differs() {
+        assert_eq!(folder("/w/app/docs/a.md", &["/w/app", "/w"]), "app/docs");
+        assert_eq!(folder("/w/app/a.md", &["/w/app/"]), "app");
+        assert_eq!(folder("/tmp/x/a.md", &["/w/app"]), "/tmp/x");
+        assert!(has_source_view("/p/README.md") && has_source_view("/p/a.html") && has_source_view("/p/t.csv"));
+        assert!(!has_source_view("/p/a.pdf") && !has_source_view("/p/x.png") && !has_source_view("/p/a.rs"));
+    }
+}

@@ -1,0 +1,67 @@
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+
+use super::move_picker::MovePicker;
+use super::*;
+use crate::design::kit;
+use crate::screens::files::set_explorer_preferences;
+use crate::screens::files::ui::{fill, frame};
+
+impl Explorer {
+    pub(super) fn open_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_portuguese = self.is_portuguese(cx);
+        let theme = Theme::global(cx).clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let preferences = cx.try_global::<ExplorerPreferences>().cloned().unwrap_or_default();
+            frame(dialog, text::navigation(is_portuguese).trim_end_matches('…'), 360., &theme).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .text_size(theme.text_sm.size)
+                    .child(preference_checkbox("follow-active", text::follow(is_portuguese), preferences.follow_active, |preferences| preferences.follow_active = !preferences.follow_active, &theme))
+                    .child(preference_checkbox("preview-tabs", text::preview_tabs(is_portuguese), preferences.preview_tabs, |preferences| preferences.preview_tabs = !preferences.preview_tabs, &theme))
+                    .child(div().text_color(theme.muted).child(text::preview_help(is_portuguese))),
+            )
+        });
+    }
+
+    pub(super) fn open_move(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let is_portuguese = self.is_portuguese(cx);
+        let theme = Theme::global(cx).clone();
+        let start = self.active_root().map(|root| root.path.clone()).or_else(|| self.roots.first().map(|root| root.path.clone()));
+        let Some(start) = start else { return };
+        let explorer = cx.entity().downgrade();
+        let picker = cx.new(|cx| MovePicker::new(self.model.clone(), self.roots.clone(), start, paths.clone(), explorer, cx));
+        let title = fill(text::move_title(is_portuguese), &[("count", &paths.len().to_string())]);
+        window.open_dialog(cx, move |dialog, _, _| frame(dialog, title.clone(), 480., &theme).child(picker.clone()));
+    }
+}
+
+fn preference_checkbox(id: &'static str, label: &str, is_on: bool, flip: fn(&mut ExplorerPreferences), theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .child(
+            div()
+                .size(theme.icon.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius_sm)
+                .border_1()
+                .border_color(theme.line_strong)
+                .when(is_on, |this| this.bg(theme.accent).child(kit::icon("Check", theme.icon.xs, theme.on_accent))),
+        )
+        .child(label.to_owned())
+        .on_click(move |_, window, cx| {
+            set_explorer_preferences(cx, flip);
+            window.refresh();
+        })
+}

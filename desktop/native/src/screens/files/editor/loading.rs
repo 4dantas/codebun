@@ -1,0 +1,221 @@
+use serde_json::json;
+
+use super::file_kind::{has_external_preview, is_pdf, picture_format};
+use super::*;
+use crate::screens::files::review;
+
+impl FileTab {
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_generation += 1;
+        self.load = Load::Loading;
+        self.drop_document(cx);
+        self.missing = false;
+        self.saved_as = None;
+        self.conflict = None;
+        self.recovery = None;
+        self.recovery_disk = None;
+        match picture_format(&self.name) {
+            Some(format) => self.load_picture(format, window, cx),
+            None => self.load_file(window, cx),
+        }
+    }
+
+    fn load_picture(&mut self, format: ImageFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.load_generation;
+        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        let image_request = self.call("readFileBase64", json!({ "path": self.path }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let (disk, image_reply) = (read.await, image_request.await);
+            this.update(cx, |this, cx| {
+                if this.load_generation != generation {
+                    return;
+                }
+                this.load = match (disk.and_then(parse::<Disk>), image_reply) {
+                    (Ok(disk), Ok(encoded_image)) => {
+                        this.base.mtime_ms = disk.mtime_ms;
+                        match encoded_image.as_str().and_then(base64) {
+                            Some(bytes) => Load::Image { image: Arc::new(Image::from_bytes(format, bytes)), size: disk.size },
+                            None => Load::Binary { size: disk.size },
+                        }
+                    }
+                    (Err(error), _) | (_, Err(error)) => this.failed(error),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.load_generation;
+        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        let draft = self.storage.read_draft(&self.path);
+        let is_lsp_on = self.model.read(cx).store.snapshot.pointer("/features/lsp").and_then(Value::as_bool).unwrap_or(false);
+        cx.spawn_in(window, async move |this, cx| {
+            let disk = read.await.and_then(parse::<Disk>);
+            this.update_in(cx, |this, window, cx| {
+                if this.load_generation != generation {
+                    return;
+                }
+                let (disk, is_missing) = match (disk, &draft) {
+                    (Ok(disk), _) => (disk, false),
+                    (Err(_), Some(draft)) => (Disk::from_draft(draft), true),
+                    (Err(error), None) => {
+                        this.load = this.failed(error);
+                        cx.notify();
+                        return;
+                    }
+                };
+                if is_pdf(&this.name) || disk.binary {
+                    this.show_binary(&disk, window, cx);
+                } else {
+                    this.show_loaded_text(disk, draft, is_missing, is_lsp_on, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_binary(&mut self, disk: &Disk, window: &mut Window, cx: &mut Context<Self>) {
+        self.base.mtime_ms = disk.mtime_ms;
+        self.load = if is_pdf(&self.name) || has_external_preview(&self.name) {
+            let view = crate::screens::previews::document(&self.path, self.model.clone(), window, cx);
+            self.watch_board(view.as_ref(), window, cx);
+            Load::Document(view)
+        } else {
+            Load::Binary { size: disk.size }
+        };
+        cx.notify();
+    }
+
+    fn show_loaded_text(&mut self, disk: Disk, draft: Option<Draft>, is_missing: bool, is_lsp_on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.missing = is_missing;
+        self.base = disk.base();
+        self.recovery_disk = (!is_missing).then(|| disk.clone());
+        let unsaved_draft = draft.filter(|draft| draft.text != disk.text);
+        if unsaved_draft.is_none() && !is_missing {
+            let _ = self.storage.discard_draft(&self.path);
+        }
+        if unsaved_draft.is_some() {
+            self.mode = Mode::Code;
+        }
+        self.recovery = unsaved_draft;
+        self.tidy_rules = detect_tidy_rules(&disk.text, &self.name);
+        self.indent = detect_indent(&disk.text, &self.name);
+        self.crlf = disk.text.contains("\r\n");
+        self.make_editor(&disk.text, disk.truncated || self.recovery.is_some(), window, cx);
+        self.load = Load::Text { truncated: disk.truncated, size: disk.size };
+        self.show_diagnostics(cx);
+        if self.focus_handle.is_focused(window) {
+            self.focus(window, cx);
+        }
+        self.set_dirty(false, cx);
+        if is_lsp_on && !disk.truncated {
+            self.lsp_open(cx);
+        }
+        self.refresh_outline_later(Duration::ZERO, cx);
+        self.refresh_git_marks(cx);
+        cx.emit(TabEvent::Moved { edited: false });
+        cx.notify();
+    }
+
+    fn failed(&self, error: String) -> Load {
+        Load::Error((!self.is_outside_workspace).then_some(error))
+    }
+
+    pub(super) fn show_disk_text(&mut self, disk: &Disk, window: &mut Window, cx: &mut Context<Self>) {
+        self.conflict = None;
+        self.drop_document(cx);
+        if disk.binary || self.editor.is_none() {
+            return self.start(window, cx);
+        }
+        self.base = disk.base();
+        self.missing = false;
+        self.tidy_rules = detect_tidy_rules(&disk.text, &self.name);
+        if let Some(editor) = &self.editor {
+            let text = disk.text.clone();
+            editor.update(cx, |editor, cx| {
+                let cursor = editor.cursor_position();
+                let scroll = editor.scroll_offset();
+                editor.set_value(text, window, cx);
+                editor.set_readonly(disk.truncated, cx);
+                editor.set_cursor_position(cursor, window, cx);
+                editor.set_scroll_offset(scroll, cx);
+            });
+        }
+        review::changed(self, cx);
+        self.load = Load::Text { truncated: disk.truncated, size: disk.size };
+        self.set_dirty(false, cx);
+        self.refresh_outline_later(Duration::ZERO, cx);
+        self.refresh_git_marks(cx);
+        self.refresh_preview(cx);
+        cx.notify();
+    }
+
+    pub fn reload_if_disk_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.load {
+            Load::Error(_) => return self.start(window, cx),
+            Load::Text { .. } => {}
+            Load::Document(_) | Load::Image { .. } | Load::Binary { .. } if !self.dirty => return self.restart_if_modified(window, cx),
+            _ => return,
+        }
+        self.refresh_git_marks(cx);
+        if self.dirty || self.saving || self.conflict.is_some() || self.recovery.is_some() || self.missing {
+            return;
+        }
+        let (mtime, revision) = (self.base.mtime_ms, self.revision);
+        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(disk) = read.await.and_then(parse::<Disk>) else { return };
+            this.update_in(cx, |this, window, cx| {
+                if this.dirty || this.revision != revision || this.base.mtime_ms != mtime || disk.mtime_ms == mtime {
+                    return;
+                }
+                this.show_disk_text(&disk, window, cx);
+                this.flash_updated(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn restart_if_modified(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mtime = self.base.mtime_ms;
+        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(disk) = read.await.and_then(parse::<Disk>) else { return };
+            this.update_in(cx, |this, window, cx| {
+                if !this.dirty && this.base.mtime_ms == mtime && disk.mtime_ms != mtime {
+                    this.start(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn flash_updated(&mut self, cx: &mut Context<Self>) {
+        self.updated = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CONFIRMATION_FLASH).await;
+            this.update(cx, |this, cx| {
+                this.updated = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn reload_after_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(disk) = read.await.and_then(parse::<Disk>) {
+                this.update_in(cx, |this, window, cx| this.show_disk_text(&disk, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+}

@@ -1,0 +1,144 @@
+import { expect, test } from "bun:test";
+import type { Message } from "../src/domain/types";
+import {
+  describeAcpTool,
+  describeClaudeTool,
+  describeCodexItem,
+  shellCommand,
+} from "../src/adapters/engines/tool-activity";
+import { currentActivity, stepLabel, stepStatus } from "../src/presentation/activity";
+import {
+  composeMessage,
+  searchFiles,
+  splitReferences,
+} from "../src/adapters/workspace/composer-content";
+
+test("native tool calls become verb + target steps on every engine", () => {
+  expect(shellCommand("bun test\ntrue")).toBe("bun test …");
+  expect(shellCommand("bash -lc 'bun test tests/auth'")).toBe(
+    "bun test tests/auth",
+  );
+  expect(shellCommand(["/bin/zsh", "-c", "ls"].join(" "))).toBe(
+    "/bin/zsh -c ls",
+  );
+  expect(describeClaudeTool("Grep", { pattern: "token", path: "src" })).toEqual(
+    {
+      kind: "search",
+      title: "Grep",
+      target: '"token" em src',
+    },
+  );
+  expect(
+    describeClaudeTool("mcp__codebun__spawn_agent", {
+      engine: "codex",
+      prompt: "Rodar testes\ncom detalhes",
+    }),
+  ).toMatchObject({ kind: "delegate", target: "codex: Rodar testes" });
+  expect(describeClaudeTool("mcp__github__list_prs", {})).toEqual({
+    kind: "other",
+    title: "github: list_prs",
+  });
+  expect(
+    describeCodexItem({
+      type: "fileChange",
+      changes: [{ path: "a.ts" }, { path: "b.ts" }],
+    }),
+  ).toMatchObject({ kind: "edit", target: "a.ts, b.ts" });
+  expect(describeCodexItem({ type: "agentMessage" })).toBeUndefined();
+  expect(describeCodexItem({ type: "reasoning" })).toBeUndefined();
+  expect(describeAcpTool({ kind: "think", title: "Planejando" })).toEqual({
+    kind: "other",
+    title: "Planejando",
+  });
+});
+
+test("step labels switch tense when the step ends and status reflects the engine's words", () => {
+  const step = {
+    title: "Read",
+    kind: "read" as const,
+    target: "a.ts",
+    state: "inProgress",
+  };
+  expect(stepStatus("inProgress")).toBe("running");
+  expect(stepStatus("succeeded")).toBe("done");
+  expect(stepStatus("declined")).toBe("failed");
+  expect(stepStatus("canceled")).toBe("cancelled");
+  expect(stepStatus("awaiting_native")).toBe("running");
+  expect(stepLabel(step)).toBe("Lendo a.ts");
+  expect(stepLabel({ ...step, state: "completed" })).toBe("Leu a.ts");
+  expect(stepLabel({ title: "github: list_prs", state: "completed" })).toBe(
+    "github: list_prs",
+  );
+});
+
+test("the status line names the newest activity of the current turn", () => {
+  const row = (role: Message["role"], text = ""): Message => ({
+    id: 0,
+    role,
+    text,
+    conversationId: "c",
+    actorId: "p",
+    recordedAt: "2026-11-06T12:00:00Z",
+  });
+  const running = JSON.stringify({
+    title: "Bash",
+    kind: "run",
+    target: "bun test",
+    state: "running",
+  });
+  const done = JSON.stringify({
+    title: "Bash",
+    kind: "run",
+    target: "bun test",
+    state: "completed",
+  });
+  expect(currentActivity([row("user")], "starting")).toBe(
+    "Conectando ao agente",
+  );
+  expect(currentActivity([row("user"), row("reasoning")], "running")).toBe(
+    "Pensando",
+  );
+  expect(
+    currentActivity([row("user"), row("activity", running)], "running"),
+  ).toBe("Executando bun test");
+  expect(currentActivity([row("user"), row("activity", done)], "running")).toBe(
+    "Trabalhando",
+  );
+  expect(currentActivity([row("user"), row("assistant")], "running")).toBe(
+    "Escrevendo a resposta",
+  );
+  expect(currentActivity([
+    row("user"), row("activity", running),
+    { ...row("assistant", "Relatório recebido"), sender: { id: "delegate", name: "Lia", engine: "codex" } },
+  ], "running")).toBe("Executando bun test");
+  expect(currentActivity([row("reasoning"), row("user")], "running")).toBe(
+    "Trabalhando",
+  );
+  expect(currentActivity([row("user")], "cancelling")).toBe("Interrompendo");
+});
+
+test("workspace search ranks names over paths and references split back into chips", () => {
+  const files = [
+    "app/ui/LoginForm.tsx",
+    "app/auth/login.ts",
+    "docs/how-to-login.md",
+    "README.md",
+  ];
+  expect(searchFiles(files, "login")).toEqual([
+    "app/auth/login.ts",
+    "app/ui/LoginForm.tsx",
+    "docs/how-to-login.md",
+  ]);
+  expect(searchFiles(files, "auth/")).toEqual(["app/auth/login.ts"]);
+  expect(searchFiles(["app/", "app/auth/", "app/authority.ts"], "auth")[0]).toBe("app/auth/");
+  const sent = composeMessage("Veja", [
+    { id: "1", kind: "file", name: "a b.png", path: "/tmp/a b.png" },
+  ]);
+  expect(splitReferences(sent)).toEqual({
+    text: "Veja",
+    files: ["/tmp/a b.png"],
+  });
+  const quoted =
+    "Arquivos de referência (leia conforme necessário):\nnão é lista";
+  expect(splitReferences(quoted)).toEqual({ text: quoted, files: [] });
+});

@@ -1,0 +1,14 @@
+#!/bin/bash
+launcher_path=$0
+while [ -L "$launcher_path" ]; do
+  launcher_link_target=$(readlink "$launcher_path")
+  case "$launcher_link_target" in
+    /*) launcher_path=$launcher_link_target ;;
+    *) launcher_path=$(dirname "$launcher_path")/$launcher_link_target ;;
+  esac
+done
+installation_root=$(CDPATH= cd -- "$(dirname -- "$launcher_path")/.." && pwd)
+if [ -x "$installation_root/dist/cb" ]; then
+  exec -a codebun-cli "$installation_root/dist/cb" "$@"
+fi
+exec -a codebun-cli bun "$installation_root/src/cli.ts" "$@"

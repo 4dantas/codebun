@@ -1,0 +1,156 @@
+import { hostMessages } from "./host-i18n";
+import type { FeatureService } from "../api/host";
+import {
+  commandFor,
+  parseResults,
+  type Notices,
+  type Requests,
+  type Runner,
+  type TestCommand,
+  type TestState,
+} from "./shared";
+
+const service: FeatureService<Requests, Notices> = async (context) => {
+  const messages = () => hostMessages[context.locale()];
+  const hasFile = async (name: string) =>
+    (await context.readFile(name)) !== undefined;
+  const lockfileManager = async () => {
+    if ((await hasFile("bun.lock")) || (await hasFile("bun.lockb")))
+      return "bun";
+    if (await hasFile("pnpm-lock.yaml")) return "pnpm";
+    if (await hasFile("yarn.lock")) return "yarn";
+    return "npm";
+  };
+  const scriptRunner = (script: string): Runner => {
+    if (/\bbun\s+test\b/.test(script)) return "bun";
+    if (/\bvitest\b/.test(script)) return "vitest";
+    if (/\bjest\b/.test(script)) return "jest";
+    return "script";
+  };
+  const scriptCommand = async (
+    script: string,
+    declaredManager: unknown,
+  ): Promise<TestCommand> => {
+    const runner = scriptRunner(script);
+    const manager =
+      typeof declaredManager === "string"
+        ? declaredManager.split("@")[0]!
+        : await lockfileManager();
+    if (!["bun", "npm", "pnpm", "yarn"].includes(manager))
+      throw new Error(messages().unknownManager);
+    return {
+      runner,
+      command: [manager, "run", "test"],
+      separator: manager === "npm",
+    };
+  };
+  const detect = async (): Promise<TestCommand | undefined> => {
+    const manifestText = await context.readFile("package.json");
+    if (manifestText) {
+      const packageJson = JSON.parse(manifestText);
+      const script = packageJson.scripts?.test;
+      if (typeof script === "string" && !script.includes("no test specified"))
+        return scriptCommand(script, packageJson.packageManager);
+      const dependencies = {
+        ...packageJson.dependencies,
+        ...packageJson.devDependencies,
+      };
+      if (dependencies.vitest)
+        return {
+          runner: "vitest",
+          command: ["bun", "x", "--no-install", "vitest", "run"],
+        };
+      if (dependencies.jest)
+        return {
+          runner: "jest",
+          command: ["bun", "x", "--no-install", "jest", "--runInBand"],
+        };
+    }
+    if (await hasFile("Cargo.toml"))
+      return { runner: "cargo", command: ["cargo", "test"] };
+    if (await hasFile("go.mod"))
+      return { runner: "go", command: ["go", "test"] };
+    for (const name of [
+      "pytest.ini",
+      "pyproject.toml",
+      "setup.cfg",
+      "conftest.py",
+    ])
+      if (await hasFile(name))
+        return { runner: "pytest", command: ["python", "-m", "pytest", "-v"] };
+    if (await hasFile("bunfig.toml"))
+      return { runner: "bun", command: ["bun", "test"] };
+  };
+  const buildCommand = (
+    detected: TestCommand,
+    mode: Requests["run"]["input"]["mode"],
+    file?: string,
+  ) => {
+    const failedCases =
+      state.result?.cases.filter((testCase) => testCase.status === "failed") ??
+      [];
+    const failedFiles = failedCases.flatMap((testCase) =>
+      testCase.file ? [testCase.file] : [],
+    );
+    const rerunnableNames = failedCases
+      .filter((testCase) => testCase.rerunnable !== false)
+      .map((testCase) => testCase.name);
+    try {
+      return commandFor(detected, mode, file, failedFiles, rerunnableNames);
+    } catch {
+      throw new Error(messages().chooseTestFile);
+    }
+  };
+  let root = context.root();
+  let state: TestState = { detected: await detect(), running: false };
+  return {
+    handlers: {
+      state: async () => {
+        if (context.root() !== root && !state.running) {
+          root = context.root();
+          state = { detected: await detect(), running: false };
+        }
+        return state;
+      },
+      run: async ({ mode, file }) => {
+        if (!["all", "file", "failed"].includes(mode))
+          throw new Error(messages().chooseTests);
+        if (state.running) throw new Error(messages().alreadyRunning);
+        if (!state.detected) throw new Error(messages().noTestCommand);
+        const command = buildCommand(state.detected, mode, file);
+        state = { ...state, running: true };
+        context.emit("state", state);
+        const release = context.keepAlive();
+        try {
+          const result = await context.exec(command, {
+            timeoutMs: 5 * 60_000,
+            env: { CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
+          });
+          const output =
+            result.stdout + (result.stderr ? "\n" + result.stderr : "");
+          const cases = parseResults(output);
+          if (
+            result.code &&
+            !cases.some((testCase) => testCase.status === "failed")
+          )
+            cases.push({
+              name: command.join(" "),
+              status: "failed",
+              rerunnable: false,
+            });
+          state = {
+            ...state,
+            result: { command, code: result.code, output, cases },
+            running: false,
+          };
+          return state;
+        } finally {
+          state = { ...state, running: false };
+          context.emit("state", state);
+          release();
+        }
+      },
+    },
+  };
+};
+export default service;

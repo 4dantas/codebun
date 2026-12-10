@@ -1,0 +1,208 @@
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::screens::files::model::apply_tidy_rules;
+use crate::screens::files::ui::{Tone, button, fill, frame};
+
+impl FileTab {
+    fn save_board(&mut self, board: Entity<Board>, cx: &mut Context<Self>) -> Task<bool> {
+        let save = board.update(cx, |board, cx| board.save(cx));
+        cx.spawn(async move |this, cx| save.await && this.read_with(cx, |this, _| !this.text_dirty).unwrap_or(false))
+    }
+
+    pub fn save(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let is_portuguese = self.is_portuguese(cx);
+        if let Some(board) = self.board.as_ref().map(|(board, _)| board.clone()).filter(|_| self.board_dirty(cx)) {
+            return self.save_board(board, cx);
+        }
+        if self.editor.is_none() || !self.editable() || self.saving {
+            return Task::ready(false);
+        }
+        if self.recovery.is_some() {
+            window.push_notification(Notification::info(text::draft_pending(is_portuguese)), cx);
+            return Task::ready(false);
+        }
+        if self.missing {
+            self.save_as(window, cx);
+            return Task::ready(false);
+        }
+        if self.conflict.is_some() && overwrite.is_none() {
+            return Task::ready(false);
+        }
+        if !self.text_dirty && overwrite.is_none() {
+            return Task::ready(true);
+        }
+        if self.lsp.is_some() && cx.try_global::<EditorPreferences>().is_some_and(|preferences| preferences.format_on_save) {
+            let format = self.format(window, cx);
+            self.saving = true;
+            return cx.spawn_in(window, async move |this, cx| {
+                let _ = format.await;
+                let Ok(write) = this.update_in(cx, |this, window, cx| {
+                    this.saving = false;
+                    this.write(overwrite, window, cx)
+                }) else {
+                    return false;
+                };
+                write.await
+            });
+        }
+        self.write(overwrite, window, cx)
+    }
+
+    fn write(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let is_portuguese = self.is_portuguese(cx);
+        let Some(editor) = self.editor.clone() else { return Task::ready(false) };
+        let current = editor.read(cx).value().to_string();
+        let tidied = apply_tidy_rules(&current, self.tidy_rules);
+        if tidied != current {
+            replace_keeping_view(&editor, tidied.clone(), window, cx);
+        }
+        self.saving = true;
+        let mtime = overwrite.unwrap_or(self.base.mtime_ms);
+        let save = self.call("fileSave", json!({ "path": self.path, "text": tidied, "expectedMtimeMs": mtime }), cx);
+        let path = self.path.clone();
+        let model = self.model.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let failure = match save.await {
+                Ok(saved_mtime) => {
+                    let mtime = saved_mtime.as_f64().unwrap_or(mtime);
+                    return this.update(cx, |this, cx| this.finish_save(tidied, mtime, cx)).unwrap_or(false);
+                }
+                Err(error) => error,
+            };
+            let disk = cx
+                .update(|_, cx| model.read(cx).call("fileRead", json!({ "path": path }), cx))
+                .ok();
+            let disk = match disk {
+                Some(task) => task.await.and_then(parse::<Disk>).ok(),
+                None => None,
+            };
+            this.update_in(cx, |this, window, cx| this.report_save_failure(disk, failure, is_portuguese, window, cx)).ok();
+            false
+        })
+    }
+
+    fn finish_save(&mut self, text: String, mtime_ms: f64, cx: &mut Context<Self>) -> bool {
+        self.saving = false;
+        self.base = Base { text, mtime_ms };
+        self.conflict = None;
+        let dirty = self.text(cx).is_some_and(|current| current != self.base.text);
+        self.set_dirty(dirty, cx);
+        self.save_draft(cx);
+        self.refresh_git_marks(cx);
+        if !self.board_dirty(cx) {
+            self.drop_document(cx);
+        }
+        cx.notify();
+        !dirty
+    }
+
+    fn report_save_failure(&mut self, disk: Option<Disk>, failure: String, is_portuguese: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.saving = false;
+        match disk {
+            Some(disk) if disk.mtime_ms != self.base.mtime_ms => self.conflict = Some(disk),
+            disk => {
+                if disk.is_none() {
+                    self.missing = true;
+                }
+                let message = if self.is_outside_workspace && disk.is_none() {
+                    fill(text::outside_save(is_portuguese), &[("name", basename(&self.path))])
+                } else {
+                    failure
+                };
+                window.push_notification(Notification::error(message), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() || !self.editable() || self.saving || self.recovery.is_some() {
+            return;
+        }
+        let is_portuguese = self.is_portuguese(cx);
+        let theme = Theme::global(cx).clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(self.name.clone()));
+        let enter = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                let name = input.read(cx).value().trim().to_owned();
+                this.choose_copy_name(name, is_portuguese, window, cx);
+            }
+        });
+        self._subscriptions.push(enter);
+        let this = cx.entity().downgrade();
+        let chosen = input.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let focused = chosen.clone();
+            window.defer(cx, move |window, cx| focused.focus_handle(cx).focus(window, cx));
+            let confirmed = chosen.clone();
+            let this = this.clone();
+            frame(dialog, text::save_as_title(is_portuguese), 420., &theme)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(div().text_size(theme.text_sm.size).child(text::save_as_name(is_portuguese)))
+                        .child(Input::new(&chosen))
+                        .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(text::save_as_help(is_portuguese))),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            button("save-as-cancel", text::cancel(is_portuguese), Tone::Ghost, false, &theme)
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(button("save-as-ok", text::save_as_folder(is_portuguese), Tone::Primary, false, &theme).on_click(
+                            move |_, window, cx| {
+                                let name = confirmed.read(cx).value().trim().to_owned();
+                                this.update(cx, |this, cx| this.choose_copy_name(name, is_portuguese, window, cx)).ok();
+                            },
+                        )),
+                )
+        });
+    }
+
+    fn choose_copy_name(&mut self, name: String, is_portuguese: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::screens::files::is_valid_document_name(&name) {
+            window.push_notification(Notification::error(text::save_as_invalid(is_portuguese)), cx);
+            return;
+        }
+        window.close_dialog(cx);
+        self.write_copy(name, window, cx);
+    }
+
+    fn write_copy(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.text(cx) else { return };
+        self.saving = true;
+        let task = self.call("fileSaveAs", json!({ "sourcePath": self.path, "text": text, "suggestedName": name }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match answer {
+                    Ok(Value::Object(copy)) => {
+                        let path = copy.get("path").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        this.base = Base { text: text.clone(), mtime_ms: this.base.mtime_ms };
+                        let dirty = this.text(cx).is_some_and(|current| current != this.base.text);
+                        this.set_dirty(dirty, cx);
+                        this.save_draft(cx);
+                        this.saved_as = Some(path.clone());
+                        cx.emit(TabEvent::Open(path));
+                    }
+                    Ok(_) => {}
+                    Err(error) => window.push_notification(Notification::error(error), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

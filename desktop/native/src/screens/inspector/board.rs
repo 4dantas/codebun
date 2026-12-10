@@ -1,0 +1,398 @@
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::Inspector;
+use crate::conversation::chat::blocks::{ToolKind, parse_step, step_status};
+use crate::design::i18n::pick;
+use crate::design::kit;
+use crate::screens::orchestrator::model::{self, AgentView, Guide, Member, Role, Tone};
+use crate::screens::orchestrator::parts::{self, col, mono_xs, row, text_sm, text_xs};
+use crate::design::theme::Theme;
+
+const BRANCH_OFFSET_FROM_TOP: f32 = 29.;
+
+struct FinishedAgents<'a> {
+    members: &'a [Member<'a>],
+    first_index: usize,
+    snapshot: &'a serde_json::Value,
+    now: i64,
+}
+
+pub fn avatar(seed: &str, size: f32, engine: &str, theme: &Theme) -> Div {
+    let (atlas_column, atlas_row, avatar_background) = [(0., 0., 0xdce8d8), (1., 0., 0xd8e5f4), (0., 1., 0xf4ddd0), (1., 1., 0xe4def3)]
+        [model::seed_hash(seed) as usize % 4];
+    let atlas_cell_size = size * 0.78;
+    let engine_badge_size = (size * 0.42).round().max(10.);
+    div()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(avatar_background))
+        .child(
+            div()
+                .absolute()
+                .left(px(size * 0.11))
+                .top(px(size * 0.11))
+                .size(px(atlas_cell_size))
+                .overflow_hidden()
+                .child(
+                    img("avatars/doodles.webp")
+                        .absolute()
+                        .left(px(-atlas_column * atlas_cell_size))
+                        .top(px(-atlas_row * atlas_cell_size))
+                        .size(px(atlas_cell_size * 2.)),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(-4.))
+                .bottom(px(-4.))
+                .size(px(engine_badge_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.line)
+                .bg(theme.surface)
+                .child(crate::design::art::engine_mark(engine, (engine_badge_size * 0.62).round(), theme)),
+        )
+}
+
+fn state_text(agent: &AgentView, locale: &str) -> &'static str {
+    if agent.role == Role::Native {
+        return match agent.state.as_str() {
+            "running" => pick(locale, "trabalhando", "working"),
+            "completed" => pick(locale, "concluído", "done"),
+            "failed" => pick(locale, "falhou", "failed"),
+            _ => pick(locale, "cancelado", "cancelled"),
+        };
+    }
+    let (_, portuguese, english) = model::state_style(&agent.state);
+    pick(locale, portuguese, english)
+}
+
+fn state_mark(agent: &AgentView, locale: &str, theme: &Theme) -> Stateful<Div> {
+    let (tone, _, _) = model::state_style(&agent.state);
+    let color = parts::tone(tone, theme);
+    let id = SharedString::from(format!("state-{}", agent.id));
+    let text = state_text(agent, locale);
+    match agent.state.as_str() {
+        "starting" | "cancelling" => parts::hinted(id, text).child(Spinner::new().xsmall().color(color)),
+        "idle" | "running" => parts::hinted(id, text).w(theme.icon.sm).justify_center().child(parts::dot(color)),
+        state => parts::hint_icon(id, parts::state_glyph(state), theme.icon.sm, color, text),
+    }
+}
+
+fn current_step_line(agent: &AgentView, locale: &str, theme: &Theme) -> Option<Div> {
+    let step = agent.step.as_ref()?;
+    let current_step = parse_step(
+        &serde_json::json!({"title": step.title, "state": step.state, "kind": step.kind, "target": step.target})
+            .to_string(),
+    );
+    let glyph = current_step.kind.map(|kind| match kind {
+        ToolKind::Read => "FileText",
+        ToolKind::Search => "Search",
+        ToolKind::List => "FolderTree",
+        ToolKind::Run => "SquareTerminal",
+        ToolKind::Edit => "Pencil",
+        ToolKind::Write => "FilePlus",
+        ToolKind::Web => "Globe",
+        ToolKind::Delegate => "Bot",
+        ToolKind::Other => "Wrench",
+    });
+    let label = crate::conversation::chat::step_label(&current_step, step_status(&current_step.state), locale);
+    Some(
+        text_xs(theme)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .min_w_0()
+            .font_family(theme.mono.clone())
+            .text_color(theme.muted)
+            .children(glyph.map(|glyph| kit::icon(glyph, theme.icon.xs, theme.subtle)))
+            .child(div().min_w_0().truncate().child(label)),
+    )
+}
+
+fn changes_hint(agent: &str, status: &str, locale: &str, theme: &Theme) -> Stateful<Div> {
+    let has_conflict = status == "conflict";
+    let color = if has_conflict { theme.error } else { theme.info };
+    let text = match has_conflict {
+        true => pick(locale, "conflito", "conflict"),
+        false => pick(locale, "alterações para revisar", "changes to review"),
+    };
+    parts::hint_icon(SharedString::from(format!("changes-{agent}")), "GitCompareArrows", theme.icon.xs, color, text)
+}
+
+fn time_label(agent: &AgentView, now: i64, theme: &Theme) -> Option<Div> {
+    match (agent.since, agent.took) {
+        (Some(since), _) => Some(mono_xs(theme).text_color(theme.muted).child(model::duration(now - since))),
+        (None, Some(took)) => Some(mono_xs(theme).text_color(theme.subtle).child(model::duration(took))),
+        _ => None,
+    }
+}
+
+fn compact_card(agent: &AgentView, now: i64, locale: &str, theme: &Theme) -> Div {
+    let change_or_error_note = if let Some(status) = &agent.changes {
+        Some(changes_hint(&agent.id, status, locale, theme).into_any_element())
+    } else {
+        agent.error.as_ref().map(|error| {
+            mono_xs(theme)
+                .max_w(relative(0.4))
+                .truncate()
+                .text_color(theme.error)
+                .child(error.lines().next().unwrap_or_default().to_owned())
+                .into_any_element()
+        })
+    };
+    row()
+        .min_h(theme.control.lg)
+        .w_full()
+        .min_w_0()
+        .gap(px(6.))
+        .px(px(6.))
+        .py(px(4.))
+        .child(state_mark(agent, locale, theme))
+        .child(avatar(&agent.id, 20., &agent.engine, theme).m(px(2.)))
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(agent.label()))
+                .when(!agent.title.is_empty(), |this| {
+                    this.child(text_xs(theme).truncate().text_color(theme.muted).child(agent.title.clone()))
+                }),
+        )
+        .children(change_or_error_note)
+        .children(time_label(agent, now, theme))
+        .when(agent.task_id.is_some(), |this| this.child(kit::icon("ChevronRight", theme.icon.xs, theme.subtle)))
+}
+
+fn agent_card(agent: &AgentView, now: i64, locale: &str, theme: &Theme) -> Div {
+    let border_color = match agent.state.as_str() {
+        "waiting" => theme.warning.opacity(0.4),
+        "failed" => theme.error.opacity(0.25),
+        _ => theme.line_subtle,
+    };
+    col()
+        .w_full()
+        .gap(px(4.))
+        .p(px(10.))
+        .rounded(theme.radius_xl)
+        .border_1()
+        .border_color(border_color)
+        .bg(theme.raised)
+        .child(agent_card_header(agent, now, locale, theme))
+        .when(!agent.title.is_empty(), |card| card.child(div().line_clamp(2).child(agent.title.clone())))
+        .children(current_step_line(agent, locale, theme))
+        .children(agent.error.as_ref().map(|error| {
+            text_sm(theme).line_clamp(2).text_color(theme.error).child(error.clone())
+        }))
+        .when(agent.tokens > 0 || agent.editing || agent.changes.is_some(), |card| {
+            card.child(agent_activity_details(agent, locale, theme))
+        })
+}
+
+fn agent_card_header(agent: &AgentView, now: i64, locale: &str, theme: &Theme) -> Div {
+    let identity_mark = match agent.role {
+        Role::Principal if agent.engine.is_empty() => kit::icon("Bot", theme.icon.sm, theme.subtle).into_any_element(),
+        Role::Principal => crate::design::art::engine_mark(&agent.engine, f32::from(theme.icon.sm), theme),
+        _ => avatar(&agent.id, 24., &agent.engine, theme).m(px(2.)).into_any_element(),
+    };
+    row()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(identity_mark)
+        .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(agent.label()))
+        .when(agent.role == Role::Native, |this| {
+            this.child(parts::badge(pick(locale, "nativo", "native"), Tone::Neutral, theme))
+        })
+        .child(state_mark(agent, locale, theme))
+        .children(time_label(agent, now, theme))
+}
+
+fn agent_activity_details(agent: &AgentView, locale: &str, theme: &Theme) -> Div {
+    row()
+        .font_family(theme.mono.clone())
+        .text_size(theme.text_xs.size)
+        .text_color(theme.subtle)
+        .when(agent.tokens > 0, |activity| {
+            activity.child(format!("{} tok", crate::design::format::compact_through_millions(agent.tokens, locale)))
+        })
+        .children(agent.cost_usd.filter(|cost| *cost > 0.).map(|cost| crate::design::format::usd_without_grouping(cost, locale)))
+        .when(agent.editing, |activity| {
+            let editing_hint_id = SharedString::from(format!("editing-{}", agent.id));
+            activity.child(parts::hint_icon(editing_hint_id, "Pencil", theme.icon.xs, theme.subtle, pick(locale, "Editando arquivos", "Editing files")))
+        })
+        .child(div().flex_1())
+        .children(agent.changes.as_ref().map(|status| changes_hint(&agent.id, status, locale, theme)))
+}
+
+fn principal_view(snapshot: &serde_json::Value) -> AgentView {
+    let main_session = &snapshot["principal"];
+    let read_session_text = |key: &str| {
+        main_session[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned)
+    };
+    let is_busy = main_session["busy"] == true;
+    let session_id = read_session_text("id").unwrap_or_default();
+    let session_usage = model::usage_of(snapshot, &session_id);
+    AgentView {
+        role: Role::Principal,
+        id: session_id.clone(),
+        name: "Principal".into(),
+        engine: read_session_text("engine").unwrap_or_default(),
+        model: read_session_text("model"),
+        effort: read_session_text("effort"),
+        state: read_session_text("state").unwrap_or_default(),
+        step: model::step_of(snapshot, &session_id).filter(|_| is_busy),
+        since: main_session["startedAt"].as_i64().filter(|_| is_busy),
+        tokens: model::tokens(session_usage),
+        cost_usd: session_usage.and_then(|usage| usage.cost_usd),
+        ..AgentView::default()
+    }
+}
+
+fn member_view(member: &Member, snapshot: &serde_json::Value) -> AgentView {
+    match member {
+        Member::Task(task) => model::task_agent(task, model::step_of(snapshot, &task.id), model::usage_of(snapshot, &task.id)),
+        Member::Native(agent) => model::native_agent(agent),
+    }
+}
+
+fn guide_rail(guides: &[Guide], is_active: bool, theme: &Theme) -> Div {
+    div().flex().flex_shrink_0().children(guides.iter().map(|&guide| {
+        let rail_color = theme.line_strong;
+        let has_branch = matches!(guide, Guide::Tee | Guide::Elbow);
+        div()
+            .relative()
+            .w(px(16.))
+            .h_full()
+            .when(guide != Guide::Blank, |this| {
+                let line = div().absolute().top_0().left(px(8.)).w(px(1.)).bg(rail_color);
+                this.child(match guide {
+                    Guide::Elbow => line.h(px(BRANCH_OFFSET_FROM_TOP)),
+                    _ => line.bottom_0(),
+                })
+            })
+            .when(has_branch, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(BRANCH_OFFSET_FROM_TOP))
+                        .left(px(8.))
+                        .w(px(8.))
+                        .h(px(1.))
+                        .bg(if is_active { theme.accent } else { rail_color }),
+                )
+            })
+    }))
+}
+
+impl Inspector {
+    pub(super) fn agent_board(
+        &self,
+        snapshot: &serde_json::Value,
+        now: i64,
+        locale: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let tasks: Vec<model::Task> = model::read_snapshot_list(snapshot, "/tasks");
+        let native_agents: Vec<model::NativeAgent> = model::read_snapshot_list(snapshot, "/nativeAgents");
+        let (active_rows, finished_members) = model::board(&tasks, &native_agents);
+        let principal = principal_view(snapshot);
+        let mut board = col().child(agent_card(&principal, now, locale, theme)).children(self.answer_button(&principal, 0, locale, theme, cx));
+        let mut index = 1;
+        for (guides, member) in &active_rows {
+            let agent = member_view(member, snapshot);
+            let is_active = matches!(member.state(), "running" | "starting");
+            let body = agent_card(&agent, now, locale, theme);
+            board = board.child(
+                div().flex().items_stretch().child(guide_rail(guides, is_active, theme)).child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .pt(px(8.))
+                        .child(self.openable_if_delegated(&agent, index, body, cx))
+                        .children(self.answer_button(&agent, index, locale, theme, cx)),
+                ),
+            );
+            index += 1;
+        }
+        if !finished_members.is_empty() {
+            let finished = FinishedAgents { members: &finished_members, first_index: index, snapshot, now };
+            board = board.child(self.finished_fold(finished, locale, theme, cx));
+        }
+        board
+    }
+
+    fn answer_button(&self, agent: &AgentView, index: usize, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        (agent.state == "waiting" && agent.role != Role::Native).then(|| {
+            let model = self.model.clone();
+            div().flex().pt(px(4.)).child(
+                parts::tinted_icon_button(
+                    ("answer", index),
+                    "MessageCircleQuestion",
+                    pick(locale, "Responder", "Answer"),
+                    theme.accent,
+                    theme,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| model.update(cx, |model, cx| model.navigate("agent", cx)))),
+            )
+        })
+    }
+
+    fn openable_if_delegated(&self, agent: &AgentView, index: usize, card: Div, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = Theme::global(cx).hover;
+        let radius = Theme::global(cx).radius_xl;
+        let task_id = agent.task_id.clone();
+        div()
+            .id(("agent", index))
+            .w_full()
+            .rounded(radius)
+            .when_some(task_id, |card, task_id| {
+                card.cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |inspector, _, _, cx| inspector.open_task(task_id.clone(), None, cx)))
+            })
+            .child(card)
+    }
+
+    fn finished_fold(
+        &self,
+        finished: FinishedAgents<'_>,
+        locale: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut index = finished.first_index;
+        let is_open = self.finished_open;
+        let mut fold = col().mt(px(8.)).child(
+            row()
+                .gap(px(6.))
+                .child(parts::disclosure(
+                    "finished",
+                    is_open,
+                    pick(locale, "Encerrados", "Finished"),
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.finished_open = !this.finished_open;
+                        cx.notify();
+                    }),
+                ))
+                .child(mono_xs(theme).text_color(theme.subtle).child(finished.members.len().to_string())),
+        );
+        for member in finished.members.iter().filter(|_| is_open) {
+            let agent = member_view(member, finished.snapshot);
+            let body = compact_card(&agent, finished.now, locale, theme);
+            fold = fold.child(self.openable_if_delegated(&agent, index, body, cx));
+            index += 1;
+        }
+        fold
+    }
+}

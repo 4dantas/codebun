@@ -1,0 +1,125 @@
+import type {
+  Conversation,
+  EngineId,
+  EventData,
+  EventKind,
+  Message,
+  Permission,
+  Task,
+  UsageRecord,
+} from "../domain/types";
+import type { OutcomeSample } from "../domain/models/outcomes";
+
+export interface Preferences {
+  preference(key: string): string | undefined;
+  setPreference(key: string, value: string): void;
+  deletePreference(key: string): void;
+}
+
+export interface ConversationStore {
+  conversation(id: string): Conversation | undefined;
+  saveConversation(conversation: Conversation): void;
+  saveConversationSettings(
+    conversation: Conversation,
+    preferences: Readonly<Record<string, string>>,
+  ): void;
+  conversations(workspaceId: string): Conversation[];
+  claim(conversationId: string): void;
+  release(conversationId: string): void;
+  holder(conversationId: string): number | undefined;
+  addMessage(
+    conversationId: string,
+    actorId: string,
+    role: Message["role"],
+    text: string,
+    engine?: EngineId,
+    sender?: Message["sender"],
+  ): number;
+  updateMessage(id: number, text: string): void;
+  flushMessages(
+    rows: { id: number; text: string }[],
+    waitForWriter: boolean,
+  ): boolean;
+  tryWrite(write: () => void): boolean;
+  messages(
+    conversationId: string,
+    limit?: number,
+    before?: number,
+    actorId?: string,
+    excludeCalls?: boolean,
+  ): Message[];
+  transcript(conversationId: string, limit?: number): Message[];
+  search(
+    conversationId: string,
+    text: string,
+    actorId?: string,
+  ): Pick<Message, "id" | "actorId" | "role" | "text" | "sender">[];
+  firstUserMessage(conversationId: string): string | undefined;
+  assistantTextsAfter(
+    conversationId: string,
+    actorId: string,
+    after: number,
+  ): string[];
+  usageBaseline(
+    conversationId: string,
+    actorId: string,
+    engine: string,
+    nativeId: string,
+    origin: string,
+  ):
+    | Pick<UsageRecord, "sessionTotal" | "modelTotals" | "approximate">
+    | undefined;
+  event<K extends EventKind>(
+    conversationId: string,
+    actorId: string,
+    kind: K,
+    payload: EventData[K],
+  ): void;
+  native(
+    conversationId: string,
+    actorId: string,
+    engine: EngineId,
+  ): { id: string; cursor: number; cwd: string } | null;
+  saveNative(
+    conversationId: string,
+    actorId: string,
+    engine: EngineId,
+    id: string,
+    cwd: string,
+    cursor?: number,
+  ): void;
+  pending(conversationId: string, permission: Permission): void;
+  clearPending(id: string): void;
+}
+
+export interface TaskStore {
+  saveTask(task: Task): Task;
+  tasks(conversationId: string): Task[];
+  recover(conversationId: string): { tasks: Task[]; rewritten: string[] };
+  verifiedTaskOutcomes(): (OutcomeSample & { id: string })[];
+  toolEvents(conversationId: string, actorId: string): EventData["tool"][];
+}
+
+export interface OperationJournal {
+  operation(id: string): any;
+  saveOperation(id: string, journalEntry: unknown): void;
+  operations(): any[];
+}
+
+export interface CoordinatorStore
+  extends ConversationStore, TaskStore, Preferences, OperationJournal {
+  readonly path: string;
+  close(): void;
+}
+
+export interface StoredSession {
+  id: string;
+  title: string;
+  engine: EngineId;
+  createdAt: string;
+  rootId?: string;
+  folder?: string;
+  starred: boolean;
+  archived: boolean;
+  holderPid?: number;
+}

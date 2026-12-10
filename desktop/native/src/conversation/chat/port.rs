@@ -1,0 +1,93 @@
+use crate::host::store::Message;
+
+use super::blocks::{ToolKind, ToolState, ToolStep};
+pub(crate) use super::blocks::{duration, is_agent_row, is_subagent_to_principal};
+
+pub fn sender_field<'a>(row: &'a Message, key: &str) -> Option<&'a str> {
+    row.sender.as_ref()?.get(key)?.as_str()
+}
+
+pub fn is_notice(row: &Message) -> bool {
+    row.role == "system" && row.sender.is_none()
+}
+
+pub fn is_long(text: &str) -> bool {
+    text.chars().count() > 1200 || text.split('\n').count() > 12
+}
+
+pub fn split_middle(text: &str) -> (&str, &str) {
+    let chars = text.chars().count();
+    let cut = match text.rfind('/') {
+        Some(slash) if slash > 0 && text[slash..].chars().count() <= 32 => slash,
+        _ => text.char_indices().nth(chars.saturating_sub(12)).map_or(0, |(at, _)| at),
+    };
+    text.split_at(cut)
+}
+
+pub fn step_label(step: &ToolStep, state: ToolState, locale: &str) -> String {
+    let is_portuguese = locale == "pt";
+    let verbs = match step.kind {
+        Some(ToolKind::Read) => Some(if is_portuguese { ("Lendo", "Leu") } else { ("Reading", "Read") }),
+        Some(ToolKind::Search) => Some(if is_portuguese { ("Buscando", "Buscou") } else { ("Searching", "Searched") }),
+        Some(ToolKind::List) => Some(if is_portuguese { ("Listando", "Listou") } else { ("Listing", "Listed") }),
+        Some(ToolKind::Run) => Some(if is_portuguese { ("Executando", "Executou") } else { ("Running", "Ran") }),
+        Some(ToolKind::Edit) => Some(if is_portuguese { ("Editando", "Editou") } else { ("Editing", "Edited") }),
+        Some(ToolKind::Write) => Some(if is_portuguese { ("Criando", "Criou") } else { ("Creating", "Created") }),
+        Some(ToolKind::Web) => Some(if is_portuguese { ("Pesquisando", "Pesquisou") } else { ("Browsing", "Browsed") }),
+        Some(ToolKind::Delegate) => Some(if is_portuguese { ("Delegando", "Delegou") } else { ("Delegating", "Delegated") }),
+        _ => None,
+    };
+    let target = step.target.as_deref().filter(|target| !target.is_empty());
+    match (verbs, target) {
+        (Some((now, done)), _) => {
+            let verb = if matches!(state, ToolState::Running | ToolState::Stale) { now } else { done };
+            format!("{verb} {}", target.unwrap_or(&step.title))
+        }
+        (None, Some(target)) => format!("{} · {target}", step.title),
+        (None, None) => step.title.clone(),
+    }
+}
+
+pub fn clock(at: &str, locale: &str) -> String {
+    clock_in(at, locale, &chrono::Local)
+}
+
+fn clock_in<Tz: chrono::TimeZone>(at: &str, locale: &str, zone: &Tz) -> String {
+    use chrono::Timelike as _;
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(at) else {
+        return String::new();
+    };
+    let local = at.with_timezone(zone);
+    let (hours, minutes) = (local.hour(), local.minute());
+    if locale == "pt" {
+        format!("{hours:02}:{minutes:02}")
+    } else {
+        let twelve = if hours % 12 == 0 { 12 } else { hours % 12 };
+        format!("{twelve:02}:{minutes:02} {}", if hours < 12 { "AM" } else { "PM" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clock_in, duration, is_long, split_middle, step_label};
+    use crate::conversation::chat::blocks::{ToolKind, ToolState, ToolStep};
+
+    #[test]
+    fn labels_and_times_read_like_the_page() {
+        let step = ToolStep { title: "Read a.ts".into(), kind: Some(ToolKind::Read), target: Some("src/a.ts".into()), ..ToolStep::default() };
+        assert_eq!(step_label(&step, ToolState::Running, "pt"), "Lendo src/a.ts");
+        assert_eq!(step_label(&step, ToolState::Failed, "en"), "Read src/a.ts");
+        let other = ToolStep { title: "mcp".into(), target: Some("x".into()), ..ToolStep::default() };
+        assert_eq!(step_label(&other, ToolState::Done, "en"), "mcp · x");
+        assert_eq!(duration(12), "12s");
+        assert_eq!(duration(185), "3min 5s");
+        assert_eq!(duration(3720), "1h 2min");
+        let (brasilia, utc) = (chrono::FixedOffset::west_opt(3 * 3600).unwrap(), chrono::Utc);
+        assert_eq!(clock_in("2026-12-02T11:46:00.000Z", "pt", &brasilia), "08:46");
+        assert_eq!(clock_in("2026-12-02T13:05:00.000Z", "en", &utc), "01:05 PM");
+        assert_eq!(clock_in("2026-12-02T00:05:00.000Z", "en", &utc), "12:05 AM");
+        assert_eq!(clock_in("bad", "en", &utc), "");
+        assert_eq!(split_middle("src/deep/file.ts"), ("src/deep", "/file.ts"));
+        assert!(is_long(&"x\n".repeat(13)) && !is_long("short"));
+    }
+}

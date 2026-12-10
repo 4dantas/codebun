@@ -1,0 +1,47 @@
+name: Check CodeBun
+on: [push, pull_request]
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - id: chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          install-dependencies: true
+      - name: Put Chrome on PATH under the name the tests look for
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "${{ steps.chrome.outputs.chrome-path }}" "$RUNNER_TEMP/bin/google-chrome"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: google-chrome --version
+      - run: bun run typecheck
+      - run: bun run typecheck
+        working-directory: desktop
+      - run: bun test
+      - run: bun test
+        working-directory: desktop
+      - run: bun run build
+      - run: ./dist/cb --version
+      - name: Install native dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+          rustup update stable --no-self-update
+      - name: Test the native desktop
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable test --locked --jobs 4 --manifest-path desktop/native/Cargo.toml
+      - name: Unused code report (knip)
+        if: matrix.os == 'ubuntu-latest'
+        run: bunx knip@5.88.1 --no-progress --no-exit-code

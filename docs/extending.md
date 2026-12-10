@@ -1,0 +1,125 @@
+# Extending CodeBun
+
+Extensions are compiled into the repository and arrive by pull request. Nothing is loaded at run time. Each kind of extension has one declaration and one registration point, listed below, so a contribution touches a small, predictable set of files.
+
+Every kind follows the same shape:
+
+1. **Declare** it in a manifest or definition: plain data that says what the extension is.
+2. **Implement** it behind a contract the centre already knows (a port, a service type, an adapter interface).
+3. **Register** it in one table.
+4. **Test** it without reaching outside the process.
+
+The code is organised in layers, described in [Layers](architecture.md#layers). The centre (`src/domain`, `src/application`) never imports the edge (`src/adapters`, the desktop host, the native interface). `tests/architecture-guards.test.ts` enforces the direction in TypeScript and in Rust, and `tests/fixtures/architecture-known-violations.json` is empty: a new dependency in the wrong direction fails the suite.
+
+| To add | Declare in | Register in |
+|---|---|---|
+| A [feature](#feature) of the desktop app | `manifest.ts` in its own folder under `desktop/src/features` | `hostFeatures` in `desktop/src/features/registry.host.ts`, `feature_screens!` in `desktop/native/src/screens/mod.rs` |
+| An [agent engine](#agent-engine) | `agentManifests` in `src/adapters/engines/manifest.ts` | `nativeAdapters` in `src/adapters/engines/index.ts` |
+| A [managed tool](#managed-tool) | an adapter that implements `ManagedTool` | `src/composition/local-coordinator.ts`, `desktop/src/host/composition/managed-tools.ts`, `desktop/native/src/screens/extensions/catalog.rs` |
+| A [slash command](#slash-command) | `commandDefinitions` in `src/presentation/commands/slash-commands.ts` | `commandHandlers` in `src/presentation/commands/commands.ts` |
+| An [MCP tool](#mcp-tool) | `src/adapters/mcp/bridge-tools.ts` | `src/adapters/mcp/control-operations.ts` |
+| A [theme](#theme) | `themes` in `desktop/src/contracts/themes.ts` | the same array, `THEMES` in `desktop/native/src/screens/palette/commands.rs` |
+| Any other [port and adapter](#port-and-adapter) | `src/ports` | `src/composition` |
+
+## Feature
+
+A feature is a capability of the desktop app: a host service in TypeScript and, usually, a native screen in Rust. Source control, the problems list, the dashboard and the whiteboard are features. The user turns each one on or off in the Extensions screen.
+
+1. Create a folder under `desktop/src/features` named after the feature id (lowercase letters, digits and hyphens).
+2. Write `manifest.ts` with `defineFeature`. The manifest carries everything the interface shows about the feature, so the native side holds no copy of its name, icon or order:
+
+   ```ts
+   import { defineFeature } from "../api/manifest";
+
+   export default defineFeature({
+     id: "dashboard",
+     icon: "ChartColumn",
+     contributes: ["view"],
+     name: { pt: "Painel", en: "Dashboard" },
+     description: { pt: "Métricas de tokens, custo, agentes e ferramentas.", en: "Tokens, cost, agents and tools at a glance." },
+     view: { group: "settings", order: 2, keywords: "dashboard painel métricas metrics custos cost" },
+   });
+   ```
+
+   `FeatureManifest` in `desktop/src/features/api/manifest.ts` lists the fields: `view` for a navigable screen, `panel` for a tab in the bottom panel, `settings` for a section in Settings, `commands` for palette entries, `requiresEnabledFlag` for native surfaces that appear only when `Snapshot.features` lists the feature as on (a registered feature is on until the user turns it off), and `isHiddenFromCatalog` for an internal service. A manifest with a `view` or a `settings` section must name an `icon`.
+3. Write `shared.ts` with the request and event types the two halves exchange, and `host.ts` with the service, typed by `FeatureService` from `desktop/src/features/api/host.ts`. The service receives what it needs from the host through the context declared in that file; it does not import the host.
+4. Register the manifest and the lazy import of the service in `hostFeatures` in `desktop/src/features/registry.host.ts`.
+5. Write the screen in a module under `desktop/native/src/screens` and add one line to `feature_screens!` in `desktop/native/src/screens/mod.rs`, binding the feature id to its view, panel and settings constructors:
+
+   ```rust
+   dashboard => ("dashboard", Some(dashboard::view), None, None),
+   ```
+
+   The title bar, the palette, the panel header and Settings read the label, icon, order and commands from the manifest the host sends in `Snapshot.featureManifests`. A screen talks to its service through the `plugin` host command and receives its events as `ModelEvent::Other("plugin", …)`.
+
+Rules: a feature imports only `desktop/src/features/api` and its own folder, and the host reaches a feature only through the registry. A feature never adds an approval or a review step to an agent's work. `desktop/src/features/README.md` has the service lifecycle, the message contract and the checks.
+
+## Agent engine
+
+An agent engine is a coding agent CodeBun can run as a principal or as a delegate. The user connects or disconnects each engine; a disconnected engine gets no session and no turn, and only the version and sign-in probes run its executable.
+
+1. Add the id to `engines` in `src/domain/types.ts`. `EngineId` derives from it, and every table keyed by `Record<EngineId, …>` stops compiling until it has the new entry, which is how the compiler lists the places to visit.
+2. Add the `AgentManifest` to `agentManifests` in `src/adapters/engines/manifest.ts`. The manifest is the only place that holds per-agent data: executable and login arguments, config directory, instruction and MCP config files, capabilities, and the `display` block (description, brand colours, icon file) the interface draws from.
+3. Put the icon named in `display.icon` in `desktop/native/assets/providers` for the native interface and the same file in `assets/providers` for the phone page. Both draw the agent from the manifest alone, and `tests/agent-manifest.test.ts` fails when the two files differ.
+4. Implement `EngineAdapter` from `src/domain/types.ts` in `src/adapters/engines` and add it to `nativeAdapters` in `src/adapters/engines/index.ts`.
+
+Rules: authentication and session behaviour that belong to the agent stay in its adapter. Tests drive adapters with simulated processes and never run the real agent binary, because a real login or logout changes the developer's account.
+
+## Managed tool
+
+A managed tool is a program CodeBun installs, keeps up to date and prepares for every agent session, such as RTK, Lightpanda and CodeGraph.
+
+1. Implement `ManagedTool` from `src/ports/managed-tool.ts` in an adapter under `src/adapters`. It extends `SessionPreparer` from `src/ports/session-tools.ts`: `prepare` runs before a session opens, and `status`, `install`, `uninstall` and `setEnabled` back the card in the Extensions screen.
+2. Add it to the session tools in `src/composition/local-coordinator.ts`. The order of that list is the order in which sessions are prepared.
+3. Add its entry to `createHostManagedTools` in `desktop/src/host/composition/managed-tools.ts`, which creates the tool for the desktop host and shuts it down with it.
+4. Add its card to the list in `desktop/native/src/screens/extensions/catalog.rs`, which still names each managed tool.
+
+Rules: downloads, processes and files stay in the adapter; the application layer sees only the port.
+
+## Slash command
+
+A slash command is typed in the composer (`/model`, `/agent`) and also listed in the palette.
+
+1. Add a definition to `commandDefinitions` in `src/presentation/commands/slash-commands.ts`: the name, the key of its description, how it behaves (`menu`, `argument` or `explicit`) and an optional argument hint.
+2. Add the description under the same key in `src/i18n/core.pt.ts` and `src/i18n/core.en.ts`.
+3. Add the executor to `commandHandlers` in `src/presentation/commands/commands.ts`. The record is typed by the definitions, so a command without an executor, or an executor without a command, does not compile.
+
+The host sends the catalog to the window once, in the `slashCommands` event, and the composer and the palette read it from memory. No Rust file changes.
+
+## MCP tool
+
+An MCP tool is what an agent calls to talk to CodeBun: delegate a task, read the goal, save a memory.
+
+1. Declare the tool, its description and its input schema in the matching `register…Tools` function in `src/adapters/mcp/bridge-tools.ts`. The description is the agent's only documentation, so write it as an instruction.
+2. Handle the tool name in `src/adapters/mcp/control-operations.ts`, which runs inside the host with access to the coordinator.
+
+Rules: validate the input with the schema, decide in `isToolShownTo` in `src/adapters/mcp/bridge.ts` which session roles see the tool, and never rename a tool agents already use in prompts.
+
+## Theme
+
+1. Add the id to `ThemeId` and a `ThemeDefinition` to `themes` in `desktop/src/contracts/themes.ts`: the scheme, the preview swatches and the colours, with optional syntax and terminal palettes.
+
+2. Add its entry to `THEMES` in `desktop/native/src/screens/palette/commands.rs`, which lists the themes the palette offers.
+
+The host sends the catalog to the window in the `themes` event and the native theme derives every component colour from the definition. A theme defines colours only; it does not change layout or behaviour.
+
+## Port and adapter
+
+Anything else that reads or writes outside the process (a file format, a service, another program) follows the same pattern as the kinds above.
+
+1. Declare the port in `src/ports`, in the words of the use case that needs it. A port imports only `src/domain`.
+2. Implement it in an adapter under `src/adapters`.
+3. Hand the adapter to the centre in `src/composition/local-coordinator.ts` for the core, or in `desktop/src/host/composition` for the desktop host.
+
+A port exists where there is a boundary with IO or a third party. A plain function is injected as a function, not wrapped in an interface.
+
+## Before you open the pull request
+
+Run each of these on its own:
+
+- `bun run typecheck` and `bun run test` at the root.
+- `bun run typecheck` and `bun run test` inside `desktop`.
+- `desktop/native/scripts/build.sh test` when a Rust file changed.
+- `bun test tests/clean-code-guards.test.ts tests/legacy-guards.test.ts tests/architecture-guards.test.ts` after staging the files, because the guards read tracked files.
+
+`AGENTS.md` has the rules every change follows. The ones that catch newcomers: names say what things are and replace comments, code carries no comments, a contract read by another process is renamed on both sides in the same commit, and a refactor changes no behaviour and no visible text.

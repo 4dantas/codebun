@@ -1,0 +1,67 @@
+# Glossary (pt / en)
+
+One term per concept across the desktop interface, features and shared core messages. Follow Apple-style interface writing:
+
+- **Say it once, in the fewest plain words.** Do not repeat in prose what a heading, icon, spinner, badge or layout already shows.
+- **Controls use verbs or nouns, never sentences.** Helper descriptions under self-explanatory controls are omitted.
+- **No "please", no exclamation marks, no jargon the person did not choose.** (Keep `worktree`, `branch`, `commit`, `stash`, `diff`, `PATH`, `MCP` and `RTK` only where the feature itself is about those developer tools; never leak internal terms like `engine`, `actor`, `principal authority` or `normalisation` into user-facing copy.)
+- **Errors state what happened and what to do next.**
+- **Sentence case everywhere** (`Abrir pasta…`, `Open folder…`), except proper nouns (`CodeBun`, `Claude Code`, `Codex`, `Antigravity`, `Git`, `RTK`, `Markdown`, `Goal`, `Plan`, `Auto`, `Ultracode`).
+
+## Core concepts
+
+| Concept | Português (`pt`) | English (`en`) | Avoid |
+|---|---|---|---|
+| Native CLI integration | **Agente** | **Agent** | motor, engine, adaptador, provedor |
+| Lead agent of the session | **Principal** (or **Agente principal**) | **Principal** (or **Principal agent**) | ator principal, main agent, coordenador |
+| CodeBun-spawned worker | **Tarefa delegada** / **Subagente** | **Delegated task** / **Subagent** | delegado CodeBun, actor, worker |
+| Agent's own internal worker | **Subagente nativo** | **Native subagent** | agente interno, child agent |
+| Conversation thread | **Sessão** / **Conversa** | **Session** / **Conversation** | thread, chat |
+| Single prompt–response cycle | **Turno** | **Turn** | execução, rodada, ciclo |
+| Project root or `.code-workspace` | **Workspace** | **Workspace** | espaço de trabalho |
+| Active directory in workspace | **Pasta ativa** | **Active folder** | diretório-alvo, pasta-alvo, root |
+| Native CLI integrations group | **Agentes** | **Agents** | motores, integrações |
+| Built-in features group | **Funcionalidades** | **Features** | extensões, add-ons |
+| Enable / disable an agent | **Conectar** / **Desconectar** | **Connect** / **Disconnect** | ativar/desativar agente, vincular |
+| Account authentication | **Entrar** / **Sem login** | **Sign in** / **Signed out** | autenticar, fazer login, logar |
+| Model reasoning level | **Esforço** | **Effort** | effort (in pt), nível de pensamento |
+| Visible chain-of-thought | **Raciocínio** | **Reasoning** | thinking (in pt), pensamento |
+| Execution modes | **Auto**, **Plan**, **Goal** | **Auto**, **Plan**, **Goal** | modo plano, modo meta |
+| Voice conversation | **Ligação** | **Call** | chamada de voz, telefonema |
+| Voice-to-text in composer | **Ditado** (`Ditar`) | **Dictation** (`Dictate`) | gravação de voz, transcrição |
+| On-device speech stack | **Voz local** | **Local voice** | motor de voz local |
+| Saved file state in chat | **Ponto de retorno** | **Checkpoint** | snapshot, backup |
+| Isolated Git checkout | **o worktree** (masculine in pt) | **worktree** | a worktree, árvore de trabalho |
+| Group of sessions in the list | **Pasta de sessões** | **Session folder** | grupo, categoria ("pasta" alone is the active folder) |
+| Report on one session | **Análise da sessão** | **Session analysis** | relatório, insights |
+| Independent check of a diff | **Revisão** (`Revisar`) | **Review** (`Review`) | auditoria, code review (in pt) |
+| One problem a review reports | **Achado** | **Finding** | issue, apontamento, comentário |
+
+## Extension terminology
+
+| Concept | Português (`pt`) | English (`en`) | Avoid |
+|---|---|---|---|
+| Compiled desktop functionality | **Funcionalidade** | **Feature** | add-on |
+| Coding agent integration | **Agente** | **Agent engine** | provider in interface copy |
+| Permission to use an agent engine | **Conexão do agente** | **Agent connection** | activation |
+| Tool installed and prepared for sessions | **Ferramenta gerenciada** | **Managed tool** | — |
+| Contract required by the core | **Porta** | **Port** | — |
+| Implementation at the boundary | **Adaptador** | **Adapter** | — |
+| Place that wires implementations | **Raiz de composição** | **Composition root** | — |
+
+## Common actions & states
+
+| Meaning | Português (`pt`) | English (`en`) | Avoid |
+|---|---|---|---|
+| Retry a failed action | **Tentar de novo** | **Try again** | Tentar novamente, Repetir |
+| Stop a running turn or task | **Interromper** / **Parar** | **Stop** | Cancelar execução, Abortar |
+| Refresh data | **Atualizar** | **Refresh** | Recarregar dados, Verificar de novo |
+| Remove from list or queue | **Remover** | **Remove** | Tirar, Apagar |
+| Delete permanently | **Excluir** | **Delete** | Apagar, Deletar |
+| Save changes | **Salvar** | **Save** | Gravar, Guardar |
+| Discard unsaved changes | **Descartar** | **Discard** | Ignorar alterações, Jogar fora |
+| Ready / idle state | **Pronto** | **Ready** | Ocioso, Inativo |
+| Active work state | **Trabalhando** | **Working** | Em andamento, Executando, Rodando |
+| Waiting for user input | **Aguardando resposta** / **Aguardando** | **Waiting for reply** / **Waiting** | Pendente de usuário |
+| Completed state | **Concluído** | **Done** | Completo, Finalizado |
+| Stopped / cancelled state | **Interrompido** / **Cancelado** | **Stopped** / **Cancelled** | Abortado |

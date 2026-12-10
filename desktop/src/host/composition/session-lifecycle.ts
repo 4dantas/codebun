@@ -1,0 +1,189 @@
+import { t } from "../../../../src/i18n/core";
+import type { ControlServer } from "../../../../src/adapters/mcp/control";
+import type { AgentConnections } from "../../../../src/application/agent-connections";
+import type { Workspace } from "../../../../src/domain/types";
+import { SessionOwnershipError } from "../../features/api/host";
+import { activeWork, working, type Parked } from "../sessions/session-activity";
+import type { SessionOwnership } from "../sessions/session-ownership";
+import type { DesktopSession } from "../ports/session-port";
+import type {
+  InitialSessionSettings,
+  SessionSupervisionContext,
+} from "../sessions/session-supervision";
+
+const parkedDisposalDelayMs = 1500;
+export const maxBackground = 10;
+
+export async function prepareSession<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  store: Session["store"],
+  workspace: Workspace,
+  id: string | undefined,
+  configure: (plugins: AgentConnections) => InitialSessionSettings | undefined,
+  title?: string,
+  discardNewOnFailure = false,
+) {
+  let reservation: ReturnType<SessionOwnership["reserve"]>;
+  let core: Session | undefined;
+  let control: ControlServer | undefined;
+  try {
+    if (id) {
+      if (store.holder(id) || !(reservation = context.ownership.reserve(id)))
+        throw new SessionOwnershipError(t("store.sessionHeld"));
+    }
+    const plugins = context.makeAgentConnections(store);
+    const initial = configure(plugins);
+    core = context.makeCoordinator(
+      store,
+      workspace,
+      plugins.adapters,
+      id,
+      initial,
+    );
+    const session = core;
+    if (!id) reservation = context.ownership.reserve(core.conversation.id)!;
+    reservation!.core = core;
+    core.engineEnabled = plugins.connected;
+    core.canRememberPrincipalDefaults = () => session === context.core;
+    if (!id && title?.trim()) {
+      core.conversation.title = title.trim();
+      store.saveConversation(core.conversation);
+    }
+    control = context.makeControl(core);
+    await control.start();
+    if (context.stopping) throw new Error(t("core.sessionClosing"));
+    return { core, control, plugins };
+  } catch (error) {
+    if (core) {
+      try {
+        if (!id && discardNewOnFailure)
+          store.deleteUndispatchedConversation(core.conversation.id);
+      } finally {
+        await close(context, core, control);
+      }
+    } else {
+      try {
+        store.close();
+      } finally {
+        if (id && reservation) context.ownership.release(id, reservation);
+      }
+    }
+    throw error;
+  }
+}
+
+export function close<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  core: Session,
+  control?: ControlServer,
+): Promise<void> {
+  const pendingShutdown = context.shutdowns.get(core);
+  if (pendingShutdown) return pendingShutdown;
+  const id = core.conversation.id;
+  context.closingCores.add(core);
+  context.workingSince.delete(id);
+  const cleanup = Promise.resolve().then(async () => {
+    try {
+      try {
+        await core.shutdown();
+      } finally {
+        await control?.close();
+      }
+    } finally {
+      context.ownership.release(id, core);
+    }
+  });
+  context.shutdowns.set(core, cleanup);
+  const forgetShutdown = () => {
+    context.shutdowns.delete(core);
+  };
+  void cleanup.then(forgetShutdown, forgetShutdown);
+  return cleanup;
+}
+
+export async function leaveCurrentSession<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+): Promise<void> {
+  const core = context.core;
+  await context.voice.callEnd();
+  await context.btw.close();
+  core.off("change", context.onSessionChange);
+  if (!working(core)) return close(context, core, context.control);
+  const parked = createParkedSession(context, {
+    core,
+    control: context.control,
+    plugins: context.plugins,
+    source: context.currentWorkspaceSource(),
+    wasWaitingForPermission: core.permissions.length > 0,
+  });
+  context.parked.set(core.conversation.id, parked);
+  core.on("change", parked.onSessionChange);
+}
+
+export function resumeParked<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  parked: Parked<Session>,
+): void {
+  clearTimeout(parked.disposalTimer);
+  parked.core.off("change", parked.onSessionChange);
+  context.parked.delete(parked.core.conversation.id);
+  if (
+    context.workingSince.has(parked.core.conversation.id) &&
+    !activeWork(parked.core)
+  )
+    context.recordFinished(parked.core.conversation.id, false);
+  context.core = parked.core;
+  context.control = parked.control;
+  context.plugins = parked.plugins;
+  context.core.on("change", context.onSessionChange);
+}
+
+export function createParkedSession<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  session: Omit<Parked<Session>, "onSessionChange" | "disposalTimer">,
+): Parked<Session> {
+  const parked: Parked<Session> = {
+    ...session,
+    onSessionChange: () =>
+      context.guarded("background change", () =>
+        reviewParkedSession(context, parked),
+      ),
+  };
+  return parked;
+}
+
+export function reviewParkedSession<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  parked: Parked<Session>,
+): void {
+  const { core } = parked;
+  if (context.parked.get(core.conversation.id) !== parked) return;
+  context.checkNotifications(core);
+  context.schedule();
+  const title = core.conversation.title;
+  const isWaiting = core.permissions.length > 0;
+  if (isWaiting && !parked.wasWaitingForPermission)
+    context.toast("info", t("host.backgroundWaiting", { title }));
+  parked.wasWaitingForPermission = isWaiting;
+  clearTimeout(parked.disposalTimer);
+  if (working(core)) return;
+  parked.disposalTimer = setTimeout(
+    () =>
+      context.guarded("background disposal", async () => {
+        if (
+          context.parked.get(core.conversation.id) !== parked ||
+          working(core)
+        )
+          return;
+        if (context.swapsInProgress > 0)
+          return reviewParkedSession(context, parked);
+        context.parked.delete(core.conversation.id);
+        core.off("change", parked.onSessionChange);
+        context.recordFinished(core.conversation.id, true);
+        context.toast("info", t("host.backgroundDone", { title }));
+        context.schedule();
+        await close(context, core, parked.control);
+      }),
+    parkedDisposalDelayMs,
+  );
+}

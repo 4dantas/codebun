@@ -1,0 +1,77 @@
+import { t } from "../../i18n/core";
+import type { NativeResource, SessionOptions } from "../../domain/types";
+import type { RpcProcess } from "./rpc";
+
+async function inspectSkills(
+  rpc: RpcProcess,
+  options: SessionOptions,
+): Promise<NativeResource[]> {
+  const listed = await rpc.request("skills/list", {
+    cwds: options.roots,
+    forceReload: true,
+  });
+  return (listed.data || []).flatMap((directory: any) =>
+    (directory.skills || []).map((skill: any) => ({
+      kind: "skill",
+      name: skill.name,
+      path: skill.path,
+      origin: directory.cwd || options.originCwd,
+      status:
+        skill.enabled === false
+          ? t("codex.skillDisabled")
+          : t("codex.skillAnnounced"),
+      command: `$${skill.name}`,
+    })),
+  );
+}
+
+function pluginStatus(plugin: any) {
+  if (!plugin.installed) return t("codex.pluginNotInstalled");
+  return plugin.enabled ? t("codex.pluginActive") : t("codex.pluginDisabled");
+}
+
+async function inspectPlugins(
+  rpc: RpcProcess,
+  options: SessionOptions,
+): Promise<NativeResource[]> {
+  const listed = await rpc.request("plugin/list", {
+    cwds: options.roots,
+    forceRefetch: false,
+  });
+  return (listed.marketplaces || []).flatMap((market: any) =>
+    (market.plugins || []).map((plugin: any) => ({
+      kind: "plugin",
+      name: plugin.name,
+      origin: market.name,
+      path: plugin.source?.path,
+      status: pluginStatus(plugin),
+    })),
+  );
+}
+
+async function inspectMcpServers(
+  rpc: RpcProcess,
+  threadId: string,
+): Promise<NativeResource[]> {
+  const listed = await rpc.request("mcpServerStatus/list", { threadId });
+  return (listed.data || []).map((server: any) => ({
+    kind: "mcp",
+    name: server.name,
+    origin: "Codex",
+    status: Object.keys(server.tools || {}).length
+      ? t("codex.mcpTools", { count: Object.keys(server.tools).length })
+      : t("codex.mcpConfigured"),
+  }));
+}
+
+export async function inspectCodex(
+  rpc: RpcProcess,
+  options: SessionOptions,
+  threadId: string,
+  kind: NativeResource["kind"],
+): Promise<NativeResource[]> {
+  if (kind === "skill") return inspectSkills(rpc, options);
+  if (kind === "plugin") return inspectPlugins(rpc, options);
+  if (kind === "mcp") return inspectMcpServers(rpc, threadId);
+  return [];
+}

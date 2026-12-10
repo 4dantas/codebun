@@ -1,0 +1,607 @@
+import type { StoredSession } from "../../ports/persistence";
+export type { StoredSession } from "../../ports/persistence";
+import type { ConversationStore, Preferences, TaskStore } from "../../ports/persistence";
+import { isProcessAlive } from "../process/process-liveness";
+import { usageBaseline } from "./usage";
+import { trimToolDetail } from "./tool-detail";
+import { enableWriteAheadLog, installSchema, isCurrentSchema, SQLITE_BUSY_TIMEOUT_MS } from "./schema";
+import { t } from "../../i18n/core";
+import { Database, SQLiteError } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, chmodSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import type {
+  Conversation,
+  Message,
+  Task,
+  Permission,
+  EngineId,
+  EventData,
+  EventKind,
+} from "../../domain/types";
+import { settledStates } from "../../domain/types";
+import { agentName, normalizeAgentName } from "../../domain/agent-identity";
+import type { OutcomeSample } from "../../domain/models/outcomes";
+export function stateDirectory() {
+  return (
+    process.env.CODEBUN_STATE_DIR ||
+    join(
+      process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
+      "codebun",
+    )
+  );
+}
+export { isProcessAlive };
+let sessionsRevision = 0;
+export const sessionsChanged = () => void sessionsRevision++;
+export const sessionsRevisionNow = () => sessionsRevision;
+const messageColumns =
+  "SELECT id,conversation_id AS conversationId,actor_id AS actorId,role,text,engine,sender,recorded_at AS recordedAt FROM messages";
+const transcriptActor = "actor_id NOT LIKE 'call:%' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=messages.actor_id AND conversation_id=messages.conversation_id)";
+const messageMatches = "role NOT IN ('reasoning','activity') AND instr(lower(text), lower(?2))>0";
+const MESSAGE_TOUCH_CAPACITY = 4096;
+type MessageRow = Omit<Message, "sender"> & { sender: string | null };
+function readMessage<T extends { sender: string | null }>(row: T) {
+  const { sender, ...message } = row;
+  return sender ? { ...message, sender: JSON.parse(sender) as NonNullable<Message["sender"]> } : message;
+}
+export class Store implements ConversationStore, TaskStore, Preferences {
+  readonly db: Database;
+  constructor(readonly path = join(stateDirectory(), "codebun.db")) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new Database(path, { create: true });
+    try {
+      chmodSync(path, 0o600);
+      this.db.exec(`PRAGMA busy_timeout=${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA foreign_keys=ON;`);
+      const hasCurrentSchema = isCurrentSchema(this.db);
+      enableWriteAheadLog(this.db);
+      if (!hasCurrentSchema) installSchema(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  saveConversation(conversation: Conversation) {
+    this.db
+      .query("INSERT OR REPLACE INTO conversations VALUES(?,?,?)")
+      .run(conversation.id, conversation.workspace.id, JSON.stringify(conversation));
+    sessionsChanged();
+  }
+  saveConversationSettings(conversation: Conversation, preferences: Readonly<Record<string, string>>) {
+    this.db.transaction(() => {
+      this.saveConversation(conversation);
+      for (const [key, value] of Object.entries(preferences)) this.setPreference(key, value);
+    })();
+  }
+
+  comparePreference(key: string, expected: string | undefined, value: string, related: Readonly<Record<string, string>>, enabledKey: string) {
+    return this.db.transaction(() => {
+      if (this.preference(enabledKey) === "0" || this.preference(key) !== expected) return false;
+      this.setPreference(key, value);
+      for (const [name, text] of Object.entries(related)) this.setPreference(name, text);
+      return true;
+    }).immediate();
+  }
+  conversations(workspaceId: string): Conversation[] {
+    return (
+      this.db
+        .query(
+          "SELECT conversation_json FROM conversations WHERE workspace_id=? ORDER BY rowid DESC",
+        )
+        .all(workspaceId) as { conversation_json: string }[]
+    ).map(({ conversation_json: serialized }) => JSON.parse(serialized));
+  }
+  sessionRows(workspaceId: string): StoredSession[] {
+    const rows = this.db
+      .query(
+        `SELECT c.id, json_extract(c.conversation_json,'$.title') AS title, json_extract(c.conversation_json,'$.engine') AS engine,
+          json_extract(c.conversation_json,'$.createdAt') AS createdAt, json_extract(c.conversation_json,'$.workspace.activeRootId') AS rootId,
+          f.id AS folder, s.conversation_id IS NOT NULL AS starred, a.conversation_id IS NOT NULL AS archived, p.value AS lease
+        FROM conversations c
+        LEFT JOIN session_folder_items i ON i.conversation_id=c.id
+        LEFT JOIN session_folders f ON f.id=i.folder_id AND f.workspace_id=?1
+        LEFT JOIN session_stars s ON s.conversation_id=c.id
+        LEFT JOIN session_archive a ON a.conversation_id=c.id
+        LEFT JOIN preferences p ON p.key='lease:'||c.id
+        LEFT JOIN session_activity u ON u.conversation_id=c.id
+        WHERE c.workspace_id=?1 ORDER BY COALESCE(u.last_user_message_at, json_extract(c.conversation_json,'$.createdAt')) DESC, c.rowid DESC`,
+      )
+      .all(workspaceId) as (Omit<StoredSession, "holderPid" | "starred" | "archived"> & { starred: number; archived: number; lease: string | null; folder: string | null; rootId: string | null })[];
+    const holderLiveness = new Map<number, boolean>();
+    return rows.map(({ lease, starred, archived, folder, rootId, ...row }) => {
+      const pid = Number(lease);
+      if (pid && pid !== process.pid && !holderLiveness.has(pid)) holderLiveness.set(pid, isProcessAlive(pid));
+      return { ...row, folder: folder ?? undefined, rootId: rootId ?? undefined, starred: !!starred, archived: !!archived, holderPid: holderLiveness.get(pid) ? pid : undefined };
+    });
+  }
+  sessionsVersion(workspaceId: string): number {
+    const row = this.db.query("SELECT revision FROM session_revisions WHERE workspace_id=?").get(workspaceId) as { revision: number } | null;
+    return row?.revision ?? 0;
+  }
+  folders(workspaceId: string) {
+    return this.db.query("SELECT id,name FROM session_folders WHERE workspace_id=? ORDER BY rowid").all(workspaceId) as { id: string; name: string }[];
+  }
+  folderOf(workspaceId: string): Map<string, string> {
+    const rows = this.db
+      .query("SELECT conversation_id AS conversationId, folder_id AS folderId FROM session_folder_items WHERE folder_id IN (SELECT id FROM session_folders WHERE workspace_id=?)")
+      .all(workspaceId) as { conversationId: string; folderId: string }[];
+    return new Map(rows.map(({ conversationId, folderId }) => [conversationId, folderId]));
+  }
+  createFolder(workspaceId: string, name: string) {
+    const id = randomUUID();
+    this.db.query("INSERT INTO session_folders VALUES(?,?,?)").run(id, workspaceId, name);
+    return id;
+  }
+  renameFolder(id: string, name: string) {
+    this.db.query("UPDATE session_folders SET name=? WHERE id=?").run(name, id);
+  }
+  deleteFolder(id: string) {
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM session_folder_items WHERE folder_id=?").run(id);
+      this.db.query("DELETE FROM session_folders WHERE id=?").run(id);
+    }).immediate();
+    sessionsChanged();
+  }
+  moveSession(conversationId: string, folderId: string | null) {
+    if (folderId === null) this.db.query("DELETE FROM session_folder_items WHERE conversation_id=?").run(conversationId);
+    else this.db.query("INSERT OR REPLACE INTO session_folder_items VALUES(?,?)").run(conversationId, folderId);
+    sessionsChanged();
+  }
+  starredIds(workspaceId: string): Set<string> {
+    const rows = this.db
+      .query("SELECT s.conversation_id AS id FROM session_stars s JOIN conversations c ON c.id=s.conversation_id WHERE c.workspace_id=?")
+      .all(workspaceId) as { id: string }[];
+    return new Set(rows.map((row) => row.id));
+  }
+  setSessionStar(conversationId: string, starred: boolean) {
+    if (starred)
+      this.db
+        .query("INSERT OR REPLACE INTO session_stars VALUES(?,?)")
+        .run(conversationId, new Date().toISOString());
+    else this.db.query("DELETE FROM session_stars WHERE conversation_id=?").run(conversationId);
+    sessionsChanged();
+  }
+  setSessionArchived(conversationId: string, archived: boolean) {
+    if (archived)
+      this.db
+        .query("INSERT OR REPLACE INTO session_archive VALUES(?,?)")
+        .run(conversationId, new Date().toISOString());
+    else this.db.query("DELETE FROM session_archive WHERE conversation_id=?").run(conversationId);
+    sessionsChanged();
+  }
+  isSessionArchived(conversationId: string) {
+    return !!this.db.query("SELECT 1 FROM session_archive WHERE conversation_id=?").get(conversationId);
+  }
+  deleteConversation(id: string) {
+    this.db.transaction(() => {
+      for (const table of ["messages", "tasks", "native_sessions", "events", "pending_permissions", "session_stars", "session_folder_items", "session_archive", "session_activity"])
+        this.db.query(`DELETE FROM ${table} WHERE conversation_id=?`).run(id);
+      this.db.query("DELETE FROM operations WHERE id=?").run(`principal:${id}`);
+      this.db.query("DELETE FROM preferences WHERE key LIKE '%:' || ?").run(id);
+      this.db.query("DELETE FROM conversations WHERE id=?").run(id);
+    }).immediate();
+    sessionsChanged();
+  }
+  conversation(id: string): Conversation | undefined {
+    const row = this.db
+      .query("SELECT conversation_json FROM conversations WHERE id=?")
+      .get(id) as { conversation_json: string } | null;
+    return row ? JSON.parse(row.conversation_json) : undefined;
+  }
+  writes = 0;
+  private touchedMessageIds = new Float64Array(MESSAGE_TOUCH_CAPACITY);
+  private recordMessageWrite(messageId: number) {
+    this.touchedMessageIds[++this.writes % MESSAGE_TOUCH_CAPACITY] = messageId;
+  }
+  touchedSince(since: number): number[] | undefined {
+    if (this.writes - since > MESSAGE_TOUCH_CAPACITY) return undefined;
+    const ids = new Set<number>();
+    for (let write = since + 1; write <= this.writes; write++) ids.add(this.touchedMessageIds[write % MESSAGE_TOUCH_CAPACITY]!);
+    return [...ids];
+  }
+  addMessage(
+    conversationId: string,
+    actorId: string,
+    role: Message["role"],
+    text: string,
+    engine?: EngineId,
+    sender?: Message["sender"],
+  ): number {
+    const id = Number(
+      this.db
+        .query(
+          "INSERT INTO messages(conversation_id,actor_id,role,text,engine,sender,recorded_at) VALUES(?,?,?,?,?,?,?)",
+        )
+        .run(
+          conversationId,
+          actorId,
+          role,
+          text,
+          engine || null,
+          sender ? JSON.stringify(sender) : null,
+          new Date().toISOString(),
+        ).lastInsertRowid,
+    );
+    this.recordMessageWrite(id);
+    if (role === "user") sessionsChanged();
+    return id;
+  }
+  updateMessage(id: number, text: string) {
+    this.db.query("UPDATE messages SET text=? WHERE id=?").run(text, id);
+    this.recordMessageWrite(id);
+  }
+  tryWrite(write: () => void): boolean {
+    let hasWriterLock = false;
+    this.db.exec("PRAGMA busy_timeout=0");
+    try {
+      this.db.transaction(() => {
+        hasWriterLock = true;
+        this.db.exec(`PRAGMA busy_timeout=${SQLITE_BUSY_TIMEOUT_MS}`);
+        write();
+      }).immediate();
+      return true;
+    } catch (error) {
+      if (!hasWriterLock && error instanceof SQLiteError && error.code === "SQLITE_BUSY")
+        return false;
+      throw error;
+    } finally {
+      if (!hasWriterLock) this.db.exec(`PRAGMA busy_timeout=${SQLITE_BUSY_TIMEOUT_MS}`);
+    }
+  }
+
+  flushMessages(rows: { id: number; text: string }[], waitForWriter: boolean): boolean {
+    if (!rows.length) return true;
+    const update = this.db.query("UPDATE messages SET text=? WHERE id=?");
+    const write = () => {
+      for (const row of rows) update.run(row.text, row.id);
+    };
+    if (waitForWriter) this.db.transaction(write).immediate();
+    else if (!this.tryWrite(write)) return false;
+    for (const row of rows) this.recordMessageWrite(row.id);
+    return true;
+  }
+  messages(
+    conversationId: string,
+    limit = 300,
+    before = Number.MAX_SAFE_INTEGER,
+    actorId?: string,
+    excludeCalls = false,
+  ): Message[] {
+    return (
+      this.db
+        .query(
+          `${messageColumns} WHERE conversation_id=? AND id<? AND (? IS NULL OR actor_id=?)${excludeCalls ? " AND actor_id NOT LIKE 'call:%'" : ""} ORDER BY id DESC LIMIT ?`,
+        )
+        .all(
+          conversationId,
+          before,
+          actorId ?? null,
+          actorId ?? null,
+          limit,
+        ) as MessageRow[]
+    ).reverse().map(readMessage);
+  }
+  transcript(conversationId: string, limit = 300): Message[] {
+    return (
+      this.db
+        .query(
+          `${messageColumns} WHERE conversation_id=? AND ${transcriptActor} ORDER BY id DESC LIMIT ?`,
+        )
+        .all(conversationId, limit) as MessageRow[]
+    ).reverse().map(readMessage);
+  }
+  transcriptStart(conversationId: string, limit = 300): number | undefined {
+    return (
+      this.db
+        .query(
+          `SELECT MIN(id) AS id FROM (SELECT id FROM messages WHERE conversation_id=? AND ${transcriptActor} ORDER BY id DESC LIMIT ?)`,
+        )
+        .get(conversationId, limit) as { id: number | null }
+    ).id ?? undefined;
+  }
+  transcriptRows(conversationId: string, ids: number[]): Message[] {
+    if (!ids.length) return [];
+    return (
+      this.db
+        .query(
+          `${messageColumns} WHERE id IN (${ids.map(() => "?").join(",")}) AND conversation_id=? AND ${transcriptActor} ORDER BY id`,
+        )
+        .all(...ids, conversationId) as MessageRow[]
+    ).map(readMessage);
+  }
+  firstUserMessage(conversationId: string) {
+    return this.db.query<{ text: string }, [string]>(
+      "SELECT text FROM messages WHERE conversation_id=? AND role='user' AND actor_id NOT LIKE 'call:%' ORDER BY id LIMIT 1",
+    ).get(conversationId)?.text;
+  }
+
+  assistantTextsAfter(conversationId: string, actorId: string, after: number) {
+    return this.db.query<{ text: string }, [string, string, number]>(
+      "SELECT text FROM messages WHERE conversation_id=? AND actor_id=? AND role='assistant' AND (sender IS NULL OR json_extract(sender,'$.id')=actor_id) AND id>? ORDER BY id",
+    ).all(conversationId, actorId, after).map(({ text }) => text);
+  }
+
+  usageBaseline(conversationId: string, actorId: string, engine: string, nativeId: string, origin: string) {
+    return usageBaseline(this.db, conversationId, actorId, engine, nativeId, origin);
+  }
+
+  userMessages(limit = 1000): string[] {
+    return (
+      this.db
+        .query(
+          "SELECT text FROM messages WHERE role='user' AND actor_id NOT IN (SELECT id FROM tasks) AND actor_id NOT LIKE 'call:%' ORDER BY id DESC LIMIT ?",
+        )
+        .all(limit) as { text: string }[]
+    ).map((row) => row.text);
+  }
+  search(
+    conversationId: string,
+    text: string,
+    actorId?: string,
+  ): Pick<Message, "id" | "actorId" | "role" | "text" | "sender">[] {
+    const rows = this.db
+      .query(
+        `SELECT id,actor_id AS actorId,role,text,sender FROM messages WHERE conversation_id=?1 AND ${messageMatches} AND (?3 IS NULL OR actor_id=?3) ORDER BY id DESC LIMIT 20`,
+      )
+      .all(conversationId, text, actorId || null) as (Pick<Message, "id" | "actorId" | "role" | "text"> & { sender: string | null })[];
+    return rows.map(readMessage);
+  }
+  searchConversations(workspaceId: string, text: string, limit = 200) {
+    return this.db
+      .query(
+        `WITH recent AS (SELECT rowid AS r, id, json_extract(conversation_json,'$.title') AS title, json_extract(conversation_json,'$.createdAt') AS createdAt
+          FROM conversations WHERE workspace_id=?1 ORDER BY rowid DESC LIMIT ?3)
+        SELECT id, title, createdAt,
+          (SELECT text FROM messages WHERE conversation_id=recent.id AND ${messageMatches} ORDER BY id DESC LIMIT 1) AS text
+        FROM recent ORDER BY r DESC`,
+      )
+      .all(workspaceId, text, limit) as { id: string; title: string; createdAt: string; text: string | null }[];
+  }
+  saveTask(task: Task) {
+    const serializedTask = JSON.stringify({ ...task, name: normalizeAgentName(task.name) ?? agentName(task) });
+    this.db
+      .query("INSERT OR REPLACE INTO tasks VALUES(?,?,?)")
+      .run(task.id, task.conversationId, serializedTask);
+    return JSON.parse(serializedTask) as Task;
+  }
+  tasksInWorktree(path: string) {
+    return this.db.query<{ task_json: string }, [string]>(
+      "SELECT task_json FROM tasks WHERE json_extract(task_json, '$.changeSet.worktree') = ?",
+    ).all(path).flatMap(({ task_json: serializedTask }) => {
+      try { return [JSON.parse(serializedTask) as Task]; }
+      catch { return []; }
+    });
+  }
+
+  worktreeTasks(ids: string[]) {
+    return this.db.query<{
+      id: string;
+      path: string;
+      repository: string;
+      state: Task["state"];
+      completedAt: string | null;
+      updatedAt: string;
+      unreviewed: number;
+    }, [string]>(`
+      SELECT json_extract(task_json,'$.changeSet.id') AS id,
+             json_extract(task_json,'$.changeSet.worktree') AS path,
+             json_extract(task_json,'$.changeSet.repository') AS repository,
+             json_extract(task_json,'$.state') AS state,
+             json_extract(task_json,'$.completedAt') AS completedAt,
+             json_extract(task_json,'$.updatedAt') AS updatedAt,
+             json_extract(task_json,'$.changeSet.status') IS NOT 'applied'
+               AND json_extract(task_json,'$.changeSet.status') IS NOT 'discarded'
+               AND json_extract(task_json,'$.changeSet.patch') IS NOT '' AS unreviewed
+      FROM tasks
+      WHERE json_extract(task_json,'$.changeSet.id') IN (SELECT value FROM json_each(?))
+        AND json_extract(task_json,'$.changeSet.worktree') IS NOT NULL
+    `).all(JSON.stringify(ids));
+  }
+  verifiedTaskOutcomes(): (OutcomeSample & { id: string })[] {
+    return this.db.query<{
+      id: string;
+      kind: NonNullable<OutcomeSample["task"]> | null;
+      engine: EngineId;
+      model: string | null;
+      verdict: "success" | "failure";
+    }, []>(`
+      SELECT id, json_extract(task_json,'$.task') AS kind, json_extract(task_json,'$.engine') AS engine,
+        json_extract(task_json,'$.model') AS model, json_extract(task_json,'$.outcome.verdict') AS verdict
+      FROM tasks WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure')
+    `).all().map(({ id, kind, engine, model, verdict }) => ({
+      id, task: kind ?? undefined, engine, model: model ?? undefined, outcome: { verdict },
+    }));
+  }
+  toolEvents(conversationId: string, actorId: string): EventData["tool"][] {
+    return (
+      this.db
+        .query("SELECT json_remove(payload_json,'$.detail') AS payload_json FROM events WHERE conversation_id=? AND kind='tool' AND actor_id=? ORDER BY id")
+        .all(conversationId, actorId) as { payload_json: string }[]
+    ).map(({ payload_json: serialized }) => JSON.parse(serialized));
+  }
+  tasks(conversationId: string): Task[] {
+    return (
+      this.db
+        .query("SELECT task_json FROM tasks WHERE conversation_id=? ORDER BY rowid")
+        .all(conversationId) as { task_json: string }[]
+    ).map(({ task_json: serializedTask }) => {
+      const task: Task = JSON.parse(serializedTask);
+      return { ...task, name: normalizeAgentName(task.name) ?? agentName(task) };
+    });
+  }
+  inspectTasks(conversationId: string, summary = false, taskId?: string) {
+    const taskProjection = summary
+      ? `json_remove(task_json, '$.prompt', '$.result', '$.outcome', '$.changeSet.patch',
+          '$.changeSet.setupLog', '$.changeSet.worktreeFinishLog', '$.changeSet.finishLog',
+          '$.review.findings', '$.error')`
+      : "task_json";
+    const summaryColumns = summary
+      ? `, (SELECT count(*) FROM json_each(task_json,'$.review.findings')
+             WHERE json_extract(value,'$.state')='open') AS open,
+            substr(json_extract(task_json,'$.error'),1,400) AS error`
+      : "";
+    const rows = this.db.query<{ task_json: string; open?: number; error?: string }, [string, ...string[]]>(
+      `SELECT ${taskProjection} AS task_json${summaryColumns} FROM tasks WHERE conversation_id=? ${taskId ? "AND id=?" : ""} ORDER BY rowid`,
+    ).all(conversationId, ...(taskId ? [taskId] : []));
+    return rows.map(({ task_json: serializedTask, open, error }) => ({
+      task: { ...JSON.parse(serializedTask) as Task, ...(error ? { error } : {}) },
+      open,
+    }));
+  }
+
+  event<K extends EventKind>(conversationId: string, actorId: string, kind: K, eventData: EventData[K]) {
+    const toolEvent = kind === "tool" ? eventData as EventData["tool"] : undefined;
+    const detail = toolEvent && trimToolDetail(toolEvent.detail);
+    this.db
+      .query(
+        "INSERT INTO events(conversation_id,actor_id,kind,payload_json,recorded_at) VALUES(?,?,?,?,?)",
+      )
+      .run(conversationId, actorId, kind, JSON.stringify(toolEvent && detail !== toolEvent.detail ? { ...toolEvent, detail } : eventData), new Date().toISOString());
+  }
+  native(conversationId: string, actorId: string, engine: EngineId) {
+    return this.db
+      .query(
+        "SELECT native_id AS id,cursor,cwd FROM native_sessions WHERE conversation_id=? AND actor_id=? AND engine=?",
+      )
+      .get(conversationId, actorId, engine) as {
+      id: string;
+      cursor: number;
+      cwd: string;
+    } | null;
+  }
+  saveNative(
+    conversationId: string,
+    actorId: string,
+    engine: EngineId,
+    nativeId: string,
+    cwd: string,
+    cursor = 0,
+  ) {
+    this.db
+      .query("INSERT OR REPLACE INTO native_sessions VALUES(?,?,?,?,?,?)")
+      .run(conversationId, actorId, engine, nativeId, cursor, cwd);
+  }
+  pending(conversationId: string, permission: Permission) {
+    this.db
+      .query("INSERT OR REPLACE INTO pending_permissions VALUES(?,?,?)")
+      .run(permission.id, conversationId, JSON.stringify(permission));
+  }
+  clearPending(id: string) {
+    this.db.query("DELETE FROM pending_permissions WHERE id=?").run(id);
+  }
+  pendingPermissions(conversationId: string): Permission[] {
+    return this.db.query<{ permission_json: string }, [string]>(
+      "SELECT permission_json FROM pending_permissions WHERE conversation_id=?",
+    ).all(conversationId).map(({ permission_json }) => JSON.parse(permission_json) as Permission);
+  }
+
+  isConversationUndispatched(id: string) {
+    const used = this.db.query(`SELECT 1 FROM messages WHERE conversation_id=?
+      UNION ALL SELECT 1 FROM tasks WHERE conversation_id=?
+      UNION ALL SELECT 1 FROM native_sessions WHERE conversation_id=?
+      UNION ALL SELECT 1 FROM events WHERE conversation_id=?
+      UNION ALL SELECT 1 FROM pending_permissions WHERE conversation_id=? LIMIT 1`).get(id, id, id, id, id);
+    return !used && !this.operation(`principal:${id}`);
+  }
+
+  deleteUndispatchedConversation(id: string) {
+    this.db.transaction(() => {
+      if (!this.isConversationUndispatched(id)) return;
+      this.db.query("DELETE FROM conversations WHERE id=?").run(id);
+      sessionsChanged();
+      this.db.query("DELETE FROM preferences WHERE key=?").run(`conversation-instructions:${id}`);
+    }).immediate();
+  }
+
+  recover(conversationId: string) {
+    const tasks = this.tasks(conversationId);
+    const rewritten: string[] = [];
+    for (const task of tasks)
+      if (task.awaitingAuthentication && !task.dispatched) {
+        task.state = "waiting";
+        this.saveTask(task);
+        rewritten.push(task.id);
+      } else if (!settledStates.includes(task.state)) {
+        const interrupted = task.state !== "unknown";
+        task.state = "unknown";
+        task.error = t("store.interrupted");
+        this.saveTask(task);
+        rewritten.push(task.id);
+        if (interrupted)
+          this.event(conversationId, task.id, "error", { version: 2, message: task.error, state: task.state, engine: task.engine, projectId: task.rootId });
+      }
+    this.db.query("DELETE FROM pending_permissions WHERE conversation_id=?").run(conversationId);
+    return { tasks, rewritten };
+  }
+  operation(id: string) {
+    const row = this.db
+      .query("SELECT operation_json FROM operations WHERE id=?")
+      .get(id) as { operation_json: string } | null;
+    return row ? JSON.parse(row.operation_json) : undefined;
+  }
+  saveOperation(id: string, operation: unknown) {
+    this.db
+      .query("INSERT OR REPLACE INTO operations VALUES(?,?)")
+      .run(id, JSON.stringify(operation));
+  }
+  additionalWorkspaceFolders(workspaceId: string): string[] {
+    return JSON.parse(this.preference(`workspace-folders:${workspaceId}`) ?? "[]");
+  }
+  addWorkspaceFolder(workspaceId: string, path: string) {
+    this.db.transaction(() => {
+      const paths = this.additionalWorkspaceFolders(workspaceId);
+      if (!paths.includes(path))
+        this.setPreference(`workspace-folders:${workspaceId}`, JSON.stringify([...paths, path]));
+    }).immediate();
+  }
+  preference(key: string) {
+    const row = this.db
+      .query("SELECT value FROM preferences WHERE key=?")
+      .get(key) as { value: string } | null;
+    return row?.value;
+  }
+  setPreference(key: string, value: string) {
+    this.db
+      .query("INSERT OR REPLACE INTO preferences VALUES(?,?)")
+      .run(key, value);
+  }
+  deletePreference(key: string) {
+    this.db.query("DELETE FROM preferences WHERE key=?").run(key);
+  }
+  deletePreferences(prefix: string) {
+    if (!prefix) throw new Error(t("store.emptyPreferencePrefix"));
+    this.db
+      .query("DELETE FROM preferences WHERE substr(key, 1, length(?)) = ?")
+      .run(prefix, prefix);
+  }
+  holder(conversationId: string): number | undefined {
+    const pid = Number(this.preference(`lease:${conversationId}`));
+    return pid && pid !== process.pid && isProcessAlive(pid) ? pid : undefined;
+  }
+  claim(conversationId: string) {
+    this.db
+      .transaction(() => {
+        if (this.holder(conversationId))
+          throw new Error(t("store.sessionHeld"));
+        this.setPreference(`lease:${conversationId}`, String(process.pid));
+      })
+      .immediate();
+    sessionsChanged();
+  }
+  release(conversationId: string) {
+    this.db
+      .query("DELETE FROM preferences WHERE key=? AND value=?")
+      .run(`lease:${conversationId}`, String(process.pid));
+    sessionsChanged();
+  }
+  operations(): any[] {
+    return (
+      this.db.query("SELECT operation_json FROM operations").all() as { operation_json: string }[]
+    ).map((row) => JSON.parse(row.operation_json));
+  }
+  close() {
+    this.db.close();
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/cli.ts",
+    "scripts/*.ts",
+    "desktop/src/host/native.ts",
+    "desktop/src/host/storage-worker.ts",
+    "desktop/src/host/bridge.ts",
+    "desktop/src/remote-page/remote.tsx",
+    "desktop/src/features/*/manifest.ts",
+    "desktop/scripts/**/*.ts",
+    "desktop/*.config.ts",
+    "{tests,desktop/tests}/**/*.{ts,tsx}",
+    "{src,desktop/src}/**/*.{test,fixture}.{ts,tsx}"
+  ],
+  "project": [
+    "{src,scripts,tests}/**/*.{ts,tsx}",
+    "desktop/{src,scripts,tests}/**/*.{ts,tsx}"
+  ],
+  "include": [
+    "files",
+    "exports",
+    "types",
+    "duplicates"
+  ],
+  "ignore": [
+    "**/*.d.ts"
+  ]
+}

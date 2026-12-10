@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+for path in node_modules desktop/node_modules desktop/.hutch; do
+  [ -e "$path" ] || [ ! -e "$CODEBUN_ORIGIN_ROOT/$path" ] || ln -s "$CODEBUN_ORIGIN_ROOT/$path" "$path"
+done

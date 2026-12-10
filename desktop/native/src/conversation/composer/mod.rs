@@ -1,0 +1,630 @@
+mod controls;
+mod excerpts;
+mod extras;
+mod models;
+mod slash;
+mod snapshot;
+mod toolkit;
+
+use crate::design::kit;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use gpui_kit::component::input::{
+    InputContent, InlineToken, InputToken,
+    Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState,
+};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{Icon, Selectable, Side, Sizable as _, Size as ComponentSize, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use crate::design::i18n::pick;
+use crate::host::model::{Model, ModelEvent};
+use crate::design::theme::Theme;
+
+pub(crate) use controls::Chip;
+use snapshot::{ComposerSnapshot, list, models_scope, text, toolkit_count, read_snapshot};
+
+const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+const MAX_INPUT_SHARE_OF_CHAT_HEIGHT: f32 = 0.4;
+const COMPOSER_COLUMN_HORIZONTAL_PADDING: f32 = 24.;
+const COMPOSER_COLUMN_BOTTOM_PADDING: f32 = 16.;
+
+fn outgoing_command(view: &ComposerSnapshot, draft: &str, attachments: &[Value]) -> Option<(&'static str, Value)> {
+    if view.dictation || !view.connected {
+        return None;
+    }
+    if let Some(question) = draft.strip_prefix("/btw")
+        && (question.is_empty() || question.starts_with(char::is_whitespace))
+    {
+        return Some(("askSideConversation", json!({ "question": question.trim_start() })));
+    }
+    if view.switching || !view.is_principal_connected || (draft.trim().is_empty() && attachments.is_empty()) {
+        return None;
+    }
+    Some(("submit", json!({ "text": draft, "attachments": attachments })))
+}
+
+fn append_draft(text: &str, attachments: &mut Vec<Value>, incoming: &Value) -> String {
+    for item in list(incoming, "/attachments") {
+        if !attachments.iter().any(|held| held.get("id") == item.get("id")) {
+            attachments.push(item.clone());
+        }
+    }
+    let returned_text = incoming.get("text").and_then(Value::as_str).unwrap_or_default();
+    let returned_text = if returned_text == text { "" } else { returned_text };
+    [text, returned_text]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn restorable_draft(name: &str, input: &Value, same_conversation: bool, typed: &str, held: &[Value]) -> Option<(String, Vec<Value>)> {
+    if !same_conversation || !typed.is_empty() {
+        return None;
+    }
+    match name {
+        "submit" if held.is_empty() => Some((text(input, "text")?, list(input, "/attachments").to_vec())),
+        "askSideConversation" => Some((format!("/btw {}", text(input, "question")?), held.to_vec())),
+        _ => None,
+    }
+}
+
+pub struct Composer {
+    model: Entity<Model>,
+    input: Entity<TextareaState>,
+    view: ComposerSnapshot,
+    attachments: Vec<Value>,
+    fetched: Option<(String, Vec<Value>)>,
+    models_open: bool,
+    models_read: Option<((String, String), Task<()>)>,
+    models_error: Option<String>,
+    resources: HashMap<String, Value>,
+    model_panel: Option<Entity<models::ModelPanel>>,
+    toolkit_read: Option<Task<()>>,
+    host_draft: (String, Vec<Value>),
+    save: Option<Task<()>>,
+    placeholder: &'static str,
+    max_rows: usize,
+    extras: extras::Extras,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Composer {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true));
+        let events = cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| match event {
+            ModelEvent::Changed(changed) if changed.snapshot => this.refresh(window, cx),
+            ModelEvent::Other(name, payload) if name == "restoreDraft" => {
+                this.refresh(window, cx);
+                let typed = this.input.read(cx).value();
+                let next = append_draft(&typed, &mut this.attachments, payload);
+                this.reindex(&next);
+                this.fill(next, window, cx);
+                this.input.update(cx, |input, cx| input.focus(window, cx));
+                this.save_later(window, cx);
+            }
+            ModelEvent::Other(name, payload) if name == "dictationTextChunk" && this.view.dictation => {
+                if let Some(text) = payload.as_str().map(str::trim).filter(|text| !text.is_empty()) {
+                    this.extras.has_dictated_piece = true;
+                    this.insert_at_caret(text, true, window, cx);
+                }
+            }
+            ModelEvent::Other(name, payload) if name == "agent:draft" => this.prepare(payload, window, cx),
+            ModelEvent::Other(name, payload) if name == "editor:mention" => this.mention_excerpts(payload, window, cx),
+            ModelEvent::Other(name, payload) if name == "agent:derive" => this.derive(payload, window, cx),
+            _ => {}
+        });
+        let typing = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+            InputEvent::Change => {
+                this.typed(window, cx);
+                this.highlight(cx);
+                this.save_later(window, cx);
+                cx.notify();
+            }
+            InputEvent::Focus => cx.notify(),
+            InputEvent::Blur => {
+                this.save_now(cx);
+                cx.notify();
+            }
+            _ => {}
+        });
+        let recording = cx.new(|cx| crate::conversation::agent::voice::Recording::new(model.clone(), cx));
+        let mut subscriptions = vec![events, typing];
+        subscriptions.extend(Self::shortcuts(&recording, window, cx));
+        let mut this = Self {
+            extras: extras::Extras::new(recording),
+            model,
+            input,
+            view: ComposerSnapshot::default(),
+            attachments: Vec::new(),
+            fetched: None,
+            models_open: false,
+            models_read: None,
+            models_error: None,
+            resources: HashMap::new(),
+            model_panel: None,
+            toolkit_read: None,
+            host_draft: Default::default(),
+            save: None,
+            placeholder: "",
+            max_rows: 12,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(window, cx);
+        this
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = read_snapshot(&self.model.read(cx).store, self.fetched.as_ref());
+        let moved = next.conversation != self.view.conversation;
+        if self.view.conversation.is_empty() && !next.conversation.is_empty() && !next.welcome && window.focused(cx).is_none() {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        if moved {
+            self.save_now(cx);
+            let draft = self
+                .model
+                .read(cx)
+                .store
+                .snapshot
+                .get("draft")
+                .cloned()
+                .unwrap_or_default();
+            self.attachments = list(&draft, "/attachments").to_vec();
+            let written = text(&draft, "text").unwrap_or_default();
+            self.adopt_draft(&next.conversation, &written);
+            self.host_draft = (written.clone(), self.attachments.clone());
+            self.fill(written, window, cx);
+        }
+        let locale = next.locale.as_str();
+        let placeholder = if next.connected {
+            pick(
+                locale,
+                "Peça algo ao agente — / para comandos, @ para arquivos",
+                "Ask the agent for something — / for commands, @ for files",
+            )
+        } else if next.welcome {
+            pick(locale, "Nenhuma pasta aberta", "No folder open")
+        } else {
+            pick(locale, "Nenhum agente conectado", "No agent connected")
+        };
+        if placeholder != self.placeholder {
+            self.placeholder = placeholder;
+            self.input
+                .update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
+        if next != self.view {
+            let stale = next.toolkit_stamp != self.view.toolkit_stamp;
+            let moved_agent = models_scope(&next) != models_scope(&self.view);
+            self.view = next;
+            if moved_agent {
+                self.models_error = None;
+                if self.models_open {
+                    self.load_models(cx);
+                }
+            }
+            if stale {
+                self.count_toolkit(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn count_toolkit(&mut self, cx: &mut Context<Self>) {
+        if self.view.conversation.is_empty() {
+            return;
+        }
+        let key = self.view.toolkit.clone();
+        let engine = key.split('\0').next().unwrap_or_default();
+        let answer = self.model.read(cx).call("agentResources", json!({ "engine": engine }), cx);
+        self.toolkit_read = Some(cx.spawn(async move |this, cx| {
+            let Ok(resources @ Value::Object(_)) = answer.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.resources.insert(key, resources);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn fill(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_value(value, window, cx));
+        self.highlight(cx);
+        cx.notify();
+    }
+
+    fn save_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| this.save_now(cx));
+        }));
+    }
+
+    fn save_now(&mut self, cx: &mut Context<Self>) {
+        if self.view.conversation.is_empty() || self.extras.deriving {
+            return;
+        }
+        let draft = (self.input.read(cx).value().to_string(), self.attachments.clone());
+        if draft == self.host_draft {
+            return;
+        }
+        let input = json!({ "conversationId": self.view.conversation, "text": draft.0, "attachments": draft.1 });
+        self.host_draft = draft;
+        self.model.read(cx).call("saveDraft", input, cx).detach();
+    }
+
+    fn run(&self, name: &'static str, input: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let sent = input.clone();
+        let asked_in = self.view.conversation.clone();
+        let answer = self.model.read(cx).call(name, input, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = answer.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let same = this.view.conversation == asked_in;
+                    let typed = this.input.read(cx).value();
+                    if let Some((text, attachments)) = restorable_draft(name, &sent, same, &typed, &this.attachments) {
+                        this.attachments = attachments;
+                        this.adopt_draft(&asked_in, &text);
+                        this.fill(text, window, cx);
+                        this.save_later(window, cx);
+                    }
+                    window.push_notification(Notification::error(error), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view.dictation {
+            return self.dictate(window, cx);
+        }
+        if !self.extras.pending.is_empty() {
+            return;
+        }
+        let draft = self.input.read(cx).value().to_string();
+        let Some((name, input)) = outgoing_command(&self.view, &draft, &self.attachments) else {
+            let view = &self.view;
+            if view.connected && !view.is_principal_connected && !view.dictation && !draft.trim().is_empty() {
+                let message = pick(
+                    &view.locale,
+                    "O agente está desconectado. Troque de agente ou reconecte.",
+                    "The agent is disconnected. Switch agent or reconnect.",
+                );
+                window.push_notification(Notification::error(message), cx);
+            }
+            return;
+        };
+        if name == "submit" {
+            self.attachments.clear();
+            self.host_draft = Default::default();
+            self.save = None;
+        }
+        self.reindex("");
+        self.extras.mention = None;
+        self.fill(String::new(), window, cx);
+        if name == "askSideConversation" {
+            self.save_later(window, cx);
+        }
+        self.run(name, input, window, cx);
+    }
+
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = models_scope(&self.view) else { return };
+        if !self.view.models.is_empty() {
+            self.model
+                .read(cx)
+                .call("callModels", json!({ "engine": scope.1, "refresh": true }), cx)
+                .detach();
+            return;
+        }
+        if self.models_read.as_ref().is_some_and(|(owner, _)| *owner == scope) {
+            return;
+        }
+        self.models_error = None;
+        let answer = self.model.read(cx).call("models", Value::Null, cx);
+        let asked = scope.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.models_read = None;
+                if models_scope(&this.view).as_ref() == Some(&asked) {
+                    match answer {
+                        Ok(Value::Array(models)) => {
+                            this.fetched = Some((asked.1, models));
+                            this.view = read_snapshot(&this.model.read(cx).store, this.fetched.as_ref());
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            this.models_error = Some(error.trim().lines().next().unwrap_or_default().to_owned());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.models_read = Some((scope, task));
+        cx.notify();
+    }
+
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.input.read(cx).value().is_empty() && self.attachments.is_empty() && self.extras.pending.is_empty()
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.focus_handle(cx).focus(window, cx);
+    }
+}
+
+impl Render for Composer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx).clone();
+        let chat = window.viewport_size().height - theme.title_bar_height - theme.status_bar_height;
+        let max_rows = ((f32::from(chat) * MAX_INPUT_SHARE_OF_CHAT_HEIGHT / f32::from(theme.text_md.line)) as usize).max(2);
+        if max_rows != self.max_rows {
+            self.max_rows = max_rows;
+            self.input.update(cx, |input, cx| input.set_auto_grow(2, max_rows, cx));
+        }
+        let focused = self.input.focus_handle(cx).is_focused(window);
+        let filled = !self.input.read(cx).value().trim().is_empty()
+            || !self.attachments.is_empty()
+            || !self.extras.pending.is_empty();
+
+        let chips = self.context_chips(&theme, cx);
+        let popup = self.popup(&theme, cx);
+        let recording = self.extras.recording.read(cx).active().then(|| self.extras.recording.clone());
+        let field = div()
+            .rounded(theme.radius_xl)
+            .border_1()
+            .border_color(if focused {
+                theme.accent.opacity(0.7)
+            } else {
+                theme.line_strong
+            })
+            .bg(theme.surface)
+            .when(!self.view.connected, |this| this.opacity(0.6))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
+            .drag_over::<ExternalPaths>({
+                let accent = theme.accent;
+                move |style, _, _, _| style.border_dashed().border_color(accent)
+            })
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| this.paste_excerpt(window, cx)))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.popup_move(-1, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.popup_move(1, cx)))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| this.popup_choose(None, true, window, cx)))
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                if !enter.shift && !enter.secondary {
+                    this.popup_choose(None, false, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| this.popup_close(cx)))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if newline(&event.keystroke) {
+                    this.insert_at_caret("\n", false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(recording)
+            .children(chips)
+            .child(
+                Textarea::new(&self.input)
+                    .token({
+                        let tint = theme.accent.opacity(0.15);
+                        move |token, _, _| InputToken::new(&token).bg(tint).border_color(tint)
+                    })
+                    .appearance(false)
+                    .disabled(!self.view.connected)
+                    .aria_label(pick(&self.view.locale, "Mensagem", "Message"))
+                    .with_size(ComponentSize::Small)
+                    .px(px(6.))
+                    .pt(px(10.))
+                    .pb(px(2.))
+                    .text_size(theme.text_md.size)
+                    .line_height(theme.text_md.line),
+            )
+            .child(self.toolbar(filled, window, cx));
+
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(COMPOSER_COLUMN_HORIZONTAL_PADDING))
+            .pb(px(COMPOSER_COLUMN_BOTTOM_PADDING))
+            .child(div().relative().children(popup).child(field))
+    }
+}
+
+fn newline(key: &Keystroke) -> bool {
+    let modifiers = key.modifiers;
+    (key.key == "enter" && modifiers.alt && !modifiers.control && !modifiers.shift) || (key.key == "j" && modifiers.control && !modifiers.alt && !modifiers.shift)
+}
+
+fn icon(name: &str, size: Pixels) -> Icon {
+    Icon::default()
+        .path(kit::icon_path(name))
+        .size(size)
+        .flex_shrink_0()
+}
+
+fn truncated(label: String) -> Div {
+    div().min_w_0().truncate().child(label)
+}
+
+fn chevrons(theme: &Theme) -> Svg {
+    kit::icon("ChevronsUpDown", theme.icon.xs, theme.subtle)
+}
+
+fn tip(label: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    crate::design::key_badge::tooltip(label)
+}
+
+fn ghost_pill_button(id: &'static str, diameter: Pixels, theme: &Theme) -> Stateful<Div> {
+    let (hover, foreground) = (theme.hover, theme.fg);
+    pill(id, diameter)
+        .text_color(theme.muted)
+        .hover(move |style| style.bg(hover).text_color(foreground))
+}
+
+fn pill(id: &'static str, diameter: Pixels) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(diameter)
+        .rounded_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ComposerSnapshot, append_draft, restorable_draft, models_scope, outgoing_command, toolkit_count, read_snapshot};
+    use crate::host::store::Store;
+    use serde_json::json;
+
+    fn ready() -> ComposerSnapshot {
+        ComposerSnapshot {
+            connected: true,
+            is_principal_connected: true,
+            ..ComposerSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn alt_enter_and_ctrl_j_break_the_line() {
+        let key = |text: &'static str| super::newline(&gpui_kit::Keystroke::parse(text).unwrap());
+        assert!(key("alt-enter") && key("ctrl-j"));
+        assert!(!key("enter") && !key("shift-enter") && !key("j"));
+    }
+
+    #[test]
+    fn submitting_requires_a_connected_principal_except_for_sidebar_questions() {
+        assert_eq!(outgoing_command(&ready(), "  \n", &[]), None);
+        assert_eq!(
+            outgoing_command(&ready(), "oi\n", &[]),
+            Some(("submit", json!({"text": "oi\n", "attachments": []})))
+        );
+        let file = [json!({"id": "a"})];
+        assert_eq!(
+            outgoing_command(&ready(), "", &file).unwrap().1["attachments"],
+            json!([{"id": "a"}])
+        );
+        for held in [
+            ComposerSnapshot {
+                connected: false,
+                ..ready()
+            },
+            ComposerSnapshot {
+                is_principal_connected: false,
+                ..ready()
+            },
+            ComposerSnapshot {
+                switching: true,
+                ..ready()
+            },
+            ComposerSnapshot {
+                dictation: true,
+                ..ready()
+            },
+        ] {
+            assert_eq!(outgoing_command(&held, "oi", &[]), None);
+        }
+        let switching = ComposerSnapshot {
+            switching: true,
+            ..ready()
+        };
+        assert_eq!(
+            outgoing_command(&switching, "/btw why?", &[]),
+            Some(("askSideConversation", json!({"question": "why?"})))
+        );
+        assert_eq!(outgoing_command(&ready(), "/btwx", &[]).unwrap().0, "submit");
+    }
+
+    #[test]
+    fn failed_send_restores_a_draft_only_if_the_current_draft_is_empty() {
+        let sent = json!({"text": "oi", "attachments": [{"id": "a"}]});
+        let all = Some(("oi".to_owned(), vec![json!({"id": "a"})]));
+        assert_eq!(restorable_draft("submit", &sent, true, "", &[]), all);
+        assert_eq!(restorable_draft("submit", &sent, true, "novo", &[]), None);
+        assert_eq!(restorable_draft("submit", &sent, true, "", &[json!({"id": "b"})]), None);
+        assert_eq!(restorable_draft("submit", &sent, false, "", &[]), None);
+        assert_eq!(restorable_draft("stopSessionWork", &sent, true, "", &[]), None);
+        assert_eq!(
+            restorable_draft("askSideConversation", &json!({"question": "why?"}), true, "", &[]),
+            Some(("/btw why?".to_owned(), Vec::new()))
+        );
+        let mut held = vec![json!({"id": "a"})];
+        assert_eq!(append_draft("oi", &mut held, &sent), "oi");
+        assert_eq!(held.len(), 1);
+    }
+
+    #[test]
+    fn returned_message_joins_the_typed_one() {
+        let mut held = vec![json!({"id": "a"})];
+        let text = append_draft(
+            "typed",
+            &mut held,
+            &json!({"text": "back", "attachments": [{"id": "a"}, {"id": "b"}]}),
+        );
+        assert_eq!(text, "typed\n\nback");
+        assert_eq!(held.len(), 2);
+        assert_eq!(append_draft("", &mut held, &json!({"text": "back"})), "back");
+    }
+
+    #[test]
+    fn picker_shows_the_switch_target_and_scopes_the_catalogue_to_the_engine() {
+        let mut store = Store::default();
+        store
+            .ready(json!({"snapshot": {
+                "version": "1",
+                "conversation": {"id": "c", "engine": "claude", "model": "opus", "mode": "code", "workspace": {"id": "w"}},
+                "model": {"id": "opus", "name": "Opus", "efforts": ["low", "high"], "defaultEffort": "high"},
+                "plugins": [{"id": "claude", "name": "Claude Code", "connected": true}, {"id": "codex", "name": "Codex", "connected": true}],
+                "modelCatalogue": {"engine": "claude", "models": [{"id": "opus", "name": "Opus", "efforts": ["low", "high"]}]}
+            }}))
+            .unwrap();
+        let now = read_snapshot(&store, None);
+        assert_eq!(
+            (now.model_name.as_deref(), now.effort.as_deref(), now.mode.as_str()),
+            (Some("Opus"), Some("high"), "auto")
+        );
+        assert!(now.connected && now.is_principal_connected && now.ultracode_offered);
+        assert_eq!(models_scope(&now), Some(("c".into(), "claude".into())));
+        store
+            .event(
+                "snapshot",
+                json!({"switching": true, "switchTarget": {"engine": "codex", "mode": "plan"}}),
+            )
+            .unwrap();
+        let going = read_snapshot(&store, None);
+        assert_eq!(
+            (
+                going.engine.as_str(),
+                going.model_name,
+                going.models.len(),
+                going.efforts.len()
+            ),
+            ("codex", None, 0, 0)
+        );
+        assert_eq!(models_scope(&read_snapshot(&store, None)), None);
+        store
+            .event("snapshot", json!({"switching": false, "conversation": {"id": "c", "engine": "codex", "workspace": {"id": "w"}}}))
+            .unwrap();
+        assert_eq!(models_scope(&read_snapshot(&store, None)), Some(("c".into(), "codex".into())));
+    }
+
+    #[test]
+    fn the_toolkit_counts_skills_commands_and_agents() {
+        assert_eq!(toolkit_count(&json!(null)), 0);
+        assert_eq!(
+            toolkit_count(&json!({"skills": [1, 2], "commands": [3], "agents": [4, 5, 6],
+                "mcp": [7], "instructions": [8], "particularities": [9]})),
+            6
+        );
+    }
+}

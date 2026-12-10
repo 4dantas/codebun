@@ -1,0 +1,167 @@
+mod attachments;
+mod dictation;
+mod drafts;
+mod suggestions;
+
+use super::*;
+use std::cell::Cell;
+use super::slash;
+use crate::conversation::agent::context::{
+    ContextRow, basename, context_rows, dirname, field, file_label, file_size, is_image, is_long, mention_at,
+    mention_ranges, mentions, merge_attachments, text_attachment, unique_label,
+};
+use crate::conversation::agent::voice::{Finish, Recording};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+
+pub(super) struct Pending {
+    id: u64,
+    name: String,
+    inline: bool,
+}
+
+enum Preview {
+    Loading,
+    Text(SharedString, bool),
+    Binary,
+    Failed(SharedString),
+}
+
+pub(super) struct Mention {
+    start: usize,
+    query: String,
+    files: Option<Vec<String>>,
+    index: usize,
+}
+
+enum Choice {
+    Context(ContextRow),
+    File(String),
+}
+
+pub(super) struct Extras {
+    pub(super) recording: Entity<Recording>,
+    pub(super) pending: Vec<Pending>,
+    next: u64,
+    items_for_closed_conversations: HashMap<String, Vec<Value>>,
+    inline: HashSet<String>,
+    pub(super) mention: Option<Mention>,
+    dismissed_list_text: Option<String>,
+    active_slash_row: (usize, String),
+    scroll: ScrollHandle,
+    last_scrolled_to: Cell<Option<(usize, usize)>>,
+    sources: Value,
+    search: Option<Task<()>>,
+    open_preview: Option<(String, Preview)>,
+    pub(super) deriving: bool,
+    pub(super) has_dictated_piece: bool,
+}
+
+impl Extras {
+    pub(super) fn new(recording: Entity<Recording>) -> Self {
+        Self {
+            recording,
+            pending: Vec::new(),
+            next: 0,
+            items_for_closed_conversations: HashMap::new(),
+            inline: HashSet::new(),
+            mention: None,
+            dismissed_list_text: None,
+            active_slash_row: (0, String::new()),
+            scroll: ScrollHandle::new(),
+            last_scrolled_to: Cell::new(None),
+            sources: Value::Null,
+            search: None,
+            open_preview: None,
+            deriving: false,
+            has_dictated_piece: false,
+        }
+    }
+}
+
+impl Composer {
+    pub(super) fn adopt_draft(&mut self, conversation: &str, written: &str) {
+        if let Some(late) = self.extras.items_for_closed_conversations.remove(conversation) {
+            merge_attachments(&mut self.attachments, late);
+        }
+        self.reindex(written);
+        self.extras.pending.clear();
+        self.extras.mention = None;
+        self.extras.search = None;
+        self.extras.open_preview = None;
+        self.extras.deriving = false;
+    }
+
+    pub(super) fn reindex(&mut self, written: &str) {
+        self.extras.inline = self
+            .attachments
+            .iter()
+            .map(|item| field(item, "name"))
+            .filter(|name| mentions(written, name))
+            .map(str::to_owned)
+            .collect();
+    }
+
+    fn changed_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_later(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn insert_at_caret(&mut self, piece: &str, spaced: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            let value = input.value();
+            let before = value.get(..input.selected_range().start).unwrap_or_default();
+            let space = spaced && !before.is_empty() && !before.ends_with(char::is_whitespace);
+            input.replace(if space { format!(" {piece}") } else { piece.to_owned() }, window, cx);
+            input.focus(window, cx);
+        });
+        self.typed(window, cx);
+        self.changed_context(window, cx);
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Composer, Mention};
+    use crate::{design::theme::Theme, host::{bridge::Bridge, model::Model}};
+    use gpui_kit::{AppContext as _, WindowOptions, platform};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    #[test]
+    fn stale_mentions_cannot_insert_and_attachment_highlights_follow_the_draft() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (handle, composer) =
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Composer::new(model, window, cx)))
+                    .unwrap();
+            handle
+                .update(cx, |_, window, cx| {
+                    composer.update(cx, |this, cx| {
+                        this.fill("oi @ab".into(), window, cx);
+                        this.input.update(cx, |input, cx| input.set_selected_range(0..0, cx));
+                        this.extras.mention =
+                            Some(Mention { start: 3, query: "ab".into(), files: Some(vec!["ab.rs".into()]), index: 0 });
+                        this.popup_choose(None, false, window, cx);
+                        assert_eq!(this.input.read(cx).value().as_ref(), "oi @ab");
+                        assert!(this.extras.mention.is_none() && this.extras.pending.is_empty());
+
+                        this.attachments = vec![json!({"id": "a", "name": "a.rs"})];
+                        this.reindex("veja @a.rs");
+                        assert!(this.extras.inline.contains("a.rs"));
+                        this.reindex("");
+                        assert!(this.extras.inline.is_empty());
+                    });
+                })
+                .unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}

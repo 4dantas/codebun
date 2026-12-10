@@ -1,0 +1,15 @@
+node_modules
+dist/
+*.db
+*.db-shm
+*.db-wal
+.env
+coverage/
+agentdb.rvf
+agentdb.rvf.lock
+.swarm/
+.claude-flow/
+.cottontail-tmp/
+.claude/worktrees/
+.codebun/artefatos/
+.agents/

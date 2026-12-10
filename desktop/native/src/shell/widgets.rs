@@ -1,0 +1,62 @@
+use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use crate::design::kit;
+use crate::design::theme::Theme;
+use crate::design::key_badge::tooltip;
+
+pub(crate) fn icon(name: &str, active: bool, size: impl Into<Pixels>, color: Hsla, hover: Hsla) -> Svg {
+    let active_glyph = active.then(|| format!("{name}.active"));
+    kit::icon(active_glyph.as_deref().unwrap_or(name), size.into(), color).group_hover("button", move |style| style.text_color(hover))
+}
+
+pub(crate) fn ghost_button(id: &'static str, size: impl Into<Pixels>, active: bool, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    square_button(id, size.into(), active, theme).tooltip(tooltip(label.into()))
+}
+
+pub(super) fn square_button(id: &'static str, size: Pixels, active: bool, theme: &Theme) -> Stateful<Div> {
+    let (hover, pressed) = (theme.hover, theme.active);
+    div()
+        .id(id)
+        .group("button")
+        .relative()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius)
+        .map(|this| match active {
+            true => this.bg(theme.chrome),
+            false => this.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed)),
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+pub(crate) fn icon_colors(active: bool, theme: &Theme) -> (Hsla, Hsla) {
+    if active { (theme.accent, theme.accent) } else { (theme.muted, theme.fg) }
+}
+
+pub(crate) fn badged(icon: Svg, count: usize, (right, top): (f32, f32), theme: &Theme) -> Div {
+    let text = if count > 99 { "99+".to_owned() } else { count.to_string() };
+    div().relative().flex().child(icon).when(count > 0, |this| {
+        this.child(
+            div()
+                .absolute()
+                .right(px(-right))
+                .top(px(-top))
+                .min_w(theme.icon.xs)
+                .h(theme.icon.xs)
+                .px(px(2.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.accent)
+                .text_color(theme.on_accent)
+                .font_family(theme.mono.clone())
+                .text_size(px(9.))
+                .line_height(px(9.))
+                .child(text),
+        )
+    })
+}

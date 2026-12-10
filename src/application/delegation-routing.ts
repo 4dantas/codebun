@@ -1,0 +1,115 @@
+import { classifyOutcome, outcomeStats as summarizeOutcomes } from "../domain/models/outcomes";
+import { selectRoute } from "../domain/models/select";
+import { taskKinds, type TaskKind, type Tier } from "../domain/models/types";
+import type { DelegationContext } from "./delegation";
+import { terminalStates, type EngineId, type Task, type TaskOutcome } from "../domain/types";
+
+export function selectTaskRoute(
+  coordinator: DelegationContext,
+  input: {
+    task: TaskKind;
+    tier?: Tier;
+    effort?: string;
+    engine?: EngineId;
+    avoid?: EngineId[];
+    avoidFamilies?: string[];
+  },
+  fallback: EngineId,
+): ReturnType<typeof selectRoute> {
+  return selectRoute(
+    {
+      task: input.task,
+      tier: input.tier,
+      effort: input.effort,
+      avoid: input.avoid,
+      avoidFamilies: input.avoidFamilies,
+      learning: coordinator.routingLearning,
+      stats:
+        coordinator.routingLearning === "off"
+          ? undefined
+          : outcomeStats(coordinator, input.task),
+    },
+    coordinator
+      .routeCandidates(fallback)
+      .filter(
+        (candidate) => !input.engine || candidate.engine === input.engine,
+      ),
+  );
+}
+
+export function outcomeSummary(coordinator: DelegationContext): string {
+  if (coordinator.routingLearning === "off") return "";
+  const cells = taskKinds.flatMap((kind) =>
+    Object.entries(outcomeStats(coordinator, kind))
+      .map(([key, { success, failure }]) => ({
+        kind,
+        key,
+        success,
+        sampleCount: success + failure,
+      }))
+      .filter((cell) => cell.sampleCount >= 5)
+      .sort((left, right) => right.sampleCount - left.sampleCount)
+      .slice(0, 3),
+  );
+  return cells.length
+    ? `Verified outcomes (success/total, every session): ${cells.map((cell) => `${cell.kind} ${cell.key} ${cell.success}/${cell.sampleCount}`).join("; ")}.`
+    : "";
+}
+
+function outcomeStats(
+  coordinator: DelegationContext,
+  kind: TaskKind,
+): ReturnType<typeof summarizeOutcomes> {
+  const now = Date.now();
+  if (!coordinator.verified || now - coordinator.verified.at > 60_000) {
+    const samples = coordinator.store.verifiedTaskOutcomes();
+    coordinator.verified = { at: now, byKind: new Map(taskKinds.map((kind) => [kind, summarizeOutcomes(samples, kind)])) };
+  }
+  return coordinator.verified.byKind.get(kind) ?? {};
+}
+
+export function evaluateTaskOutcome(
+  coordinator: DelegationContext,
+  task: Task,
+  save = true,
+): TaskOutcome | undefined {
+  if (!terminalStates.includes(task.state)) return task.outcome;
+  const review = coordinator.tasks
+    .filter((candidate) => candidate.review?.reviewTarget === task.id && candidate.state === "completed")
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+  let tools = coordinator.store.toolEvents(task.conversationId, task.id);
+  const recordedVerifier = task.outcome?.verifier;
+  if (!tools.length && recordedVerifier)
+    tools = [
+      {
+        type: "tool",
+        id: "kept",
+        title: "",
+        kind: "run",
+        target: recordedVerifier.command,
+        state: recordedVerifier.passed ? "completed" : "failed",
+      },
+    ];
+  const outcome = classifyOutcome({
+    task,
+    tools,
+    findings: review?.review?.findings,
+    retried: coordinator.tasks.some((retry) => retry.retryOf === task.id),
+    now: new Date().toISOString(),
+  });
+  if (
+    outcome.verdict === task.outcome?.verdict &&
+    outcome.reason === task.outcome?.reason
+  )
+    return task.outcome;
+  task.outcome = outcome;
+  coordinator.verified = undefined;
+  if (save) coordinator.saveTask(task);
+  return outcome;
+}
+
+export function hasReplacementTask(coordinator: DelegationContext, task: Task): boolean {
+  return (
+    !!task.escalatedTo || coordinator.tasks.some((retry) => retry.retryOf === task.id)
+  );
+}

@@ -1,0 +1,697 @@
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::*;
+
+use crate::conversation::bars::{BarsView, BtwPanel};
+use crate::conversation::chat::ChatView;
+use crate::conversation::chat::PreviewState;
+use crate::screens::conversation_side::ChatSide;
+use crate::conversation::composer::Composer;
+use crate::shell::dialogs::Dialogs;
+use crate::conversation::header::{AGENT_HEADER_HEIGHT, AgentHeader};
+use crate::design::measured::Measured;
+use crate::host::model::{Model, ModelEvent};
+use crate::screens::close_dialog;
+use crate::shell::screen_requests::ScreenRequest;
+use crate::screens::palette::{self, Palette};
+use crate::screens::registered_views;
+use crate::screens::welcome::{Step, Welcome, WelcomeEvent};
+use crate::conversation::sessions::SessionsView;
+use crate::shell::{self, StatusBar, TitleBarCallbacks, TitleBarView};
+use crate::host::store::Ui;
+use crate::design::theme::Theme;
+use std::collections::HashMap;
+use serde_json::{Value, json};
+
+mod layout;
+mod shortcuts;
+
+use self::shortcuts::{Shortcut, ShortcutContext, shortcut};
+
+use self::layout::{PanelResize, PanelSizes, ResizablePanel, ResizeDrag};
+
+const MAX_PANEL_HEIGHT_FRACTION: f32 = 0.7;
+const MAX_INSPECTOR_WIDTH_FRACTION: f32 = 0.55;
+
+pub struct Root {
+    title_bar: Entity<TitleBarView>,
+    shown_feature_catalog_revision: u64,
+    sessions: Entity<SessionsView>,
+    header: Entity<AgentHeader>,
+    chat: Entity<ChatView>,
+    chat_side: Entity<ChatSide>,
+    bars: Entity<BarsView>,
+    side: Option<Entity<BtwPanel>>,
+    composer: Entity<Composer>,
+    bars_panel: Measured,
+    composer_panel: Measured,
+    status_bar: Entity<StatusBar>,
+    model: Entity<Model>,
+    ui: Ui,
+    views: HashMap<String, AnyView>,
+    panels: HashMap<Option<String>, AnyView>,
+    inspector: Option<AnyView>,
+    palette: Option<AnyView>,
+    sizes: PanelSizes,
+    active_resize: Option<PanelResize>,
+    should_show_onboarding: Option<bool>,
+    welcome: Option<(Entity<Welcome>, Subscription)>,
+    failure: Option<String>,
+    _shortcut_subscription: Subscription,
+    _theme_subscription: Subscription,
+    _unsaved_subscription: Subscription,
+    _dialogs: Entity<Dialogs>,
+    _model_subscription: Subscription,
+    _screen_requests: Subscription,
+    _escape_subscription: Subscription,
+    _layout_subscriptions: [Subscription; 3],
+}
+
+impl Root {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bars = cx.new(|cx| BarsView::new(model.clone(), window, cx));
+        let composer = bars.read(cx).composer.clone();
+        let side = BtwPanel::mount(&model, window, cx);
+        let _escape_subscription = Self::observe_escape(window, cx);
+        let _shortcut_subscription = Self::intercept_shortcuts(window, cx);
+        let _theme_subscription = cx.observe_global::<Theme>(|this: &mut Self, cx| this.apply_sidebar(cx));
+        let _unsaved_subscription = Self::guard_unsaved_window_close(window, cx);
+        let _model_subscription = cx.subscribe_in(&model, window, |this: &mut Self, model, event: &ModelEvent, window, cx| {
+            this.on_model_event(model, event, window, cx)
+        });
+        let _screen_requests = cx.subscribe(&model, |_, model, request: &ScreenRequest, cx| match request {
+            ScreenRequest::OpenDocument(document) => crate::screens::files::open_document(document.clone(), &model, cx),
+            ScreenRequest::OpenWhiteboard => crate::screens::whiteboard::open_dock(&model, cx),
+        });
+        let _layout_subscriptions = [
+            cx.observe(&bars, |this: &mut Self, _, _| this.bars_panel.reset()),
+            cx.observe(&composer, |this: &mut Self, _, _| this.composer_panel.reset()),
+            cx.observe_global::<PreviewState>(|_, cx| cx.notify()),
+        ];
+        let title_bar = Self::mount_title_bar(&model, cx);
+        let mut root = Self {
+            bars_panel: Measured::new(bars.clone(), cx),
+            composer_panel: Measured::new(composer.clone(), cx),
+            _layout_subscriptions,
+            side,
+            title_bar,
+            shown_feature_catalog_revision: model.read(cx).store.feature_catalog_revision,
+            sessions: cx.new(|cx| SessionsView::new(model.clone(), crate::screens::insights::open, window, cx)),
+            header: cx.new(|cx| AgentHeader::new(model.clone(), crate::screens::insights::open, cx)),
+            chat: cx.new(|cx| ChatView::new(model.clone(), window, cx)),
+            chat_side: cx.new(|cx| ChatSide::new(model.clone(), window, cx)),
+            bars,
+            composer,
+            status_bar: cx.new(|cx| StatusBar::new(model.clone(), palette::open_branches, cx)),
+            _dialogs: cx.new(|cx| Dialogs::new(model.clone(), window, cx)),
+            ui: model.read(cx).store.ui.clone(),
+            model,
+            views: HashMap::new(),
+            panels: HashMap::new(),
+            inspector: None,
+            palette: None,
+            sizes: PanelSizes::load(),
+            active_resize: None,
+            should_show_onboarding: None,
+            welcome: None,
+            failure: None,
+            _shortcut_subscription,
+            _theme_subscription,
+            _unsaved_subscription,
+            _model_subscription,
+            _screen_requests,
+            _escape_subscription,
+        };
+        crate::screens::terminal::mount(&root.model, window, cx);
+        root.mount_shown_screens(window, cx);
+        root.apply_sidebar(cx);
+        root.apply_preview(cx);
+        root.onboard(window, cx);
+        root
+    }
+
+    fn mount_title_bar(model: &Entity<Model>, cx: &mut Context<Self>) -> Entity<TitleBarView> {
+        let views = registered_views(&model.read(cx).store);
+        let callbacks = TitleBarCallbacks {
+            pick_file: |model, window, cx| crate::screens::files::pick_and_open(model, window, cx).detach(),
+            open_recent: palette::open_recent,
+            open_files: palette::open_files,
+            request_close: close_dialog::request_close,
+            open_remote: crate::screens::settings::open_remote,
+            read_theme_toggle: palette::theme_toggle,
+        };
+        cx.new(|cx| TitleBarView::new(model.clone(), views, callbacks, cx))
+    }
+
+    fn refresh_title_bar(&mut self, model: &Entity<Model>, cx: &mut Context<Self>) {
+        let store = &model.read(cx).store;
+        let changed_views = (store.feature_catalog_revision != self.shown_feature_catalog_revision).then(|| registered_views(store));
+        self.shown_feature_catalog_revision = store.feature_catalog_revision;
+        self.title_bar.update(cx, |bar, cx| bar.follow_snapshot(changed_views, cx));
+    }
+
+    fn guard_unsaved_window_close(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        let subscription = cx.observe_global::<close_dialog::Participant>(|this: &mut Self, cx| {
+            let count = close_dialog::pending(cx).len();
+            this.model.read(cx).call("setUnsavedFileCount", json!({ "count": count }), cx).detach();
+        });
+        window.on_window_should_close(cx, |window, cx| {
+            let can_close = close_dialog::pending(cx).is_empty();
+            if !can_close {
+                close_dialog::ask(window, cx);
+            }
+            can_close
+        });
+        subscription
+    }
+
+    fn observe_escape(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        let window_id = window.window_handle().window_id();
+        cx.observe_keystrokes(move |this: &mut Self, event, window, cx| {
+            if event.keystroke.key != "escape" || event.keystroke.modifiers.modified()
+                || event.action.is_some() || window.window_handle().window_id() != window_id
+                || window.default_prevented() || window.has_active_dialog(cx)
+            {
+                return;
+            }
+            if this.ui.view != "agent" || this.ui.palette || this.welcome.is_some() || this.failure.is_some() {
+                return;
+            }
+            if window.focused(cx).is_none() || event.context_stack.iter().any(|context| context.contains("AgentColumn")) {
+                this.bars.update(cx, |bars, cx| bars.escape(window, cx));
+            }
+        })
+    }
+
+    fn intercept_shortcuts(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        let window_id = window.window_handle().window_id();
+        let weak_root = cx.entity().downgrade();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle().window_id() != window_id {
+                return;
+            }
+            let _ = weak_root.update(cx, |this, cx| {
+                if this.handle_keystroke(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            });
+        })
+    }
+
+    fn follow_snapshot(&mut self, model: &Entity<Model>, ui_changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_title_bar(model, cx);
+        if ui_changed {
+            self.follow_ui(window, cx);
+        }
+        if self.failure.take().is_some() {
+            let bare = self.welcome.is_some();
+            self.title_bar.update(cx, |bar, cx| bar.set_bare(bare, cx));
+            cx.notify();
+        }
+        self.onboard(window, cx);
+        let side_id = model.read(cx).store.snapshot.pointer("/sideConversation/id").and_then(|id| id.as_str());
+        if side_id != self.side.as_ref().map(|panel| panel.read(cx).id.as_str()) {
+            self.side = BtwPanel::mount(&model, window, cx);
+            if self.side.is_none() {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_model_event(&mut self, model: &Entity<Model>, event: &ModelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ModelEvent::Changed(changed) if changed.ui && !changed.snapshot => {
+                self.follow_ui(window, cx);
+                cx.notify();
+            }
+            ModelEvent::Changed(changed) if changed.snapshot => self.follow_snapshot(model, changed.ui, window, cx),
+            ModelEvent::Window(action) => match action.as_str() {
+                "minimize" => window.minimize_window(),
+                "maximize" => window.zoom_window(),
+                "close" => window.remove_window(),
+                other => eprintln!("codebun-ui: unknown window action {other}"),
+            },
+            ModelEvent::Other(name, _) if name == "closeRequested" => close_dialog::request_close(window, cx),
+            ModelEvent::Other(name, _) if name == "$ready" => {
+                let count = close_dialog::pending(cx).len();
+                if count > 0 {
+                    model.read(cx).call("setUnsavedFileCount", json!({ "count": count }), cx).detach();
+                }
+            }
+            ModelEvent::Other(name, payload) if name == "$readyFailed" => {
+                self.failure = Some(payload.as_str().unwrap_or_default().to_owned());
+                self.title_bar.update(cx, |bar, cx| bar.set_bare(true, cx));
+                cx.notify();
+            }
+            ModelEvent::Other(name, payload) if name == "modal" => match payload["kind"].as_str() {
+                Some("usage") => shell::navigate(model, "usage", cx),
+                Some("orchestrator" | "work") => shell::open_agent(model, None, cx),
+                Some("file") if payload["path"].is_string() => shell::navigate(model, "files", cx),
+                _ => {}
+            },
+            ModelEvent::Other(name, payload) if name == "navigate" => match payload["view"].as_str() {
+                Some("task") => shell::open_agent(model, payload["id"].as_str().map(str::to_owned), cx),
+                _ => shell::navigate(model, "files", cx),
+            },
+            ModelEvent::Other(name, payload) if name == "toast" => {
+                let text = payload.get("text").and_then(|value| value.as_str()).unwrap_or_default().to_owned();
+                let note = match payload.get("kind").and_then(|value| value.as_str()) {
+                    Some("error") => Notification::error(text),
+                    _ => Notification::info(text),
+                };
+                window.push_notification(note, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_preview(&mut self, cx: &mut Context<Self>) {
+        let width = self.sizes.preview;
+        self.chat_side.update(cx, |side, cx| {
+            if side.width != width {
+                side.width = width;
+                cx.notify();
+            }
+        });
+    }
+
+    fn apply_sidebar(&mut self, cx: &mut Context<Self>) {
+        let width = px(self.sizes.sidebar);
+        if Theme::global(cx).sidebar_width != width {
+            cx.global_mut::<Theme>().sidebar_width = width;
+            cx.notify();
+        }
+    }
+
+    fn follow_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(&mut self.ui, self.model.read(cx).store.ui.clone());
+        let entered_agent_view = previous.view != "agent" && self.ui.view == "agent";
+        let left_terminal = previous.panel
+            && !self.ui.panel
+            && self.ui.view == "agent"
+            && window.context_stack().iter().any(|context| context.contains("Terminal"));
+        if (entered_agent_view || left_terminal) && !self.ui.palette && !window.has_active_dialog(cx) {
+            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
+        self.mount_shown_screens(window, cx);
+    }
+
+    fn onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.model.read(cx).store.locale().to_owned();
+        cx.default_global::<close_dialog::Locale>().0 = locale;
+        let model = self.model.read(cx);
+        let welcome = model.store.snapshot["welcome"] == true;
+        let connected = crate::screens::welcome::connected(&model.store.snapshot);
+        if !model.ready {
+            return;
+        }
+        let should_show_onboarding = *self.should_show_onboarding.get_or_insert(welcome);
+        let step = should_show_onboarding.then(|| crate::screens::welcome::step(welcome, connected)).flatten();
+        match step {
+            None => self.leave_welcome(cx),
+            Some(step) => match &self.welcome {
+                Some((view, _)) => view.update(cx, |view, cx| {
+                    if view.step != step {
+                        view.step = step;
+                        cx.notify();
+                    }
+                }),
+                None => self.enter_welcome(step, window, cx),
+            },
+        }
+    }
+
+    fn enter_welcome(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        let view = cx.new(|cx| Welcome::new(model, step, cx));
+        let events = cx.subscribe_in(&view, window, |this, _, event: &WelcomeEvent, _, cx| {
+            let WelcomeEvent::Done(extensions) = event;
+            this.leave_welcome(cx);
+            if *extensions {
+                shell::navigate(&this.model, "plugins", cx);
+            }
+        });
+        self.welcome = Some((view, events));
+        self.title_bar.update(cx, |bar, cx| bar.set_bare(true, cx));
+        cx.notify();
+    }
+
+    fn leave_welcome(&mut self, cx: &mut Context<Self>) {
+        if self.should_show_onboarding == Some(true) {
+            self.should_show_onboarding = Some(false);
+        }
+        if self.welcome.take().is_some() {
+            self.title_bar.update(cx, |bar, cx| bar.set_bare(false, cx));
+            cx.notify();
+        }
+    }
+
+    fn handle_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let contexts = window.context_stack();
+        let has_context = |name: &str| contexts.iter().any(|context| context.contains(name));
+        let shortcut_context = ShortcutContext {
+            terminal: has_context("Terminal"),
+            composer: has_context("AgentColumn") && has_context("Input"),
+            editor: has_context("Editor")
+                || self.ui.view == "agent" && cx.try_global::<crate::conversation::agent::search::Open>().is_some_and(|open| open.0),
+            workbench: self.welcome.is_none() && self.failure.is_none(),
+            dialog: window.has_active_dialog(cx),
+            whiteboard: has_context("Whiteboard"),
+        };
+        let model = self.model.clone();
+        let Some(action) = shortcut(&keystroke.key, &keystroke.modifiers, shortcut_context, self.title_bar.read(cx).view_items()) else {
+            return false;
+        };
+        self.run_shortcut(&action, &model, window, cx);
+        if !matches!(action, Shortcut::Palette | Shortcut::Search) {
+            model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.palette = false));
+        }
+        true
+    }
+
+    fn run_shortcut(&self, action: &Shortcut, model: &Entity<Model>, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Shortcut::Palette => match self.palette.clone().and_then(|view| view.downcast::<Palette>().ok()) {
+                Some(palette) if self.ui.palette => palette.update(cx, |palette, cx| palette.close(window, cx)),
+                _ => model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.palette = true)),
+            },
+            Shortcut::Search => crate::screens::palette::open_files(model, cx),
+            Shortcut::Symbols => crate::screens::palette::open_symbols(model, cx),
+            Shortcut::Sidebar => shell::toggle_sidebar(model, cx),
+            Shortcut::Panel => shell::toggle_panel(model, cx),
+            Shortcut::OpenFile => crate::screens::files::pick_and_open(model, window, cx).detach(),
+            Shortcut::OpenFolder => shell::run_command(model, "workspacePick", Value::Null, window, cx),
+            Shortcut::NewWindow => shell::run_command(model, "windowNew", Value::Null, window, cx),
+            Shortcut::View(view) => shell::navigate(model, view, cx),
+            Shortcut::Agent => shell::open_agent(model, None, cx),
+            Shortcut::Inspector => shell::toggle_inspector(model, cx),
+            Shortcut::WorkspaceMenu if self.welcome.is_some() || self.failure.is_some() => {}
+            Shortcut::WorkspaceMenu => {
+                if self.ui.view != "agent" || !self.ui.sidebar {
+                    shell::toggle_sidebar(model, cx);
+                }
+                self.sessions.update(cx, |sessions, cx| sessions.toggle_workspace_menu(window, cx));
+            }
+            Shortcut::Zoom(step) => crate::screens::settings::zoom(model, *step, cx),
+        }
+    }
+}
+
+impl Root {
+    fn mount_shown_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ui = &self.ui;
+        if ui.view != "agent" && !self.views.contains_key(&ui.view) {
+            let view = crate::screens::view(&ui.view, self.model.clone(), window, cx);
+            self.views.insert(ui.view.clone(), view);
+        }
+        if ui.panel && !self.panels.contains_key(&ui.panel_tab) {
+            let view = crate::screens::panel(ui.panel_tab.as_deref(), self.model.clone(), window, cx);
+            self.panels.insert(ui.panel_tab.clone(), view);
+        }
+        if ui.inspector && self.inspector.is_none() {
+            self.inspector = Some(crate::screens::inspector::view(self.model.clone(), window, cx));
+        }
+        if !ui.palette {
+            self.palette = None;
+        } else if self.palette.is_none() {
+            self.palette = Some(crate::screens::palette::view(self.model.clone(), window, cx));
+        }
+    }
+}
+
+impl Root {
+    fn chat_column(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = Theme::global(cx);
+        let cached_style = StyleRefinement::default;
+        let (header, chat, bars, composer) =
+            (self.header.clone(), self.chat.clone(), self.bars_panel.element(), self.composer_panel.element());
+        let call = self.chat.read(cx).call.clone();
+        let background = self.chat.read(cx).background.clone();
+        let minimum_reading_width = theme.read_width;
+        container_query(move |bounds, window, _| {
+            let read_width = Theme::read_width_for(minimum_reading_width, bounds.width);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .key_context("AgentColumn")
+                .child(header.cached(cached_style().w_full().h(px(AGENT_HEADER_HEIGHT)).flex_shrink_0()))
+                .child(
+                    div()
+                        .w(bounds.width.min(read_width))
+                        .ml(crate::conversation::chat::reading_margin(bounds.width, read_width, window))
+                        .flex_shrink_0()
+                        .child(call.clone()),
+                )
+                .child(div().w_full().flex_1().min_h_0().child(chat))
+                .child(
+                    div()
+                        .w(bounds.width.min(read_width))
+                        .ml(crate::conversation::chat::reading_margin(bounds.width, read_width, window))
+                        .flex_shrink_0()
+                        .child(background.clone())
+                        .child(bars)
+                        .child(composer),
+                )
+        })
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+    }
+
+    fn main_column(&mut self, is_wide_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let is_agent_view = self.ui.view == "agent";
+        let screen = (!is_agent_view).then(|| self.views.get(&self.ui.view).cloned()).flatten();
+        let panel = self.ui.panel.then(|| self.panels.get(&self.ui.panel_tab).cloned()).flatten();
+        let panel_resizer = panel.is_some().then(|| self.resizer(ResizablePanel::Panel, cx));
+        let is_preview_open = cx.try_global::<PreviewState>().is_some_and(|preview| preview.open);
+        let preview_resizer = (is_agent_view && is_wide_layout && is_preview_open).then(|| self.resizer(ResizablePanel::Preview, cx));
+        let chat_column = self.chat_column(cx);
+        let viewport = window.viewport_size();
+        let sizes = self.sizes;
+        let theme = Theme::global(cx);
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .map(|main| match screen {
+                        Some(screen) => main.child(div().size_full().child(screen)),
+                        None => main
+                            .when(!is_wide_layout, |el| el.flex_col_reverse())
+                            .child(chat_column)
+                            .children(preview_resizer)
+                            .child(self.chat_side.clone())
+                            .children(self.side.clone()),
+                    }),
+            )
+            .when_some(panel, |column, panel| {
+                column.children(panel_resizer).child(
+                    div()
+                        .h(px(sizes.panel).min(viewport.height * MAX_PANEL_HEIGHT_FRACTION))
+                        .flex_shrink_0()
+                        .bg(theme.surface)
+                        .child(panel),
+                )
+            })
+    }
+
+    fn workbench(&mut self, is_wide_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let is_agent_view = self.ui.view == "agent";
+        let cached_style = StyleRefinement::default;
+        let inspector = (is_agent_view && self.ui.inspector).then(|| self.inspector.clone()).flatten();
+        let sidebar_resizer = (is_agent_view && self.ui.sidebar).then(|| self.resizer(ResizablePanel::Sidebar, cx));
+        let inspector_resizer = inspector.is_some().then(|| self.resizer(ResizablePanel::Inspector, cx));
+        let viewport = window.viewport_size();
+        let sizes = self.sizes;
+        let tiling = match window.window_decorations() {
+            Decorations::Client { tiling } => Some(tiling),
+            Decorations::Server => None,
+        };
+        let main_column = self.main_column(is_wide_layout, window, cx);
+        let theme = Theme::global(cx);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .when_some(tiling, |row, tiling| {
+                row.when(!tiling.left, |row| row.ml(px(-1.)))
+                    .when(!tiling.right, |row| row.mr(px(-1.)))
+            })
+            .when_some(sidebar_resizer, |row, resizer| {
+                row.child(self.sessions.clone().cached(cached_style().w(px(sizes.sidebar)).h_full().flex_shrink_0()))
+                    .child(resizer)
+            })
+            .child(main_column)
+            .when_some(inspector, |row, inspector| {
+                row.children(inspector_resizer).child(
+                    div()
+                        .w(px(sizes.inspector).min(viewport.width * MAX_INSPECTOR_WIDTH_FRACTION))
+                        .h_full()
+                        .flex_shrink_0()
+                        .border_l_1()
+                        .border_color(theme.line_subtle)
+                        .bg(theme.surface)
+                        .child(inspector),
+                )
+            })
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        let cached_style = StyleRefinement::default;
+        let is_wide_layout = BtwPanel::wide(window, theme);
+        let palette = self.ui.palette.then(|| self.palette.clone()).flatten();
+        let welcome = self.welcome.as_ref().map(|(view, _)| view.clone());
+        let failure = self.failure.clone().map(|error| {
+            let model = self.model.clone();
+            let locale = self.model.read(cx).store.locale().to_owned();
+            crate::screens::failure::view(&error, &locale, move |window, cx| shell::reload(&model, window, cx), cx)
+        });
+        let is_workbench_visible = welcome.is_none() && failure.is_none();
+        let body = is_workbench_visible.then(|| self.workbench(is_wide_layout, window, cx));
+        let theme = Theme::global(cx);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(theme.app)
+            .text_color(theme.fg)
+            .font_family(theme.sans.clone())
+            .child(self.title_bar.clone().cached(cached_style().w_full().h(theme.title_bar_height).flex_shrink_0()))
+            .on_drag_move::<ResizeDrag>(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, _, cx| {
+                this.drag(event.event.position, cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if this.active_resize.take().is_some() {
+                        this.sizes.store();
+                    }
+                }),
+            )
+            .children(welcome.map(|view| div().flex_1().min_h_0().child(view)))
+            .children(failure.map(|view| div().flex_1().min_h_0().child(view)))
+            .children(body)
+            .when(is_workbench_visible, |window_column| {
+                window_column.child(self.status_bar.clone().cached(cached_style().w_full().h(theme.status_bar_height).flex_shrink_0()))
+            })
+            .children(palette.map(|palette| deferred(div().absolute().size_full().child(palette)).with_priority(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ShortcutContext, Shortcut, ResizablePanel, PanelSizes, shortcut};
+    use crate::host::store::Store;
+    use crate::screens::registered_views;
+    use gpui_kit::Keystroke;
+    use serde_json::json;
+
+    fn press(keys: &'static str, shortcut_context: ShortcutContext) -> Option<Shortcut> {
+        let stroke = Keystroke::parse(keys).unwrap();
+        shortcut(&stroke.key, &stroke.modifiers, shortcut_context, &registered_views(&Store::default()))
+    }
+
+    #[test]
+    fn a_manifest_needs_a_registered_screen_to_expose_a_view_shortcut() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"featureManifests": [
+            {"id": "custom", "name": {"en": "Custom"}, "icon": "Zap", "view": {"shortcut": "F9"}},
+            {"id": "hello", "name": {"en": "Hello"}, "icon": "Zap", "view": {"shortcut": "F11"}}
+        ]}})).unwrap();
+        let views = registered_views(&store);
+        let context = ShortcutContext { workbench: true, ..Default::default() };
+        let press = |key| shortcut(key, &Default::default(), context, &views);
+        assert_eq!(press("f9"), None);
+        assert_eq!(press("f11"), Some(Shortcut::View("hello".into())));
+    }
+
+    #[test]
+    fn keys_open_the_views_and_actions_of_the_app() {
+        let shortcut_context = ShortcutContext { workbench: true, ..ShortcutContext::default() };
+        for (keys, expected) in [
+            ("ctrl-k", Shortcut::Palette),
+            ("f10", Shortcut::Palette),
+            ("ctrl-p", Shortcut::Search),
+            ("ctrl-t", Shortcut::Symbols),
+            ("ctrl-b", Shortcut::Sidebar),
+            ("ctrl-`", Shortcut::Panel),
+            ("ctrl-'", Shortcut::Panel),
+            ("ctrl-o", Shortcut::OpenFile),
+            ("ctrl-shift-o", Shortcut::OpenFolder),
+            ("ctrl-shift-n", Shortcut::NewWindow),
+            ("ctrl-,", Shortcut::View("settings".into())),
+            ("ctrl-shift-x", Shortcut::View("plugins".into())),
+            ("f2", Shortcut::WorkspaceMenu),
+            ("f3", Shortcut::View("sessions".into())),
+            ("f4", Shortcut::Agent),
+            ("f5", Shortcut::Inspector),
+            ("f6", Shortcut::View("usage".into())),
+            ("f7", Shortcut::View("agent".into())),
+            ("f8", Shortcut::View("files".into())),
+        ] {
+            assert_eq!(press(keys, shortcut_context), Some(expected), "{keys}");
+        }
+        for keys in ["k", "ctrl-x", "shift-f10", "f9", "f", "escape"] {
+            assert_eq!(press(keys, shortcut_context), None, "{keys}");
+        }
+    }
+
+    #[test]
+    fn terminals_composers_dialogs_and_the_welcome_keep_their_keys() {
+        let shortcut_context = ShortcutContext { workbench: true, ..ShortcutContext::default() };
+        let terminal = ShortcutContext { terminal: true, ..shortcut_context };
+        assert_eq!(press("ctrl-k", terminal), None);
+        assert_eq!(press("ctrl-`", terminal), Some(Shortcut::Panel));
+        assert_eq!(press("ctrl-'", terminal), Some(Shortcut::Panel));
+        assert_eq!(press("ctrl-o", ShortcutContext { composer: true, ..shortcut_context }), None);
+        assert_eq!(press("f3", ShortcutContext { editor: true, ..shortcut_context }), None);
+        assert_eq!(press("f2", ShortcutContext { editor: true, ..shortcut_context }), None);
+        let dialog = ShortcutContext { dialog: true, ..shortcut_context };
+        assert_eq!(press("f5", dialog), None);
+        assert_eq!(press("ctrl-k", dialog), Some(Shortcut::Palette));
+        let welcome = ShortcutContext::default();
+        assert_eq!(press("ctrl-k", welcome), None);
+        assert_eq!(press("f6", welcome), None);
+        assert_eq!(press("ctrl-shift-o", welcome), Some(Shortcut::OpenFolder));
+    }
+
+    #[test]
+    fn zoom_keys_work_everywhere_except_the_whiteboard() {
+        use crate::screens::settings::ZoomStep;
+        let workbench = ShortcutContext { workbench: true, ..ShortcutContext::default() };
+        for (keys, step) in [("ctrl-=", ZoomStep::In), ("ctrl-shift-=", ZoomStep::In), ("ctrl-+", ZoomStep::In), ("ctrl--", ZoomStep::Out), ("ctrl-0", ZoomStep::Reset)] {
+            for context in [workbench, ShortcutContext { terminal: true, ..workbench }, ShortcutContext { dialog: true, ..workbench }, ShortcutContext::default()] {
+                assert_eq!(press(keys, context), Some(Shortcut::Zoom(step)), "{keys}");
+            }
+        }
+        assert_eq!(press("ctrl-=", ShortcutContext { whiteboard: true, ..workbench }), None);
+        assert_eq!(press("=", workbench), None);
+    }
+
+    #[test]
+    fn panels_stay_within_the_sizes_of_the_page() {
+        let mut sizes = PanelSizes::default();
+        for (side, low, high) in
+            [(ResizablePanel::Sidebar, 210., 380.), (ResizablePanel::Inspector, 300., 760.), (ResizablePanel::Panel, 120., 640.), (ResizablePanel::Preview, 320., 1600.)]
+        {
+            sizes.set(side, 0.);
+            assert_eq!(sizes.get(side), low);
+            sizes.set(side, 5000.);
+            assert_eq!(sizes.get(side), high);
+        }
+    }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "@codebun/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "LC_ALL=pt_BR.UTF-8 bun test",
+    "remote:build": "rm -rf dist/assets dist/remote.html && vite build",
+    "icons": "bun scripts/icons.ts",
+    "start": "bun src/host/native.ts",
+    "build": "bun scripts/bundle.ts",
+    "install:local": "bun scripts/install.ts",
+    "package:rpm": "bun scripts/package-rpm.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.0",
+    "@fontsource/dm-mono": "^5.3.0",
+    "@heroui/react": "3.2.7",
+    "@heroui/styles": "3.2.7",
+    "@thednp/dommatrix": "3.1.2",
+    "pdfjs-dist": "5.7.284",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@iconify-json/lucide": "^1.2.159",
+    "@iconify-json/solar": "1.2.12",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/bun": "1.4.4",
+    "@types/qrcode": "1.5.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "5.9.3",
+    "vite": "^8.4.0"
+  }
+}

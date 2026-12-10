@@ -1,0 +1,116 @@
+import type { EventSink, NativeAgentState } from "../../domain/types";
+import { describeAcpTool, fileLocation } from "./tool-activity";
+import type { AcpSessionState } from "./acp-state";
+
+const subagentStates: Record<string, NativeAgentState> = {
+  completed: "completed",
+  done: "completed",
+  failed: "failed",
+  error: "failed",
+  cancelled: "cancelled",
+  canceled: "cancelled",
+  interrupted: "cancelled",
+};
+const subagentState = (status: unknown): NativeAgentState =>
+  subagentStates[String(status)] || "running";
+
+function toolEvent(update: any) {
+  const location = update.locations?.[0];
+  return {
+    type: "tool" as const,
+    id: update.toolCallId,
+    ...(update.sessionUpdate === "tool_call" || update.title || update.kind
+      ? describeAcpTool(update)
+      : { title: "", ...fileLocation(location?.path, location?.line) }),
+    state: update.status || "running",
+    detail:
+      update.content || update.rawOutput
+        ? JSON.stringify(update.content || update.rawOutput)
+        : undefined,
+  };
+}
+
+function receiveSubagent(
+  update: any,
+  agentName: string,
+  sink: EventSink,
+  acpState: AcpSessionState,
+) {
+  const known = {
+    id: String(update.id || update.toolCallId || ""),
+    name: update.name || update.title,
+  };
+  if (known.id && !acpState.agents.some((agent) => agent.id === known.id))
+    acpState.agents.push(known);
+  sink.emit({
+    type: "subagent",
+    id: known.id,
+    title: String(update.title || update.name || agentName),
+    state: subagentState(update.status),
+    name: update.name,
+    detail: update.detail,
+  });
+}
+
+function trackSessionSettings(update: any, acpState: AcpSessionState) {
+  if (update.sessionUpdate === "current_mode_update")
+    acpState.currentModeId = update.currentModeId;
+  if (update.sessionUpdate === "config_option_update")
+    acpState.configOptions = update.configOptions || [];
+  if (update.sessionUpdate === "available_commands_update")
+    acpState.commands = update.availableCommands || [];
+}
+
+function receiveMessageChunk(
+  update: any,
+  sink: EventSink,
+  acpState: AcpSessionState,
+) {
+  if (update.content?.type !== "text") return;
+  if (update.sessionUpdate === "agent_message_chunk") {
+    acpState.text += update.content.text;
+    sink.emit({ type: "text", text: update.content.text });
+  }
+  if (update.sessionUpdate === "agent_thought_chunk")
+    sink.emit({ type: "reasoning", text: update.content.text });
+}
+
+export function acpUpdateListener(
+  agentName: string,
+  sink: EventSink,
+  acpState: AcpSessionState,
+) {
+  return (method: string, params: any) => {
+    if (method !== "session/update") return;
+    const update = params.update;
+    trackSessionSettings(update, acpState);
+    receiveMessageChunk(update, sink, acpState);
+    if (
+      update.sessionUpdate === "tool_call" ||
+      update.sessionUpdate === "tool_call_update"
+    )
+      sink.emit(toolEvent(update));
+    if (
+      update.sessionUpdate === "subagent_update" ||
+      (update.kind === "agent" && update.subagent)
+    )
+      receiveSubagent(update, agentName, sink, acpState);
+    if (update.sessionUpdate === "plan")
+      sink.emit({
+        type: "plan",
+        text: (update.entries || [])
+          .map((planEntry: any) => `${planEntry.status}: ${planEntry.content}`)
+          .join("\n"),
+      });
+    if (update.sessionUpdate === "usage_update")
+      sink.emit({
+        type: "usage",
+        usage: {
+          contextTokens: update.used,
+          contextWindow: update.size,
+          source: "estimated",
+          estimated: true,
+        },
+      });
+  };
+}

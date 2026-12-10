@@ -1,0 +1,157 @@
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::json;
+
+use super::model::abbreviate_home;
+use super::operations::tabs_under;
+use super::ui::{Tone, button, fill, frame};
+use super::{Files, text};
+use crate::design::theme::Theme;
+
+#[derive(Default)]
+pub(super) struct Trash {
+    pub(super) paths: Vec<String>,
+    pub(super) busy: bool,
+    pub(super) error: Option<String>,
+}
+
+impl Files {
+    pub(super) fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files = cx.entity();
+        let theme = Theme::global(cx).clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let this = files.read(cx);
+            let is_portuguese = this.is_portuguese(cx);
+            let Some(trash) = &this.trash else { return dialog };
+            let unsaved: Vec<String> = tabs_under(this.dirty.iter(), &trash.paths);
+            let busy = trash.busy;
+            frame(dialog, fill(text::trash_title(is_portuguese), &[("count", &trash.paths.len().to_string())]), 480., &theme)
+                .overlay_closable(!busy)
+                .child(trash_body(trash, &unsaved, is_portuguese, &theme))
+                .footer(trash_footer(&files, busy, !unsaved.is_empty(), is_portuguese, &theme))
+        });
+    }
+
+    fn run_trash(&mut self, save_first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(trash) = &mut self.trash else { return };
+        if trash.busy {
+            return;
+        }
+        trash.busy = true;
+        trash.error = None;
+        let paths = trash.paths.clone();
+        let is_portuguese = self.is_portuguese(cx);
+        let affected: Vec<String> = tabs_under(self.dirty.iter(), &paths);
+        let saves: Vec<Task<bool>> = if save_first {
+            affected
+                .iter()
+                .filter_map(|path| self.tabs.get(path).cloned())
+                .map(|tab| tab.update(cx, |tab, cx| tab.save(None, window, cx)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        cx.notify();
+        let model = self.model.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            for task in saves {
+                if !task.await {
+                    this.update(cx, |this, cx| this.fail_trash(text::trash_failed_save(is_portuguese).to_owned(), cx)).ok();
+                    return;
+                }
+            }
+            for path in paths {
+                let Ok(call) = cx.update(|_, cx| model.read(cx).call("fileTrash", json!({ "path": path }), cx)) else { return };
+                if let Err(error) = call.await {
+                    this.update(cx, |this, cx| this.fail_trash(error, cx)).ok();
+                    return;
+                }
+                this.update_in(cx, |this, window, cx| {
+                    let gone = tabs_under(this.panes.all_tabs().iter(), std::slice::from_ref(&path));
+                    if let Some(trash) = &mut this.trash {
+                        trash.paths.retain(|pending| *pending != path);
+                    }
+                    this.close_tabs(gone, true, window, cx);
+                })
+                .ok();
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.trash = None;
+                window.close_dialog(cx);
+                this.refresh_from_disk(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn fail_trash(&mut self, error: String, cx: &mut Context<Self>) {
+        if let Some(trash) = &mut self.trash {
+            trash.busy = false;
+            trash.error = Some(error);
+        }
+        cx.notify();
+    }
+}
+
+fn trash_body(trash: &Trash, unsaved: &[String], is_portuguese: bool, theme: &Theme) -> Div {
+    let message = if trash.busy {
+        text::trash_busy(is_portuguese).to_owned()
+    } else if unsaved.is_empty() {
+        text::trash_clean(is_portuguese).to_owned()
+    } else {
+        fill(text::trash_dirty(is_portuguese), &[("count", &unsaved.len().to_string())])
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(message))
+        .child(path_list(&trash.paths, theme))
+        .when(!unsaved.is_empty(), |this| {
+            this.child(div().text_size(theme.text_sm.size).font_weight(FontWeight::MEDIUM).child(text::unsaved_files(is_portuguese)))
+                .child(path_list(unsaved, theme))
+        })
+        .when_some(trash.error.clone(), |this, error| this.child(div().text_size(theme.text_sm.size).text_color(theme.error).child(error)))
+}
+
+fn path_list(paths: &[String], theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("trash-list-{}", paths.len())))
+        .max_h(px(180.))
+        .overflow_y_scroll()
+        .font_family(theme.mono.clone())
+        .text_size(theme.text_sm.size)
+        .children(paths.iter().map(|path| div().py(px(4.)).child(abbreviate_home(path))))
+}
+
+fn trash_footer(files: &Entity<Files>, busy: bool, has_unsaved: bool, is_portuguese: bool, theme: &Theme) -> Div {
+    let run = |save_first: bool| {
+        let files = files.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            files.update(cx, |this, cx| this.run_trash(save_first, window, cx));
+        }
+    };
+    let cancel = {
+        let files = files.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            if !files.read(cx).trash.as_ref().is_some_and(|trash| trash.busy) {
+                files.update(cx, |this, _| this.trash = None);
+                window.close_dialog(cx);
+            }
+        }
+    };
+    let footer = div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap(px(8.))
+        .child(button("trash-cancel", text::cancel(is_portuguese), Tone::Ghost, false, theme).when(!busy, |this| this.on_click(cancel)));
+    if !has_unsaved {
+        return footer.child(button("trash-do", text::trash_do(is_portuguese), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(true))));
+    }
+    footer
+        .child(button("trash-save", text::trash_save(is_portuguese), Tone::Default, false, theme).when(!busy, |this| this.on_click(run(true))))
+        .child(button("trash-discard", text::trash_discard(is_portuguese), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(false))))
+}

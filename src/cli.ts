@@ -1,0 +1,95 @@
+#!/usr/bin/env bun
+import { runNativeLogin } from "./adapters/auth/native";
+import { nameProcess, namedTool } from "./adapters/process/process-name";
+import { fileURLToPath } from "node:url";
+import { nativeAdapters } from "./adapters/engines";
+import { errorMessage, isEngine } from "./domain/types";
+export const VERSION = "0.1.0";
+export function invocation() {
+  const executable = namedTool("codebun-mcp", [process.execPath]).cmd[0]!;
+  return process.execPath.endsWith("bun")
+    ? { command: executable, args: [fileURLToPath(import.meta.url)] }
+    : { command: executable, args: [] };
+}
+const usage = `CodeBun ${VERSION}
+
+Uso: cb doctor [--json]
+     cb login <codex|claude|antigravity|cursor>
+
+A interface é o app desktop do CodeBun.`;
+async function main() {
+  const argumentsList = process.argv.slice(2);
+  const [subcommand, engineArgument] = argumentsList;
+  await nameProcess(
+    subcommand === "mcp-bridge"
+      ? "codebun-mcp"
+      : subcommand === "mcp-proxy"
+        ? "codebun-mcp-proxy"
+        : "codebun-cli",
+  );
+  if (subcommand === "mcp-bridge") {
+    const { startBridge } = await import("./adapters/mcp/bridge");
+    await startBridge();
+    return;
+  }
+  if (subcommand === "mcp-proxy") {
+    const { startMcpProxy } = await import("./adapters/mcp/proxy");
+    await startMcpProxy();
+    return;
+  }
+  if (argumentsList.includes("--version")) {
+    console.log(`cb ${VERSION}`);
+    return;
+  }
+  if (argumentsList.includes("--help") || subcommand === "help") {
+    console.log(usage);
+    return;
+  }
+  if (subcommand === "login") {
+    const engine = engineArgument;
+    if (!engine || !isEngine(engine))
+      throw new Error("Use cb login codex, claude, antigravity ou cursor.");
+    await runNativeLogin(engine);
+    console.log(`Login do ${engine} concluído.`);
+    return;
+  }
+  if (subcommand === "doctor") return diagnoseAgents(argumentsList.includes("--json"));
+  console.log(usage);
+  if (argumentsList.length) process.exitCode = 1;
+}
+
+async function diagnoseAgents(asJson: boolean) {
+  const adapters = nativeAdapters();
+  const probes = await Promise.all(
+    Object.values(adapters).map((adapter) => adapter.probe()),
+  );
+  if (asJson)
+    console.log(
+      JSON.stringify(
+        {
+          codebun: VERSION,
+          platform: process.platform,
+          architecture: process.arch,
+          bun: Bun.version,
+          agents: probes,
+        },
+        null,
+        2,
+      ),
+    );
+  else {
+    console.log(
+      `CodeBun ${VERSION} · ${process.platform}/${process.arch} · Bun ${Bun.version}`,
+    );
+    for (const probe of probes)
+      console.log(
+        `${probe.available ? "✓" : "✕"} ${probe.engine}: ${probe.version || "ausente"}\n  ${probe.error || probe.auth}`,
+      );
+  }
+}
+
+if (import.meta.main)
+  main().catch((error) => {
+    console.error(`CodeBun: ${errorMessage(error)}`);
+    process.exitCode = 1;
+  });

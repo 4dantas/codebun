@@ -1,0 +1,482 @@
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::design::agents::Agents;
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: i64,
+    pub conversation_id: String,
+    pub actor_id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub sender: Option<Value>,
+    #[serde(alias = "at")]
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptDelta {
+    pub conversation_id: String,
+    pub reset: bool,
+    pub rows: Vec<Message>,
+    #[serde(default)]
+    pub first_visible_message_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    pub engine: String,
+    pub created_at: String,
+    pub current: bool,
+    pub held_elsewhere: bool,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub running: Option<bool>,
+    #[serde(default)]
+    pub waiting: Option<bool>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub unseen: Option<bool>,
+    #[serde(default)]
+    pub starred: Option<bool>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsDelta {
+    pub workspace_id: String,
+    pub reset: bool,
+    pub ids: Vec<String>,
+    pub rows: Vec<SessionSummary>,
+}
+
+#[derive(Default)]
+pub struct Sessions {
+    pub workspace_id: String,
+    rows_by_id: HashMap<String, Arc<SessionSummary>>,
+    pub list: Vec<Arc<SessionSummary>>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Changed {
+    pub snapshot: bool,
+    pub transcript: bool,
+    pub sessions: bool,
+    pub ui: bool,
+}
+
+impl Changed {
+    pub fn add(&mut self, changes: Changed) {
+        self.snapshot |= changes.snapshot;
+        self.transcript |= changes.transcript;
+        self.sessions |= changes.sessions;
+        self.ui |= changes.ui;
+    }
+}
+
+const FEATURE_CATALOG_KEYS: [&str; 3] = ["featureManifests", "features", "locale"];
+
+fn changes_feature_catalog(delta: &Map<String, Value>, snapshot: &Value) -> bool {
+    FEATURE_CATALOG_KEYS.iter().any(|key| delta.get(*key).is_some_and(|incoming| incoming != &snapshot[*key]))
+}
+
+#[derive(Default)]
+pub struct Store {
+    pub snapshot: Value,
+    pub agents: Arc<Agents>,
+    pub feature_catalog_revision: u64,
+    pub rows: Vec<Arc<Message>>,
+    pub sessions: Option<Sessions>,
+    pub ui: Ui,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ui {
+    pub view: String,
+    pub settings_section: Option<String>,
+    pub sidebar: bool,
+    pub inspector: bool,
+    pub panel: bool,
+    pub panel_tab: Option<String>,
+    pub task_id: Option<String>,
+    pub palette: bool,
+    pub remote: bool,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        let env = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
+        let panel = env("CODEBUN_UI_PANEL");
+        Self {
+            view: env("CODEBUN_UI_VIEW").unwrap_or_else(|| "agent".into()),
+            settings_section: None,
+            sidebar: true,
+            inspector: env("CODEBUN_UI_INSPECTOR").is_some(),
+            panel: panel.is_some(),
+            panel_tab: panel.filter(|tab| tab != "terminal"),
+            task_id: None,
+            palette: env("CODEBUN_UI_PALETTE").is_some(),
+            remote: false,
+        }
+    }
+}
+
+pub struct WorkspaceScope<'a> {
+    workspace: &'a Value,
+}
+
+impl<'a> WorkspaceScope<'a> {
+    pub fn read(snapshot: &'a Value) -> Self {
+        Self { workspace: &snapshot["conversation"]["workspace"] }
+    }
+
+    pub fn id(&self) -> &str {
+        self.workspace["id"].as_str().unwrap_or_default()
+    }
+
+    pub fn active_root_id(&self) -> &str {
+        self.workspace["activeRootId"].as_str().unwrap_or_default()
+    }
+
+    pub fn folders_value(&self) -> Option<&Value> {
+        self.workspace.get("folders")
+    }
+
+    pub fn folders(&self) -> &[Value] {
+        self.folders_value().and_then(Value::as_array).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn active_folder(&self) -> Option<&Value> {
+        self.folders().iter().find(|folder| folder["id"] == self.workspace["activeRootId"])
+    }
+}
+
+impl Store {
+    pub fn workspace_scope(&self) -> WorkspaceScope<'_> {
+        WorkspaceScope::read(&self.snapshot)
+    }
+
+    pub fn ready(&mut self, mut ready_reply: Value) -> Result<Changed, serde_json::Error> {
+        let snapshot = match ready_reply.get_mut("snapshot").map(Value::take) {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        let mut changed = self.apply_snapshot(snapshot, true);
+        if let Some(transcript) = ready_reply.get_mut("transcript").map(Value::take) {
+            changed.transcript |= self.apply_transcript(serde_json::from_value(transcript)?);
+        }
+        if let Some(sessions) = ready_reply.get_mut("sessions").map(Value::take).filter(|entry| !entry.is_null()) {
+            self.apply_sessions(serde_json::from_value(sessions)?);
+            changed.sessions = true;
+        }
+        Ok(changed)
+    }
+
+    pub fn event(&mut self, name: &str, payload: Value) -> Result<Changed, serde_json::Error> {
+        Ok(match name {
+            "snapshot" => match payload {
+                Value::Object(delta) => self.apply_snapshot(delta, false),
+                _ => Changed::default(),
+            },
+            "transcript" => Changed {
+                transcript: self.apply_transcript(serde_json::from_value(payload)?),
+                ..Changed::default()
+            },
+            "sessions" => {
+                self.apply_sessions(serde_json::from_value(payload)?);
+                Changed { sessions: true, ..Changed::default() }
+            }
+            _ => Changed::default(),
+        })
+    }
+
+    pub fn apply_snapshot(&mut self, mut delta: Map<String, Value>, should_replace_snapshot: bool) -> Changed {
+        if !should_replace_snapshot && self.snapshot.is_null() && !delta.contains_key("version") {
+            return Changed::default();
+        }
+        let workspace_id = |snapshot: &Value| snapshot.pointer("/conversation/workspace/id").cloned();
+        let previous_workspace_id = workspace_id(&self.snapshot);
+        let previous_conversation = self.conversation_id().map(str::to_owned);
+        if should_replace_snapshot || changes_feature_catalog(&delta, &self.snapshot) {
+            self.feature_catalog_revision += 1;
+        }
+        if should_replace_snapshot || delta.get("plugins").is_some_and(|plugins| plugins != &self.snapshot["plugins"]) {
+            let agents = Agents::read(delta.get("plugins").unwrap_or(&Value::Null));
+            if agents != *self.agents {
+                self.agents = Arc::new(agents);
+            }
+        }
+        if should_replace_snapshot || !self.snapshot.is_object() {
+            self.snapshot = Value::Object(Map::new());
+        }
+        let snapshot = self.snapshot.as_object_mut().expect("an object");
+        let task_updates = delta.remove("taskUpdates");
+        let usage_updates = delta.remove("usageUpdates");
+        let is_same_conversation = delta
+            .get("conversation")
+            .and_then(|conversation| conversation.get("id"))
+            .and_then(Value::as_str)
+            .is_none_or(|id| Some(id) == previous_conversation.as_deref());
+        let has_full_task_list = delta.contains_key("tasks");
+        merge_snapshot_fields(snapshot, delta);
+        if !(has_full_task_list && is_same_conversation) {
+            merge_task_updates(snapshot, task_updates);
+        }
+        if let (Some(Value::Object(updates)), Some(Value::Object(usage))) =
+            (usage_updates, snapshot.get_mut("usage"))
+        {
+            merge_snapshot_fields(usage, updates);
+        }
+        let mut changed = Changed { snapshot: true, ..Changed::default() };
+        if previous_workspace_id.is_some() && previous_workspace_id != workspace_id(&self.snapshot) {
+            self.rows.clear();
+            changed.transcript = true;
+        }
+        changed
+    }
+
+    pub fn apply_transcript(&mut self, delta: TranscriptDelta) -> bool {
+        if self.conversation_id().is_some_and(|id| id != delta.conversation_id) {
+            return false;
+        }
+        let first_visible_id = delta.first_visible_message_id.unwrap_or(i64::MIN);
+        let mut changed = false;
+        if delta.reset {
+            changed = !self.rows.is_empty();
+            self.rows.clear();
+        } else {
+            let expired_count = self.rows.partition_point(|row| row.id < first_visible_id);
+            if expired_count > 0 {
+                self.rows.drain(..expired_count);
+                changed = true;
+            }
+        }
+        for row in delta.rows {
+            if row.id < first_visible_id {
+                continue;
+            }
+            let row_index = self.rows.partition_point(|existing_row| existing_row.id < row.id);
+            match self.rows.get(row_index) {
+                Some(existing_row) if existing_row.id == row.id && existing_row.text == row.text => continue,
+                Some(existing_row) if existing_row.id == row.id => self.rows[row_index] = Arc::new(row),
+                _ => self.rows.insert(row_index, Arc::new(row)),
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn apply_sessions(&mut self, delta: SessionsDelta) {
+        let mut sessions = match self.sessions.take() {
+            Some(held) if !delta.reset && held.workspace_id == delta.workspace_id => held,
+            _ => Sessions { workspace_id: delta.workspace_id.clone(), ..Sessions::default() },
+        };
+        for row in delta.rows {
+            sessions.rows_by_id.insert(row.id.clone(), Arc::new(row));
+        }
+        sessions.list = delta.ids.iter().filter_map(|id| sessions.rows_by_id.get(id).cloned()).collect();
+        if sessions.rows_by_id.len() > sessions.list.len() {
+            let kept: std::collections::HashSet<&str> = delta.ids.iter().map(String::as_str).collect();
+            sessions.rows_by_id.retain(|id, _| kept.contains(id.as_str()));
+        }
+        self.sessions = Some(sessions);
+    }
+
+    pub fn locale(&self) -> &str {
+        self.snapshot.get("locale").and_then(Value::as_str).unwrap_or("en")
+    }
+
+    pub fn conversation_id(&self) -> Option<&str> {
+        self.snapshot.pointer("/conversation/id")?.as_str()
+    }
+
+    pub fn sessions_here(&self) -> Option<&Sessions> {
+        let active_workspace_id = self.snapshot.pointer("/conversation/workspace/id")?.as_str()?;
+        self.sessions.as_ref().filter(|sessions| sessions.workspace_id == active_workspace_id)
+    }
+
+    pub fn active_theme(&self) -> Option<&str> {
+        self.snapshot.pointer("/themes/active")?.as_str()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.snapshot.pointer("/principal/busy").and_then(Value::as_bool).unwrap_or(false)
+    }
+}
+
+fn merge_snapshot_fields(snapshot: &mut Map<String, Value>, delta: Map<String, Value>) {
+    for (field_name, field_value) in delta {
+        if field_value.is_null() {
+            snapshot.remove(&field_name);
+        } else {
+            snapshot.insert(field_name, field_value);
+        }
+    }
+}
+
+fn merge_task_updates(snapshot: &mut Map<String, Value>, task_updates: Option<Value>) {
+    if let (Some(Value::Array(updates)), Some(Value::Array(tasks))) =
+        (task_updates, snapshot.get_mut("tasks"))
+    {
+        let updated_task_ids: Vec<&str> = updates.iter().filter_map(|task| task.get("id")?.as_str()).collect();
+        tasks.retain(|task| task.get("id").and_then(Value::as_str).is_none_or(|id| !updated_task_ids.contains(&id)));
+        tasks.extend(updates);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn row(id: i64, text: &str) -> Value {
+        json!({"id": id, "conversationId": "c1", "actorId": "main", "role": "assistant", "text": text, "recordedAt": "2026-12-02T00:00:00Z"})
+    }
+
+    #[test]
+    fn agent_display_follows_plugin_updates_and_reuses_the_cache_for_other_deltas() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"plugins": [
+            {"id": "first", "name": "First"},
+            {"id": "new-agent", "name": "New Agent", "display": {
+                "brandColor": {"light": 0x123456, "dark": 0xabcdef},
+                "icon": "new.svg", "preservesIconColors": true, "dashboardOrder": 0,
+            }},
+        ]}})).unwrap();
+        let initial = store.agents.clone();
+        assert_eq!(initial.ids(), ["first", "new-agent"]);
+        assert_eq!(initial.dashboard_ids(), ["new-agent", "first"]);
+        assert_eq!(initial.name("new-agent"), "New Agent");
+        assert_eq!(initial.name("unknown"), "unknown");
+        assert!(initial.icon("first").is_none());
+        let icon = initial.icon("new-agent").unwrap();
+        assert_eq!(icon.path, "providers/new.svg");
+        assert!(icon.preserves_colors);
+        assert_eq!(initial.color("new-agent", false), Some(gpui_kit::rgb(0x123456).into()));
+        assert_eq!(initial.color("new-agent", true), Some(gpui_kit::rgb(0xabcdef).into()));
+
+        store.event("snapshot", json!({"principal": {"busy": true}})).unwrap();
+        assert!(Arc::ptr_eq(&store.agents, &initial));
+        store.event("snapshot", json!({"plugins": [{"id": "new-agent", "name": "Renamed"}]})).unwrap();
+        assert_eq!(store.agents.name("new-agent"), "Renamed");
+        assert_eq!(store.agents.name("first"), "first");
+        store.event("snapshot", json!({"plugins": null})).unwrap();
+        assert!(store.agents.ids().is_empty());
+    }
+
+    #[test]
+    fn feature_catalog_revision_moves_only_when_manifests_flags_or_locale_change() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"locale": "pt", "features": {"git": true}, "featureManifests": [{"id": "git"}]}})).unwrap();
+        let after_ready = store.feature_catalog_revision;
+        store.event("snapshot", json!({"principal": {"busy": true}, "features": {"git": true}, "locale": "pt"})).unwrap();
+        assert_eq!(store.feature_catalog_revision, after_ready);
+        store.event("snapshot", json!({"features": {"git": false}})).unwrap();
+        assert_eq!(store.feature_catalog_revision, after_ready + 1);
+        store.event("snapshot", json!({"locale": "en"})).unwrap();
+        assert_eq!(store.feature_catalog_revision, after_ready + 2);
+        store.event("snapshot", json!({"featureManifests": [{"id": "git"}, {"id": "lsp"}]})).unwrap();
+        assert_eq!(store.feature_catalog_revision, after_ready + 3);
+    }
+
+    #[test]
+    fn snapshot_merges_like_the_webview() {
+        let mut store = Store::default();
+        assert_eq!(store.apply_snapshot(json!({"notice": "x"}).as_object().unwrap().clone(), false), Changed::default());
+        store.ready(json!({
+            "snapshot": {"version": "1", "conversation": {"id": "c1", "workspace": {"id": "w1"}}, "principal": {"busy": false},
+                         "tasks": [{"id": "a", "v": 1}, {"id": "b", "v": 1}], "usage": {"main": 1, "a": 2}, "notice": "old"},
+            "transcript": {"conversationId": "c1", "reset": true, "rows": [row(1, "hi")]}
+        })).unwrap();
+        assert_eq!(store.rows.len(), 1);
+        store.event("snapshot", json!({"principal": {"busy": true}, "notice": null, "taskUpdates": [{"id": "a", "v": 2}], "usageUpdates": {"a": null, "b": 3}})).unwrap();
+        assert!(store.busy());
+        assert_eq!(store.snapshot.get("notice"), None);
+        assert_eq!(store.snapshot["tasks"], json!([{"id": "b", "v": 1}, {"id": "a", "v": 2}]));
+        assert_eq!(store.snapshot["usage"], json!({"main": 1, "b": 3}));
+        store.event("snapshot", json!({"tasks": [{"id": "c"}], "conversation": {"id": "c2", "workspace": {"id": "w2"}}})).unwrap();
+        assert_eq!(store.snapshot["tasks"], json!([{"id": "c"}]));
+        assert!(store.rows.is_empty());
+    }
+
+    #[test]
+    fn transcript_patches_rows_in_place() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"version": "1", "conversation": {"id": "c1", "workspace": {"id": "w"}}},
+                           "transcript": {"conversationId": "c1", "reset": true, "rows": [row(1, "a"), row(3, "c")]}})).unwrap();
+        let kept = store.rows[0].clone();
+        assert!(store.event("transcript", json!({"conversationId": "c1", "reset": false, "rows": [row(1, "a"), row(3, "cd"), row(2, "b")]})).unwrap().transcript);
+        assert!(std::sync::Arc::ptr_eq(&kept, &store.rows[0]));
+        assert_eq!(store.rows.iter().map(|row| (row.id, row.text.as_str())).collect::<Vec<_>>(), [(1, "a"), (2, "b"), (3, "cd")]);
+        assert!(!store.event("transcript", json!({"conversationId": "c1", "reset": false, "rows": [row(3, "cd")]})).unwrap().transcript);
+        assert!(!store.event("transcript", json!({"conversationId": "other", "reset": false, "rows": [row(9, "x")]})).unwrap().transcript);
+        store.event("transcript", json!({"conversationId": "c1", "reset": false, "firstVisibleMessageId": 2, "rows": [row(4, "d")]})).unwrap();
+        assert_eq!(store.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [2, 3, 4]);
+    }
+
+    #[test]
+    fn sessions_follow_ids_and_reset() {
+        let row = |id: &str, title: &str| json!({"id": id, "title": title, "engine": "codex", "createdAt": "t", "current": false, "heldElsewhere": false});
+        let mut store = Store::default();
+        store.event("sessions", json!({"workspaceId": "w", "reset": true, "ids": ["a", "b"], "rows": [row("a", "A"), row("b", "B")]})).unwrap();
+        let untouched = store.sessions.as_ref().unwrap().list[1].clone();
+        store.event("sessions", json!({"workspaceId": "w", "reset": false, "ids": ["b", "a"], "rows": [row("a", "A2")]})).unwrap();
+        let list = &store.sessions.as_ref().unwrap().list;
+        assert_eq!(list.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["B", "A2"]);
+        assert!(std::sync::Arc::ptr_eq(&untouched, &list[0]));
+        store.event("sessions", json!({"workspaceId": "w", "reset": false, "ids": ["a"], "rows": []})).unwrap();
+        assert_eq!(store.sessions.as_ref().unwrap().list.len(), 1);
+        assert_eq!(store.sessions.as_ref().unwrap().rows_by_id.len(), 1);
+        store.ready(json!({"snapshot": {"version": 1, "conversation": {"id": "c", "workspace": {"id": "w"}}}})).unwrap();
+        assert_eq!(store.sessions_here().map(|sessions| sessions.list.len()), Some(1));
+        store.event("snapshot", json!({"conversation": {"id": "d", "workspace": {"id": "v"}}})).unwrap();
+        assert!(store.sessions_here().is_none());
+    }
+}
+
+#[cfg(test)]
+mod workspace_scope_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn workspace_scope_borrows_folders_and_matches_the_active_id() {
+        let mut store = Store::default();
+        assert!(store.workspace_scope().folders().is_empty());
+        assert!(store.workspace_scope().active_folder().is_none());
+        store.snapshot = json!({"conversation":{"workspace":{
+            "id":"workspace", "activeRootId":"second", "folders":[{"id":"first"},{"id":"second","path":"/active"}]
+        }}});
+        let scope = store.workspace_scope();
+        assert_eq!((scope.id(), scope.active_root_id()), ("workspace", "second"));
+        assert!(std::ptr::eq(scope.active_folder().unwrap(), &scope.folders()[1]));
+        store.snapshot["conversation"]["workspace"]["activeRootId"] = json!("missing");
+        assert!(store.workspace_scope().active_folder().is_none());
+        assert_eq!(store.workspace_scope().folders().len(), 2);
+        store.snapshot["conversation"]["workspace"]["folders"] = json!({});
+        assert!(store.workspace_scope().folders().is_empty());
+    }
+}

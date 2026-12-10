@@ -1,0 +1,582 @@
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{
+    Disableable as _, Icon, Sizable as _, VirtualListScrollHandle, WindowExt as _, v_virtual_list,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::conversation::session_analysis::{OpenSessionAnalysis, ShowAnalysisMessage};
+use crate::design::i18n::pick;
+use crate::design::kit;
+use crate::host::model::{Model, ModelEvent};
+use crate::host::store::{SessionSummary, SessionsDelta, Store};
+use crate::design::theme::{ControlHeights, Theme};
+
+mod dialogs;
+mod row_menu;
+mod header;
+mod folder_summary;
+mod listing;
+mod live_state;
+mod marks;
+mod projects;
+mod rows;
+#[cfg(test)]
+mod tests;
+mod time;
+mod types;
+
+pub use dialogs::confirm_delete;
+pub use listing::*;
+pub use live_state::*;
+pub use time::*;
+pub use types::*;
+use marks::*;
+use row_menu::*;
+use dialogs::confirm_remove_project;
+use folder_summary::FolderSummary;
+use projects::no_conversations_hint;
+
+const LIST_PAD_X: f32 = 6.0;
+const LIST_PAD_Y: f32 = 8.0;
+const NESTED_ROW_INDENT: Pixels = px(20.);
+const PROJECT_TOP_GAP: Pixels = px(6.);
+const ROW_GAP: Pixels = px(2.);
+const SKELETON_VERTICAL_PADDING: Pixels = px(3.);
+const VIRTUAL_ROW_WIDTH: Pixels = px(240.);
+const ERROR_ROW_HEIGHT: f32 = 64.0;
+const MIN_SIDEBAR_WIDTH_FOR_RELATIVE_TIMES: Pixels = px(250.);
+const LOADING_SKELETON_ROWS: usize = 4;
+const RECENTS_SHOWN_BEFORE_SHOW_MORE: usize = 8;
+const DURATION_TICK: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug)]
+enum VirtualRow {
+    SessionRow {
+        row_key: SharedString,
+        session: ResolvedSession,
+    },
+    SkeletonRow,
+    ErrorRow(SharedString),
+    EmptyFiltered,
+    ShowMore {
+        project_path: Option<String>,
+        hidden: usize,
+        expanded: bool,
+    },
+    ProjectHint(SharedString),
+    CurrentProject {
+        name: SharedString,
+        path: Option<String>,
+        summary: FolderSummary,
+    },
+    ProjectFolder {
+        project: ProjectSummary,
+        summary: FolderSummary,
+    },
+    ProjectSession(SessionSummary),
+    ElsewhereSession(BackgroundSession),
+    UnlistedWorkspace(BackgroundSession),
+    ArchivedProjectsToggle(usize),
+    ArchivedProject(ProjectSummary),
+}
+
+impl VirtualRow {
+    fn height(&self, controls: ControlHeights) -> Pixels {
+        match self {
+            Self::CurrentProject { .. } | Self::ProjectFolder { .. } => controls.md + PROJECT_TOP_GAP,
+            Self::SkeletonRow => controls.xs + SKELETON_VERTICAL_PADDING * 2.,
+            Self::ErrorRow(_) => error_row_height(controls),
+            Self::EmptyFiltered => controls.lg,
+            Self::ShowMore { .. } => controls.sm,
+            _ => controls.sm + ROW_GAP,
+        }
+    }
+}
+
+fn error_row_height(controls: ControlHeights) -> Pixels {
+    px(ERROR_ROW_HEIGHT).max(controls.xs + controls.lg)
+}
+
+pub struct SessionsView {
+    open_session_analysis: OpenSessionAnalysis,
+    model: Entity<Model>,
+    sidebar_snapshot: SidebarSnapshot,
+    search_open: bool,
+    workspace_menu: Option<crate::shell::Popup>,
+    query: String,
+    filter: SessionFilter,
+    shown_session_limits: HashMap<Option<String>, usize>,
+    is_current_project_collapsed: bool,
+    is_command_pending: bool,
+    sessions_requested_for_workspace: Option<String>,
+    sessions_error: Option<String>,
+    expanded_projects: HashSet<String>,
+    finished_elsewhere: Vec<BackgroundSession>,
+    project_sessions: HashMap<String, Result<Vec<SessionSummary>, String>>,
+    archived_projects_open: bool,
+    hovered_row: Option<SharedString>,
+    open_menu_row: Option<SharedString>,
+    row_focus: HashMap<SharedString, SessionRowFocus>,
+    now_ms: i64,
+    is_duration_timer_running: bool,
+    rows: Vec<VirtualRow>,
+    item_sizes: Rc<Vec<Size<Pixels>>>,
+    item_control_heights: ControlHeights,
+    scroll_handle: VirtualListScrollHandle,
+    search_input: Entity<InputState>,
+    _changes: Subscription,
+    _search_subscription: Subscription,
+    _duration_timer: Option<Task<()>>,
+}
+
+struct SessionRowFocus {
+    open: FocusHandle,
+    actions: FocusHandle,
+}
+
+impl SessionsView {
+    pub fn new(model: Entity<Model>, open_session_analysis: OpenSessionAnalysis, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial_snapshot = SidebarSnapshot::from_store(&model.read(cx).store);
+        let placeholder = pick(
+            &initial_snapshot.locale,
+            "Buscar sessões",
+            "Search sessions",
+        );
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+
+        let _search_subscription = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let next = input.read(cx).value().to_string();
+                if next != this.query {
+                    this.query = next;
+                    this.rebuild_rows(cx);
+                    cx.notify();
+                }
+            }
+        });
+
+        let _changes = cx.subscribe_in(
+            &model,
+            window,
+            |this, model, event: &ModelEvent, window, cx| {
+                let ModelEvent::Changed(changed) = event else {
+                    return;
+                };
+                if !changed.sessions && !changed.snapshot && !changed.ui {
+                    return;
+                }
+                let mut dirty = changed.sessions;
+                if changed.sessions {
+                    this.sessions_error = None;
+                }
+                if changed.snapshot || changed.ui {
+                    let next_slice = SidebarSnapshot::from_store(&model.read(cx).store);
+                    if next_slice != this.sidebar_snapshot {
+                        let locale_changed = this.sidebar_snapshot.locale != next_slice.locale;
+                        let ws_changed =
+                            this.sidebar_snapshot.workspace_id != next_slice.workspace_id;
+                        let projects_changed = this.sidebar_snapshot.projects != next_slice.projects;
+                        keep_finished_elsewhere(
+                            &mut this.finished_elsewhere,
+                            &this.sidebar_snapshot.background,
+                            &next_slice.background,
+                            next_slice.conversation_id.as_deref(),
+                        );
+                        this.sidebar_snapshot = next_slice;
+                        dirty = true;
+                        if locale_changed {
+                            let search_placeholder = pick(
+                                &this.sidebar_snapshot.locale,
+                                "Buscar sessões",
+                                "Search sessions",
+                            );
+                            this.search_input.update(cx, |state, cx| {
+                                state.set_placeholder(search_placeholder, window, cx);
+                            });
+                        }
+                        if ws_changed || projects_changed {
+                            this.refresh_expanded_projects(cx);
+                        }
+                        if ws_changed {
+                            this.sessions_error = None;
+                            this.sessions_requested_for_workspace = None;
+                        }
+                    }
+                }
+                this.fetch_sessions_once_per_workspace(cx);
+                if dirty {
+                    this.now_ms = current_epoch_ms();
+                    this.rebuild_rows(cx);
+                    this.sync_duration_timer(cx);
+                    cx.notify();
+                }
+            },
+        );
+
+        let mut view = Self {
+            model,
+            sidebar_snapshot: initial_snapshot,
+            search_open: false,
+            workspace_menu: None,
+            query: String::new(),
+            filter: SessionFilter::All,
+            shown_session_limits: HashMap::new(),
+            is_current_project_collapsed: false,
+            is_command_pending: false,
+            sessions_requested_for_workspace: None,
+            sessions_error: None,
+            expanded_projects: HashSet::new(),
+            finished_elsewhere: Vec::new(),
+            project_sessions: HashMap::new(),
+            archived_projects_open: false,
+            hovered_row: None,
+            open_menu_row: None,
+            row_focus: HashMap::new(),
+            now_ms: current_epoch_ms(),
+            is_duration_timer_running: false,
+            rows: Vec::new(),
+            item_sizes: Rc::new(Vec::new()),
+            item_control_heights: Theme::global(cx).control,
+            scroll_handle: VirtualListScrollHandle::new(),
+            search_input,
+            _changes,
+            _search_subscription,
+            open_session_analysis,
+            _duration_timer: None,
+        };
+        view.fetch_sessions_once_per_workspace(cx);
+        view.rebuild_rows(cx);
+        view.sync_duration_timer(cx);
+        view
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.sidebar_snapshot.switching || self.is_command_pending
+    }
+
+    pub(super) fn fetch_sessions_once_per_workspace(&mut self, cx: &mut Context<Self>) {
+        let (ready, missing_sessions) = {
+            let model = self.model.read(cx);
+            (model.ready, model.store.sessions_here().is_none())
+        };
+        if !ready || !missing_sessions {
+            return;
+        }
+        let workspace_id = self.sidebar_snapshot.workspace_id.clone();
+        if workspace_id.is_empty() || self.sessions_requested_for_workspace.as_deref() == Some(workspace_id.as_str()) {
+            return;
+        }
+        self.sessions_requested_for_workspace = Some(workspace_id.clone());
+        self.request_sessions_reload(workspace_id, cx);
+    }
+
+    pub(super) fn request_sessions_reload(&mut self, workspace_id: String, cx: &mut Context<Self>) {
+        let call = self.model.read(cx).call("sessions", Value::Null, cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = call.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sidebar_snapshot.workspace_id != workspace_id {
+                    return;
+                }
+                match outcome {
+                    Ok(Value::Array(items)) => {
+                        if let Ok(parsed) =
+                            serde_json::from_value::<Vec<SessionSummary>>(Value::Array(items))
+                        {
+                            let ids = parsed.iter().map(|session| session.id.clone()).collect();
+                            this.model.update(cx, |model, cx| {
+                                if model.store.sessions_here().is_none() {
+                                    model.store.apply_sessions(SessionsDelta {
+                                        workspace_id: workspace_id.clone(),
+                                        reset: true,
+                                        ids,
+                                        rows: parsed,
+                                    });
+                                    cx.emit(ModelEvent::Changed(crate::host::store::Changed {
+                                        sessions: true,
+                                        ..Default::default()
+                                    }));
+                                }
+                            });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        this.sessions_error = Some(error);
+                        this.rebuild_rows(cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn sync_duration_timer(&mut self, cx: &mut Context<Self>) {
+        if !self.is_duration_timer_running {
+            self._duration_timer = None;
+            return;
+        }
+        if self._duration_timer.is_some() {
+            return;
+        }
+        self._duration_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DURATION_TICK).await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if !this.is_duration_timer_running {
+                            return false;
+                        }
+                        this.now_ms = current_epoch_ms();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        let has_sessions_list;
+        let resolved = {
+            let store = &self.model.read(cx).store;
+            has_sessions_list = store.sessions_here().is_some();
+            let raw_list: &[Arc<SessionSummary>] = store
+                .sessions_here()
+                .map_or(&[], |sessions| sessions.list.as_slice());
+            let live_ref = if store.snapshot.is_object() {
+                Some(&self.sidebar_snapshot.current_live)
+            } else {
+                None
+            };
+            merge_background_sessions(
+                raw_list,
+                &self.sidebar_snapshot.background,
+                live_ref,
+                self.sidebar_snapshot.conversation_id.as_deref(),
+            )
+        };
+
+        self.is_duration_timer_running = resolved
+            .here
+            .iter()
+            .any(|session| session.state == SessionState::Running && session.started_at.is_some())
+            || resolved.elsewhere.iter().any(|session| {
+                !session.waiting && session.state.as_deref() != Some("waiting") && session.started_at.is_some()
+            });
+
+        let filtered = !self.query.trim().is_empty() || self.filter != SessionFilter::All;
+        let matches: Vec<ResolvedSession> = resolved
+            .here
+            .into_iter()
+            .filter(|session| {
+                matches_session(
+                    session,
+                    &self.query,
+                    self.filter,
+                    &self.sidebar_snapshot.workspace_name,
+                    &self.sidebar_snapshot.agents,
+                )
+            })
+            .collect();
+
+        let (starred, recents) = partition_sidebar_sections(&matches);
+
+        let mut session_rows = Vec::with_capacity(matches.len() + starred.len() + 2);
+
+        let has_starred = !starred.is_empty();
+        for session in starred {
+            session_rows.push(VirtualRow::SessionRow {
+                row_key: SharedString::from(format!("star:{}", session.id)),
+                session,
+            });
+        }
+
+        if let Some(err) = &self.sessions_error {
+            session_rows.push(VirtualRow::ErrorRow(SharedString::from(err.clone())));
+        } else if !has_sessions_list {
+            for _ in 0..LOADING_SKELETON_ROWS {
+                session_rows.push(VirtualRow::SkeletonRow);
+            }
+        } else if recents.is_empty() && !has_starred {
+            if filtered {
+                session_rows.push(VirtualRow::EmptyFiltered);
+            } else {
+                session_rows.push(VirtualRow::ProjectHint(no_conversations_hint(&self.sidebar_snapshot.locale)));
+            }
+        } else {
+            let (shown, hidden) = if filtered {
+                (recents, 0)
+            } else {
+                collapse_recents(recents, self.shown_session_limit(&None))
+            };
+            let shown_count = shown.len();
+            for session in shown {
+                session_rows.push(VirtualRow::SessionRow {
+                    row_key: SharedString::from(session.id.clone()),
+                    session,
+                });
+            }
+            if !filtered {
+                session_rows.extend(self.show_more_row(None, shown_count, hidden));
+            }
+        }
+
+        let summary = FolderSummary::from_current(&matches, has_sessions_list);
+        let rows = self.project_tree_rows(session_rows, summary);
+
+        self.row_focus.retain(|key, _| {
+            rows.iter()
+                .any(|row| matches!(row, VirtualRow::SessionRow { row_key, .. } if row_key == key))
+        });
+
+        self.rows = rows;
+        self.resize_virtual_rows(Theme::global(cx).control);
+    }
+
+    fn resize_virtual_rows(&mut self, controls: ControlHeights) {
+        self.item_sizes = Rc::new(self.rows.iter().map(|row| size(VIRTUAL_ROW_WIDTH, row.height(controls))).collect());
+        self.item_control_heights = controls;
+    }
+
+    pub(super) fn run_act(
+        &mut self,
+        command: &'static str,
+        input: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        self.is_command_pending = true;
+        cx.notify();
+        let task = self.model.read(cx).call(command, input, cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_command_pending = false;
+                cx.notify();
+                if let Err(error) = result {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.push_notification(Notification::error(error), cx);
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn run_change(
+        &mut self,
+        command: &'static str,
+        input: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.model.read(cx).call(command, input, cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = task.await {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::error(error), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open {
+            self.search_open = false;
+            let had_filters = !self.query.is_empty() || self.filter != SessionFilter::All;
+            self.query.clear();
+            self.filter = SessionFilter::All;
+            self.search_input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+            if had_filters {
+                self.rebuild_rows(cx);
+            }
+        } else {
+            self.search_open = true;
+            self.search_input.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Render for SessionsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx);
+        if self.item_control_heights != theme.control {
+            self.resize_virtual_rows(theme.control);
+        }
+        let entity = cx.entity();
+        let item_sizes = self.item_sizes.clone();
+        let scroll_handle = self.scroll_handle.clone();
+        let shows_relative_times = Theme::global(cx).sidebar_width >= MIN_SIDEBAR_WIDTH_FOR_RELATIVE_TIMES;
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .border_r_1()
+            .border_color(theme.line_subtle)
+            .font_family(theme.sans.clone())
+            .text_size(theme.text_base.size)
+            .text_color(theme.fg)
+            .child(self.render_header(cx))
+            .when(self.search_open, |element| element.child(self.render_search_bar(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        v_virtual_list(
+                            entity,
+                            "sessions-virtual-list",
+                            item_sizes,
+                            move |view, visible_range, window, cx| {
+                                visible_range
+                                    .map(|row_index| {
+                                        view.render_virtual_item(
+                                            row_index,
+                                            shows_relative_times,
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                    .collect()
+                            },
+                        )
+                        .track_scroll(&scroll_handle)
+                        .px(px(LIST_PAD_X))
+                        .py(px(LIST_PAD_Y)),
+                    )
+                    .child(Scrollbar::vertical(&self.scroll_handle)),
+            )
+    }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "@codebun/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "cb": "bin/cb"
+  },
+  "scripts": {
+    "test": "LC_ALL=pt_BR.UTF-8 bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun scripts/build.ts",
+    "install:local": "bun scripts/install.ts",
+    "smoke": "bun scripts/smoke.ts",
+    "format": "prettier --write src tests scripts/*.ts",
+    "test:binary": "CODEBUN_TEST_BINARY=./dist/cb bun test tests/mcp.test.ts",
+    "desktop": "bun desktop/src/host/native.ts",
+    "desktop:build": "bun desktop/scripts/bundle.ts",
+    "desktop:install": "bun desktop/scripts/install.ts",
+    "desktop:rpm": "bun desktop/scripts/package-rpm.ts",
+    "brand": "bun scripts/brand.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.318",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "jsonc-parser": "3.3.1",
+    "@iarna/toml": "2.2.5",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "@types/bun": "1.4.4",
+    "prettier": "3.9.10",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "bun": ">=1.4.3"
+  }
+}

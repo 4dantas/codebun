@@ -1,0 +1,45 @@
+import type { EngineId, Message, NativeSession, Task } from "../domain/types";
+
+export interface Actor {
+  id: string;
+  name?: string;
+  engine: EngineId;
+  generation: number;
+  depth: number;
+  session?: NativeSession;
+  sessionRoots?: string[];
+  busy?: Promise<void>;
+  stopRequested?: boolean;
+  task?: Task;
+  text: string;
+  segment?: {
+    id: number;
+    role: "assistant" | "reasoning";
+    text: string;
+    savedLength: number;
+    sender: NonNullable<Message["sender"]>;
+  };
+  steps?: Map<string, number>;
+  startedAt?: number;
+  orchestration?: string;
+  conversationContext?: { session: NativeSession; digest: string };
+  inbox: string[];
+  state: string;
+  needsHandoff?: boolean;
+  handoffAfter?: number;
+  compactions?: number;
+  goalContext?: { session: NativeSession; digest: string };
+  metrics?: {
+    projectId: string;
+    cwd: string;
+    origin: string;
+    nativeId?: string;
+    model?: string;
+    effort?: string;
+  };
+  callStartedAt?: string;
+  sideQuestion?: boolean;
+  forwardedQuestionCount?: number;
+  callTarget?: string;
+  pendingCallQuestionIds?: string[];
+}

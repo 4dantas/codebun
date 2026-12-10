@@ -1,0 +1,497 @@
+import type { DocumentCommands } from "./document-commands";
+import type { MemoryCommands } from "./memory";
+import type { BrowserStatus, CodegraphStatus } from "../../../src/domain/managed-tools";
+import type {
+  AgentUsage,
+  Attachment,
+  Availability,
+  ChangeSet,
+  Conversation,
+  Delegation,
+  EngineId,
+  GoalState,
+  GoalStep,
+  GoalStepStatus,
+  Message,
+  Mode,
+  ModelOption,
+  NativeAgent,
+  Permission,
+  PermissionAnswer,
+  PlanProposal,
+  QueuedMessage,
+  Task,
+  ToolStep,
+  Usage,
+  AgentFileWrite,
+} from "../../../src/domain/types";
+import type { LearningMode } from "../../../src/domain/models/types";
+import type { LoginRequest } from "../../../src/domain/authentication";
+import type { AgentUpdate } from "../../../src/domain/updates";
+import type { Limits } from "../../../src/domain/limits";
+import type { AgentConnectionStatus } from "../../../src/domain/agent-connections";
+import type { FeatureManifest } from "../features/api/manifest";
+import type { RtkStatus } from "../../../src/domain/rtk";
+import type { ProfiledModel } from "../../../src/domain/models/types";
+import type { SavedInsights } from "../../../src/domain/insights";
+import type { AgentSessionResources } from "../../../src/domain/agent-profile";
+import type {
+  CuratedMcp,
+  ExternalTargetId,
+  ExternalTargetStatus,
+  ManagedMcp,
+  ManagedSkill,
+} from "../../../src/domain/mcp-registry";
+import type { ExtensionId, ExtensionInstallResult, IconPackSnapshot } from "./extensions";
+import type { ThemeId, ThemeScope, ThemeSnapshot } from "./themes";
+import type { VoiceSettings } from "../../../src/domain/voice";
+import type { Locale } from "../../../src/i18n";
+import type { ContainerEngine, ContainerInventory, ProjectCommands } from "./projects";
+import type { RemoteStatus } from "./remote";
+
+export type { FileEntry, Preview } from "../../../src/domain/workspace-files";
+export type {
+  AgentConnectionStatus,
+  AgentUsage,
+  Attachment,
+  Availability,
+  Conversation,
+  CuratedMcp,
+  Delegation,
+  EngineId,
+  ExternalTargetId,
+  ExternalTargetStatus,
+  GoalState,
+  GoalStep,
+  GoalStepStatus,
+  Limits,
+  Locale,
+  LoginRequest,
+  ManagedMcp,
+  ManagedSkill,
+  Message,
+  Mode,
+  ModelOption,
+  NativeAgent,
+  Permission,
+  PermissionAnswer,
+  PlanProposal,
+  QueuedMessage,
+  RtkStatus,
+  Task,
+  Usage,
+};
+export type {
+  ToolStep,
+  ToolKind,
+  TaskState,
+  UsageWindow,
+  Workspace,
+  RootFolder,
+  ChangeSet,
+} from "../../../src/domain/types";
+
+export interface TerminalInfo {
+  id: string;
+  title: string;
+  kind: "shell" | "login" | "setup" | "command";
+  rootId?: string;
+  cwd?: string;
+  commandId?: string;
+  commandExitCode?: number;
+  engine?: EngineId;
+  hidden?: boolean;
+  exitCode?: number;
+}
+
+export interface Snapshot {
+  revision: number;
+  version: string;
+  locale: Locale;
+  welcome: boolean;
+  conversation: Conversation;
+  principal: {
+    id: string;
+    engine: EngineId;
+    model?: string;
+    effort?: string;
+    state: string;
+    busy: boolean;
+    startedAt?: number;
+  };
+  model?: ModelOption;
+  modelCatalogue?: { engine: EngineId; models: ModelOption[] };
+  goal?: GoalState;
+  planProposal?: PlanProposal;
+  tasks: Task[];
+  nativeAgents: NativeAgent[];
+  activity: Record<string, ToolStep & { at: number }>;
+  permissions: Permission[];
+  queue: QueuedMessage[];
+  queuePaused: boolean;
+  loginRequests: LoginRequest[];
+  notice: string;
+  delegation: Delegation;
+  autoDelegate: boolean;
+  routingLearning: LearningMode;
+  autoEscalate: boolean;
+  reviewDeliveries: boolean;
+  updates: AgentUpdate[];
+  availability: { workspace: Availability; session?: Availability; agents: EngineId[] };
+  limits: Limits;
+  limitRange: Record<keyof Limits, { min: number; max: number }>;
+  plan: string;
+  switching: boolean;
+  switchTarget?: {
+    engine: EngineId;
+    mode: Mode;
+    model?: string;
+    effort?: string;
+    ultracode?: boolean;
+  };
+  usage: Record<string, Usage>;
+  usageReports: AgentUsage[];
+  usageLoading: boolean;
+  plugins: AgentConnectionStatus[];
+  features: Record<string, boolean>;
+  featureManifests?: FeatureManifest[];
+  themes?: ThemeSnapshot;
+  iconPacks?: IconPackSnapshot;
+  rtk?: RtkStatus;
+  background: BackgroundSession[];
+  terminals: TerminalInfo[];
+  voice: VoiceState;
+  sideConversation?: import("./btw").BtwState;
+  draft: { text: string; attachments: Attachment[] };
+  projects: ProjectSummary[];
+}
+
+export interface ProjectSummary {
+  path: string;
+  workspaceId: string;
+  name: string;
+  archived: boolean;
+  current: boolean;
+}
+
+export interface VoiceState {
+  supported: boolean;
+  installed: boolean;
+  downloadBytes: number;
+  installing?: number;
+  whiteboardRecording?: "starting" | "recording" | "transcribing";
+  dictation?: "starting" | "recording" | "transcribing";
+  call?: {
+    state: "connecting" | "listening" | "transcribing" | "thinking" | "speaking";
+    muted: boolean;
+    answeredAt?: number;
+    agent: { engine: EngineId; model?: string };
+    task?: { id: string; name: string };
+  };
+  callAgent?: { engine: EngineId; model?: string; effort?: string };
+}
+
+export type { VoiceSettings };
+
+export type SessionState = "idle" | "running" | "waiting" | "finished";
+
+export interface BackgroundSession {
+  workspaceId: string;
+  id: string;
+  title: string;
+  engine: EngineId;
+  workspace: string;
+  waiting: boolean;
+  state?: "running" | "waiting";
+  startedAt?: string;
+  updatedAt?: string;
+}
+
+export type SnapshotDelta = { [K in keyof Snapshot]?: Snapshot[K] | null } & {
+  taskUpdates?: Task[];
+  usageUpdates?: Record<string, Snapshot["usage"][string] | null>;
+};
+
+export interface TranscriptDelta {
+  conversationId: string;
+  reset: boolean;
+  rows: Message[];
+  firstVisibleMessageId?: number;
+}
+
+export interface ModalView {
+  id: string;
+  replaceId?: string;
+  kind?: "usage" | "work" | "agent" | "menu" | "attachment" | "orchestrator" | "file";
+  title: string;
+  text?: string;
+  path?: string;
+  choices?: {
+    name: string;
+    description?: string;
+    value: string;
+    busy?: boolean;
+  }[];
+  selectedValue?: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  engine: EngineId;
+  createdAt: string;
+  current: boolean;
+  heldElsewhere: boolean;
+  folder?: string;
+  project?: string;
+  running?: boolean;
+  waiting?: boolean;
+  state?: SessionState;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  unseen?: boolean;
+  starred?: boolean;
+  archived?: boolean;
+}
+
+export interface SessionsDelta {
+  workspaceId: string;
+  reset: boolean;
+  ids: string[];
+  rows: SessionSummary[];
+}
+
+export interface TaskDetail {
+  task: Task;
+  messages: Message[];
+}
+
+export interface ChatCheckpoint {
+  ref: string; number: number; createdAt: string;
+  rootId: string; rootName: string; messageId?: number;
+}
+
+export interface StorageReport {
+  sizes: Record<"database" | "worktrees" | "voice" | "codegraph" | "lightpanda" | "clipboard" | "processes", number>;
+  last?: { at: string; bytes: number };
+}
+
+export interface StorageMaintenance extends StorageReport {
+  phase: "idle" | "waiting" | "retention" | "details" | "vacuum" | "reclaim" | "checkpoint" | "files" | "failed";
+  progress?: number;
+}
+
+export interface Commands extends MemoryCommands, DocumentCommands {
+  storageMaintenance(input?: { clean: true }): StorageMaintenance;
+  remoteStatus(): RemoteStatus;
+  remoteStart(input: { address: string }): RemoteStatus;
+  remoteStop(): RemoteStatus;
+  ready(): { snapshot: Snapshot; transcript: TranscriptDelta; sessions?: SessionsDelta };
+
+  submit(input: { text: string; attachments?: Attachment[]; keepDraft?: boolean }): void;
+  steer(input: { text: string }): void;
+  openSideConversation(): void;
+  askSideConversation(input: { question: string }): void;
+  setSideConversationModel(input: { model: string }): void;
+  closeSideConversation(): void;
+  stopSessionWork(): void;
+  checkpointList(input: { messageId?: number }): ChatCheckpoint[];
+  checkpointReview(input: { ref: string; rootId: string }): { patch: string; truncated: boolean };
+  checkpointRestore(input: { ref: string; rootId: string }): { status: string; backup: { ref: string }; message?: string };
+  saveDraft(input: { conversationId?: string; text: string; attachments: Attachment[] }): void;
+  answerPermission(input: { id: string; answer: PermissionAnswer }): void;
+  queueRemove(input: { id: string }): boolean;
+  queueSendNow(input: { id: string }): void;
+  queueResume(): void;
+  goalAction(input: { action: "pause" | "resume" | "remove" | "new" }): void;
+  planDecision(input: { mode: "auto" | "goal" | "stay"; objective?: string; execute?: boolean }): void;
+  modalChoose(input: { id: string; choiceValue: string }): void;
+
+  configure(input: {
+    engine?: EngineId;
+    mode?: Mode;
+    model?: string;
+    effort?: string;
+    ultracode?: boolean;
+  }): void;
+  models(): ModelOption[];
+  agentResources(input: { engine?: EngineId }): AgentSessionResources;
+
+  setDelegation(input: { delegation: Delegation }): void;
+  setAutoDelegate(input: { enabled: boolean }): void;
+  setRoutingLearning(input: { learningMode: LearningMode }): void;
+  setAutoEscalate(input: { enabled: boolean }): void;
+  worktreeUsage(): { count: number; bytes: number };
+  cleanWorktrees(): { count: number; bytes: number };
+  setReviewDeliveries(input: { enabled: boolean }): void;
+  agentUpdate(input?: { engine?: EngineId }): void;
+  reviewStart(input: { taskId: string } | { rootId: string }): void;
+  decideReviewFinding(input: { id: string; finding: string; action: "fix" | "invalidate" }): void;
+  setLimits(input: Partial<Limits>): void;
+  setAvailability(input: { scope: "workspace" | "session"; availability?: Availability }): void;
+  taskDetail(input: { id: string }): TaskDetail;
+  taskStop(input: { id: string }): void;
+  taskMessage(input: { id: string; text: string }): void;
+  taskCompare(input: {
+    prompt: string;
+    choices: { engine: EngineId; model?: string; effort?: string }[];
+  }): { group: string; taskIds: string[] };
+  chooseComparisonTask(input: { id: string }): ChangeSet;
+
+  pluginConnect(input: { id: EngineId }): void;
+  pluginDisconnect(input: { id: EngineId }): void;
+  pluginsRefresh(): void;
+  login(input: { engine: EngineId }): TerminalInfo;
+  loginDismiss(input: { engine: EngineId }): void;
+  usageRefresh(): void;
+  setRtk(input: { enabled: boolean }): void;
+  rtkConfigure(input: { engine: EngineId }): TerminalInfo;
+
+  plugin(input: { id: string; name: string; input?: unknown }): unknown;
+  featureEnable(input: { id: string; enabled: boolean }): void;
+
+  extensionInstall(input: { id: ExtensionId }): ExtensionInstallResult;
+  extensionCancelInstall(input: { id: ExtensionId }): void;
+  extensionUninstall(input: { id: ExtensionId; purge?: boolean }): void;
+  extensionEnable(input: { id: ExtensionId; enabled: boolean }): void;
+  setTheme(input: { id: ThemeId | null; scope?: ThemeScope }): void;
+
+  modelProfiles(input: { engine: EngineId }): ProfiledModel[];
+  modelProfileApprove(input: { family: string }): void;
+  modelProfileReject(input: { family: string }): void;
+
+  sessions(): SessionSummary[];
+  searchSessions(input: { query: string }): { id: string; title: string; snippet?: string; at: string }[];
+  sessionOpen(input: { id: string }): void;
+  insightsLoad(input: { id: string }): SavedInsights | undefined;
+  insightsAnalyze(input: { id: string }): SavedInsights;
+  insightsRead(input: { id: string }): SavedInsights;
+  sessionNew(input?: { path?: string } | null): void;
+  sessionDerive(input: { conversationId: string; messageId: number; draft?: Snapshot["draft"] }): { id: string };
+  sessionDuplicate(input: { id: string }): { id: string };
+  sessionRename(input: { id: string; title: string }): void;
+  sessionFolders(): { id: string; name: string }[];
+  sessionFolderCreate(input: { name: string }): { id: string };
+  sessionFolderRename(input: { id: string; name: string }): void;
+  sessionFolderDelete(input: { id: string }): void;
+  sessionMove(input: { id: string; folder: string | null }): void;
+  setSessionStarred(input: { id: string; starred: boolean }): void;
+  sessionArchive(input: { id: string; archived: boolean }): void;
+  sessionDelete(input: { id: string }): void;
+  workspaces(): string[];
+  workspaceOpen(input: { path: string }): void;
+  workspacePick(): boolean;
+  workspaceAddFolder(): boolean;
+  rootSelect(input: { id: string }): void;
+  projectSessions(input: { path: string }): SessionSummary[];
+  projectArchive(input: { path: string; archived: boolean }): void;
+  projectRemove(input: { path: string }): void;
+
+  voiceInstall(): void;
+  whiteboardRecord(): void;
+  whiteboardStop(): void;
+  whiteboardCancel(): void;
+  planWhiteboardDrawing(input: { speech: string; scene: unknown[]; conversationId: string }): unknown[];
+  dictationStart(): void;
+  dictationStop(): string | null;
+  dictationCancel(): void;
+  callStart(input?: { taskId?: string }): void;
+  callEnd(): void;
+  callInterrupt(): void;
+  callMute(input: { muted: boolean }): void;
+  setCallAgent(input: { engine?: EngineId; model?: string; effort?: string }): void;
+  callModels(input: { engine: EngineId; refresh?: boolean }): ModelOption[];
+  voiceSettings(input?: Partial<VoiceSettings>): VoiceSettings;
+  voiceSample(input: { speaker?: number; speed?: number }): void;
+
+  terminalOpen(input: { cols: number; rows: number; rootId?: string }): TerminalInfo;
+  projectCommands(): ProjectCommands[];
+  projectCommandRun(input: { rootId: string; id: string }): TerminalInfo;
+  containers(): ContainerInventory;
+  containerAction(input: { engine: ContainerEngine; id: string; action: "start" | "stop"; rootId?: string }): void;
+  terminalAttach(input: { id: string }): string;
+  terminalReveal(input: { id: string }): boolean;
+  terminalWrite(input: { id: string; inputText: string }): void;
+  terminalResize(input: { id: string; cols: number; rows: number }): void;
+  terminalClose(input: { id: string }): void;
+
+  browserStatus(): BrowserStatus;
+  browserInstall(): BrowserStatus;
+  browserCancelInstall(): BrowserStatus;
+  setBrowser(input: { enabled: boolean }): BrowserStatus;
+  codegraphStatus(input?: { rootId?: string }): CodegraphStatus;
+  codegraphInstall(): CodegraphStatus;
+  codegraphCancelInstall(): CodegraphStatus;
+  setCodegraph(input: { enabled: boolean }): CodegraphStatus;
+  codegraphInitialize(input: { rootId: string }): CodegraphStatus;
+  codegraphCancelInitialize(input: { rootId: string }): CodegraphStatus;
+  setLocale(input: { locale: Locale }): void;
+  windowAction(input: { action: "minimize" | "maximize" | "close" }): void;
+  windowNew(input?: { path: string }): void;
+  setWindowZoom(input: { level: number }): void;
+  setUnsavedFileCount(input: { count: number }): void;
+  fileDraftWindows(): string[];
+  fileDraftRisk(input: { workspaceId: string; path: string; atRisk: boolean }): void;
+  setNotificationsEnabled(input: { enabled: boolean }): void;
+  openExternal(input: { url: string }): void;
+
+  mcpRegistryList(): { servers: ManagedMcp[]; curated: CuratedMcp[] };
+  mcpRegistrySave(input: Omit<ManagedMcp, "installedAt">): ManagedMcp;
+  mcpRegistryToggle(input: { name: string; enabled: boolean }): ManagedMcp;
+  mcpRegistryRemove(input: { name: string }): void;
+  mcpProxyTargets(): { targets: ExternalTargetStatus[]; snippet: string };
+  mcpProxyConnect(input: { target: ExternalTargetId }): ExternalTargetStatus;
+  mcpProxyDisconnect(input: { target: ExternalTargetId }): ExternalTargetStatus;
+  skillRegistryList(): ManagedSkill[];
+  skillRegistryInstall(input: {
+    name?: string;
+    sourcePath?: string;
+    content?: string;
+    description?: string;
+  }): ManagedSkill;
+  skillRegistryToggle(input: { name: string; enabled: boolean }): ManagedSkill;
+  skillRegistryRemove(input: { name: string }): void;
+}
+
+export interface Events {
+  slashCommands: {
+    group: Record<Locale, string>;
+    commands: {
+      name: string;
+      description: Record<Locale, string>;
+      argumentHint: Record<Locale, string>;
+      opensMenu: boolean;
+      showInPalette: boolean;
+    }[];
+  };
+  snapshot: SnapshotDelta;
+  transcript: TranscriptDelta;
+  sessions: SessionsDelta;
+  callTranscript: TranscriptDelta;
+  modal: ModalView | null;
+  toast: { kind: "info" | "error"; text: string };
+  terminalData: { id: string; outputText: string };
+  microphoneLevel: number;
+  callSpeech: { text: string; level: number; rowId: number | null; script: string };
+  whiteboardSpeech: { conversationId: string; speech: string; fromCall: boolean };
+  callHearing: string;
+  dictationTextChunk: string;
+  navigate: { view: "task"; id: string } | { view: "documents" };
+  restoreDraft: { text: string; attachments: Attachment[] };
+  closeRequested: null;
+  agentFileWritten: AgentFileWrite;
+  panelShow: { conversationId: string; url?: string; path?: string; line?: number };
+  plugin: { id: string; name: string; payload: unknown };
+}
+
+export type CommandName = keyof Commands;
+export type CommandInput<K extends CommandName> = Parameters<Commands[K]>[0];
+export type CommandResult<K extends CommandName> = ReturnType<Commands[K]>;
+
+export type {
+  AdapterCapabilities,
+  AgentParticularity,
+  AgentSessionResources,
+  AgentSkillItem,
+} from "../../../src/domain/agent-profile";

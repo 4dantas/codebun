@@ -1,0 +1,138 @@
+use gpui_kit::*;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use serde_json::Value;
+use serde_json::json;
+use crate::host::model::Model;
+use crate::host::model::ModelEvent;
+use crate::host::store::Store;
+
+pub(crate) fn watch<V: 'static, S: PartialEq + 'static>(
+    model: &Entity<Model>,
+    cx: &mut Context<V>,
+    sessions: bool,
+    read: fn(&Store) -> S,
+    state: fn(&mut V) -> &mut S,
+) -> Subscription {
+    cx.subscribe(model, move |view, model, event: &ModelEvent, cx| {
+        let ModelEvent::Changed(changed) = event else { return };
+        if !(changed.snapshot || changed.ui || sessions && changed.sessions) {
+            return;
+        }
+        let next = read(&model.read(cx).store);
+        let held = state(view);
+        if *held != next {
+            *held = next;
+            cx.notify();
+        }
+    })
+}
+
+pub(crate) fn text_at(store: &Store, pointer: &str) -> SharedString {
+    store.snapshot.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned().into()
+}
+
+pub(super) fn list<'a>(store: &'a Store, key: &str) -> &'a [Value] {
+    store.snapshot.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn active_tasks(store: &Store) -> usize {
+    list(store, "tasks")
+        .iter()
+        .filter(|task| matches!(task["state"].as_str(), Some("starting" | "running" | "waiting" | "cancelling")))
+        .count()
+}
+
+pub(crate) fn working_agents(store: &Store) -> usize {
+    active_tasks(store) + list(store, "nativeAgents").iter().filter(|agent| agent["state"] == "running").count()
+}
+
+pub(crate) fn run_command(model: &Entity<Model>, name: &str, input: Value, window: &mut Window, cx: &mut App) {
+    run_then(model, name, input, window, cx, |_, _| {});
+}
+
+pub(super) fn run_then(
+    model: &Entity<Model>,
+    name: &str,
+    input: Value,
+    window: &mut Window,
+    cx: &mut App,
+    done: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let answer = model.read(cx).call(name, input, cx);
+    window
+        .spawn(cx, async move |cx| {
+            let answer = answer.await;
+            let _ = cx.update(|window, cx| match answer {
+                Ok(_) => done(window, cx),
+                Err(error) => toast_error(error, window, cx),
+            });
+        })
+        .detach();
+}
+
+pub(crate) fn toast_error(error: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    window.push_notification(Notification::error(error.into()), cx);
+}
+
+pub(crate) fn run_view_command<V: 'static>(
+    model: &Entity<Model>, name: &str, input: Value, window: &mut Window, cx: &mut Context<V>,
+) {
+    let response = model.read(cx).call(name, input, cx);
+    cx.spawn_in(window, async move |view, cx| {
+        if let Err(error) = response.await {
+            let _ = view.update_in(cx, |_, window, cx| toast_error(error, window, cx));
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn navigate(model: &Entity<Model>, view: &str, cx: &mut App) {
+    model.update(cx, |model, cx| model.navigate(view, cx));
+}
+
+pub(crate) fn new_session(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
+    let then = model.clone();
+    run_then(model, "sessionNew", Value::Null, window, cx, move |_, cx| navigate(&then, "agent", cx));
+}
+
+pub(crate) fn open_session(model: &Entity<Model>, id: &str, window: &mut Window, cx: &mut App) {
+    let then = model.clone();
+    run_then(model, "sessionOpen", json!({ "id": id }), window, cx, move |_, cx| navigate(&then, "agent", cx));
+}
+
+pub(crate) fn toggle_inspector(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            ui.inspector = ui.view != "agent" || !ui.inspector;
+            ui.view = "agent".into();
+        })
+    });
+}
+
+pub(crate) fn toggle_sidebar(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            ui.sidebar = ui.view != "agent" || !ui.sidebar;
+            ui.view = "agent".into();
+        })
+    });
+}
+
+pub(crate) fn toggle_panel(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.panel = !ui.panel));
+}
+
+pub(crate) fn open_agent(model: &Entity<Model>, task: Option<String>, cx: &mut App) {
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            ui.view = "agent".into();
+            ui.inspector = true;
+            ui.task_id = task;
+        })
+    });
+}
+
+pub(crate) fn reload(model: &Entity<Model>, _window: &mut Window, cx: &mut App) {
+    model.read(cx).call("ready", Value::Null, cx).detach();
+}

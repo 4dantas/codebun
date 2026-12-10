@@ -1,0 +1,194 @@
+import { constants } from "node:fs";
+import { open, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import type { Attachment } from "../../../src/domain/types";
+import { coreLocale } from "../../../src/i18n/core";
+import { documentT } from "../contracts/document-i18n";
+import { extractPdfText, maxDocumentText } from "../contracts/pdf-text";
+
+export const maxDocumentBytes = 20 * 1024 * 1024;
+const markdown = /\.(md|mdx|markdown)$/i;
+export const isTextDocument = (path: string) =>
+  markdown.test(path) || /\.pdf$/i.test(path);
+
+export async function documentBytes(path: string, limit = maxDocumentBytes) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const fileStats = await file.stat();
+    if (!fileStats.isFile())
+      throw new Error(documentT(coreLocale())("documents.read.invalid"));
+    if (fileStats.size > limit)
+      throw new Error(documentT(coreLocale())("documents.read.large"));
+    const bytes = Buffer.alloc(Math.min(fileStats.size + 1, limit + 1));
+    let length = 0;
+    while (length < bytes.length) {
+      const readResult = await file.read(
+        bytes,
+        length,
+        bytes.length - length,
+        length,
+      );
+      if (!readResult.bytesRead) break;
+      length += readResult.bytesRead;
+    }
+    const final = await file.stat();
+    if (length > limit || final.size > limit)
+      throw new Error(documentT(coreLocale())("documents.read.large"));
+    if (final.size !== length || final.mtimeMs !== fileStats.mtimeMs)
+      throw new Error(documentT(coreLocale())("documents.read.changed"));
+    return bytes.subarray(0, length);
+  } finally {
+    await file.close();
+  }
+}
+
+let pdfModule:
+  Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | undefined;
+async function pdfLibrary() {
+  pdfModule ??= (async () => {
+    if (!globalThis.DOMMatrix) {
+      const { default: Matrix } = await import("@thednp/dommatrix");
+      globalThis.DOMMatrix = Matrix as unknown as typeof DOMMatrix;
+    }
+    const worker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+    (globalThis as typeof globalThis & { pdfjsWorker?: unknown }).pdfjsWorker =
+      worker;
+    return import("pdfjs-dist/legacy/build/pdf.mjs");
+  })();
+  return pdfModule;
+}
+
+export interface DocumentText {
+  text: string;
+  pages?: number;
+  truncated: boolean;
+}
+export interface DocumentReaderOptions {
+  resourceDirectory?: string;
+}
+
+async function pdfResources() {
+  for (const path of [
+    join(import.meta.dir, "pdf-data"),
+    resolve(import.meta.dir, "../../node_modules/pdfjs-dist"),
+  ]) {
+    if (
+      await stat(join(path, "cmaps")).then(
+        (cmapsDirectory) => cmapsDirectory.isDirectory(),
+        () => false,
+      )
+    )
+      return path;
+  }
+  throw new Error(documentT(coreLocale())("documents.read.invalid"));
+}
+
+export async function readDocumentText(
+  path: string,
+  options: DocumentReaderOptions = {},
+): Promise<DocumentText> {
+  const translate = documentT(coreLocale());
+  if (!isTextDocument(path))
+    throw new Error(translate("documents.read.invalid"));
+  const bytes = await documentBytes(path);
+  if (markdown.test(path)) {
+    if (bytes.includes(0)) throw new Error(translate("documents.read.invalid"));
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error(translate("documents.read.invalid"));
+    }
+    return {
+      text: text.slice(0, maxDocumentText),
+      truncated: text.length > maxDocumentText,
+    };
+  }
+  const { getDocument } = await pdfLibrary();
+  let resourceFailed = false;
+  class DocumentDataFactory {
+    async fetch({ kind, filename }: { kind: string; filename: string }) {
+      try {
+        const directory =
+          kind === "cMapUrl"
+            ? "cmaps"
+            : kind === "standardFontDataUrl"
+              ? "standard_fonts"
+              : undefined;
+        if (!directory || !/^[\w-]+\.(bcmap|pfb|ttf)$/.test(filename))
+          throw new Error(translate("documents.read.invalid"));
+        const root = options.resourceDirectory ?? (await pdfResources());
+        return new Uint8Array(
+          await documentBytes(join(root, directory, filename), 2 * 1024 * 1024),
+        );
+      } catch (error) {
+        resourceFailed = true;
+        throw error;
+      }
+    }
+  }
+  const task = getDocument({
+    data: new Uint8Array(bytes),
+    useSystemFonts: true,
+    disableFontFace: true,
+    useWasm: false,
+    useWorkerFetch: false,
+    enableXfa: false,
+    BinaryDataFactory: DocumentDataFactory,
+    stopAtErrors: true,
+  });
+  try {
+    const pdf = await task.promise;
+    const readResult = await extractPdfText(pdf);
+    if (resourceFailed) throw new Error(translate("documents.read.invalid"));
+    if (!readResult.text.trim())
+      throw new Error(translate("documents.pdf.empty"));
+    return readResult;
+  } catch (error) {
+    if (resourceFailed) throw new Error(translate("documents.read.invalid"));
+    const name = (error as { name?: string })?.name;
+    if (name === "PasswordException")
+      throw new Error(translate("documents.pdf.password"));
+    if (name === "InvalidPDFException")
+      throw new Error(translate("documents.pdf.invalid"));
+    throw error;
+  } finally {
+    await task.destroy();
+  }
+}
+
+export async function documentAttachment(path: string): Promise<Attachment> {
+  const readResult = await readDocumentText(path);
+  if (readResult.truncated)
+    throw new Error(documentT(coreLocale())("documents.pdf.textLimit"));
+  const name = basename(path);
+  return {
+    id: crypto.randomUUID(),
+    kind: "text",
+    name,
+    text: documentT(coreLocale())("documents.read.header", {
+      name: JSON.stringify(name),
+      path: JSON.stringify(path),
+      text: readResult.text,
+    }),
+  };
+}
+
+export async function saveDocumentCopy(destination: string, text: string) {
+  if (
+    typeof destination !== "string" ||
+    !isAbsolute(destination) ||
+    destination.includes("\0") ||
+    typeof text !== "string" ||
+    Buffer.byteLength(text, "utf8") > maxDocumentBytes
+  )
+    throw new Error(documentT(coreLocale())("documents.draft.storage"));
+  const file = await open(destination, "wx", 0o600);
+  try {
+    await file.writeFile(text, "utf8");
+    await file.sync();
+    return { path: destination, mtimeMs: (await file.stat()).mtimeMs };
+  } finally {
+    await file.close();
+  }
+}
