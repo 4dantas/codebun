@@ -8,7 +8,7 @@
 <h1 align="center">Every coding agent, orchestrated as one.</h1>
 
 <p align="center">
-  Lightweight native workspace (Rust GPUI + Bun — zero Electron) for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
+  Lightweight native workspace built with Bun and Rust GPUI for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
 </p>
 
 <p align="center">
@@ -16,8 +16,6 @@
   <a href="https://github.com/4dantas/codebun/releases"><img src="https://img.shields.io/github/v/release/4dantas/codebun?include_prereleases&sort=semver" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
-
-![CodeBun workspace](website/assets/workspace.webp)
 
 ## Why CodeBun?
 
@@ -27,7 +25,7 @@
 | Parallel edits colliding on your branch | Isolated Git worktrees + safe 3-way merge |
 | Agents grading their own code | Independent review (prefers another engine) |
 | Extra fees or token proxies | Your existing CLIs—zero proxy, zero markup |
-| Heavy tabs and split windows | One native Rust GPUI + Bun workspace |
+| Heavy tabs and split windows | One native Bun + Rust GPUI workspace |
 
 ## How it works
 

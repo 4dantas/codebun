@@ -2,7 +2,7 @@
 
 > CodeBun is a lightweight native workspace for cross-agent orchestration: parallel Git worktrees, independent diff review (preferring another eligible engine), smart routing, and backed-up three-way merges.
 
-Bun orchestrates sessions, SQLite, MCP tools and worktrees; Rust draws the native GPUI window (zero Electron).
+Bun orchestrates sessions, SQLite, MCP tools and worktrees; Rust renders the native GPUI interface.
 The desktop app has been tested on Linux. Validation for macOS and Windows is in progress.
 
 Install on Linux x64: `curl -fsSL https://raw.githubusercontent.com/4dantas/codebun/main/install.sh | sh`
