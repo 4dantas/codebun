@@ -5,9 +5,10 @@
   </picture>
 </p>
 
+<h1 align="center">Every coding agent, orchestrated as one.</h1>
+
 <p align="center">
-  <strong>Your coding agents in one workspace.</strong><br>
-  Give one agent the bug and another the tests. Review their changes together.
+  Lightweight native workspace (Rust GPUI + Bun — zero Electron) for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
 </p>
 
 <p align="center">
@@ -16,17 +17,46 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
----
+![CodeBun workspace](website/assets/workspace.webp)
 
-## Inside CodeBun
+## Why CodeBun?
 
-Start with an agent you already use. It can hand work to other agents in the same conversation. Each editing delegate gets its own Git worktree. Review the diff and choose what to apply. Conversations and tasks stay on your machine in SQLite.
+| Scattered agent terminals | CodeBun |
+| --- | --- |
+| Lost context on model switches | Seamless context handoffs between turns |
+| Parallel edits colliding on your branch | Isolated Git worktrees + safe 3-way merge |
+| Agents grading their own code | Independent review (prefers another engine) |
+| Extra fees or token proxies | Your existing CLIs—zero proxy, zero markup |
+| Heavy tabs and split windows | One native Rust GPUI + Bun workspace |
 
-Run CodeBun in repositories you trust. Worktrees separate file changes, and agents can run shell commands with your user permissions.
+## How it works
 
-Bun runs the TypeScript coordinator. Rust powers the native desktop interface with GPUI.
+```mermaid
+flowchart LR
+    User --> Lead
+    Lead --> Worktrees[Parallel worktrees]
+    Worktrees --> Review[Independent review]
+    Review --> Merge[3-way merge]
+```
 
-CodeBun is in early development. Minor releases can introduce breaking changes.
+1. **Lead & hand off:** Start with any connected local CLI; switch leads mid-thread while delegates keep running.
+2. **Smart routing & worktrees:** Route by fit, cost and quota (escalating on eligible failures) in isolated worktrees—never stashing your branch.
+3. **Independent review & merge:** Non-empty delegate diffs trigger a fresh review (preferring another engine) before a backed-up 3-way merge.
+
+## Built into one workspace
+
+- **Your accounts, zero markup:** Local agent CLIs directly under your logins, plus concurrent `/usage` quota checks with zero inference.
+- **Modes + Ultracode:** `Plan` (analyze, blocks delegated edits), `Auto` (single task), `Goal` (runs until evidence with no open delegates), and `Ultracode` for max reasoning.
+- **All-in-one native app:** Editor, diffs, terminal, Docker/Podman containers, web preview, AI whiteboard, voice dictation and call attendant.
+- **Phone remote (LAN):** QR pairing with an ephemeral 256-bit token—no cloud relay.
+- **Actions & extensions:** `.codebun/actions.json` worktree hooks, skills, plugins, and MCP import (`mcpServers` / VS Code `servers`).
+
+## Trade-offs & security
+
+- Permission prompts are bypassed so parallel tasks never stall.
+- Worktrees isolate file edits—not shell or MCP commands—and the lead edits your tree directly. Use trusted repos.
+- Cross-engine review is preferred when another eligible engine is connected; state stays local in SQLite (`~/.local/state/codebun`).
+- CodeBun is in early development. Minor releases can introduce breaking changes.
 
 ## Desktop compatibility
 

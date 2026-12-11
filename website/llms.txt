@@ -1,17 +1,19 @@
 # CodeBun
 
-> CodeBun is an open-source desktop workspace for coding agents. Start a conversation with one agent, delegate work in separate Git worktrees and review the changes together.
+> CodeBun is a lightweight native workspace for cross-agent orchestration: parallel Git worktrees, independent diff review (preferring another eligible engine), smart routing, and backed-up three-way merges.
 
-The TypeScript coordinator runs on Bun. The desktop interface is written in Rust with GPUI.
+Bun orchestrates sessions, SQLite, MCP tools and worktrees; Rust draws the native GPUI window (zero Electron).
 The desktop app has been tested on Linux. Validation for macOS and Windows is in progress.
 
 Install on Linux x64: `curl -fsSL https://raw.githubusercontent.com/4dantas/codebun/main/install.sh | sh`
 
-Codex, Claude Code, Antigravity and Cursor have native integrations. GitHub Copilot CLI, OpenCode and goose are on the roadmap.
+Runs your installed local agent CLIs (Codex, Claude Code, Antigravity, Cursor) directly under your existing accounts—no proxy, no markup. GitHub Copilot CLI, OpenCode and goose are on the roadmap.
 
 ## Documentation
 
-- [Installation and requirements](https://raw.githubusercontent.com/4dantas/codebun/main/README.md)
+- [Installation and overview](https://raw.githubusercontent.com/4dantas/codebun/main/README.md)
 - [Using CodeBun](https://raw.githubusercontent.com/4dantas/codebun/main/docs/usage.md)
+- [Interface](https://raw.githubusercontent.com/4dantas/codebun/main/docs/interface.md)
 - [Architecture](https://raw.githubusercontent.com/4dantas/codebun/main/docs/architecture.md)
+- [Model profiles](https://raw.githubusercontent.com/4dantas/codebun/main/docs/model-profiles.md)
 - [Adding integrations](https://raw.githubusercontent.com/4dantas/codebun/main/docs/extending.md)
