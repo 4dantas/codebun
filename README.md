@@ -8,7 +8,7 @@
 <h1 align="center">Every coding agent, orchestrated as one.</h1>
 
 <p align="center">
-  Lightweight native workspace built with Bun and Rust GPUI for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
+  Lightweight native workspace built with Bun and Rust for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 | Parallel edits colliding on your branch | Isolated Git worktrees + safe 3-way merge |
 | Agents grading their own code | Independent review (prefers another engine) |
 | Extra fees or token proxies | Your existing CLIs—zero proxy, zero markup |
-| Heavy tabs and split windows | One native Bun + Rust GPUI workspace |
+| Heavy tabs and split windows | One native Bun + Rust workspace |
 
 ## How it works
 
@@ -162,7 +162,7 @@ Install each CLI from its vendor and sign in before connecting.
 | [Interface](docs/interface.md) | Screens and keyboard shortcuts (Portuguese) |
 | [Architecture](docs/architecture.md) | Layers, processes and how they talk |
 | [Extending](docs/extending.md) | Adding an agent, a tool, a command or a theme |
-| [Desktop](desktop/README.md) · [Native interface](desktop/native/README.md) | The Bun host and the Rust GPUI app |
+| [Desktop](desktop/README.md) · [Native interface](desktop/native/README.md) | The Bun host and the Rust desktop app (built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)) |
 
 ## Contributing
 
