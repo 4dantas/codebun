@@ -74,6 +74,10 @@ code, pre, kbd { font-family: var(--mono); }
 .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .chip-dot { background: none; box-shadow: inset 0 0 0 1px #ffffff33; }
 .chip-dot .dot { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+.hero-badges .chip { min-height: 32px; }
+.stack-badge { gap: 5px; }
+.stack-badge img { display: block; object-fit: contain; }
+.stack-plus { color: var(--muted); margin-inline: 2px; }
 .chip-default { color: var(--muted); }
 .chip-warning { background: #ffb62724; color: var(--amber); }
 .chip-success { background: #7fd69b24; color: var(--success); }
