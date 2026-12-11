@@ -180,6 +180,14 @@ h1 em, .closing h2 em { animation: shimmer 9s linear infinite; }
 .installation { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: clamp(32px, 5vw, 80px); }
 .installation p { margin-top: 16px; color: var(--muted); font-size: 1.1rem; }
 .installation > * { min-width: 0; }
+.snippet { display: flex; align-items: flex-start; gap: 8px; margin-top: 24px; padding: 6px 6px 6px 18px; border-radius: var(--radius-medium); background: var(--fill); font-size: .88rem; }
+.snippet pre { flex: 1; min-width: 0; overflow: auto; padding-block: 9px; line-height: 1.9; }
+.copy-button { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border: 0; border-radius: 10px; background: none; color: var(--muted); cursor: pointer; transition: background-color .2s, color .2s; }
+.copy-button[hidden] { display: none; }
+.copy-button:hover { background: var(--fill-hover); color: var(--foreground); }
+.copy-button .icon { grid-area: 1 / 1; transition: opacity .2s, scale .2s; }
+.copy-button .icon:last-child, .copy-button.is-copied .icon:first-child { opacity: 0; scale: .5; }
+.copy-button.is-copied .icon:last-child { opacity: 1; scale: 1; color: var(--success); }
 
 .accordion { display: grid; gap: 10px; max-width: 760px; margin-inline: auto; }
 .accordion details { padding-inline: 22px; border-radius: 18px; background: var(--surface); box-shadow: inset 0 0 0 1px #ffffff12; }

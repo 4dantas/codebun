@@ -55,6 +55,14 @@ bun desktop/scripts/bundle.ts --ui=desktop/native/target/release/codebun-ui
 
 ## Install
 
+On Linux x64, one command installs the desktop app, the `cb` command and a menu entry from the latest release:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/4dantas/codebun/main/install.sh | sh
+```
+
+It checks the downloads against the release's `SHA256SUMS`, puts the app in `~/.local/share/codebun/desktop` and `cb` and `cbun` in `~/.local/bin`. Then run `cbun` in a project folder, or open CodeBun from the app menu, and `cb doctor` to see which agents it found.
+
 ### From source
 
 ```sh
@@ -92,7 +100,7 @@ bun run desktop:install --build="$PWD/CodeBun"
 
 ### Uninstall
 
-Run `bun run desktop:install --uninstall` for the desktop app. For the command, remove `~/.local/bin/cb`, `~/.local/bin/codebun-cli` and `~/.local/bin/cb.previous`. Your conversations stay in `~/.local/state/codebun`.
+Run `bun run desktop:install --uninstall` for the desktop app. After the one-command install, remove `~/.local/share/codebun/desktop`, `~/.local/bin/cbun`, `~/.local/share/applications/codebun.desktop` and `~/.local/share/icons/hicolor/256x256/apps/codebun.png` instead. For the command, remove `~/.local/bin/cb`, `~/.local/bin/codebun-cli` and `~/.local/bin/cb.previous`. Your conversations stay in `~/.local/state/codebun`.
 
 ## Quick start
 
