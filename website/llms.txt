@@ -1,0 +1,15 @@
+# CodeBun
+
+> CodeBun is an open-source desktop workspace for coding agents. Start a conversation with one agent, delegate work in separate Git worktrees and review the changes together.
+
+The TypeScript coordinator runs on Bun. The desktop interface is written in Rust with GPUI.
+The desktop app has been tested on Linux. Validation for macOS and Windows is in progress.
+
+Codex, Claude Code, Antigravity and Cursor have native integrations. GitHub Copilot CLI, OpenCode and goose are on the roadmap.
+
+## Documentation
+
+- [Installation and requirements](https://raw.githubusercontent.com/4dantas/codebun/main/README.md)
+- [Using CodeBun](https://raw.githubusercontent.com/4dantas/codebun/main/docs/usage.md)
+- [Architecture](https://raw.githubusercontent.com/4dantas/codebun/main/docs/architecture.md)
+- [Adding integrations](https://raw.githubusercontent.com/4dantas/codebun/main/docs/extending.md)

@@ -214,7 +214,9 @@ footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: s
 }
 @media (max-width: 720px) {
   .navbar .container { grid-template-columns: 1fr auto; }
-  .navbar nav { display: none; }
+  .navbar .container { padding-top: 8px; }
+  .navbar nav { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; gap: 6px; }
+  .hero { padding-top: 112px; }
   .bento .card-half { grid-template-columns: minmax(0, 1fr); }
   .card-half .illustration { max-width: 260px; margin-inline: auto; }
 }

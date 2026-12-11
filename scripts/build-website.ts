@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { addIndexingMetadata, productionOrigin, writeCrawlerFiles } from "./website-indexing.ts";
 
 const website = join(import.meta.dir, "../website");
 const destination = join(website, "dist");
@@ -21,13 +22,18 @@ async function buildWebsite() {
     define: { PACKED_MASCOT_MESH: JSON.stringify(packedMesh) },
   });
   const sources = [html];
-  await Bun.write(join(staging, "index.html"), html);
+  const origin = productionOrigin();
+  await Bun.write(join(staging, "index.html"), addIndexingMetadata(html, origin));
+  await writeCrawlerFiles(staging, origin);
+  for (const filename of ["llms.txt", "404.html"])
+    await cp(join(website, filename), join(staging, filename));
   for (const output of bundle.outputs) {
     await Bun.write(join(staging, basename(output.path)), output);
     sources.push(await output.text());
   }
 
   const assets = new Set([
+    "assets/share-card.png",
     "assets/dm-sans-LICENSE.txt",
     "assets/dm-mono-LICENSE.txt",
     "assets/gsap/NOTICE.txt",

@@ -6,7 +6,14 @@
   <meta name="theme-color" content="#000000">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Bring Codex, Claude Code, Antigravity and Cursor into one conversation. Give each agent a task and review their changes together on Linux.">
-  <title>CodeBun — Your agents, on one team.</title>
+  <title>CodeBun · Desktop workspace for AI coding agents</title>
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="CodeBun">
+  <meta property="og:title" content="CodeBun · Desktop workspace for AI coding agents">
+  <meta property="og:description" content="Work with Codex, Claude Code, Antigravity and Cursor in one conversation. Review their changes side by side.">
+  <meta property="og:image:alt" content="CodeBun logo and mascot on a dark background">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="CodeBun agent guide">
   <link rel="icon" href="assets/codebun-mark-2.svg" type="image/svg+xml">
   <link rel="preload" href="assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
@@ -77,15 +84,17 @@
       <canvas class="ascii-field" aria-hidden="true"></canvas>
       <div class="container hero-layout">
         <div class="hero-copy">
-          <h1 id="title">Your agents, <em>on one team.</em></h1>
+          <p class="chip-row"><span class="chip">Bun + Rust</span></p>
+          <h1 id="title">Your coding agents, <em>on one team.</em></h1>
           <p class="lead">Ask one agent to fix a bug. Let another write the tests. Review both changes in one desktop workspace.</p>
-          <div class="actions"><a class="button button-primary" href="#install">Get CodeBun for Linux</a><a class="button button-flat" href="#how">How it works <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowDown"/></svg></a></div>
+          <div class="actions"><a class="button button-primary" href="#install">Get CodeBun</a><a class="button button-flat" href="#how">How it works <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowDown"/></svg></a></div>
         </div>
         <div class="hero-scene">
           <svg class="links" viewBox="0 0 600 560" fill="none" aria-hidden="true" focusable="false"><path d="M300 270Q230 150 196 128"/><path d="M300 270Q380 190 408 176"/><path d="M300 270Q200 400 150 466"/><path d="M300 270Q420 400 462 494"/><g class="link-pulses"><path pathLength="1" d="M300 270Q230 150 196 128"/><path pathLength="1" d="M300 270Q380 190 408 176"/><path pathLength="1" d="M300 270Q200 400 150 466"/><path pathLength="1" d="M300 270Q420 400 462 494"/></g></svg>
-          <p class="prompt-pill"><span class="prompt">›</span> <span class="prompt-typed">Fix the coupon bug, review it and add tests</span><span class="prompt-untyped"></span> <kbd>↵</kbd></p>
+          <p class="sr-only">Example task: fix the coupon bug, review it and add tests.</p>
+          <p class="prompt-pill" aria-hidden="true"><span class="prompt">›</span> <span class="prompt-typed">Fix the coupon bug, review it and add tests</span><span class="prompt-untyped"></span> <kbd>↵</kbd></p>
           <div class="mascot-stage hero-mascot"><canvas data-rest-yaw="0" data-focal-length="4.3" aria-hidden="true"></canvas><i class="horizon" aria-hidden="true"></i></div>
-          <ul class="agent-cards" aria-label="Example: one task delegated to four agents">
+          <ul class="agent-cards" data-nosnippet aria-label="Example: one task delegated to four agents">
             <li class="agent-card agent-first"><span class="avatar"><img class="on-dark" src="assets/openai.svg" alt=""></span><strong>Codex</strong><span class="chip chip-success"><i class="dot"></i><span>Done</span></span><small>Fixes discount math &amp; test</small></li>
             <li class="agent-card agent-second"><span class="avatar"><img src="assets/claude.svg" alt=""></span><strong>Claude Code</strong><span class="chip chip-warning"><i class="dot"></i><span>Running</span></span><small>Reviews the worktree diff</small></li>
             <li class="agent-card agent-third"><span class="avatar"><img src="assets/antigravity.svg" alt=""></span><strong>Antigravity</strong><span class="chip chip-warning"><i class="dot"></i><span>Running</span></span><small>Updates pricing docs</small></li>
@@ -136,7 +145,7 @@
         <input type="radio" name="view" id="view-chat"><label for="view-chat">Conversation</label>
         <input type="radio" name="view" id="view-agents" checked><label for="view-agents">Agents</label>
       </fieldset>
-      <div class="desktop-window">
+      <div class="desktop-window" data-nosnippet>
         <div class="app-toolbar" aria-hidden="true">
           <div class="toolset"><i class="app-mark"></i><span class="view-switch"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-MessagesSquare"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Code2"/></svg></span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Menu"/></svg></div>
           <span class="app-search"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Search"/></svg> Search <kbd>Ctrl K</kbd></span>
