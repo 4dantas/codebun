@@ -150,8 +150,12 @@ Install each CLI from its vendor and sign in before connecting.
 
 ### On the roadmap
 
-- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
 - [OpenCode](https://opencode.ai/docs/)
+- [Cline CLI](https://github.com/cline/cline)
+- [Kimi CLI](https://github.com/MoonshotAI/kimi-code)
+- [Qwen Code](https://github.com/QwenLM/qwen-code)
+- [Kiro CLI](https://kiro.dev/docs/cli/)
+- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
 - [goose](https://github.com/aaif-goose/goose)
 
 ## Documentation
