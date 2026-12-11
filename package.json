@@ -10,6 +10,7 @@
   "scripts": {
     "test": "LC_ALL=pt_BR.UTF-8 bun test",
     "typecheck": "tsc --noEmit",
+    "website:build": "bun scripts/build-website.ts",
     "build": "bun scripts/build.ts",
     "release:version": "bun scripts/release-version.ts",
     "install:local": "bun scripts/install.ts",

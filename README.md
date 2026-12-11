@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>One desktop workspace for Codex, Claude Code, Antigravity and Cursor.</strong><br>
-  Talk to one agent, let it delegate to the others, review every change before it lands.
+  <strong>Your coding agents in one workspace.</strong><br>
+  Give one agent the bug and another the tests. Review their changes together.
 </p>
 
 <p align="center">
@@ -18,15 +18,23 @@
 
 ---
 
-## What it does
+## Inside CodeBun
 
-- **Runs the agents you already have.** CodeBun starts the official Codex, Claude Code, Antigravity and Cursor CLIs with the account you are already signed in to. It does not proxy your credentials or change how you are billed.
-- **Mixes agents in one conversation.** The agent you talk to can hand tasks to the others in parallel. Switch agents mid-conversation without losing the history.
-- **Keeps changes reviewable.** Every delegate edits in its own Git worktree, and by default a second agent reviews the diff. A delegate's changes reach your project only when you apply them. Worktrees separate changes; they are not a sandbox.
-- **Remembers where it stopped.** Conversations, tasks and goals live in a local SQLite database and survive restarts.
+Start with an agent you already use. It can hand work to other agents in the same conversation. Each editing delegate gets its own Git worktree. Review the diff and choose what to apply. Conversations and tasks stay on your machine in SQLite.
 
-> [!NOTE]
-> CodeBun is in early development (0.x). The desktop app runs on Linux (Wayland and X11). Expect breaking changes between minor versions.
+Run CodeBun in repositories you trust. Worktrees separate file changes, and agents can run shell commands with your user permissions.
+
+Bun runs the TypeScript coordinator. Rust powers the native desktop interface with GPUI.
+
+CodeBun is in early development. Minor releases can introduce breaking changes.
+
+## Desktop compatibility
+
+| System | Status |
+| --- | --- |
+| Linux | Tested · supports Wayland and X11 |
+| macOS | Validation in progress |
+| Windows | Validation in progress |
 
 ## Requirements
 
@@ -93,16 +101,22 @@ Run `bun run desktop:install --uninstall` for the desktop app. For the command, 
 3. Ask for something. Type `/` to see every command; `/help` lists them all.
 4. When a delegate finishes, open its changes, read the review and apply what you want to keep.
 
-## Supported agents
+## Agent connections
 
 | Agent | How CodeBun talks to it | Sign-in |
 |---|---|---|
-| Codex | `codex app-server` over stdio | `codex login` |
-| Claude Code | Official Agent SDK with the installed `claude` | `claude auth login` |
-| Antigravity | `agy acp` | `agy acp --login` |
-| Cursor | `cursor-agent acp` | `cursor-agent login` |
+| ✓ Codex | `codex app-server` over stdio | `codex login` |
+| ✓ Claude Code | Official Agent SDK with the installed `claude` | `claude auth login` |
+| ✓ Antigravity | `agy acp` | `agy acp --login` |
+| ✓ Cursor | `cursor-agent acp` | `cursor-agent login` |
 
-Install each CLI from its vendor. CodeBun runs them unchanged.
+Install each CLI from its vendor and sign in before connecting.
+
+### On the roadmap
+
+- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
+- [OpenCode](https://opencode.ai/docs/)
+- [goose](https://github.com/aaif-goose/goose)
 
 ## Documentation
 
