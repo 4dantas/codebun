@@ -18,8 +18,8 @@ download() {
 }
 
 write_launcher() {
-  cat >"$1" <<EOF
-#!/bin/sh
+  printf '%s\n' '#!/bin/sh' >"$1"
+  cat >>"$1" <<EOF
 unset CODEBUN_LAUNCH_DIR
 if [ "\$#" -gt 0 ] && [ "\${1#-}" = "\$1" ]; then
   case "\$1" in
@@ -42,8 +42,8 @@ EOF
 }
 
 write_cbun() {
-  cat >"$1" <<EOF
-#!/bin/sh
+  printf '%s\n' '#!/bin/sh' >"$1"
+  cat >>"$1" <<EOF
 if [ ! -x "$app_dir/codebun" ]; then
   printf '%s\n' 'CodeBun Desktop is not installed.' >&2
   exit 127
