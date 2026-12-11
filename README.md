@@ -8,7 +8,7 @@
 <h1 align="center">Every coding agent, orchestrated as one.</h1>
 
 <p align="center">
-  Lightweight native workspace (Rust GPUI + Bun — zero Electron) for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
+  Lightweight native workspace built with Bun and Rust for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
 </p>
 
 <p align="center">
@@ -16,8 +16,6 @@
   <a href="https://github.com/4dantas/codebun/releases"><img src="https://img.shields.io/github/v/release/4dantas/codebun?include_prereleases&sort=semver" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
-
-![CodeBun workspace](website/assets/workspace.webp)
 
 ## Why CodeBun?
 
@@ -27,7 +25,7 @@
 | Parallel edits colliding on your branch | Isolated Git worktrees + safe 3-way merge |
 | Agents grading their own code | Independent review (prefers another engine) |
 | Extra fees or token proxies | Your existing CLIs—zero proxy, zero markup |
-| Heavy tabs and split windows | One native Rust GPUI + Bun workspace |
+| Heavy tabs and split windows | One native Bun + Rust workspace |
 
 ## How it works
 
@@ -152,8 +150,12 @@ Install each CLI from its vendor and sign in before connecting.
 
 ### On the roadmap
 
-- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
 - [OpenCode](https://opencode.ai/docs/)
+- [Cline CLI](https://github.com/cline/cline)
+- [Kimi CLI](https://github.com/MoonshotAI/kimi-code)
+- [Qwen Code](https://github.com/QwenLM/qwen-code)
+- [Kiro CLI](https://kiro.dev/docs/cli/)
+- [GitHub Copilot CLI](https://github.com/github/copilot-cli)
 - [goose](https://github.com/aaif-goose/goose)
 
 ## Documentation
@@ -164,7 +166,7 @@ Install each CLI from its vendor and sign in before connecting.
 | [Interface](docs/interface.md) | Screens and keyboard shortcuts (Portuguese) |
 | [Architecture](docs/architecture.md) | Layers, processes and how they talk |
 | [Extending](docs/extending.md) | Adding an agent, a tool, a command or a theme |
-| [Desktop](desktop/README.md) · [Native interface](desktop/native/README.md) | The Bun host and the Rust GPUI app |
+| [Desktop](desktop/README.md) · [Native interface](desktop/native/README.md) | The Bun host and the Rust desktop app (built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)) |
 
 ## Contributing
 
