@@ -11,6 +11,23 @@
   const REST_BETWEEN_DELEGATIONS_SECONDS = 2.6;
   const LIT_GRID_CELLS = 16;
   const showcase = document.querySelector(".showcase");
+  const COPIED_FEEDBACK_MS = 1600;
+
+  for (const copyButton of navigator.clipboard ? document.querySelectorAll(".copy-button") : []) {
+    copyButton.hidden = false;
+    copyButton.addEventListener("click", async () => {
+      const command = copyButton.previousElementSibling.textContent.replace(/^\$ /gm, "");
+      const copyStatus = copyButton.nextElementSibling;
+      const didCopy = await navigator.clipboard.writeText(command).then(() => true, () => false);
+      if (!didCopy) return;
+      copyButton.classList.add("is-copied");
+      copyStatus.textContent = "Copied";
+      setTimeout(() => {
+        copyButton.classList.remove("is-copied");
+        copyStatus.textContent = "";
+      }, COPIED_FEEDBACK_MS);
+    });
+  }
 
   for (const card of document.querySelectorAll(".card, .closing-panel")) {
     card.addEventListener("pointermove", (moveEvent) => {
