@@ -37,6 +37,7 @@ jobs:
       - run: bun test
       - run: bun test
         working-directory: desktop
+      - run: bun run website:build
       - run: bun run build
       - run: ./dist/cb --version
       - name: Install native dependencies

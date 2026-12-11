@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Bring Codex, Claude Code, Antigravity and Cursor into one conversation. Give each agent a task and review their changes together on Linux.">
+  <title>CodeBun · Desktop workspace for AI coding agents</title>
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="CodeBun">
+  <meta property="og:title" content="CodeBun · Desktop workspace for AI coding agents">
+  <meta property="og:description" content="Work with Codex, Claude Code, Antigravity and Cursor in one conversation. Review their changes side by side.">
+  <meta property="og:image:alt" content="CodeBun logo and mascot on a dark background">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="CodeBun agent guide">
+  <link rel="icon" href="assets/codebun-mark-2.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="workspace.css">
+  <script defer src="assets/gsap/gsap.min.js"></script>
+  <script defer src="motion.js"></script>
+  <script defer src="ascii-field.js"></script>
+  <script defer src="mascot.js"></script>
+</head>
+<body id="top">
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="icon-Download" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M12 15V3m9 12v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-5l5 5l5-5"/></symbol>
+<symbol id="icon-ArrowDown" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M12 5v14m7-7l-7 7l-7-7"/></symbol>
+<symbol id="icon-ArrowUpRight" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M7 7h10v10M7 17L17 7"/></symbol>
+<symbol id="icon-CheckCircle2" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><path d="m16 9l-5.5 5.5L8 12"/></g></symbol>
+<symbol id="icon-Code2" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m16 18l6-6l-6-6M8 6l-6 6l6 6"/></symbol>
+<symbol id="icon-Copy" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></g></symbol>
+<symbol id="icon-Ellipsis" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></g></symbol>
+<symbol id="icon-FolderOpen" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m6 14l1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+<symbol id="icon-FolderPlus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M12 10v6m-3-3h6m5 7a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+<symbol id="icon-GitBranch" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M15 6a9 9 0 0 0-9 9V3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/></g></symbol>
+<symbol id="icon-Menu" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M4 5h16M4 12h16M4 19h16"/></symbol>
+<symbol id="icon-MessagesSquare" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2zm4-1a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></symbol>
+<symbol id="icon-Mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12 19v3m7-12v2a7 7 0 0 1-14 0v-2"/><rect width="6" height="13" x="9" y="2" rx="3"/></g></symbol>
+<symbol id="icon-Minus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M5 12h14"/></symbol>
+<symbol id="icon-Network" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="6" height="6" x="16" y="16" rx="1"/><rect width="6" height="6" x="2" y="16" rx="1"/><rect width="6" height="6" x="9" y="2" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3m-7-4V8"/></g></symbol>
+<symbol id="icon-PanelLeft" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></g></symbol>
+<symbol id="icon-Plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M5 12h14m-7-7v14"/></symbol>
+<symbol id="icon-Search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="m21 21l-4.34-4.34"/><circle cx="11" cy="11" r="8"/></g></symbol>
+<symbol id="icon-Settings" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></g></symbol>
+<symbol id="icon-Square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" rx="2"/></symbol>
+<symbol id="icon-SquareTerminal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="m7 11l2-2l-2-2m4 6h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></g></symbol>
+<symbol id="icon-X" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M18 6L6 18M6 6l12 12"/></symbol>
+<symbol id="icon-Zap" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"/></symbol>
+<symbol id="icon-GitHub" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+<symbol id="icon-ChevronDown" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m6 9l6 6l6-6"/></symbol>
+<symbol id="icon-Check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M20 6L9 17l-5-5"/></symbol>
+<symbol id="icon-PanelBottom" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 15h18"/></g></symbol>
+<symbol id="icon-PanelRight" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></g></symbol>
+<symbol id="icon-Brain" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12 18V5m3 8a4.17 4.17 0 0 1-3-4a4.17 4.17 0 0 1-3 4m8.707-6.706A3 3 0 1 0 12 5a3 3 0 1 0-5.707 1.294"/><path d="M17.996 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.465"/><path d="M19.967 17.482a4 4 0 1 1-7.967.517a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.465"/><path d="M6.004 5.125a4 4 0 0 0-2.526 5.77"/></g></symbol>
+<symbol id="icon-Orchestrator" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></g></symbol>
+<symbol id="icon-Phone" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233a14 14 0 0 0 6.392 6.384"/></symbol>
+<symbol id="icon-FileText" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5M10 9H8m8 4H8m8 4H8"/></g></symbol>
+<symbol id="icon-Pencil" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4"/></symbol>
+<symbol id="icon-Wrench" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></symbol>
+<symbol id="icon-GitCompareArrows" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><circle cx="5" cy="6" r="3"/><path d="M12 6h5a2 2 0 0 1 2 2v7"/><path d="m15 9l-3-3l3-3"/><circle cx="19" cy="18" r="3"/><path d="M12 18H7a2 2 0 0 1-2-2V9"/><path d="m9 15l3 3l-3 3"/></g></symbol>
+<symbol id="icon-History" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M3 12a9 9 0 1 0 9-9a9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5m4-1v5l4 2"/></g></symbol>
+<symbol id="icon-Bot" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2m16 0h2m-7-1v2m-6-2v2"/></g></symbol>
+<symbol id="icon-Gauge" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m12 14l4-4M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+<symbol id="icon-RefreshCw" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M3 12a9 9 0 0 1 9-9a9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9a9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g></symbol>
+<symbol id="icon-Lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></g></symbol>
+<symbol id="icon-Play" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
+<symbol id="icon-Layers" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></g></symbol>
+<symbol id="icon-ChevronsUpDown" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m7 15l5 5l5-5M7 9l5-5l5 5"/></symbol>
+<symbol id="icon-ChevronRight" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="m9 18l6-6l-6-6"/></symbol>
+<symbol id="icon-FileDiff" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75" d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2zm3-12h6m-3 3V7M9 17h6"/></symbol>
+</defs></svg>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="navbar">
+    <div class="container">
+      <a href="#top" aria-label="CodeBun, home"><img class="brand" src="assets/codebun-logo.svg" alt="" width="132" height="26"></a>
+      <nav aria-label="Main"><a href="#how">How it works</a><a href="#connections">Connections</a><a href="#demo">Demo</a><a href="#install">Install</a></nav>
+      <a class="button button-bordered button-small" href="https://github.com/4dantas/codebun"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-GitHub"/></svg> GitHub <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowUpRight"/></svg></a>
+    </div>
+  </header>
+  <main id="content">
+    <section class="hero" aria-labelledby="title">
+      <canvas class="ascii-field" aria-hidden="true"></canvas>
+      <div class="container hero-layout">
+        <div class="hero-copy">
+          <p class="chip-row"><span class="chip">Bun + Rust</span></p>
+          <h1 id="title">Your coding agents, <em>on one team.</em></h1>
+          <p class="lead">Ask one agent to fix a bug. Let another write the tests. Review both changes in one desktop workspace.</p>
+          <div class="actions"><a class="button button-primary" href="#install">Get CodeBun</a><a class="button button-flat" href="#how">How it works <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowDown"/></svg></a></div>
+        </div>
+        <div class="hero-scene">
+          <svg class="links" viewBox="0 0 600 560" fill="none" aria-hidden="true" focusable="false"><path d="M300 270Q230 150 196 128"/><path d="M300 270Q380 190 408 176"/><path d="M300 270Q200 400 150 466"/><path d="M300 270Q420 400 462 494"/><g class="link-pulses"><path pathLength="1" d="M300 270Q230 150 196 128"/><path pathLength="1" d="M300 270Q380 190 408 176"/><path pathLength="1" d="M300 270Q200 400 150 466"/><path pathLength="1" d="M300 270Q420 400 462 494"/></g></svg>
+          <p class="sr-only">Example task: fix the coupon bug, review it and add tests.</p>
+          <p class="prompt-pill" aria-hidden="true"><span class="prompt">›</span> <span class="prompt-typed">Fix the coupon bug, review it and add tests</span><span class="prompt-untyped"></span> <kbd>↵</kbd></p>
+          <div class="mascot-stage hero-mascot"><canvas data-rest-yaw="0" data-focal-length="4.3" aria-hidden="true"></canvas><i class="horizon" aria-hidden="true"></i></div>
+          <ul class="agent-cards" data-nosnippet aria-label="Example: one task delegated to four agents">
+            <li class="agent-card agent-first"><span class="avatar"><img class="on-dark" src="assets/openai.svg" alt=""></span><strong>Codex</strong><span class="chip chip-success"><i class="dot"></i><span>Done</span></span><small>Fixes discount math &amp; test</small></li>
+            <li class="agent-card agent-second"><span class="avatar"><img src="assets/claude.svg" alt=""></span><strong>Claude Code</strong><span class="chip chip-warning"><i class="dot"></i><span>Running</span></span><small>Reviews the worktree diff</small></li>
+            <li class="agent-card agent-third"><span class="avatar"><img src="assets/antigravity.svg" alt=""></span><strong>Antigravity</strong><span class="chip chip-warning"><i class="dot"></i><span>Running</span></span><small>Updates pricing docs</small></li>
+            <li class="agent-card agent-fourth"><span class="avatar"><img src="assets/cursor.svg" alt=""></span><strong>Cursor</strong><span class="chip chip-default"><i class="dot"></i><span>Queued</span></span><small>Checks checkout callers</small></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+    <section class="steps container" id="how" aria-labelledby="steps-title">
+      <header class="section-head"><h2 id="steps-title">Delegate in parallel. <span>Merge clean diffs.</span></h2></header>
+      <div class="card-row">
+        <article class="card" data-motion-step><span class="chip chip-warning">Brief</span><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="45" y="32" width="148" height="40" rx="20" transform="translate(13 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M71 47l5 5l-5 5" stroke="var(--color-fg)"></path><rect x="83" y="46.5" width="6" height="11" rx="1" fill="var(--color-fg)" stroke="none"></rect><path d="M101 52h56" stroke="var(--color-line-strong)" stroke-dasharray="1 5"></path><path d="M79 100h30M67 110h44M87 120h22" stroke="var(--color-line-strong)"></path><g stroke="var(--color-accent)"><rect x="122.9" y="91" width="72.2" height="38" rx="19" transform="translate(27.4 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M153.3 101.6L144.2 118.4M163.6 101.6L154.4 118.4M173.8 101.6L164.7 118.4"></path></g></svg><h3>One lead, four engines</h3><p>Start with Codex, Claude Code, Antigravity or Cursor. Switch the lead between turns when another model fits better, and CodeBun hands over the context.</p></article>
+        <article class="card" data-motion-step><span class="chip chip-warning">Worktrees</span><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M66 29h14M60 36h18M70 43h10" stroke="var(--color-line-strong)"></path><path d="M120 48v56M52 104V84a8 8 0 0 1 8-8h120a8 8 0 0 1 8 8v20"></path><g stroke="var(--color-accent)"><rect x="97.2" y="24" width="45.599999999999994" height="24" rx="12" transform="translate(9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M116.4 30.7L110.6 41.3M122.9 30.7L117.1 41.3M129.4 30.7L123.6 41.3"></path></g><g stroke-dasharray="3 4"><rect x="26" y="109" width="52" height="26" rx="13" transform="translate(30.4 0) skewX(-14)" fill="var(--color-raised)"></rect><rect x="94" y="109" width="52" height="26" rx="13" transform="translate(30.4 0) skewX(-14)" fill="var(--color-raised)"></rect><rect x="162" y="109" width="52" height="26" rx="13" transform="translate(30.4 0) skewX(-14)" fill="var(--color-raised)"></rect></g></svg><h3>Isolated delegate edits</h3><p>Each agent edits its own Git worktree. Keep working on your branch while the changes take shape.</p></article>
+        <article class="card" data-motion-step><span class="chip chip-warning">Cross-review</span><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 108h196"></path><g stroke-dasharray="3 4"><path d="M52 108c20 0 16-56 40-56h48c24 0 20 56 40 56"></path></g><path d="M58 45h14M54 52h18M62 59h10" stroke="var(--color-line-strong)"></path><circle cx="52" cy="108" r="5" fill="var(--color-raised)"></circle><g stroke="var(--color-accent)"><rect x="93.2" y="40" width="45.6" height="24" rx="12" transform="translate(13 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M112.4 46.7L106.6 57.3M118.9 46.7L113.1 57.3M125.4 46.7L119.6 57.3"></path></g><circle cx="180" cy="108" r="11" fill="var(--color-raised)" stroke="var(--color-fg)"></circle><path d="M175 108.4l3.4 3.4l6.6-7" stroke="var(--color-accent)"></path></svg><h3>Independent diff review</h3><p>A second agent reads the diff. Inspect its findings and choose which changes to apply.</p></article>
+      </div>
+    </section>
+    <section class="features container" id="features" aria-labelledby="features-title">
+      <header class="section-head"><h2 id="features-title">Your tools, <span>in one window.</span></h2></header>
+      <div class="bento">
+        <article class="card" data-motion-step><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 73h12M16 80h16M22 87h10" stroke="var(--color-line-strong)"></path><g stroke-dasharray="2 5"><path d="M94 80h26c18 0 12-44 30-44h22"></path><path d="M94 80h78"></path><path d="M94 80h26c18 0 12 44 30 44h22"></path></g><g stroke="var(--color-accent)"><rect x="41.3" y="67" width="49.4" height="26" rx="13" transform="translate(19.9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M62.1 74.3L55.9 85.7M69.1 74.3L62.9 85.7M76.1 74.3L69.9 85.7"></path></g><g><rect x="178" y="25" width="44" height="22" rx="11" transform="translate(9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M197.5 31l5 5l-5 5" stroke="var(--color-fg)"></path></g><g><rect x="178" y="69" width="44" height="22" rx="11" transform="translate(19.9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M197.5 75l5 5l-5 5" stroke="var(--color-fg)"></path></g><g><rect x="178" y="113" width="44" height="22" rx="11" transform="translate(30.9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M197.5 119l5 5l-5 5" stroke="var(--color-fg)"></path></g></svg><h3>Bring your own logins</h3><p>Launches the official CLIs already signed in on your machine. Keep your subscriptions with zero token markup.</p></article>
+        <article class="card" data-motion-step><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M72 44v-6a8 8 0 0 1 8-8h116a8 8 0 0 1 8 8v60a8 8 0 0 1-8 8h-6" stroke="var(--color-line-strong)"></path><path d="M58 58v-6a8 8 0 0 1 8-8h116a8 8 0 0 1 8 8v60a8 8 0 0 1-8 8h-6"></path><rect x="44" y="58" width="132" height="76" rx="8" fill="var(--color-raised)"></rect><path d="M58 72l5 5l-5 5" stroke="var(--color-fg)"></path><rect x="70" y="71.5" width="6" height="11" rx="1" fill="var(--color-fg)" stroke="none"></rect><path d="M58 104h56M58 112h82M58 120h66" stroke="var(--color-line-strong)"></path><g stroke="var(--color-accent)"><rect x="149.1" y="101" width="41.8" height="22" rx="11" transform="translate(27.9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M166.7 107.2L161.4 116.8M172.6 107.2L167.4 116.8M178.6 107.2L173.3 116.8"></path></g></svg><h3>Editor, diffs and terminal</h3><p>Edit files, inspect worktree diffs, open web previews, run a terminal and commit from one window.</p></article>
+        <article class="card" data-motion-step><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 100h14M16 107h20M26 114h10" stroke="var(--color-line-strong)"></path><path d="M40 120h172"></path><g stroke="var(--color-accent)"><rect x="49.1" y="96" width="41.8" height="22" rx="11" transform="translate(26.7 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M66.7 102.2L61.4 111.8M72.6 102.2L67.4 111.8M78.6 102.2L73.3 111.8"></path></g><g stroke-dasharray="3 4" transform="translate(29.4 0) skewX(-14)"><rect x="112" y="84" width="18" height="34" rx="9"></rect><rect x="142" y="64" width="18" height="54" rx="9"></rect><rect x="172" y="42" width="18" height="76" rx="9"></rect></g></svg><h3>Live quota checks</h3><p>Inspect remaining rate limits and credits across connected accounts concurrently, without spending a call.</p></article>
+        <article class="card" data-motion-step><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M22 73h14M18 80h18M26 87h10" stroke="var(--color-line-strong)"></path><g stroke="var(--color-accent)"><rect x="45.2" y="68" width="45.6" height="24" rx="12" transform="translate(19.9 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M64.4 74.7L58.6 85.3M70.9 74.7L65.1 85.3M77.4 74.7L71.6 85.3"></path></g><g stroke-dasharray="3 4"><path d="M100 80h34"></path></g><rect x="142" y="20" width="66" height="120" rx="11" fill="var(--color-raised)"></rect><path d="M167 30h16" stroke="var(--color-line-strong)"></path><g stroke="var(--color-fg)"><rect x="154" y="46" width="15" height="15" rx="3"></rect><rect x="181" y="46" width="15" height="15" rx="3"></rect><rect x="154" y="73" width="15" height="15" rx="3"></rect></g><path d="M183 75h4M192 75h3M183 82h12M183 89h3M191 89h4" stroke="var(--color-accent)"></path><path d="M154 108h42M154 118h24" stroke="var(--color-line-strong)"></path></svg><h3>Follow from your phone</h3><p>Enable QR pairing to monitor runs and send instructions over your local LAN. No cloud relay.</p></article>
+        <article class="card card-half" data-motion-step><svg class="illustration" viewBox="0 0 240 160" fill="none" stroke="var(--color-muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="18" y="42" width="84" height="76" rx="8" fill="var(--color-raised)"></rect><path d="M30 104h28M30 96h18" stroke="var(--color-line-strong)"></path><g stroke="var(--color-accent)"><rect x="37.2" y="58" width="45.6" height="24" rx="12" transform="translate(17.5 0) skewX(-14)" fill="var(--color-raised)"></rect><path d="M56.4 64.7L50.6 75.3M62.9 64.7L57.1 75.3M69.4 64.7L63.6 75.3"></path></g><g stroke-dasharray="3 4"><path d="M110 70h22M130 90h-22"></path></g><path d="M127 65l5 5l-5 5M113 85l-5 5l5 5" stroke="var(--color-fg)"></path><rect x="138" y="42" width="84" height="76" rx="8" fill="var(--color-raised)"></rect><path d="M138 58h84"></path><path d="M147 50h2M154 50h2M161 50h2" stroke="var(--color-line-strong)"></path><path d="M150 72l5 5l-5 5" stroke="var(--color-fg)"></path><path d="M162 82h8" stroke="var(--color-accent)"></path><path d="M150 96h52M150 106h30" stroke="var(--color-line-strong)"></path></svg><div><h3>Bun <i>+</i> Rust GPUI</h3><p>Bun coordinates sessions, SQLite state and Git worktrees. Rust draws a native GPUI interface in a separate process, with no Electron.</p></div></article>
+        <article class="card card-half card-modes" data-motion-step><div><h3>Three execution modes</h3><p>Set the workflow scope, and flip on Ultracode when a task needs maximum native reasoning.</p><ul><li><span class="chip chip-success">Plan</span>Analysis and planning only; blocks delegated edits.</li><li><span class="chip chip-warning">Auto</span>Runs one requested task, then stops for you.</li><li><span class="chip chip-danger">Goal</span>Continues across turns until the lead reports evidence.</li></ul></div></article>
+      </div>
+    </section>
+    <section class="connections container" id="connections" aria-labelledby="connections-title">
+      <header class="section-head"><h2 id="connections-title">Agent connections</h2></header>
+      <div class="connection-groups">
+        <div><h3>Connected</h3><ul>
+          <li><span class="connection-check" aria-hidden="true">✓</span>Claude Code</li>
+          <li><span class="connection-check" aria-hidden="true">✓</span>Codex</li>
+          <li><span class="connection-check" aria-hidden="true">✓</span>Antigravity</li>
+          <li><span class="connection-check" aria-hidden="true">✓</span>Cursor</li>
+        </ul></div>
+        <div><h3>On the roadmap</h3><ul>
+          <li><a href="https://github.com/github/copilot-cli">GitHub Copilot CLI</a></li>
+          <li><a href="https://opencode.ai/docs/">OpenCode</a></li>
+          <li><a href="https://github.com/aaif-goose/goose">goose</a></li>
+        </ul></div>
+      </div>
+    </section>
+    <section class="showcase container" id="demo" aria-labelledby="demo-title">
+      <header class="section-head"><h2 id="demo-title">Inside a session. <span>One bug, four agents.</span></h2></header>
+      <fieldset class="tabs">
+        <legend class="sr-only">Session view</legend>
+        <input type="radio" name="view" id="view-chat"><label for="view-chat">Conversation</label>
+        <input type="radio" name="view" id="view-agents" checked><label for="view-agents">Agents</label>
+      </fieldset>
+      <div class="desktop-window" data-nosnippet>
+        <div class="app-toolbar" aria-hidden="true">
+          <div class="toolset"><i class="app-mark"></i><span class="view-switch"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-MessagesSquare"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Code2"/></svg></span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Menu"/></svg></div>
+          <span class="app-search"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Search"/></svg> Search <kbd>Ctrl K</kbd></span>
+          <div class="window-tools"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-PanelBottom"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Settings"/></svg><b></b><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Minus"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Square"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-X"/></svg></div>
+        </div>
+        <p class="mobile-session">shop-example <span>/</span> Coupon makes the total negative</p>
+        <div class="app-body">
+          <aside class="projects-pane" aria-label="Demo projects">
+            <div class="pane-bar">Projects <span aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Search"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-FolderPlus"/></svg></span></div>
+            <div class="project-name"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-FolderOpen"/></svg> shop-example <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></div>
+            <ul class="sessions">
+              <li class="current"><i class="provider claude"></i><span>Coupon makes the total negative</span><small class="session-running">4min</small></li>
+              <li><i class="provider codex"></i><span>Migrate the checkout</span><small class="session-unseen"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Check"/></svg><b>New</b></small></li>
+              <li><i class="provider antigravity"></i><span>Validate the payment webhook</span><small class="session-unseen"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Check"/></svg><b>New</b></small></li>
+              <li class="held"><i class="provider claude"></i><span>Flaky test in pricing-api</span><small><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Lock"/></svg> 5 days ago</small></li>
+              </ul>
+            <div class="older-sessions"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-History"/></svg> Older (1) <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></div>
+          </aside>
+          <div class="chat-pane">
+            <div class="chat-heading"><span class="panel-toggle"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-PanelLeft"/></svg></span><strong>Coupon makes the total negative</strong><div class="chat-tools" aria-hidden="true"><small>$0.68</small><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Brain"/></svg><span class="agents-toggle"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Orchestrator"/></svg><b>1</b></span><span class="call-menu"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Phone"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-PanelRight"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Ellipsis"/></svg></div></div>
+            <div class="transcript">
+              <div class="user-turn"><small>08:46 PM</small><p class="user-message">A $50 coupon on a $30 cart makes the total negative. Fix the math and cover it with a test.</p></div>
+              <div class="assistant-heading"><span class="agent-mark"><i class="provider claude"></i></span> Agent <small>08:46 PM</small></div>
+              <details class="tool-log"><summary><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-FileText"/></svg> 1 read</span><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Wrench"/></svg> 4 tools</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></summary><code>Read src/cart/total.ts<br>spawn_agent Bento<br>spawn_agent Nico<br>review_changes Bento<br>apply_changes Bento</code></details>
+              <p>The discount could exceed the subtotal. It is now capped at the value of the items before shipping is added.</p>
+              <div class="code-card"><div>ts <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Copy"/></svg></div><pre><code><em>const</em> subtotal = <b>sumItems</b>(items);
+<em>const</em> discount = Math.<b>min</b>(
+  coupon?.value ?? 0, subtotal
+);
+<em>const</em> total = subtotal - discount;</code></pre></div>
+              <p class="chat-summary"><strong>Bento</strong> fixed the math and added a regression test in a detached worktree. <strong>Iris</strong> ran the automatic cross-engine review with zero open findings, and the diff is merged.</p>
+              <div class="changed-files" aria-hidden="true"><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-FileDiff"/></svg><b>2</b></span><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Pencil"/></svg> 2</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-GitCompareArrows"/></svg></div>
+            </div>
+            <div class="agents-working"><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Bot"/></svg></span><strong>1 agent working</strong><small>Nico</small><b><em>Show in Orchestrator</em> <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronRight"/></svg></b></div>
+            <div class="composer"><p>Ask the agent for something — / for commands, @ for files</p><div aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Plus"/></svg><span class="composer-choices"><span><i class="provider claude"></i> Claude Code <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronsUpDown"/></svg></span><span>Opus 5.5 <b><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Gauge"/></svg>high</b> <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronsUpDown"/></svg></span><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Play"/></svg> Auto <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronsUpDown"/></svg></span><span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Layers"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronsUpDown"/></svg></span></span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Mic"/></svg><i class="stop-turn"></i></div></div>
+          </div>
+          <aside class="side-pane agents-pane" aria-label="Orchestrator">
+            <div class="pane-bar"><span class="pane-title">Orchestrator</span><span aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-GitCompareArrows"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Settings"/></svg><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-X"/></svg></span></div>
+            <div class="agent-tree">
+              <strong>Agents</strong>
+              <div class="principal" data-motion-step>
+                <div class="agent-line"><i class="provider claude"></i><strong>Principal · claude-opus-5-5 · high</strong><small class="agent-clock">4min 12s</small></div>
+                <p class="agent-activity"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-FileText"/></svg> Waiting on Nico (docs/pricing.md)</p>
+                <p class="agent-usage">54.3K tok &nbsp;$0.68</p>
+              </div>
+              <div class="delegate" data-motion-step>
+                <div class="agent-line"><span class="agent-doodle laptop"><b><i class="provider antigravity"></i></b></span><strong>Nico · gemini-4-neon · low</strong><small class="agent-clock">2min 12s</small></div>
+                <p>Document the coupon cap in docs/pricing.md.</p>
+                <p class="agent-activity"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Pencil"/></svg> Editing docs/pricing.md</p>
+              </div>
+              <details data-motion-step class="finished" open><summary><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg> Finished <span>2</span></summary>
+                <div><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-CheckCircle2"/></svg><span class="agent-doodle rocket"><b><i class="provider claude"></i></b></span><div><strong>Iris · claude-opus-5-5 · medium</strong><small>Auto-review of Bento’s diff and test.</small></div><span class="finished-meta">1min <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronRight"/></svg></span></div>
+                <div><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-CheckCircle2"/></svg><span class="agent-doodle wrench"><b><i class="provider codex"></i></b></span><div><strong>Bento · gpt-6.2-sol · high</strong><small>Cap discount and test negative cart.</small></div><span class="finished-meta"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-GitCompareArrows"/></svg> 3min <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronRight"/></svg></span></div>
+              </details>
+            </div>
+            <div class="agent-capacity" aria-hidden="true"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Bot"/></svg><span>2 /</span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Zap"/></svg><span class="limit-stepper"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Minus"/></svg><b>4</b><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Plus"/></svg></span></div>
+            <div class="agent-spend"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Gauge"/></svg><span>78.8K tok · $0.94</span></div>
+          </aside>
+        </div>
+        <div class="app-status" aria-hidden="true"><span class="agents-toggle"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Orchestrator"/></svg><b>1</b></span><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-GitBranch"/></svg> main <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-RefreshCw"/></svg></div>
+      </div>
+    </section>
+    <section class="installation container" id="install" aria-labelledby="install-title">
+      <div><h2 id="install-title">Built with Bun and Rust.</h2>
+        <p>Bun runs the TypeScript that coordinates your agents. Rust draws the native desktop interface with GPUI.</p>
+        <div class="actions"><a class="button button-primary" href="https://github.com/4dantas/codebun#install">Install on Linux</a></div>
+      </div>
+      <div><h3>Desktop compatibility</h3><dl class="platforms">
+        <div><dt>Linux</dt><dd>Tested · Wayland and X11</dd></div>
+        <div><dt>macOS</dt><dd>Validation in progress</dd></div>
+        <div><dt>Windows</dt><dd>Validation in progress</dd></div>
+      </dl></div>
+    </section>
+    <section class="questions container" aria-labelledby="questions-title">
+      <header class="section-head"><h2 id="questions-title">Questions. <span>Straight answers.</span></h2></header>
+      <div class="accordion">
+        <details name="faq"><summary>Does CodeBun resell tokens or proxy agent traffic?<svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></summary><p>No. Agent sessions run through the official <code>codex</code>, <code>claude</code>, <code>agy</code> and <code>cursor-agent</code> binaries installed on your machine, talking directly to each provider under your existing account.</p></details>
+        <details name="faq"><summary>Do agents ask for confirmation before running commands?<svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></summary><p>No. Every mode starts native sessions with permission prompts bypassed so parallel tasks do not stall on approvals. The lead edits your working tree directly while editing delegates use Git worktrees, which isolate file edits rather than shell commands, so run CodeBun in repositories you trust.</p></details>
+        <details name="faq"><summary>Can I delegate work when my branch already has uncommitted changes?<svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></summary><p>Yes. Each editing delegate receives a detached snapshot of your tracked modifications and non-ignored new files, and accepted results land via a three-way Git merge with recoverable file backups.</p></details>
+        <details name="faq"><summary>Can I switch the lead agent mid-conversation?<svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></summary><p>Yes. Switch between Codex, Claude Code, Google Antigravity and Cursor between turns. CodeBun hands the saved context to the new lead while active delegates finish on their original engines.</p></details>
+        <details name="faq"><summary>Where are my conversations stored?<svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ChevronDown"/></svg></summary><p>Conversations, task records, checkpoints and merge journals live locally in SQLite under <code>~/.local/state/codebun</code>.</p></details>
+      </div>
+    </section>
+    <section class="closing container" aria-labelledby="closing-title">
+      <div class="closing-panel">
+        <div class="grid-pattern" aria-hidden="true"><i class="grid-light"></i></div>
+        <div class="closing-copy"><h2 id="closing-title">Stop juggling <em>four terminals.</em></h2><p>One thread, one agent tree and every worktree diff in a single native window.</p><a class="button button-primary" href="https://github.com/4dantas/codebun"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-GitHub"/></svg> View on GitHub <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowUpRight"/></svg></a></div>
+        <div class="mascot-stage closing-mascot"><canvas data-rest-yaw="-0.55" data-focal-length="4.3" aria-hidden="true"></canvas></div>
+      </div>
+    </section>
+  </main>
+  <footer class="container"><a aria-label="CodeBun, home" href="#top"><img class="brand" src="assets/codebun-logo.svg" alt="" width="120" height="24"></a><nav aria-label="Footer"><a href="https://github.com/4dantas/codebun">GitHub</a><a href="#install">Install</a><a href="#top">Back to top ↑</a></nav></footer>
+</body>
+</html>
