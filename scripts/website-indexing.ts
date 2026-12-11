@@ -33,7 +33,7 @@ export function addIndexingMetadata(html: string, origin: string | undefined) {
     name: "CodeBun",
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Linux",
-    description: "A desktop workspace for Codex, Claude Code, Antigravity and Cursor.",
+    description: "A lightweight native workspace in Rust and Bun for cross-agent orchestration. Parallel Git worktrees, independent review, smart routing, and zero token markup.",
     license: "https://github.com/4dantas/codebun/blob/main/LICENSE",
     url: origin && origin + "/",
     sameAs: "https://github.com/4dantas/codebun",
