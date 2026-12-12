@@ -1,6 +1,13 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Capabilities, EngineId } from "../../domain/types";
+import {
+  isBuiltinEngine,
+  registryEnginePrefix,
+  type BuiltinEngineId,
+  type Capabilities,
+  type EngineId,
+  type RegistryEngineId,
+} from "../../domain/types";
 import type { EngineCapabilities } from "../../domain/models/types";
 import type { ConnectionManifest } from "../../domain/agent-connections";
 import type { AgentDisplay } from "../../domain/agent-display";
@@ -41,7 +48,7 @@ export interface AgentManifest {
   staticCapabilities: Partial<Capabilities>;
 }
 
-export const agentManifests: Record<EngineId, AgentManifest> = {
+export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
   codex: {
     id: "codex",
     name: "Codex",
@@ -233,18 +240,92 @@ export const connectionManifests = Object.fromEntries(
     manifest.id,
     describeConnection(manifest),
   ]),
-) as Record<EngineId, ConnectionManifest>;
+) as Record<BuiltinEngineId, ConnectionManifest>;
 
-export const manifestField = <K extends keyof AgentManifest>(key: K) =>
-  Object.fromEntries(
-    Object.values(agentManifests).map((manifest) => [manifest.id, manifest[key]]),
-  ) as Record<EngineId, AgentManifest[K]>;
+export interface RegistryAgentProfile {
+  engine: RegistryEngineId;
+  name: string;
+  description: string;
+  vendor: string;
+  command: string;
+  homepage: string;
+  version: string;
+}
+
+const genericRegistryBrandColor = { light: 0x52525b, dark: 0xa1a1aa };
+const registryManifests = new Map<EngineId, AgentManifest>();
+
+export function registryAgentManifest(profile: RegistryAgentProfile): AgentManifest {
+  return {
+    id: profile.engine,
+    name: profile.name,
+    cliName: profile.name,
+    vendor: profile.vendor,
+    display: {
+      description: { pt: profile.description, en: profile.description },
+      brandColor: genericRegistryBrandColor,
+      icon: "acp.svg",
+    },
+    binary: profile.command,
+    configDirectory: join(".acp", profile.engine.slice(registryEnginePrefix.length)),
+    loginArgs: [],
+    rtkInitArgs: [],
+    skillPrefix: "/",
+    profileInstructionFiles: ["AGENTS.md"],
+    inheritedInstructionFiles: ["AGENTS.md"],
+    mcpConfig: {
+      format: "json",
+      homeFiles: [],
+      configDirectoryFiles: [],
+      projectFiles: [],
+      writableHomeFiles: [],
+      hasAncestorProjectConfigs: false,
+    },
+    homepage: profile.homepage,
+    capabilities: { edits: true, web: false },
+    staticCapabilities: {
+      resume: false,
+      multiRoot: true,
+      mcp: true,
+      plan: false,
+      nativeSubagents: false,
+    },
+  };
+}
+
+export function rememberRegistryManifests(profiles: RegistryAgentProfile[]) {
+  registryManifests.clear();
+  for (const profile of profiles)
+    registryManifests.set(profile.engine, registryAgentManifest(profile));
+}
+
+export function agentManifest(engine: EngineId): AgentManifest {
+  if (isBuiltinEngine(engine)) return agentManifests[engine];
+  const name = engine.slice(registryEnginePrefix.length);
+  return (
+    registryManifests.get(engine) ??
+    registryAgentManifest({
+      engine,
+      name,
+      description: "",
+      vendor: "",
+      command: name,
+      homepage: "",
+      version: "",
+    })
+  );
+}
+
+export function connectionManifest(engine: EngineId): ConnectionManifest {
+  return describeConnection(agentManifest(engine));
+}
+
 
 export function resolveEngineHome(
   engine: EngineId,
   customHome?: string,
 ): string {
-  const { configDirectory, homeEnvironmentVariable } = agentManifests[engine];
+  const { configDirectory, homeEnvironmentVariable } = agentManifest(engine);
   if (customHome) return join(customHome, configDirectory);
   const configuredHome = homeEnvironmentVariable
     ? process.env[homeEnvironmentVariable]
@@ -258,7 +339,7 @@ export function listUserMcpConfigPaths(
 ): string[] {
   const home = customHome || homedir();
   const engineHome = resolveEngineHome(engine, customHome);
-  const { homeFiles, configDirectoryFiles } = agentManifests[engine].mcpConfig;
+  const { homeFiles, configDirectoryFiles } = agentManifest(engine).mcpConfig;
   return [
     ...homeFiles.map((file) => join(home, file)),
     ...configDirectoryFiles.map((file) => join(engineHome, file)),

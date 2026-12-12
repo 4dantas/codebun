@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{
+    GutterColumn,
     EditorState, InputEvent, InputState, Position, RopeExt as _, TabSize,
 };
 use gpui_kit::*;
@@ -10,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::blame::GitLines;
+use super::test_gutter::TestGutter;
 use super::lsp::Client;
 use super::symbols::{self, Symbol};
 use super::decorations::{self, EditorDecorations};
@@ -23,8 +25,10 @@ use crate::screens::whiteboard::board::Board;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
+mod annotations;
 pub(crate) mod ask;
 mod code_intelligence;
+mod diagnostic_card;
 mod drafts;
 mod file_kind;
 mod history_restore;
@@ -129,18 +133,22 @@ pub struct FileTab {
     pub symbols: Vec<Symbol>,
     pub is_jump_pending: bool,
     last_cursor_position: Position,
+    last_selected_range: std::ops::Range<usize>,
     symbols_timer: Option<Task<()>>,
     decorations: Option<EditorDecorations>,
     agent_marks: Vec<std::ops::Range<usize>>,
     sticky: Sticky,
     git: Option<(Entity<GitLines>, Subscription)>,
+    test_gutter: Option<Entity<TestGutter>>,
     diagnostics: Vec<Value>,
     syntax_errors: Vec<SyntaxError>,
     lsp_timer: Option<Task<()>>,
+    annotations: annotations::EditorAnnotations,
     draft_timer: Option<Task<()>>,
     focus_handle: FocusHandle,
     pub(super) review: super::review::TabReview,
     ask: ask::Inline,
+    diagnostic_card: Option<diagnostic_card::DiagnosticCard>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -148,6 +156,7 @@ impl FileTab {
     pub fn new(model: Entity<Model>, path: String, outside: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = basename(&path).to_owned();
         let mode = if is_markdown(&name) || has_external_preview(&name) { Mode::Preview } else { Mode::Code };
+        let preferences = cx.try_global::<EditorPreferences>().cloned().unwrap_or_default();
         let preference_changes = cx.observe_global_in::<EditorPreferences>(window, Self::on_editor_preferences_changed);
         let mut this = Self {
             model,
@@ -184,18 +193,22 @@ impl FileTab {
             symbols: Vec::new(),
             is_jump_pending: false,
             last_cursor_position: Position::new(0, 0),
+            last_selected_range: 0..0,
             symbols_timer: None,
             decorations: None,
             agent_marks: Vec::new(),
             sticky: Sticky::default(),
             git: None,
+            test_gutter: None,
             diagnostics: Vec::new(),
             syntax_errors: Vec::new(),
             lsp_timer: None,
+            annotations: annotations::EditorAnnotations::new(&preferences),
             draft_timer: None,
             focus_handle: cx.focus_handle(),
             review: Default::default(),
             ask: Default::default(),
+            diagnostic_card: None,
             _subscriptions: vec![preference_changes],
         };
         super::review::register(&mut this, cx);
@@ -212,6 +225,7 @@ impl FileTab {
                 editor.set_cursor_surrounding_lines((!preferences.hide_sticky).then_some(3), window, cx);
             });
         }
+        self.sync_annotation_preferences(&preferences, cx);
         cx.notify();
     }
 
@@ -237,18 +251,22 @@ impl FileTab {
         let changes = cx.subscribe(&editor, Self::on_editor_event);
         let cursor_moves = cx.observe(&editor, |this, editor, cx| {
             let cursor = editor.read(cx).cursor_position();
-            if cursor != this.last_cursor_position {
+            let selected_range = editor.read(cx).selected_range();
+            if cursor != this.last_cursor_position || selected_range != this.last_selected_range {
                 this.last_cursor_position = cursor;
+                this.last_selected_range = selected_range;
                 cx.emit(TabEvent::Moved { edited: false });
             }
         });
         self._subscriptions.push(changes);
         self._subscriptions.push(cx.observe(&editor, |this, editor, cx| this.moved(&editor, cx)));
+        self._subscriptions.push(cx.observe(&editor, |this, editor, cx| this.take_library_diagnostic_popover(&editor, cx)));
         let decorations = EditorDecorations::new(&editor, cx);
         decorations.set_agent(self.agent_marks.clone(), cx);
         self.decorations = Some(decorations);
         self._subscriptions.push(cursor_moves);
         self.watch_git_lines(&editor, cx);
+        self.watch_runnable_tests(&editor, language(&self.name), cx);
         self.editor = Some(editor.clone());
         super::review::attach(self, &editor, cx);
         ask::attach(&editor, cx);
@@ -262,6 +280,7 @@ impl FileTab {
         cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
+                .gutter_order([GutterColumn::FoldIcons, GutterColumn::LineNumbers, GutterColumn::Decorations, GutterColumn::Icons])
                 .soft_wrap(preferences.wrap)
                 .show_whitespaces(preferences.whitespace)
                 .tab_size(TabSize { tab_size: indent.width, hard_tabs: indent.tabs })
@@ -281,7 +300,7 @@ impl FileTab {
             let dirty = self.recovery.is_some() || editor.read(cx).value().as_ref() != self.base.text;
             self.set_dirty(dirty, cx);
             self.save_draft_later(cx);
-            self.send_changes_to_server_later(cx);
+            self.refresh_annotations_after_edit(cx);
             self.refresh_outline_later(Duration::from_millis(100), cx);
             self.refresh_preview(cx);
             super::review::changed(self, cx);
@@ -298,6 +317,11 @@ impl FileTab {
             cx.notify();
         });
         self.git = Some((git, repaint));
+    }
+
+    fn watch_runnable_tests(&mut self, editor: &Entity<EditorState>, language: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some(language) = language else { return };
+        self.test_gutter = Some(cx.new(|cx| TestGutter::new(self.model.clone(), self.path.clone(), language, editor.clone(), cx)));
     }
 
     fn fold(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -460,6 +484,13 @@ impl FileTab {
     #[cfg(test)]
     pub fn cursor_line(&self, cx: &App) -> Option<u32> {
         Some(self.editor.as_ref()?.read(cx).cursor_position().line + 1)
+    }
+
+    pub fn caret_report(&self, cx: &App) -> Option<super::editor_state_report::CaretReport> {
+        let (line, column) = self.cursor_location(cx)?;
+        let editor = self.editor.as_ref()?.read(cx);
+        let selection = super::editor_state_report::selection_report(editor.text(), editor.selected_range(), &self.path);
+        Some(super::editor_state_report::CaretReport { line, column, selection })
     }
 
     pub fn cursor_location(&self, cx: &App) -> Option<(u32, u32)> {

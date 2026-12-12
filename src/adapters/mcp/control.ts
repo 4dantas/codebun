@@ -3,11 +3,16 @@ import { createServer, type Server, type Socket } from "node:net";
 import { mkdtemp, chmod, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Coordinator, Actor } from "../../application/coordinator";
 import { errorMessage } from "../../domain/types";
 import { btwTools } from "../../application/btw";
 import { runControlOperation } from "./control-operations";
+import { clearMcpSecretReferences } from "./agent-mcp-secrets";
+
+const MACOS_SOCKET_PATH_BYTES = 103;
+const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
+
 export { controlRequest } from "./control-client";
 export const attendantTools = [
   "get_context",
@@ -40,16 +45,29 @@ export class ControlServer {
     private invocation: { command: string; args: string[] },
   ) {}
   async start() {
-    this.directory = await mkdtemp(join(tmpdir(), "codebun-"));
-    await chmod(this.directory, 0o700);
-    this.socket = join(this.directory, "control.sock");
+    this.socket = await this.createAddress();
     this.server = createServer((socket) => this.serveConnection(socket));
     await new Promise<void>((resolve, reject) => {
       this.server!.once("error", reject);
       this.server!.listen(this.socket, resolve);
     });
-    await chmod(this.socket, 0o600);
+    if (this.directory) await chmod(this.socket, 0o600);
     this.core.bridgeFor = (actor: Actor) => this.bridgeFor(actor);
+    this.core.codebunInvocation = this.invocation;
+  }
+  private async createAddress() {
+    if (process.platform === "win32")
+      return `\\\\.\\pipe\\codebun-control-${randomUUID()}`;
+    const prefix = "codebun-";
+    const socket = "control.sock";
+    const temporaryDirectory = tmpdir();
+    const proposedPath = join(temporaryDirectory, `${prefix}XXXXXX`, socket);
+    const directory = process.platform === "darwin" && Buffer.byteLength(proposedPath) > MACOS_SOCKET_PATH_BYTES
+      ? "/tmp"
+      : temporaryDirectory;
+    this.directory = await mkdtemp(join(directory, prefix));
+    await chmod(this.directory, 0o700);
+    return join(this.directory, socket);
   }
   private bridgeFor(actor: Actor) {
     const token = randomBytes(32).toString("hex");
@@ -60,6 +78,7 @@ export class ControlServer {
       env: {
         CODEBUN_CONTROL_SOCKET: this.socket,
         CODEBUN_CONTROL_TOKEN: token,
+        CODEBUN_CONTROL_ENGINE: actor.engine,
         ...(actor === this.core.attendant
           ? { CODEBUN_CONTROL_ROLE: attendantRole(actor) }
           : {}),
@@ -69,6 +88,10 @@ export class ControlServer {
   private serveConnection(socket: Socket) {
     this.connections.add(socket);
     socket.once("close", () => this.connections.delete(socket));
+    const requestTimeout = process.platform === "win32"
+      ? setTimeout(() => socket.destroy(), CONTROL_REQUEST_TIMEOUT_MS)
+      : undefined;
+    socket.once("close", () => clearTimeout(requestTimeout));
     const decoder = new TextDecoder();
     let received = "";
     socket.on("data", (chunk) => {
@@ -82,6 +105,7 @@ export class ControlServer {
       }
       const lineEnd = received.indexOf("\n");
       if (lineEnd < 0) return;
+      clearTimeout(requestTimeout);
       const line = received.slice(0, lineEnd);
       received = "";
       void this.reply(socket, line);
@@ -120,5 +144,6 @@ export class ControlServer {
     );
     if (this.directory)
       await rm(this.directory, { recursive: true, force: true });
+    await clearMcpSecretReferences(this.core);
   }
 }

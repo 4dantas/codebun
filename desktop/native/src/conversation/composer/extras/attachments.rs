@@ -2,8 +2,10 @@ use crate::shell::screen_requests::ScreenRequest;
 use crate::design::kit;
 use super::*;
 
+const PICTURE_CORNER_BUTTON_GAP: f32 = 8.;
+
 impl Composer {
-    pub(super) fn receive(&mut self, origin: &str, items: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::conversation::composer) fn receive(&mut self, origin: &str, items: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         if origin == self.view.conversation {
             merge_attachments(&mut self.attachments, items);
             self.changed_context(window, cx);
@@ -21,7 +23,7 @@ impl Composer {
         done: impl FnOnce(&mut Self, &str, Value, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> u64 {
         self.extras.next += 1;
         let id = self.extras.next;
         self.extras.pending.push(Pending { id, name, inline });
@@ -40,9 +42,10 @@ impl Composer {
         })
         .detach();
         cx.notify();
+        id
     }
 
-    fn attach_paths(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::conversation::composer) fn attach_paths(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             return;
         }
@@ -191,7 +194,7 @@ impl Composer {
         if !connected {
             return div().opacity(0.5).child(chip).into_any_element();
         }
-        chip.dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu: PopupMenu, _, _| {
+        chip.toolbar_focus(pick(&locale, "Anexar", "Attach"), theme).dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu: PopupMenu, _, _| {
             let item = |label: &'static str, glyph: &str, run: fn(&mut Composer, &mut Window, &mut Context<Composer>)| {
                 let composer = composer.clone();
                 PopupMenuItem::new(label).icon(icon(glyph, icon_size)).on_click(move |_, window, cx| {
@@ -266,7 +269,7 @@ impl Composer {
         if field(item, "kind") == "text" {
             self.extras.open_preview = Some((id, Preview::Text(field(item, "text").to_owned().into(), false)));
         } else if is_image(field(item, "name")) {
-            self.extras.open_preview = Some((id, Preview::Loading));
+            self.extras.open_preview = Some((id, Preview::Image));
         } else {
             self.extras.open_preview = Some((id.clone(), Preview::Loading));
             let answer = self.model.read(cx).call("fileRead", json!({ "path": field(item, "path") }), cx);
@@ -343,10 +346,12 @@ impl Composer {
         let kind = field(item, "kind").to_owned();
         let path = field(item, "path").to_owned();
         let picture = kind == "file" && is_image(&name);
+        let annotatable = picture && super::annotate::can_annotate(&name);
         let excerpt = kind == "text";
         let folder = kind == "file" && name.ends_with('/');
         let key = |part: &str| SharedString::from(format!("chip-{part}-{index}"));
         let open = id.clone();
+        let picture_size = theme.control.xs * 2. + px(PICTURE_CORNER_BUTTON_GAP);
         let mut face = div()
             .id(key("face"))
             .flex()
@@ -360,7 +365,7 @@ impl Composer {
             .on_click(cx.listener(move |this, _, window, cx| this.preview(&open, window, cx)));
         face = if picture {
             face.px(px(0.)).justify_center().size_full().child(
-                img(std::path::PathBuf::from(path)).size(px(54.)).rounded(theme.radius).object_fit(ObjectFit::Cover),
+                img(std::path::PathBuf::from(path)).size(picture_size - px(2.)).rounded(theme.radius).object_fit(ObjectFit::Cover),
             )
         } else {
             let mut label = div().flex().flex_col().min_w_0().max_w(px(200.)).child(
@@ -386,13 +391,30 @@ impl Composer {
             .border_color(theme.line)
             .bg(theme.raised)
             .text_color(theme.muted)
-            .map(|chip| if picture { chip.size(px(56.)) } else { chip.h(px(40.)).pr(px(4.)) })
+            .map(|chip| if picture { chip.size(picture_size) } else { chip.h(px(40.)).pr(px(4.)) })
             .child(face);
         if excerpt {
             let id = id.clone();
             chip = chip.child(
                 small("edit", "Pencil", pick(locale, "Editar trecho no rascunho", "Edit excerpt in draft"))
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_excerpt(&id, window, cx))),
+            );
+        }
+        if annotatable {
+            let id = id.clone();
+            chip = chip.child(
+                small("annotate", "PenTool", pick(locale, "Anotar…", "Annotate…"))
+                    .occlude()
+                    .absolute()
+                    .bottom(px(2.))
+                    .right(px(2.))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.line)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(AttachmentAnnotationEvent::Open(id.clone()));
+                    })),
             );
         }
         let remove = small("remove", "X", pick(locale, "Remover do contexto", "Remove from context"))
@@ -438,7 +460,7 @@ impl Composer {
                 }),
         );
         Some(match content {
-            _ if field(item, "kind") == "file" && is_image(&name) => body.child(
+            Preview::Image => body.child(
                 img(std::path::PathBuf::from(field(item, "path"))).max_h(px(192.)).max_w_full(),
             ),
             Preview::Loading => body.child(note(pick(locale, "Carregando prévia", "Loading preview").into(), theme.muted)),

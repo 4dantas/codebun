@@ -4,8 +4,8 @@ A feature is a folder in `src/features/<id>/` with what the host needs: a manife
 messages it exchanges with its screen (`shared.ts`) and a service in the main process (`host.ts`).
 The screen itself, with its tabs, status items and palette commands, is native Rust/GPUI in
 `native/src/screens/`. Most screens reach their service through the `plugin` host command, which
-creates the service on its first request. The whiteboard uses its dedicated voice commands and
-the `whiteboardSpeech` event. Every feature is compiled in.
+creates the service on its first request. The whiteboard uses its dedicated `planWhiteboardDrawing`
+command and the `whiteboardRequest` event. Every feature is compiled in.
 
 ```
 src/features/
@@ -18,7 +18,7 @@ src/features/
   lsp/              language servers over stdio (host.ts, server-catalog.ts, client.ts); tests in `tests/lsp.test.ts` against `tests/lsp-server.ts`
   dashboard/        host.ts: the numbers behind the Dashboard
   tests/            test-runner service (the interface runs project scripts through Commands instead)
-  excalidraw/       whiteboard voice service (host.ts, speech.ts)
+  excalidraw/       whiteboard drawing service (host.ts, speech.ts)
 ```
 
 Where each feature's screen lives:
@@ -98,8 +98,8 @@ and uses `Snapshot.features` for each feature's enabled state.
    filters on `id` and `name`, as `on_plugin` in `screens/git/mod.rs` and `screens/lsp.rs` do.
 
 The whiteboard's host service is bound through `registry.host.ts`. It uses injected operations
-for recording, current-session access, notifications, and speech emission. The host's voice
-service owns the microphone and delivers transcribed speech to the whiteboard synchronously.
+for current-session access, the session summary and the `whiteboardRequest` event. It recognises
+a drawing command in a chat message or in call speech and plans the shapes in a read-only turn.
 
 ## Rules
 

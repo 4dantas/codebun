@@ -1,7 +1,10 @@
 mod blame;
+mod call_hierarchy;
 mod commands;
 mod decorations;
 mod editor;
+mod editor_state_report;
+mod error_lens;
 mod explorer;
 mod highlights;
 mod history;
@@ -12,6 +15,7 @@ mod operations;
 mod outline;
 mod preferences;
 mod references;
+mod runnables;
 mod rename;
 mod recent;
 mod review;
@@ -20,6 +24,8 @@ mod sticky;
 pub(crate) mod storage;
 pub(crate) mod symbols;
 mod tab_strip;
+mod test_gutter;
+mod test_outcome;
 mod text;
 mod trash;
 mod ui;
@@ -48,6 +54,9 @@ use crate::design::theme::Theme;
 actions!(files, [Save, SaveAs, CloseTab, ToggleWrap, ReopenTab, NextTab, PreviousTab, SplitEditor, GotoLine, TogglePreview, GotoSymbol, SearchProject]);
 actions!(files, [GoBack, GoForward, RecentFiles, RecentPlaces]);
 pub use blame::toggle as toggle_blame;
+pub(crate) use call_hierarchy::ShowCallHierarchy;
+pub(crate) use text::call_hierarchy as call_hierarchy_label;
+pub use test_outcome::TestRuns;
 pub use preferences::{EditorPreferences, ExplorerPreferences, set_editor_preferences};
 
 actions!(files, [GoDefinition, Complete, Hover, FormatDocument, Fold, Unfold, FoldAll, UnfoldAll]);
@@ -177,6 +186,7 @@ pub struct Files {
     closed_tabs: Vec<String>,
     trash: Option<Trash>,
     references: Option<references::References>,
+    call_hierarchy: Option<call_hierarchy::Hierarchy>,
     rename: Option<Entity<rename::Rename>>,
     diagnostics: HashMap<String, Vec<Value>>,
     last_disk_refresh: Option<Instant>,
@@ -186,6 +196,7 @@ pub struct Files {
     is_on_screen: bool,
     focus: FocusHandle,
     navigation: navigation::Navigation,
+    editor_state_reporter: editor_state_report::EditorStateReporter,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -223,6 +234,7 @@ impl Files {
             closed_tabs: Vec::new(),
             trash: None,
             references: None,
+            call_hierarchy: None,
             rename: None,
             diagnostics: HashMap::new(),
             last_disk_refresh: None,
@@ -232,6 +244,7 @@ impl Files {
             is_on_screen: false,
             focus: cx.focus_handle(),
             navigation: Default::default(),
+            editor_state_reporter: Default::default(),
             _subscriptions: vec![explorer_events, model_events, document_requests, explorer_preferences, activation, recent_requests],
         };
         this.initialize_workspace(window, cx);
@@ -273,6 +286,7 @@ impl Files {
         let dirty = self.dirty.clone();
         self.explorer.update(cx, |explorer, cx| explorer.set_dirty(dirty, cx));
         cx.set_global(Participant(Rc::new(UnsavedFiles(cx.entity().downgrade()))));
+        self.report_editor_state_now(cx);
         cx.notify();
     }
 
@@ -307,6 +321,7 @@ impl Files {
         self.tab_awaiting_close_answer = None;
         self.closed_tabs.clear();
         self.references = None;
+        self.call_hierarchy = None;
         self.rename = None;
         self.panes = read_panes(&self.storage.get(&self.tabs_key()));
         self.load_recent();
@@ -332,9 +347,13 @@ impl Files {
 
     fn set_panes(&mut self, panes: Panes, cx: &mut Context<Self>) {
         if panes != self.panes {
+            if panes.active_tab() != self.panes.active_tab() {
+                self.tab_awaiting_close_answer = None;
+            }
             self.panes = panes;
             self.storage.set_best_effort(&self.tabs_key(), &serde_json::to_value(&self.panes).unwrap_or_default());
             self.record_cursor(false, cx);
+            self.report_editor_state_now(cx);
             cx.notify();
         }
     }
@@ -450,10 +469,11 @@ impl Files {
             }
             self.dirty.remove(path);
         }
-        self.tab_awaiting_close_answer = ask;
         self.closed_tabs.extend(gone);
         self.publish_unsaved_files(cx);
         self.apply_panes(panes, window, cx);
+        self.tab_awaiting_close_answer = ask;
+        cx.notify();
     }
 
     fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -498,6 +518,7 @@ impl Files {
             TabEvent::Moved { edited } => {
                 if self.panes.active_tab() == Some(path.as_str()) {
                     self.record_cursor(*edited, cx);
+                    self.report_editor_state_after_pause(cx);
                 }
             }
         }
@@ -764,6 +785,8 @@ fn with_navigation_actions(root: Stateful<Div>, cx: &mut Context<Files>) -> Stat
             }
         }))
         .on_action(cx.listener(|this, _: &references::FindReferences, window, cx| this.find_references(window, cx)))
+        .on_action(cx.listener(|this, action: &ShowCallHierarchy, window, cx| this.show_call_hierarchy(action, window, cx)))
+        .on_action(cx.listener(Files::find_lens_references))
         .on_action(cx.listener(|this, _: &rename::RenameSymbol, window, cx| this.rename_symbol(window, cx)))
         .on_action(cx.listener(|this, _: &GoBack, window, cx| this.travel_history(-1, window, cx)))
         .on_action(cx.listener(|this, _: &GoForward, window, cx| this.travel_history(1, window, cx)))
@@ -793,7 +816,19 @@ impl Render for Files {
         } else {
             (0..self.panes.groups.len()).map(|index| self.pane(index, cx)).collect()
         };
-        let root = div().id("files").key_context("Files").track_focus(&self.focus);
+        let root = div().id("files").track_focus(&self.focus);
+        let root = if self.tab_awaiting_close_answer.is_some() {
+            root.key_context("Files CloseQuestion").on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                if window.has_focused_input(cx) {
+                    cx.propagate();
+                    return;
+                }
+                this.cancel_close_question(window, cx);
+                cx.stop_propagation();
+            }))
+        } else {
+            root.key_context("Files")
+        };
         with_file_actions(root, cx)
             .size_full()
             .flex()
@@ -826,7 +861,8 @@ impl Render for Files {
                     .min_w_0()
                     .h_full()
                     .child(div().flex().flex_1().min_h_0().children(panes))
-                    .children(self.references_panel(cx)),
+                    .children(self.references_panel(cx))
+                    .children(self.call_hierarchy_panel(cx)),
             )
             .children(self.rename.clone())
             .child(self.width_probe(cx))
@@ -1088,6 +1124,51 @@ mod tests {
             .detach();
         });
         finished.try_recv().expect("the test ran to its end");
+    }
+
+    #[test]
+    fn editor_search_gets_escape_before_a_pending_close_question() {
+        let (done, finished) = std::sync::mpsc::channel();
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            super::init(cx);
+            let state = json!({"answers":{"fileRead":{"size":4,"mtimeMs":1,"binary":false,"truncated":false,"text":"word"}}});
+            let (bridge, _) = Bridge::replay(state, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (window, files) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Files::new(model, window, cx))
+            }).unwrap();
+            let path = "/nowhere/search.txt";
+            window.update(cx, |_, window, cx| files_open(&files, path, window, cx)).unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                cx.update(|cx| {
+                    let outcome = window.update(cx, |_, window, cx| {
+                        let tab = files.read(cx).tabs[path].clone();
+                        let editor = tab.read(cx).editor_state().unwrap();
+                        files.update(cx, |files, cx| {
+                            files.tab_awaiting_close_answer = Some(path.to_owned());
+                            cx.notify();
+                        });
+                        tab.update(cx, |tab, cx| tab.focus(window, cx));
+                        window.draw(cx).clear(cx);
+                        let press_escape = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                            window.dispatch_keystroke(gpui_kit::Keystroke::parse("escape").unwrap(), cx);
+                        };
+                        window.dispatch_keystroke(gpui_kit::Keystroke::parse("ctrl-f").unwrap(), cx);
+                        window.draw(cx).clear(cx);
+                        let did_open = editor.read(cx).search_session().open;
+                        press_escape(window, cx);
+                        (did_open, editor.read(cx).search_session().open, files.read(cx).tab_awaiting_close_answer.is_some())
+                    }).unwrap();
+                    done.send(outcome).unwrap();
+                    cx.quit();
+                });
+            }).detach();
+        });
+        assert_eq!(finished.try_recv().unwrap(), (true, false, true));
     }
 
     #[test]

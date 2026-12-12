@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import {
   loginCommand,
   nativeAuthStatus,
@@ -6,7 +7,7 @@ import {
 import { errorMessage, type EngineId } from "../../../../src/domain/types";
 import { t } from "../../../../src/i18n/core";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import { requireEngine } from "../commands/host-command-validation";
 import type { HostOptions, TerminalPort } from "../ports/host-ports";
 import type { DesktopSession } from "../ports/session-port";
@@ -35,12 +36,15 @@ export class AgentLogin {
       engine,
     );
     if (!Bun.which(nativeLogin.command))
-      throw new Error(t("auth.notInstalled", { name: agentManifests[engine].name }));
+      throw new Error(t("auth.notInstalled", { name: agentManifest(engine).name }));
     const core = this.context.core;
+    const directory = this.context.activeRootPath();
+    if (!isLoginDirectoryAvailable(directory))
+      throw new Error(t("workspace.activeUnavailable"));
     const { terminal, exited } = this.context.terminals.open({
       command: [nativeLogin.command, ...nativeLogin.args],
-      cwd: this.context.activeRootPath(),
-      title: `Login · ${agentManifests[engine].name}`,
+      cwd: directory,
+      title: `Login · ${agentManifest(engine).name}`,
       kind: "login",
       engine,
     });
@@ -70,7 +74,7 @@ export class AgentLogin {
         throw new Error(t("host.loginUnconfirmed"));
       if (core !== this.context.core) return;
       await this.reconnectAfterLogin(core, engine);
-      core.notice = t("host.loginDone", { name: agentManifests[engine].name });
+      core.notice = t("host.loginDone", { name: agentManifest(engine).name });
       core.notify();
       this.context.toast("info", core.notice);
     } catch (error) {
@@ -117,5 +121,13 @@ export class AgentLogin {
       this.context.plugins.connected(engine)
     )
       await core.switch(engine);
+  }
+}
+
+function isLoginDirectoryAvailable(directory: string): boolean {
+  try {
+    return statSync(directory).isDirectory();
+  } catch {
+    return false;
   }
 }

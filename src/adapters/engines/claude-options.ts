@@ -9,6 +9,8 @@ import { claudeHook } from "../rtk";
 import type { EventSink, SessionOptions } from "../../domain/types";
 import type { resolveSettings } from "./model-settings";
 import { scopedClaudeSpawn } from "./claude-process";
+import { btwTools } from "../../application/btw";
+import { CODEBUN_SERVER } from "../../domain/mcp-tool-presentation";
 
 function claudeQuestionAsker(sink: EventSink) {
   return async (input: Record<string, any>, toolUseID?: string) => {
@@ -46,13 +48,26 @@ function claudeQuestionAsker(sink: EventSink) {
 
 type AskClaudeQuestion = ReturnType<typeof claudeQuestionAsker>;
 
+const WORKSPACE_READING_TOOLS = ["Read", "Glob", "Grep"];
+
+function workspaceReadingTools(options: SessionOptions) {
+  return options.canReadWorkspace ? WORKSPACE_READING_TOOLS : [];
+}
+
+function isAllowedInReadOnlySession(options: SessionOptions, name: string) {
+  if (workspaceReadingTools(options).includes(name)) return true;
+  return !!options.bridge && btwTools.some((tool) => name === `mcp__${CODEBUN_SERVER}__${tool}`);
+}
+
 function toolPermission(
   options: SessionOptions,
   askQuestion: AskClaudeQuestion,
 ): CanUseTool {
   return async (name, input, { toolUseID }) => {
     if (options.readOnly)
-      return { behavior: "deny", message: "Read-only session" };
+      return isAllowedInReadOnlySession(options, name)
+        ? { behavior: "allow", updatedInput: input }
+        : { behavior: "deny", message: "Read-only session" };
     if (name !== "AskUserQuestion")
       return { behavior: "allow", updatedInput: input };
     const updatedInput = await askQuestion(input, toolUseID);
@@ -141,7 +156,10 @@ export function claudeQueryOptions(
     additionalDirectories: options.roots,
     includePartialMessages: true,
     ...(options.readOnly
-      ? { tools: [], permissionMode: "plan" as const }
+      ? {
+          tools: workspaceReadingTools(options),
+          permissionMode: "plan" as const,
+        }
       : {
           permissionMode: "bypassPermissions" as const,
           allowDangerouslySkipPermissions: true,

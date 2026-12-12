@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { t } from "../i18n/core";
 import type { Actor } from "./actor";
 import type { LoginConnection } from "../domain/authentication";
-import type { EngineProfiles } from "../ports/engine-profiles";
+import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { CoordinatorStore } from "../ports/persistence";
 import type { SessionSettings } from "./session-opening";
 import type {
@@ -62,7 +62,7 @@ export interface VoiceHandoffsContext {
     rootId?: string,
     settings?: SessionSettings,
   ) => Promise<SessionOptions>;
-  readonly engineProfiles: EngineProfiles;
+  readonly engineProfile: EngineProfileLookup;
   requestLogin: (engine: EngineId, connection?: LoginConnection) => void;
   resetTurn: (actor: Actor) => void;
   log: (

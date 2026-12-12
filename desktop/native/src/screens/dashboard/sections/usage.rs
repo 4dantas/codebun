@@ -1,5 +1,14 @@
 use super::super::*;
-use super::super::model::Usage;
+use super::super::model::{Tokens, Usage};
+
+const USAGE_CHART_HEIGHT: f32 = 112.;
+
+fn display_cost(tokens: &Tokens, locale: &str) -> Option<String> {
+    tokens.cost.map(|cost| {
+        let prefix = if tokens.is_cost_partial { "≥ " } else { "" };
+        format!("{prefix}{}", usd_with_adaptive_precision(cost, locale))
+    })
+}
 
 impl DashboardPainter<'_> {
     pub(in crate::screens::dashboard) fn usage_section(&self, dashboard: &Dashboard) -> Div {
@@ -8,8 +17,8 @@ impl DashboardPainter<'_> {
         let heading = || SectionHeading {
             title: self.translate("Tokens e custo", "Tokens and cost"),
             description: self.translate(
-                "Tokens gastos por dia e custo estimado, separados por motor e modelo.",
-                "Tokens spent per day and estimated cost, split by engine and model.",
+                "Tokens gastos por dia e custo estimado, separados por agente e modelo.",
+                "Tokens spent per day and estimated cost, split by agent and model.",
             ),
         };
         let mut body = div().flex().flex_col().gap(px(12.)).child(self.usage_stats(usage));
@@ -53,16 +62,18 @@ impl DashboardPainter<'_> {
     }
 
     fn estimated_cost_stat(&self, usage: &Usage) -> Stateful<Div> {
-        self.stat_card(StatCard::new(
-            "CircleDollarSign",
-            self.theme.success,
-            if usage.has_cost {
-                self.translate("Custo estimado", "Estimated cost")
-            } else {
-                self.translate("Custo não informado", "Cost not reported")
-            },
-            if usage.has_cost { usd_with_adaptive_precision(usage.totals.cost, self.locale) } else { "—".into() },
-        ))
+        let Some(cost) = display_cost(&usage.totals, self.locale) else {
+            return self.stat_card(StatCard::new("CircleDollarSign", self.theme.success,
+                self.translate("Custo não informado", "Cost not reported"), "—"));
+        };
+        let label = self.translate("Custo estimado", "Estimated cost");
+        let hint_label = if usage.totals.is_cost_partial {
+            self.translate("Custo estimado parcial", "Partial estimated cost")
+        } else {
+            label
+        };
+        let hint = format!("{hint_label}: {cost}");
+        self.stat_card(StatCard::new("CircleDollarSign", self.theme.success, label, cost).hint(hint))
     }
 
     fn usage_chart(&self, usage: &Usage) -> Div {
@@ -72,13 +83,15 @@ impl DashboardPainter<'_> {
             .iter()
             .map(|day| {
                 let tokens = &day.tokens;
-                let title = format!(
-                    "{}: {} tokens · {}{}",
-                    day.day,
+                let mut title = format!(
+                    "{}: {} tokens{}",
+                    format_short_day(&day.day, locale),
                     format_integer(tokens.total, locale),
-                    usd_with_adaptive_precision(tokens.cost, locale),
                     if tokens.approximate { " (~)" } else { "" },
                 );
+                if let Some(cost) = display_cost(tokens, locale) {
+                    title.push_str(&format!(" · {cost}"));
+                }
                 let total = if tokens.total > 0. { (day.token_ratio as f32 * 98.).round().max(3.) } else { 0. };
                 let stack = usage.engines
                     .iter()
@@ -91,14 +104,14 @@ impl DashboardPainter<'_> {
                 (title, stack)
             })
             .collect();
-        let line = usage.has_cost.then(|| usage.daily.iter().map(|day| day.cost_ratio as f32).collect());
+        let line = usage.has_cost.then(|| usage.daily.iter().map(|day| day.cost_ratio.map(|ratio| ratio as f32)).collect());
         div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(4.))
-            .child(self.day_column_chart("usage-day", 112., days, line))
-            .child(self.day_axis(usage.daily.iter().map(|day| day.day.as_str())))
+            .child(self.day_column_chart("usage-day", USAGE_CHART_HEIGHT, days, line))
+            .child(self.day_axis(USAGE_CHART_HEIGHT, usage.daily.iter().map(|day| day.day.as_str())))
             .child(self.usage_chart_legend(usage))
     }
 
@@ -133,8 +146,7 @@ impl DashboardPainter<'_> {
             } else {
                 row.model.clone()
             };
-            let cost =
-                if row.tokens.cost > 0. { format!(" · {}", usd_with_adaptive_precision(row.tokens.cost, locale)) } else { String::new() };
+            let cost = display_cost(&row.tokens, locale).map(|cost| format!(" · {cost}")).unwrap_or_default();
             let figures = format!("{}{cost} · {}", compact_through_trillions(row.tokens.total, locale), format_percent(row.share * 100.));
             self.breakdown_row(
                 self.row_label(Some(&row.engine), name, None, row.tokens.approximate, true),

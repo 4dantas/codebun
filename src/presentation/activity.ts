@@ -23,6 +23,10 @@ export function stepStatus(state: string): StepStatus {
 }
 
 export function stepLabel(step: ToolStep, status = stepStatus(step.state)) {
+  if (step.progress) {
+    const verb = status === "running" ? step.progress : step.title;
+    return step.target ? `${verb} ${step.target}` : verb;
+  }
   const actionVerbs = step.kind && verbs[step.kind];
   if (actionVerbs)
     return `${t(actionVerbs[status === "running" ? 0 : 1])} ${step.target || step.title}`;

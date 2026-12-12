@@ -78,7 +78,7 @@ fn aggregates_rtk_tokens_cost_orchestration_models_and_tools() {
     let totals = &dashboard.usage.totals;
     assert_eq!((totals.input, totals.output, totals.total), (200_000., 50_000., 250_000.));
     assert_eq!((dashboard.usage.cache_read, dashboard.usage.cache_creation), (400_000., 50_000.));
-    assert!((totals.cost - 5.75).abs() < 1e-5);
+    assert!((totals.cost.unwrap() - 5.75).abs() < 1e-5);
     let engines: Vec<&str> = dashboard.usage.by_engine.iter().map(|row| row.engine.as_str()).collect();
     assert_eq!(engines, ["claude", "codex"]);
     assert_eq!(dashboard.usage.by_model[0].model, "claude-opus-5-5");
@@ -105,4 +105,22 @@ fn dashboard_is_empty_without_recorded_metrics() {
     snapshot.metrics = Default::default();
     snapshot.rtk = Default::default();
     assert!(build_dashboard(&snapshot, &[]).is_empty);
+}
+
+#[test]
+fn explicit_zero_counts_as_a_reported_cost() {
+    let mut snapshot = dashboard_snapshot_with_metrics();
+    snapshot.metrics.usage[0].cost_usd = Some(0.);
+    snapshot.metrics.usage[1].cost_usd = None;
+    let usage = build_dashboard(&snapshot, &[]).usage;
+    assert!(usage.has_cost);
+    assert_eq!(usage.totals.cost, Some(0.));
+    assert!(usage.totals.is_cost_partial);
+    assert_eq!(usage.daily[5].cost_ratio, Some(0.));
+    assert_eq!(usage.daily[6].cost_ratio, None);
+    snapshot.metrics.usage.truncate(1);
+    snapshot.metrics.usage[0].cost_partial = true;
+    assert!(build_dashboard(&snapshot, &[]).usage.totals.is_cost_partial);
+    snapshot.metrics.usage[0].cost_usd = None;
+    assert!(!build_dashboard(&snapshot, &[]).usage.has_cost);
 }

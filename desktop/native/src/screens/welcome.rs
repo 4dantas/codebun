@@ -81,7 +81,7 @@ impl Welcome {
     }
 
     fn steps(&self, current: usize, locale: &str, theme: &Theme) -> Div {
-        let labels = [pick(locale, "Abrir um workspace", "Open a workspace"), pick(locale, "Conectar agentes", "Connect agents")];
+        let labels = [pick(locale, "Abrir um projeto", "Open a project"), pick(locale, "Conectar agentes", "Connect agents")];
         div()
             .mb(px(20.))
             .flex()
@@ -126,13 +126,8 @@ impl Welcome {
             .mt(px(20.))
             .w_full()
             .disabled(self.picking)
-            .accessibility_label(pick(locale, "Abrir workspace…", "Open workspace…"))
-            .child(welcome_button_content("FolderOpen", pick(locale, "Abrir workspace…", "Open workspace…"), theme))
-            .tooltip(pick(
-                locale,
-                "Quando um único .code-workspace corresponde à pasta, todas as suas pastas abrem.",
-                "If the folder matches one .code-workspace file, all its folders open.",
-            ))
+            .accessibility_label(pick(locale, "Abrir projeto…", "Open project…"))
+            .child(welcome_button_content("FolderOpen", pick(locale, "Abrir projeto…", "Open project…"), theme))
             .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx)))
     }
 
@@ -191,7 +186,7 @@ impl Welcome {
             .flex()
             .flex_col()
             .when(two_steps, |el| el.child(self.steps(1, locale, theme)))
-            .child(title(pick(locale, "Abra um workspace para começar", "Open a workspace to start"), theme))
+            .child(title(pick(locale, "Abra um projeto para começar", "Open a project to start"), theme))
             .child(self.open_workspace_button(locale, theme, cx))
             .child(self.open_file_button(locale, theme, cx))
             .child(

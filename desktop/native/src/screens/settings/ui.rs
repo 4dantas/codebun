@@ -38,9 +38,35 @@ pub(crate) fn row(label: impl Into<SharedString>, description: Option<SharedStri
         )
 }
 
+const BADGE_TINT: f32 = 0.15;
+const BADGE_MINIMUM_CONTRAST: f32 = 4.5;
+const BADGE_COLOR_STEPS: u8 = 20;
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let color = color.to_rgb();
+    let linear = |channel: f32| if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+fn contrast_ratio(first: Hsla, second: Hsla) -> f32 {
+    let (first, second) = (relative_luminance(first), relative_luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+fn badge_ink(color: Hsla, background: Hsla, theme: &Theme) -> Hsla {
+    let painted_background = theme.surface.blend(background);
+    if contrast_ratio(color, painted_background) >= BADGE_MINIMUM_CONTRAST {
+        return color;
+    }
+    (1..=BADGE_COLOR_STEPS)
+        .map(|step| color.blend(theme.fg.opacity(f32::from(step) / f32::from(BADGE_COLOR_STEPS))))
+        .find(|ink| contrast_ratio(*ink, painted_background) >= BADGE_MINIMUM_CONTRAST)
+        .unwrap_or(theme.fg)
+}
+
 pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
-    let background = if color == theme.muted { theme.raised } else { color.opacity(0.15) };
-    kit::badge_pill(color, background, theme)
+    let background = if color == theme.muted { theme.raised } else { color.opacity(BADGE_TINT) };
+    kit::badge_pill(badge_ink(color, background, theme), background, theme)
         .line_height(theme.text_xs.line)
         .child(text.into())
 }
@@ -79,9 +105,7 @@ pub(crate) fn segmented<V: 'static>(
         let is_selected = option_key.as_ref() == selected_key;
         let on_pick = on_pick.clone();
         let hover = theme.hover;
-        div()
-            .id((id, index))
-            .tab_index(0)
+        kit::focusable_choice(div().id((id, index)), label.clone(), is_selected, &theme)
             .px(px(10.))
             .h(theme.control.xs)
             .flex()
@@ -137,6 +161,7 @@ pub(crate) fn stepper<V: 'static>(
     id: &'static str,
     current_value: f64,
     (minimum, maximum, step): (f64, f64, f64),
+    locale: &str,
     on_change: Change<V>,
     cx: &mut Context<V>,
 ) -> Div {
@@ -156,6 +181,7 @@ pub(crate) fn stepper<V: 'static>(
             .when(!is_disabled, |button| {
                 button
                     .tab_index(0)
+                    .focus_visible(|style| style.bg(theme.raised).shadow(kit::focus_ring(&theme)))
                     .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(move |view, _, window, cx| on_change(view, next_value, window, cx)))
             })
@@ -176,7 +202,7 @@ pub(crate) fn stepper<V: 'static>(
         .border_color(theme.line)
         .px(px(2.))
         .child(decrease)
-        .child(div().min_w(theme.control.lg).flex().justify_center().font_family(theme.mono.clone()).child(format_two_decimals(current_value)))
+        .child(div().min_w(theme.control.lg).flex().justify_center().font_family(theme.mono.clone()).child(format_stepper_value(current_value, locale)))
         .child(increase)
 }
 
@@ -184,8 +210,8 @@ pub(crate) fn step_within_range(current_value: f64, delta: f64, minimum: f64, ma
     (((current_value + delta) * 100.).round() / 100.).clamp(minimum, maximum)
 }
 
-fn format_two_decimals(number: f64) -> String {
-    format!("{}", (number * 100.).round() / 100.)
+fn format_stepper_value(number: f64, locale: &str) -> String {
+    crate::design::format::number(number, locale, 0, 2)
 }
 
 pub(crate) use crate::shell::toast_error;
@@ -229,14 +255,33 @@ pub(crate) fn redraw<V: 'static>(model: &Entity<Model>, cx: &mut Context<V>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{format_two_decimals, step_within_range};
+    use super::{format_stepper_value, step_within_range};
 
     #[test]
     fn stepper_clamps_and_does_not_drift() {
         assert_eq!(step_within_range(1.0, 0.05, 0.5, 2.0), 1.05);
         assert_eq!(step_within_range(0.3, -0.1, 0.3, 5.0), 0.3);
         assert_eq!(step_within_range(0.7, 0.1, 0.3, 5.0), 0.8);
-        assert_eq!(format_two_decimals(13.0), "13");
-        assert_eq!(format_two_decimals(1.05), "1.05");
+        assert_eq!(format_stepper_value(13.0, "pt"), "13");
+        assert_eq!(format_stepper_value(1.05, "en"), "1.05");
+        assert_eq!(format_stepper_value(1.05, "pt"), "1,05");
+        assert_eq!(format_stepper_value(0.8, "pt"), "0,8");
+    }
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::{BADGE_MINIMUM_CONTRAST, BADGE_TINT, Theme, badge_ink, contrast_ratio};
+    use gpui_kit::{Hsla, black, rgb, white};
+
+    #[test]
+    fn pale_badge_ink_reaches_the_minimum_contrast_on_its_tinted_surface() {
+        let theme = Theme { surface: white(), fg: black(), ..Theme::default() };
+        for color in [Hsla::from(rgb(0xd2630c)), Hsla::from(rgb(0x2d8a22))] {
+            let background = color.opacity(BADGE_TINT);
+            let surface = theme.surface.blend(background);
+            assert!(contrast_ratio(color, surface) < BADGE_MINIMUM_CONTRAST);
+            assert!(contrast_ratio(badge_ink(color, background, &theme), surface) >= BADGE_MINIMUM_CONTRAST);
+        }
     }
 }

@@ -135,15 +135,17 @@ impl Files {
                     .on_click(cx.listener(move |this, _, window, cx| this.close_tabs(vec![discard.clone()], true, window, cx)))
                     .into_any_element(),
                 button("close-cancel", text::cancel(is_portuguese), Tone::Ghost, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.tab_awaiting_close_answer = None;
-                        this.focus_active(window, cx);
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_close_question(window, cx)))
                     .into_any_element(),
             ],
             theme,
         )
+    }
+
+    pub(super) fn cancel_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_awaiting_close_answer = None;
+        self.focus_active(window, cx);
+        cx.notify();
     }
 
     fn save_then_close(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,7 +156,7 @@ impl Files {
             this.update_in(cx, |this, window, cx| {
                 if saved {
                     this.close_tabs(vec![path], true, window, cx);
-                } else {
+                } else if this.tab_awaiting_close_answer.as_ref() == Some(&path) {
                     this.tab_awaiting_close_answer = None;
                     cx.notify();
                 }

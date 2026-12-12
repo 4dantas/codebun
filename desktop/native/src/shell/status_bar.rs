@@ -13,9 +13,9 @@ use crate::design::theme::Theme;
 use super::popup_menu::Popup;
 use super::commands::{active_tasks, list, navigate, open_session, reload, run_command, toggle_inspector, watch};
 use crate::design::key_badge::{tooltip, tooltip_with_shortcut};
-use super::popup_menu::{entry_with_icon_size, menu_at, toggle_menu};
+use super::popup_menu::{is_menu_open, entry_with_icon_size, menu_at, toggle_menu};
 use super::views::{feature_manifests, is_feature_on, localized_feature_text};
-use super::widgets::{badged, icon, icon_colors, square_button};
+use super::widgets::{focus_control, menu_trigger, badged, icon, icon_colors, square_button};
 
 #[derive(PartialEq)]
 pub(super) struct StatusState {
@@ -28,6 +28,7 @@ pub(super) struct StatusState {
     paused: bool,
     background: Vec<(String, String, String, bool)>,
     updates: Vec<(String, String, String)>,
+    app_update: Option<(String, String)>,
     shown: bool,
     git: bool,
     hello: bool,
@@ -110,6 +111,7 @@ pub(super) fn status_state(store: &Store) -> StatusState {
             .iter()
             .map(|update| (field(update, "engine"), field(update, "current"), field(update, "latest")))
             .collect(),
+        app_update: app_update(&store.snapshot),
         shown: store.ui.inspector && store.ui.view == "agent",
         git: is_feature_on(&store.snapshot, "git", false),
         hello: is_feature_on(&store.snapshot, "hello", true),
@@ -118,6 +120,23 @@ pub(super) fn status_state(store: &Store) -> StatusState {
         scm_label,
         scm_icon,
     }
+}
+
+fn updates_menu_title(locale: &str, has_app_update: bool) -> &'static str {
+    match has_app_update {
+        true => pick(locale, "Atualizações", "Updates"),
+        false => pick(locale, "Atualizações dos agentes", "Agent updates"),
+    }
+}
+
+fn updates_count(state: &StatusState) -> usize {
+    state.updates.len() + usize::from(state.app_update.is_some())
+}
+
+fn app_update(snapshot: &Value) -> Option<(String, String)> {
+    let update = snapshot.get("appUpdate").filter(|update| update.is_object())?;
+    let version = |key: &str| update[key].as_str().unwrap_or_default().to_owned();
+    Some((version("current"), version("latest")))
 }
 
 pub(super) fn background_label(count: usize, waiting: usize, locale: &str) -> String {
@@ -209,10 +228,20 @@ impl StatusBar {
 
     fn updates_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = if self.state.is_portuguese { "pt" } else { "en" };
-        let (model, updates) = (self.model.clone(), self.state.updates.clone());
+        let (model, updates, app_update) = (self.model.clone(), self.state.updates.clone(), self.state.app_update.clone());
         toggle_menu(self, |view| &mut view.open, "updates", window, cx, |mut menu, _, cx| {
             let icon_size = Theme::global(cx).icon.md;
-            menu = menu.item(PopupMenuItem::label(pick(locale, "Atualizações dos agentes", "Agent updates")));
+            menu = menu.item(PopupMenuItem::label(updates_menu_title(locale, app_update.is_some())));
+            if let Some((current, latest)) = app_update {
+                let model = model.clone();
+                menu = menu.item(entry_with_icon_size(
+                    icon_size,
+                    pick(locale, "Atualizar CodeBun", "Update CodeBun"),
+                    format!("{current} → {latest}"),
+                    Some("ArrowUp"),
+                    move |window, cx| run_command(&model, "appUpdate", serde_json::json!({ "version": latest }), window, cx),
+                ));
+            }
             let many = updates.len() > 1;
             for (engine, current, latest) in updates {
                 let model = model.clone();
@@ -279,8 +308,10 @@ impl StatusBar {
     fn agents_button(&self, theme: &Theme) -> Stateful<Div> {
         let (color, hover) = icon_colors(self.state.shown, theme);
         let model = self.model.clone();
-        square_button("agents", theme.control.xs.min(theme.status_bar_height), self.state.shown, theme)
-            .tooltip(tooltip_with_shortcut(self.agents_summary().into(), Some("F5".into())))
+        let label = self.agents_summary();
+        focus_control(square_button("agents", theme.control.xs.min(theme.status_bar_height), self.state.shown, theme), theme)
+            .aria_label(label.clone())
+            .tooltip(tooltip_with_shortcut(label.into(), Some("F5".into())))
             .on_click(move |_, _, cx| toggle_inspector(&model, cx))
             .child(badged(icon("Orchestrator", false, theme.icon.sm, color, hover), self.state.delegates + self.state.native, (4.8, 0.6), theme))
     }
@@ -308,27 +339,20 @@ impl StatusBar {
         let (muted, fg) = icon_colors(false, theme);
         let count = self.state.background.len();
         let waiting = self.state.background.iter().filter(|session| session.3).count();
-        div()
-            .relative()
-            .child(
-                chip("background", theme)
-                    .tooltip(tooltip(background_label(count, waiting, self.locale())))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            window.prevent_default();
-                            this.background_menu(window, cx);
-                        }),
-                    )
-                    .child(dot(if waiting > 0 { theme.warning } else { theme.info }))
-                    .child(icon("MessagesSquare", false, theme.icon.xs, muted, fg))
-                    .child(count.to_string())
-                    .when(waiting > 0, |this| {
-                        this.child(kit::icon("CircleHelp", theme.icon.xs, theme.warning))
-                            .child(div().text_color(theme.warning).child(waiting.to_string()))
-                    }),
-            )
-            .children(menu_at(&self.open, "background", Anchor::BottomLeft))
+        let control = focus_control(chip("background", theme), theme)
+            .child(dot(if waiting > 0 { theme.warning } else { theme.info }))
+            .child(icon("MessagesSquare", false, theme.icon.xs, muted, fg))
+            .child(count.to_string())
+            .when(waiting > 0, |this| {
+                this.child(kit::icon("CircleHelp", theme.icon.xs, theme.warning))
+                    .child(div().text_color(theme.warning).child(waiting.to_string()))
+            });
+        let label = background_label(count, waiting, self.locale());
+        let status = cx.entity();
+        let trigger = menu_trigger(control, is_menu_open(&self.open, "background"), label, move |window, cx| {
+            status.update(cx, |bar, cx| bar.background_menu(window, cx));
+        });
+        div().relative().child(trigger).children(menu_at(&self.open, "background", Anchor::BottomLeft))
     }
 
     fn plugin_chips<'a>(&'a self, theme: &'a Theme) -> impl Iterator<Item = Stateful<Div>> + 'a {
@@ -336,8 +360,10 @@ impl StatusBar {
         plugin_items(&self.state, &self.data).into_iter().map(move |(id, text)| {
             let model = self.model.clone();
             let (hover, fg) = (theme.hover, theme.fg);
-            div()
+            let control = div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(text.clone())
                 .on_click(move |_, _, cx| match id {
                     "status-git" => open_branches(&model, cx),
                     _ => navigate(&model, "hello", cx),
@@ -350,7 +376,8 @@ impl StatusBar {
                 .items_center()
                 .rounded(theme.radius_sm)
                 .hover(move |style| style.bg(hover).text_color(fg))
-                .child(div().truncate().child(text))
+                .child(div().truncate().child(text));
+            focus_control(control, theme)
         })
     }
 
@@ -365,7 +392,8 @@ impl StatusBar {
             .gap(px(2.))
             .when(self.state.git, |this| {
                 this.child(
-                    square_button("status-scm", theme.control.xs.min(theme.status_bar_height), is_open, theme)
+                    focus_control(square_button("status-scm", theme.control.xs.min(theme.status_bar_height), is_open, theme), theme)
+                        .aria_label(self.state.scm_label.clone())
                         .tooltip(tooltip_with_shortcut(self.state.scm_label.clone(), None))
                         .on_click(move |_, _, cx| navigate(&model, if is_open { "agent" } else { "git" }, cx))
                         .child(icon(self.state.scm_icon.as_str(), is_open, theme.icon.sm, color, hover)),
@@ -375,24 +403,16 @@ impl StatusBar {
     }
 
     fn agent_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let fg = theme.fg;
-        div()
-            .relative()
-            .child(
-                chip("updates", theme)
-                    .text_color(theme.accent)
-                    .tooltip(tooltip(pick(self.locale(), "Atualizações dos agentes", "Agent updates")))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            window.prevent_default();
-                            this.updates_menu(window, cx);
-                        }),
-                    )
-                    .child(icon("ArrowUp", false, theme.icon.sm, theme.accent, fg))
-                    .child(self.state.updates.len().to_string()),
-            )
-            .children(menu_at(&self.open, "updates", Anchor::BottomRight))
+        let control = focus_control(chip("updates", theme), theme)
+            .text_color(theme.accent)
+            .child(icon("ArrowUp", false, theme.icon.sm, theme.accent, theme.fg))
+            .child(updates_count(&self.state).to_string());
+        let label = updates_menu_title(self.locale(), self.state.app_update.is_some());
+        let status = cx.entity();
+        let trigger = menu_trigger(control, is_menu_open(&self.open, "updates"), label, move |window, cx| {
+            status.update(cx, |bar, cx| bar.updates_menu(window, cx));
+        });
+        div().relative().child(trigger).children(menu_at(&self.open, "updates", Anchor::BottomRight))
     }
 }
 
@@ -422,12 +442,35 @@ impl Render for StatusBar {
             .when(!self.state.background.is_empty(), |this| this.child(self.background_sessions(&theme, cx)))
             .child(self.source_control_group(&theme))
             .child(div().flex_1())
-            .when(!self.state.updates.is_empty(), |this| this.child(self.agent_updates(&theme, cx)))
+            .when(updates_count(&self.state) > 0, |this| this.child(self.agent_updates(&theme, cx)))
             .child(
                 kit::icon_button("reload", "RefreshCw", pick(self.locale(), "Recarregar a interface", "Reload the interface"), &theme)
                     .size(theme.control.xs.min(theme.status_bar_height))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| reload(&reload_model, window, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{app_update, updates_menu_title};
+    use serde_json::json;
+
+    #[test]
+    fn the_app_update_is_read_only_when_the_snapshot_carries_one() {
+        assert_eq!(app_update(&json!({ "appUpdate": null })), None);
+        assert_eq!(app_update(&json!({})), None);
+        assert_eq!(
+            app_update(&json!({ "appUpdate": { "current": "0.1.0", "latest": "0.2.0", "url": "u" } })),
+            Some(("0.1.0".into(), "0.2.0".into()))
+        );
+    }
+
+    #[test]
+    fn the_menu_title_stops_saying_agents_when_the_app_has_an_update() {
+        assert_eq!(updates_menu_title("en", true), "Updates");
+        assert_eq!(updates_menu_title("pt", true), "Atualizações");
+        assert_eq!(updates_menu_title("en", false), "Agent updates");
     }
 }

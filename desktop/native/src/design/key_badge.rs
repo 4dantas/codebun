@@ -40,9 +40,14 @@ pub(crate) fn is_shortcut(text: &str) -> bool {
     })
 }
 
+fn is_single_letter_key(text: &str) -> bool {
+    let mut letters = text.chars();
+    matches!((letters.next(), letters.next()), (Some(letter), None) if letter.is_ascii_uppercase())
+}
+
 pub(crate) fn split_shortcut(text: &str) -> (&str, Option<&str>) {
     match text.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
-        Some((label, keys)) if is_shortcut(keys) => (label, Some(keys)),
+        Some((label, keys)) if is_shortcut(keys) || is_single_letter_key(keys) => (label, Some(keys)),
         _ => (text, None),
     }
 }

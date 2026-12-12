@@ -1,3 +1,4 @@
+use crate::design::glyph::Glyph;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::progress::ProgressCircle;
 
@@ -13,7 +14,7 @@ use crate::conversation::session_analysis::{OpenSessionAnalysis, ShowAnalysisMes
 use crate::design::i18n::pick;
 use crate::host::model::Model;
 use crate::design::key_badge::tooltip;
-use crate::shell::{working_agents, badged, entry, ghost_button, icon, icon_colors, text_at, toggle_inspector, toggle_sidebar, watch};
+use crate::shell::{working_agents, badged, entry, focus_control, ghost_button, icon, icon_colors, text_at, toggle_inspector, toggle_sidebar, watch};
 use crate::host::store::Store;
 use crate::design::theme::Theme;
 
@@ -146,6 +147,8 @@ pub struct AgentHeader {
     open_session_analysis: OpenSessionAnalysis,
     state: HeaderState,
     catalogue: Vec<(String, String, Vec<Value>)>,
+    is_call_menu_open: bool,
+    is_more_menu_open: bool,
     _changes: Subscription,
     _globals: [Subscription; 2],
 }
@@ -158,7 +161,10 @@ impl AgentHeader {
             cx.observe_global::<Prefs>(|_, cx| cx.notify()),
             cx.observe_global::<PreviewState>(|_, cx| cx.notify()),
         ];
-        Self { model, open_session_analysis, state, catalogue: Vec::new(), _changes, _globals }
+        Self {
+            model, open_session_analysis, state, catalogue: Vec::new(),
+            is_call_menu_open: false, is_more_menu_open: false, _changes, _globals,
+        }
     }
 
     fn load_agents(&mut self, cx: &mut Context<Self>) {
@@ -210,7 +216,13 @@ impl AgentHeader {
     }
 }
 
-fn toolbar_icon(name: &str, active: bool, theme: &Theme) -> Svg {
+fn toolbar_button(id: &'static str, active: bool, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let label = label.into();
+    focus_control(ghost_button(id, theme.control.xs, active, label.clone(), theme), theme)
+        .aria_label(label)
+}
+
+fn toolbar_icon(name: &str, active: bool, theme: &Theme) -> Glyph {
     let (muted, fg) = icon_colors(false, theme);
     icon(name, active, theme.icon.sm, if active { theme.accent } else { muted }, if active { theme.accent } else { fg })
 }
@@ -255,7 +267,7 @@ impl AgentHeader {
         } else {
             pick(locale, "Mostrar barra lateral (Ctrl+B)", "Show sidebar (Ctrl+B)")
         };
-        ghost_button("sidebar", theme.control.xs, open, label, theme)
+        toolbar_button("sidebar", open, label, theme)
             .child(toolbar_icon("PanelLeft", open, theme))
             .on_click(cx.listener(|this, _, _, cx| toggle_sidebar(&this.model, cx)))
     }
@@ -281,7 +293,7 @@ impl AgentHeader {
     fn reasoning_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let is_reasoning_visible = prefs::reasoning(cx);
         let label = pick(self.locale(), "Mostrar ou ocultar o raciocínio (Ctrl+T)", "Show or hide reasoning (Ctrl+T)");
-        ghost_button("reasoning", theme.control.xs, is_reasoning_visible, label, theme)
+        toolbar_button("reasoning", is_reasoning_visible, label, theme)
             .child(toolbar_icon("Brain", is_reasoning_visible, theme))
             .on_click(|_, _, cx| prefs::change(cx, |prefs| prefs.reasoning = !prefs.reasoning))
     }
@@ -291,19 +303,21 @@ impl AgentHeader {
         let (muted, fg) = icon_colors(false, theme);
         let color = if is_in_call { theme.success } else { muted };
         let label = if is_in_call { pick(locale, "Encerrar a ligação", "End the call") } else { pick(locale, "Ligar", "Call") };
+        let call_menu_label = pick(locale, "Quem atende a ligação", "Who answers the call");
+        let ring = crate::design::kit::focus_ring(theme);
         let engine_chip = Chip::new("call-who", theme, theme.muted)
             .w(px(16.))
             .ml(px(-2.))
             .px(px(0.))
             .justify_center()
-            .tooltip(tooltip(pick(locale, "Quem atende a ligação", "Who answers the call")))
+            .when(!self.is_call_menu_open, |chip| chip.tooltip(tooltip(call_menu_label)))
             .child(icon("ChevronDown", false, theme.icon.xs, muted, fg));
         let header = cx.entity();
         div()
             .flex()
             .flex_shrink_0()
             .child(
-                ghost_button("call", theme.control.xs, is_in_call, label, theme)
+                toolbar_button("call", is_in_call, label, theme)
                     .child(icon(if is_in_call { "PhoneOff" } else { "Phone" }, is_in_call, theme.icon.sm, color, if is_in_call { color } else { fg }))
                     .on_click(cx.listener(|this, _, window, cx| this.call_pressed(window, cx))),
             )
@@ -311,6 +325,10 @@ impl AgentHeader {
                 engine_chip.into_any_element()
             } else {
                 engine_chip
+                    .role(Role::Button)
+                    .aria_label(call_menu_label)
+                    .tab_index(0)
+                    .focus_visible(move |style| style.shadow(ring.clone()))
                     .dropdown_menu_with_anchor(Anchor::TopRight, {
                         let header = header.clone();
                         move |menu: PopupMenu, _, cx| {
@@ -319,9 +337,13 @@ impl AgentHeader {
                         }
                     })
                     .on_open_change(move |open, _, cx| {
-                        if *open {
-                            header.update(cx, |this, cx| this.load_agents(cx));
-                        }
+                        header.update(cx, |this, cx| {
+                            this.is_call_menu_open = *open;
+                            if *open {
+                                this.load_agents(cx);
+                            }
+                            cx.notify();
+                        });
                     })
                     .into_any_element()
             })
@@ -331,9 +353,9 @@ impl AgentHeader {
         let locale = self.locale();
         let label = match open {
             true => pick(locale, "Ocultar painel lateral", "Hide side panel"),
-            false => pick(locale, "Mostrar painel lateral", "Show side panel"),
+            false => pick(locale, "Abrir recursos da conversa", "Open conversation resources"),
         };
-        ghost_button("preview", theme.control.xs, open, label, theme)
+        toolbar_button("preview", open, label, theme)
             .child(toolbar_icon("PanelRight", open, theme))
             .on_click(cx.listener(|this, _, _, cx| agent::signal(&this.model, "preview", Value::Null, cx)))
     }
@@ -345,23 +367,30 @@ impl AgentHeader {
             label += &format!(": {} {}", active_agent_count, pick(locale, "trabalhando", "working"));
         }
         label += " (F5)";
-        ghost_button("inspector", theme.control.xs, open, label, theme)
+        toolbar_button("inspector", open, label, theme)
             .child(badged(toolbar_icon("Orchestrator", open, theme), active_agent_count, (6.6, 5.4), theme))
             .on_click(cx.listener(|this, _, _, cx| toggle_inspector(&this.model, cx)))
     }
 
-    fn more_menu(&self, theme: &Theme) -> impl IntoElement + use<> {
+    fn more_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open_session_analysis = self.open_session_analysis;
         let locale = self.locale();
         let (muted, fg) = icon_colors(false, theme);
         let model = self.model.clone();
         let conversation = self.state.conversation.to_string();
         let is_starred = self.state.is_starred;
+        let label = pick(locale, "Mais ações", "More actions");
+        let ring = crate::design::kit::focus_ring(theme);
+        let header = cx.entity();
         Chip::new("more", theme, muted)
+            .role(Role::Button)
+            .aria_label(label)
+            .tab_index(0)
+            .focus_visible(move |style| style.shadow(ring.clone()))
             .w(theme.control.xs)
             .px(px(0.))
             .justify_center()
-            .tooltip(tooltip(pick(locale, "Mais ações", "More actions")))
+            .when(!self.is_more_menu_open, |chip| chip.tooltip(tooltip(label)))
             .child(icon("Ellipsis", false, theme.icon.sm, muted, fg))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
                 let star_label = match is_starred {
@@ -399,6 +428,12 @@ impl AgentHeader {
                     open_session_analysis(insights_model.clone(), insights_conversation.clone(), Some(show), window, cx);
                 }))
             })
+            .on_open_change(move |open, _, cx| {
+                header.update(cx, |this, cx| {
+                    this.is_more_menu_open = *open;
+                    cx.notify();
+                });
+            })
     }
 }
 
@@ -426,7 +461,7 @@ impl Render for AgentHeader {
             .child(self.inspector_button(theme, cx))
             .child(self.call_group(theme, cx))
             .child(self.side_panel_button(preview.open, theme, cx))
-            .child(self.more_menu(theme))
+            .child(self.more_menu(theme, cx))
     }
 }
 

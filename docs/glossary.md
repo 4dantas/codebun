@@ -18,8 +18,9 @@ One term per concept across the desktop interface, features and shared core mess
 | Agent's own internal worker | **Subagente nativo** | **Native subagent** | agente interno, child agent |
 | Conversation thread | **Sessão** / **Conversa** | **Session** / **Conversation** | thread, chat |
 | Single prompt–response cycle | **Turno** | **Turn** | execução, rodada, ciclo |
-| Project root or `.code-workspace` | **Workspace** | **Workspace** | espaço de trabalho |
-| Active directory in workspace | **Pasta ativa** | **Active folder** | diretório-alvo, pasta-alvo, root |
+| A set of folders with its sessions | **Projeto** | **Project** | workspace, espaço de trabalho |
+| One folder of a project | **Pasta** | **Folder** | raiz, root |
+| Active directory in a project | **Pasta ativa** | **Active folder** | diretório-alvo, pasta-alvo, root |
 | Native CLI integrations group | **Agentes** | **Agents** | motores, integrações |
 | Built-in features group | **Funcionalidades** | **Features** | extensões, add-ons |
 | Enable / disable an agent | **Conectar** / **Desconectar** | **Connect** / **Disconnect** | ativar/desativar agente, vincular |
@@ -32,7 +33,7 @@ One term per concept across the desktop interface, features and shared core mess
 | On-device speech stack | **Voz local** | **Local voice** | motor de voz local |
 | Saved file state in chat | **Ponto de retorno** | **Checkpoint** | snapshot, backup |
 | Isolated Git checkout | **o worktree** (masculine in pt) | **worktree** | a worktree, árvore de trabalho |
-| Group of sessions in the list | **Pasta de sessões** | **Session folder** | grupo, categoria ("pasta" alone is the active folder) |
+| Group of sessions in the list | **Grupo** | **Group** | pasta de sessões, categoria ("pasta" is a folder of the project) |
 | Report on one session | **Análise da sessão** | **Session analysis** | relatório, insights |
 | Independent check of a diff | **Revisão** (`Revisar`) | **Review** (`Review`) | auditoria, code review (in pt) |
 | One problem a review reports | **Achado** | **Finding** | issue, apontamento, comentário |

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import type { EngineId } from "../../domain/types";
+import { isBuiltinEngine, type BuiltinEngineId, type EngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { manifestField, agentManifests } from "../engines/manifest";
+import { agentManifests, agentManifest } from "../engines/manifest";
 
 export interface NativeLoginCommand {
   command: string;
@@ -13,15 +13,13 @@ export interface NativeAuthStatus {
   auth: string;
 }
 
-const binaries = manifestField("binary");
-
 export function loginCommand(
   engine: EngineId,
-  executable = Bun.which(binaries[engine]) || binaries[engine],
+  executable = Bun.which(agentManifest(engine).binary) || agentManifest(engine).binary,
 ): NativeLoginCommand {
   return {
     command: executable,
-    args: agentManifests[engine].loginArgs,
+    args: agentManifest(engine).loginArgs,
   };
 }
 
@@ -95,7 +93,7 @@ interface AuthStatusParser {
   parse: (output: string, diagnostics: string, code: number) => NativeAuthStatus;
 }
 
-const authStatusParsers: Record<EngineId, AuthStatusParser | null> = {
+const authStatusParsers: Record<BuiltinEngineId, AuthStatusParser | null> = {
   claude: {
     ignoreStandardError: true,
     parse: (output, _diagnostics, code) => claudeAuthStatus(output, code),
@@ -116,8 +114,8 @@ export async function nativeAuthStatus(
   executable: string,
   cwd?: string,
 ): Promise<NativeAuthStatus> {
-  const statusArgs = agentManifests[engine].statusArgs;
-  const parser = authStatusParsers[engine];
+  const statusArgs = agentManifest(engine).statusArgs;
+  const parser = isBuiltinEngine(engine) ? authStatusParsers[engine] : null;
   if (!statusArgs || !parser) return { auth: t("auth.agyVerified") };
   try {
     const statusProcess = Bun.spawn([executable, ...statusArgs], {
@@ -135,11 +133,11 @@ export async function nativeAuthStatus(
     ]);
     if (statusProcess.signalCode === "SIGKILL")
       return {
-        auth: t("auth.statusUnavailable", { name: agentManifests[engine].name }),
+        auth: t("auth.statusUnavailable", { name: agentManifest(engine).name }),
       };
     return parser.parse(output, diagnostics, code);
   } catch {
-    return { auth: t("auth.native", { name: agentManifests[engine].name }) };
+    return { auth: t("auth.native", { name: agentManifest(engine).name }) };
   }
 }
 
@@ -166,17 +164,17 @@ export async function runNativeLogin(
 ) {
   if (!options.execute && (!process.stdin.isTTY || !process.stdout.isTTY))
     throw new Error(t("auth.openTerminal", { command: loginHint(engine) }));
-  const native = options.executable || Bun.which(binaries[engine]);
+  const native = options.executable || Bun.which(agentManifest(engine).binary);
   if (!native && !options.execute)
-    throw new Error(t("auth.notInstalled", { name: agentManifests[engine].name }));
-  const command = loginCommand(engine, native || binaries[engine]);
+    throw new Error(t("auth.notInstalled", { name: agentManifest(engine).name }));
+  const command = loginCommand(engine, native || agentManifest(engine).binary);
   const code = await (options.execute || spawnLoginCommand)(command);
   if (code !== 0)
     throw new Error(
       code === 130
         ? t("auth.cancelled")
         : t("auth.incomplete", {
-            name: agentManifests[engine].name,
+            name: agentManifest(engine).name,
             command: loginHint(engine),
           }),
     );

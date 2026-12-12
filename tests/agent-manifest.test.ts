@@ -4,23 +4,15 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { hasUserLightpanda } from "../src/adapters/browser/lightpanda-detection";
 import { hasUserCodegraph } from "../src/adapters/codegraph/config";
-import {
-  connectionManifests,
-  listUserMcpConfigPaths,
-  manifestField,
-  agentManifests,
-  resolveEngineHome,
-} from "../src/adapters/engines/manifest";
+import { connectionManifests, listUserMcpConfigPaths, agentManifests, resolveEngineHome, agentManifest } from "../src/adapters/engines/manifest";
 import {
   listExternalTargets,
   resolveAgentMcpConfigPaths,
 } from "../src/adapters/mcp/external-config";
-import { rtkInitArgs } from "../src/adapters/rtk";
 import { updateSources } from "../src/adapters/updates/updates";
 import {
   buildAgentResources,
   skillTrigger,
-  staticCapabilities,
 } from "../src/adapters/workspace/agent-profile";
 import { inheritedInstructions } from "../src/adapters/workspace/context";
 import type { Extension } from "../src/adapters/workspace/extensions";
@@ -49,13 +41,11 @@ afterEach(async () => {
 
 test("every registered engine is declared in the manifest and derived adapter tables match it", async () => {
   expect(Object.keys(agentManifests).sort()).toEqual([...engines].sort());
-  expect(staticCapabilities).toEqual(manifestField("staticCapabilities"));
-  expect(rtkInitArgs).toEqual(manifestField("rtkInitArgs"));
   expect(updateSources.map((source) => source.engine).sort()).toEqual(
     [...engines].sort(),
   );
   for (const engine of engines) {
-    const manifest = agentManifests[engine];
+    const manifest = agentManifest(engine);
     expect(manifest.id).toBe(engine);
     expect(skillTrigger(engine, "audit")).toBe(`${manifest.skillPrefix}audit`);
     const updateSource = updateSources.find(
@@ -139,7 +129,7 @@ test("MCP path resolution walks Codex project ancestors and lists external targe
   expect(externalTargets.map((target) => [target.id, target.name])).toEqual(
     (["claude", "codex", "antigravity", "cursor"] as const).map((engine) => [
       engine,
-      agentManifests[engine].cliName,
+      agentManifest(engine).cliName,
     ]),
   );
 });

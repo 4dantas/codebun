@@ -1,5 +1,11 @@
-import { isEngine, type EngineId, type Probe } from "../../../../src/domain/types";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import {
+  isEngine,
+  isRegistryEngine,
+  registryEnginePrefix,
+  type EngineId,
+  type Probe,
+} from "../../../../src/domain/types";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import { t } from "../../../../src/i18n/core";
 import {
   solarExtensionId,
@@ -13,7 +19,8 @@ import type { ManagedToolTable } from "../ports/managed-tools";
 type ExtensionBackendCommand =
   | "pluginConnect"
   | "pluginDisconnect"
-  | "featureEnable";
+  | "featureEnable"
+  | "agentRegistryRemove";
 type ExtensionBackendCommands = {
   [K in ExtensionBackendCommand]: (
     input: CommandInput<K>,
@@ -69,7 +76,7 @@ export function extensionHandlers(host: ExtensionHost) {
       await commands.pluginConnect({ id: engine });
       return {};
     }
-    const manifest = agentManifests[engine];
+    const manifest = agentManifest(engine);
     return manifest.install
       ? {
           terminal: await host.installAgent(engine, manifest.install),
@@ -110,7 +117,11 @@ export function extensionHandlers(host: ExtensionHost) {
       purge,
     }: CommandInput<"extensionUninstall">) {
       const extension = parseExtensionId(id);
-      if (extension.kind === "feature") {
+      if (extension.kind === "agent" && isRegistryEngine(extension.name))
+        await host.commands().agentRegistryRemove({
+          id: extension.name.slice(registryEnginePrefix.length),
+        });
+      else if (extension.kind === "feature") {
         await host
           .commands()
           .featureEnable({ id: extension.name, enabled: false });

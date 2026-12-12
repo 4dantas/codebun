@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::commands::{RowAction, Row};
 use crate::design::format::{basename, dirname};
-use super::fuzzy::{fold, rank};
+use crate::design::fuzzy::{fold, rank};
 use super::Palette;
 use crate::design::i18n::pick;
 use crate::screens::files::model::language;

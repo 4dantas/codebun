@@ -6,7 +6,7 @@ export { agentName } from "./agents";
 export { EngineMark } from "./EngineMark";
 export * from "./illustrations";
 export { Logo } from "./Logo";
-export { Select } from "./Menu";
+export { Menu, Select, type MenuItem } from "./Menu";
 export { Problem } from "./Problem";
 export { Skeleton, Spinner } from "./Spinner";
 export { Tile } from "./Tile";

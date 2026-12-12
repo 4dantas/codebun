@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { t } from "../src/i18n/core";
 import { isFarewell } from "../src/adapters/voice/voice-farewell";
 import {
   createVoiceAudio,
@@ -893,6 +894,19 @@ test("dictation transcribes through CODEBUN_STT_COMMAND and drops whisper noise 
   }
 });
 
+test("a failed local transcriber identifies the transcription error", async () => {
+  const saved = process.env.CODEBUN_STT_COMMAND;
+  process.env.CODEBUN_STT_COMMAND = "exit 1 #";
+  try {
+    await expect(transcribe("audio.wav")).rejects.toThrow(
+      t("voice.transcriptionFailed", { detail: t("voice.exit", { code: 1 }) }),
+    );
+  } finally {
+    if (saved === undefined) delete process.env.CODEBUN_STT_COMMAND;
+    else process.env.CODEBUN_STT_COMMAND = saved;
+  }
+});
+
 test("only an utterance that is a goodbye ends a call", () => {
   for (const goodbye of [
     "Pode desligar",
@@ -912,20 +926,4 @@ test("only an utterance that is a goodbye ends a call", () => {
     "",
   ])
     expect(isFarewell(request)).toBe(false);
-});
-
-test.skipIf(process.platform === "win32")("a board recording sends paused speech through the configured command before stop", async () => {
-  const capture = await captureFixture(Buffer.concat([pcmTone(0.1, 220), Buffer.alloc(640 * 40)]));
-  const pieces: string[] = [];
-  let recording: Awaited<ReturnType<typeof startDictation>> | undefined;
-  try {
-    recording = await startDictation({ transcribeAtPauses: true, onPiece: (piece) => pieces.push(piece) });
-    await capture.go();
-    await until(() => pieces.length > 0);
-    expect(pieces).toEqual(["fala baixa"]);
-    expect(await recording.stop()).toBe("");
-  } finally {
-    recording?.cancel();
-    await capture.cleanup();
-  }
 });

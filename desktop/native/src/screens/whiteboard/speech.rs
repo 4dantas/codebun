@@ -1,8 +1,6 @@
-use super::{Whiteboard, board, docked, open_dock, tool};
+use super::{Whiteboard, board, open_dock, board::Board};
 use crate::design::i18n::pick;
 use crate::host::model::Model;
-use crate::design::theme::Theme;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -13,33 +11,41 @@ pub(super) struct DrawingQueue {
     planner: Option<Task<()>>,
 }
 
-pub fn accept_speech(model: &Entity<Model>, payload: &Value, cx: &mut App) {
+pub fn accept_drawing_request(model: &Entity<Model>, payload: &Value, cx: &mut App) {
     let store = &model.read(cx).store;
-    let (Some(conversation), Some(speech)) = (payload["conversationId"].as_str(), payload["speech"].as_str()) else {
+    let (Some(conversation), Some(request)) = (payload["conversationId"].as_str(), payload["request"].as_str()) else {
         return;
     };
     if store.conversation_id() != Some(conversation) || store.snapshot.pointer("/features/excalidraw") == Some(&Value::Bool(false)) {
         return;
     }
     if store.ui.view != "excalidraw" {
-        if payload["fromCall"] == true {
-            open_dock(model, cx);
-        } else if docked(model, cx).is_none() {
-            return;
-        }
+        open_dock(model, cx);
     }
-    board(model, cx).update(cx, |whiteboard, cx| {
-        whiteboard.drawings.pending.push_back((conversation.to_owned(), speech.to_owned()));
-        whiteboard.plan_next_drawing(cx);
-    });
+    board(model, cx).update(cx, |whiteboard, cx| whiteboard.enqueue_drawing(request.to_owned(), cx));
 }
 
 impl Whiteboard {
+    pub(super) fn drawing_updated(&mut self, _: Entity<Board>, cx: &mut Context<Self>) {
+        self.plan_next_drawing(cx);
+        cx.notify();
+    }
+
+    pub(super) fn enqueue_drawing(&mut self, request: String, cx: &mut Context<Self>) {
+        if request.trim().is_empty() || self.conversation.is_empty() { return; }
+        self.drawings.pending.push_back((self.conversation.clone(), request));
+        self.plan_next_drawing(cx);
+    }
+
+    pub(super) fn is_planning(&self) -> bool {
+        self.drawings.planner.is_some()
+    }
+
     fn plan_next_drawing(&mut self, cx: &mut Context<Self>) {
-        if self.drawings.planner.is_some() {
+        if self.is_planning() || self.board.read(cx).is_presenting() {
             return;
         }
-        let Some((conversation, speech)) = self.drawings.pending.pop_front() else {
+        let Some((conversation, request)) = self.drawings.pending.pop_front() else {
             return;
         };
         if self.model.read(cx).store.conversation_id() != Some(&conversation) {
@@ -48,10 +54,10 @@ impl Whiteboard {
         let (revision, scene) = self.board.read(cx).spoken_context();
         let request = self.model.read(cx).call(
             "planWhiteboardDrawing",
-            json!({"conversationId":conversation, "scene":scene, "speech":speech}),
+            json!({"conversationId":conversation, "scene":scene, "request":request}),
             cx,
         );
-        self.status = Some(pick(&self.locale, "Desenhando…", "Drawing…").into());
+        self.status = None;
         self.drawings.planner = Some(cx.spawn(async move |this, cx| {
             let reply = request.await;
             let _ = this.update(cx, |this, cx| {
@@ -69,49 +75,58 @@ impl Whiteboard {
         cx.notify();
     }
 
-    pub(super) fn end_drawing_session(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn discard_drawings(&mut self, cx: &mut Context<Self>) {
         self.drawings = DrawingQueue::default();
+        self.board.update(cx, |board, cx| board.stop_playback(cx));
         self.status = None;
-        self.model.read(cx).call("whiteboardCancel", Value::Null, cx).detach();
+        cx.notify();
     }
 
-    pub(super) fn recording_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let snapshot = &self.model.read(cx).store.snapshot;
-        let recording = snapshot.pointer("/voice/whiteboardRecording").and_then(Value::as_str);
-        let can_toggle = snapshot.pointer("/voice/call").is_none()
-            && snapshot.pointer("/voice/dictation").is_none()
-            && !matches!(recording, Some("starting" | "transcribing"));
-        let label = match recording {
-            Some("starting") => pick(&self.locale, "Abrindo microfone…", "Opening microphone…"),
-            Some("transcribing") => pick(&self.locale, "Transcrevendo…", "Transcribing…"),
-            Some(_) => pick(&self.locale, "Gravando", "Recording"),
-            None => "",
-        };
-        let is_active = recording.is_some();
-        let hint = if is_active {
-            pick(&self.locale, "Parar gravação", "Stop recording")
+    pub(super) fn activity_label(&self, cx: &App) -> Option<&'static str> {
+        if self.board.read(cx).is_presenting() {
+            Some(pick(&self.locale, "Desenhando…", "Drawing…"))
+        } else if self.is_planning() {
+            Some(pick(&self.locale, "Preparando desenho…", "Planning drawing…"))
         } else {
-            pick(&self.locale, "Desenhar por voz", "Draw by voice")
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .text_size(theme.text_xs.size)
-            .text_color(theme.error)
-            .when(is_active, |row| row.child(label))
-            .child(
-                tool("wb-record", if is_active { "Square" } else { "Mic" }, hint, is_active, can_toggle, theme).when(can_toggle, |button| {
-                    button.on_click(cx.listener(move |this, _, window, cx| {
-                        crate::conversation::agent::run(
-                            &this.model,
-                            if is_active { "whiteboardStop" } else { "whiteboardRecord" },
-                            Value::Null,
-                            window,
-                            cx,
-                        );
-                    }))
-                }),
-            )
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::design::theme::Theme;
+    use crate::host::{bridge::Bridge, model::Model};
+    use crate::screens::whiteboard::{accept_drawing_request, board, docked};
+    use gpui_kit::{AppContext as _, WindowOptions, platform};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_drawing_request_opens_the_board_beside_the_chat_and_plans_only_for_its_conversation() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), std::time::Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            model.update(cx, |model, _| model.store.snapshot = json!({"conversation":{"id":"first"}}));
+            let shown_model = model.clone();
+            let (handle, whiteboard) = gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| board(&shown_model, cx)).unwrap();
+            handle
+                .update(cx, |_, _, cx| {
+                    let request = |conversation: &str| json!({"conversationId":conversation,"request":"um fluxo de login"});
+                    accept_drawing_request(&model, &request("another"), cx);
+                    assert!(docked(&model, cx).is_none() && !whiteboard.read(cx).is_planning());
+                    accept_drawing_request(&model, &request("first"), cx);
+                    assert!(docked(&model, cx).is_some() && whiteboard.read(cx).is_planning());
+                    assert_eq!(whiteboard.read(cx).activity_label(cx), Some("Planning drawing…"));
+                    model.update(cx, |model, _| model.store.snapshot["features"] = json!({"excalidraw":false}));
+                    whiteboard.update(cx, |whiteboard, cx| whiteboard.discard_drawings(cx));
+                    accept_drawing_request(&model, &request("first"), cx);
+                    assert!(!whiteboard.read(cx).is_planning());
+                })
+                .unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 }

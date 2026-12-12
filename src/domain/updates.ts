@@ -5,3 +5,9 @@ export interface AgentUpdate {
   current: string;
   latest: string;
 }
+
+export interface AppUpdate {
+  current: string;
+  latest: string;
+  url: string;
+}

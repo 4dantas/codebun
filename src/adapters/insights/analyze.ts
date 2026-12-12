@@ -6,6 +6,7 @@ import type {
   Phase,
   Problem,
   Report,
+  ReportedCost,
   Segment,
 } from "../../domain/insights";
 import { aggregateMetrics, type MetricsEvent } from "../metrics";
@@ -317,20 +318,27 @@ const sessionMetrics = (sessionData: SessionData) => ({
   events: sessionData.events,
 });
 
+function addReportedCost(totals: ReportedCost, reported: ReportedCost): ReportedCost {
+  if (reported.costUsd !== undefined)
+    totals.costUsd = (totals.costUsd ?? 0) + reported.costUsd;
+  if (reported.costUsd === undefined || reported.costPartial)
+    totals.costPartial = true;
+  return totals;
+}
+
 function engineTotals(usage: ReturnType<typeof aggregateMetrics>["usage"]) {
   const engines = new Map<string, EngineNumbers>();
   for (const bucket of usage) {
     const key = `${bucket.engine}\u0000${bucket.model ?? ""}`;
-    const totals = engines.get(key) ?? {
+    const totals: EngineNumbers = engines.get(key) ?? {
       engine: bucket.engine,
       model: bucket.model,
       inputTokens: 0,
       outputTokens: 0,
-      costUsd: 0,
     };
     totals.inputTokens += bucket.inputTokens ?? 0;
     totals.outputTokens += bucket.outputTokens ?? 0;
-    totals.costUsd += bucket.costUsd ?? 0;
+    addReportedCost(totals, bucket);
     engines.set(key, totals);
   }
   return [...engines.values()];
@@ -356,7 +364,7 @@ function delegateNumbers(
     state: task.state,
     durationMs: end ? Math.max(0, toMillis(end) - toMillis(start)) : undefined,
     editing: task.editing,
-    costUsd: usage.reduce((sum, bucket) => sum + (bucket.costUsd ?? 0), 0),
+    ...usage.reduce<ReportedCost>(addReportedCost, {}),
     tokens: usage.reduce(
       (sum, bucket) =>
         sum + (bucket.inputTokens ?? 0) + (bucket.outputTokens ?? 0),
@@ -371,21 +379,20 @@ function delegateNumbers(
 function engineComparison(delegates: readonly DelegateNumbers[]) {
   const byEngine = new Map<EngineId, Comparison>();
   for (const delegate of delegates) {
-    const totals = byEngine.get(delegate.engine) ?? {
+    const totals: Comparison = byEngine.get(delegate.engine) ?? {
       engine: delegate.engine,
       tasks: 0,
       completed: 0,
       failed: 0,
       durationMs: 0,
       tokens: 0,
-      costUsd: 0,
     };
     totals.tasks++;
     if (delegate.state === "completed") totals.completed++;
     if (delegate.state === "failed") totals.failed++;
     totals.durationMs += delegate.durationMs ?? 0;
     totals.tokens += delegate.tokens;
-    totals.costUsd += delegate.costUsd;
+    addReportedCost(totals, delegate);
     byEngine.set(delegate.engine, totals);
   }
   return [...byEngine.values()];

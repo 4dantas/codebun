@@ -4,13 +4,13 @@ import type { RtkSavings } from "../../domain/rtk";
 import { aggregateMetrics } from "./aggregate";
 import { isInRange } from "./scope";
 import type { MetricsEvent } from "./types";
-import type { Metrics, MetricsFilter } from "../../domain/metrics";
+import type { MetricsFilter } from "../../domain/metrics";
 
 export { aggregateMetrics } from "./aggregate";
 export * from "./types";
 export { taskMetrics } from "../../domain/task-metrics";
 
-export function readMetrics(db: Database, filter: MetricsFilter = {}): Metrics {
+export function readMetrics(db: Database, filter: MetricsFilter = {}): ReturnType<typeof aggregateMetrics> {
   const conversations = (
     db.query("SELECT conversation_json FROM conversations").all() as { conversation_json: string }[]
   ).map((row) => JSON.parse(row.conversation_json) as Conversation);

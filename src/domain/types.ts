@@ -2,7 +2,12 @@ import type { TaskKind, Tier } from "./models/types";
 import type { Review } from "./review-findings";
 
 export const engines = ["codex", "claude", "antigravity", "cursor"] as const;
-export type EngineId = (typeof engines)[number];
+export type BuiltinEngineId = (typeof engines)[number];
+export const registryEnginePrefix = "acp:";
+export type RegistryEngineId = `acp:${string}`;
+export type EngineId = BuiltinEngineId | RegistryEngineId;
+export const registryEnginePattern = /^acp:[a-z0-9][a-z0-9._-]{0,63}$/;
+export const enginesWithProgressiveTools: readonly EngineId[] = ["codex", "cursor", "antigravity"];
 export type Mode = "goal" | "plan" | "auto" | "code";
 export interface ModelOption {
   id: string;
@@ -81,6 +86,10 @@ export interface RootFolder {
   path: string;
   available: boolean;
   repository?: string;
+}
+export interface SavedWorkspaceFolder {
+  path: string;
+  name?: string;
 }
 export interface Workspace {
   id: string;
@@ -246,6 +255,7 @@ export interface Permission {
   actorId: string;
   title: string;
   detail: string;
+  kind?: "secret";
   questions?: Question[];
 }
 export interface Question {
@@ -258,6 +268,7 @@ export interface Question {
 }
 export type PermissionAnswer = {
   allow: boolean;
+  secret?: string;
   text?: string;
   answers?: Record<string, string>;
 };
@@ -274,6 +285,9 @@ export type EngineEvent =
       detail?: string;
       kind?: ToolKind;
       target?: string;
+      targetIsAgent?: boolean;
+      server?: string;
+      progress?: string;
       path?: string;
       line?: number;
     }
@@ -317,7 +331,7 @@ export interface NativeAgent {
   completedAt?: number;
 }
 export interface EventData {
-  tool: Extract<EngineEvent, { type: "tool" }> & { engine?: EngineId; projectId?: string };
+  tool: Omit<Extract<EngineEvent, { type: "tool" }>, "targetIsAgent"> & { engine?: EngineId; projectId?: string };
   plan: Extract<EngineEvent, { type: "plan" }>;
   usage: UsageRecord;
   session: {
@@ -378,6 +392,7 @@ export interface BridgeConfig {
   args: string[];
   env: Record<string, string>;
 }
+export type CodebunInvocation = Pick<BridgeConfig, "command" | "args">;
 export interface PortableMcp {
   type: "stdio" | "http";
   command?: string;
@@ -400,6 +415,7 @@ export interface SessionOptions {
   mcp?: Record<string, PortableMcp>;
   instructions: string;
   readOnly?: boolean;
+  canReadWorkspace?: boolean;
   rtk?: string;
 }
 export interface TurnResult {
@@ -412,6 +428,7 @@ export interface NativeResource {
   path?: string;
   origin: string;
   status: string;
+  description?: string;
   command?: string;
 }
 export interface NativeSession {
@@ -450,6 +467,8 @@ export interface ToolStep {
   kind?: ToolKind;
   target?: string;
   detail?: string;
+  server?: string;
+  progress?: string;
 }
 export type Attachment =
   | { id: string; kind: "text"; name: string; text: string }
@@ -463,8 +482,17 @@ export interface QueuedMessage {
   displayedMessageId?: number;
 }
 export type Delegation = "auto" | EngineId;
+export function isBuiltinEngine(engine: string): engine is BuiltinEngineId {
+  return engines.includes(engine as BuiltinEngineId);
+}
+export function isRegistryEngine(engine: string): engine is RegistryEngineId {
+  return registryEnginePattern.test(engine);
+}
+export function registryEngineId(registryAgentId: string): RegistryEngineId {
+  return `${registryEnginePrefix}${registryAgentId}`;
+}
 export function isEngine(engine: string): engine is EngineId {
-  return engines.includes(engine as EngineId);
+  return isBuiltinEngine(engine) || isRegistryEngine(engine);
 }
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

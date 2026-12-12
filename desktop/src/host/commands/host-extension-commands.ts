@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { t } from "../../../../src/i18n/core";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import type { DesktopSession } from "../ports/session-port";
 import { solarExtensionId } from "../../contracts/extensions";
 import {
@@ -67,7 +67,7 @@ export function extensionCommands<Session extends DesktopSession>(
     purgePreferences: (prefix) => context.core.store.deletePreferences(prefix),
     managedTools: () => context.managedTools,
     installAgent: async (engine, command) => {
-      const title = `Install · ${agentManifests[engine].name}`;
+      const title = `Install · ${agentManifest(engine).name}`;
       const openInstaller = context.terminals
         .list()
         .find(

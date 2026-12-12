@@ -1,31 +1,20 @@
 use serde_json::Value;
 
-use crate::design::i18n::pick;
+use crate::design::glyph::mcp_server_glyph;
 
 use super::{Actions, Extension, Kind, State, flag, text};
 
 const ID_PREFIX: &str = "mcp:";
-pub(in crate::screens::extensions) const PROXY_ID: &str = "tool:mcp-proxy";
 pub(in crate::screens::extensions) const SEARCH_KEYWORDS: [&str; 1] = ["mcp"];
 
 pub(in crate::screens::extensions) struct McpRegistry<'a> {
     pub servers: &'a [Value],
     pub curated: &'a [Value],
-    pub proxy_targets: &'a [Value],
+    pub discovered: &'a [Value],
 }
 
 pub(in crate::screens::extensions) fn mcp_glyph(server: &Value) -> &'static str {
-    match server["name"].as_str().unwrap_or_default() {
-        "filesystem" => "FolderOpen",
-        "context7" => "FileText",
-        "github" => "GitBranch",
-        "fetch" => "Globe",
-        "memory" => "Brain",
-        "sequential-thinking" => "ListChecks",
-        "playwright" => "AppWindow",
-        _ if server["transport"] == "http" => "Globe",
-        _ => "Server",
-    }
+    mcp_server_glyph(server["name"].as_str().unwrap_or_default(), server["transport"] == "http")
 }
 
 fn server_extension(server: &Value, curated: Option<&Value>, is_installed: bool) -> Extension {
@@ -44,30 +33,29 @@ fn server_extension(server: &Value, curated: Option<&Value>, is_installed: bool)
     extension
 }
 
-fn proxy_extension(proxy_targets: &[Value], locale: &str) -> Extension {
-    let mut proxy = Extension::new(
-        PROXY_ID.into(),
-        Kind::Mcp,
-        pick(locale, "Proxy MCP", "MCP proxy"),
-        "CodeBun",
-        pick(
-            locale,
-            "Leva estes servidores e suas Skills ao Claude Code, Codex, Antigravity e Cursor por um único servidor (codebun-proxy).",
-            "Brings these servers and your Skills to Claude Code, Codex, Antigravity and Cursor through one server (codebun-proxy).",
-        ),
-    );
-    let is_connected = proxy_targets.iter().any(|target| flag(target, "connected"));
-    proxy.state = if is_connected { State::Enabled } else { State::Disabled };
-    proxy
+fn agent_suggestions<'a>(registry: &'a McpRegistry) -> Vec<&'a Value> {
+    let mut suggestions: Vec<&Value> = Vec::new();
+    for server in registry.discovered {
+        let is_known = registry.servers.iter().chain(suggestions.iter().copied()).any(|known| known["name"] == server["name"]);
+        if !is_known && server["unsupported"].is_null() && server["name"].is_string() {
+            suggestions.push(server);
+        }
+    }
+    suggestions
 }
 
-pub(in crate::screens::extensions) fn mcp_extensions(registry: &McpRegistry, locale: &str) -> Vec<Extension> {
+pub(in crate::screens::extensions) fn mcp_extensions(registry: &McpRegistry) -> Vec<Extension> {
     let curated_named = |name: &Value| registry.curated.iter().find(|suggested| suggested["name"] == *name);
     let installed = registry.servers.iter().map(|server| server_extension(server, curated_named(&server["name"]), true));
-    let suggested = registry
+    let from_agents = agent_suggestions(registry);
+    let is_listed = |name: &Value| registry.servers.iter().chain(from_agents.iter().copied()).any(|server| server["name"] == *name);
+    let suggested_from_agents = from_agents.iter().map(|server| server_extension(server, curated_named(&server["name"]), false));
+    let curated = registry
         .curated
         .iter()
-        .filter(|suggested| !registry.servers.iter().any(|server| server["name"] == suggested["name"]))
+        .filter(|suggested| !is_listed(&suggested["name"]))
         .map(|suggested| server_extension(suggested, None, false));
-    installed.chain(suggested).chain([proxy_extension(registry.proxy_targets, locale)]).collect()
+    let mut servers: Vec<_> = installed.chain(suggested_from_agents).chain(curated).collect();
+    servers.sort_by_key(|extension| super::super::registry_controls::server_group(extension));
+    servers
 }

@@ -2,13 +2,15 @@ use gpui_kit::SharedString;
 use serde_json::{Value, json};
 
 use super::files::{Found, file_query};
-use super::fuzzy::{Query, Scope, closeness, fold, parse, rank};
+use super::fuzzy::{Query, Scope, parse};
+use crate::design::fuzzy::{closeness, fold, rank};
 use crate::design::format::{basename, dirname};
 use crate::design::i18n::pick;
 use crate::screens::settings::ZoomStep;
 use crate::screens::terminal::PanelCommand;
 use crate::screens::terminal::projects::ProjectCommands;
 use crate::shell::{open_paths, recent_entries};
+use crate::shell::project_editor::{ProjectTarget, edit_project_label};
 use crate::shell::views::{feature_manifests, is_feature_on, localized_feature_text};
 use crate::screens::{find_feature_screen, registered_views};
 use crate::host::model::SlashCommandCatalog;
@@ -25,6 +27,7 @@ pub enum RowAction {
     Call(&'static str, Value),
     NewSession,
     OpenSession(String),
+    EditProject(ProjectTarget),
     Task(String),
     Terminal,
     Inspector,
@@ -32,6 +35,7 @@ pub enum RowAction {
     Open(String, Option<u32>),
     Files,
     Editor { rename: bool },
+    CallHierarchy,
     OpenAgents,
     Whiteboard,
     RoundChanges,
@@ -45,6 +49,7 @@ pub enum RowAction {
     Narrow(Scope),
     RunCommand(String, String),
     ToggleBlame,
+    ClearTestRuns,
     Remote,
     Zoom(ZoomStep),
 }
@@ -146,7 +151,7 @@ fn recent_commands(store: &Store, recent: &[String]) -> Vec<Command> {
                 icon,
                 recent.name,
                 pick(locale, "Abrir recente", "Open recent"),
-                "open recent abrir recente workspace",
+                "open recent abrir recente workspace projeto project",
                 RowAction::Call("workspaceOpen", json!({ "path": recent.path })),
             );
             row.0.hint = recent.place;
@@ -211,12 +216,16 @@ fn action_commands(all: &mut Vec<Command>, store: &Store) {
     action("view:zoom-out", "ZoomOut", "Diminuir zoom", "Zoom out", "zoom out diminuir reduzir menor fonte font size tamanho", Some("Ctrl -"), RowAction::Zoom(ZoomStep::Out));
     action("view:zoom-reset", "RotateCcw", "Redefinir zoom", "Reset zoom", "zoom reset redefinir restaurar 100% fonte font size tamanho", Some("Ctrl 0"), RowAction::Zoom(ZoomStep::Reset));
     action("agents:update", "RefreshCw", "Atualizar agentes", "Update agents", "update atualizar agentes agents claude codex antigravity cursor versão version", None, RowAction::Call("agentUpdate", Value::Null));
-    action("file:open", "FileText", "Abrir…", "Open…", "open file abrir arquivo", Some("Ctrl O"), RowAction::PickFiles);
-    if snapshot["welcome"] != true && !snapshot["conversation"]["workspace"].is_null() {
-        action("workspace:add-folder", "FolderPlus", "Adicionar pasta ao workspace…", "Add folder to workspace…", "workspace folder adicionar pasta", None, RowAction::Call("workspaceAddFolder", Value::Null));
+    if let Some(version) = snapshot["appUpdate"]["latest"].as_str() {
+        action("app:update", "ArrowUp", "Atualizar CodeBun", "Update CodeBun", "update atualizar codebun app versão version", None, RowAction::Call("appUpdate", serde_json::json!({ "version": version })));
     }
-    action("workspace:open", "FolderOpen", "Abrir workspace…", "Open workspace…", "open folder abrir pasta workspace", Some("Ctrl Shift O"), RowAction::Call("workspacePick", Value::Null));
-    action("workspace:recent", "History", "Abrir recente…", "Open recent…", "open recent abrir recente workspace", None, RowAction::ShowRecent);
+    action("file:open", "FileText", "Abrir…", "Open…", "open file abrir arquivo", Some("Ctrl O"), RowAction::PickFiles);
+    if let Some(project) = ProjectTarget::current(snapshot) {
+        action("workspace:add-folder", "FolderPlus", "Adicionar pasta ao projeto…", "Add folder to project…", "workspace projeto project folder adicionar pasta", None, RowAction::Call("projectFolderAdd", json!({ "path": project.path })));
+        action("project:edit", "Pencil", edit_project_label("pt"), edit_project_label("en"), "workspace editar edit projeto project pastas folders", None, RowAction::EditProject(project));
+    }
+    action("workspace:open", "FolderOpen", "Abrir projeto…", "Open project…", "open folder abrir pasta workspace projeto project", Some("Ctrl Shift O"), RowAction::Call("workspacePick", Value::Null));
+    action("workspace:recent", "History", "Abrir recente…", "Open recent…", "open recent abrir recente workspace projeto project", None, RowAction::ShowRecent);
     action("toggle:inspector", "PanelRight", "Mostrar ou ocultar o Orquestrador", "Show or hide the Orchestrator", "orchestrator orquestrador inspector inspetor agents agentes tasks tarefas", Some("F5"), RowAction::Inspector);
     action("plugins:mcps", "Server", "Gerenciar servidores MCP", "Manage MCP servers", "mcp proxy servidores servers context7", None, RowAction::McpServers);
     action("remote:open", "Smartphone", "Controlar pelo celular (QR Code)", "Control from your phone (QR code)", "remote remoto conexão connection celular telefone phone mobile qr code lan wifi", None, RowAction::Remote);
@@ -249,8 +258,9 @@ fn search_commands(all: &mut Vec<Command>, store: &Store) {
     };
     let words = |pt_text, en_text| pick(locale, pt_text, en_text).to_owned();
     push("search:files".into(), "Search", words("Ir para arquivo…", "Go to file…"), pick(locale, "Arquivos", "Files"), "quick open abrir go to file", Some("Ctrl P"), RowAction::Files);
-    push("search:symbols".into(), "Hash", words("Ir para símbolo no projeto…", "Go to symbol in project…"), pick(locale, "Arquivos", "Files"), "symbols símbolos workspace project", Some("Ctrl T"), RowAction::Type("#".into()));
+    push("search:symbols".into(), "Hash", words("Ir para símbolo no projeto…", "Go to symbol in project…"), pick(locale, "Arquivos", "Files"), "symbols símbolos workspace projeto project", Some("Ctrl T"), RowAction::Type("#".into()));
     push("editor:references".into(), "Search", words("Referências do símbolo (no editor)", "Symbol references (in the editor)"), "Editor", "references referências usos usages", Some("Shift F12"), RowAction::Editor { rename: false });
+    push("editor:call-hierarchy".into(), "Network", crate::screens::files::call_hierarchy_label(locale == "pt").to_owned(), "Editor", "call hierarchy callers callees hierarquia chamadas", None, RowAction::CallHierarchy);
     push("editor:rename".into(), "Pencil", words("Renomear símbolo (no editor)", "Rename symbol (in the editor)"), "Editor", "rename renomear refactor", Some("F2"), RowAction::Editor { rename: true });
     push("files:recent".into(), "History", words("Arquivos recentes", "Recent files"), pick(locale, "Arquivos", "Files"), "recent recentes ultimos", Some("Ctrl E"), RowAction::Recent(false));
     push("files:places".into(), "History", words("Lugares recentes", "Recent locations"), pick(locale, "Arquivos", "Files"), "recent locations lugares editados", Some("Ctrl Shift E"), RowAction::Recent(true));
@@ -267,6 +277,7 @@ fn feature_action(id: &str, action: &str) -> Option<RowAction> {
         "panel" => screen.panel.map(|_| RowAction::Panel(screen.id)),
         "whiteboard" => Some(RowAction::Whiteboard),
         "toggleBlame" => Some(RowAction::ToggleBlame),
+        "clearTestRuns" => Some(RowAction::ClearTestRuns),
         _ => None,
     }
 }
@@ -402,7 +413,7 @@ fn append_workspace_theme_commands(
         let mut row = command(
             "theme:workspace:reset",
             "RotateCcw",
-            pick(locale, "Tema do workspace: usar padrão global", "Workspace theme: inherit global"),
+            pick(locale, "Tema do projeto: usar padrão global", "Project theme: inherit global"),
             theme_group,
             "theme tema workspace projeto project reset global padrão inherit",
             set_theme(Value::Null, "workspace"),
@@ -415,7 +426,7 @@ fn append_workspace_theme_commands(
         let mut row = command(
             format!("theme:workspace:{id}"),
             "Palette",
-            format!("{}: {name}", pick(locale, "Tema do workspace", "Workspace theme")),
+            format!("{}: {name}", pick(locale, "Tema do projeto", "Project theme")),
             theme_group,
             &format!("theme tema workspace projeto project {} {}", if is_light { "light claro" } else { "dark escuro" }, name.to_lowercase()),
             set_theme(id.into(), "workspace"),
@@ -821,8 +832,9 @@ pub use crate::design::format::format_past_age as ago;
 
 #[cfg(test)]
 mod tests {
-    use super::{RowAction, GitRef, Input, Scope, Session, ago, branch_sections, commands, project_rows, sections};
+    use super::{RowAction, GitRef, Input, Scope, Session, action_commands, ago, branch_sections, commands, project_rows, sections};
     use crate::screens::terminal::projects::{Command as ProjectCommand, ProjectCommands};
+    use crate::shell::project_editor::ProjectTarget;
 
     #[test]
     fn branch_picker_creates_the_typed_name_and_filters_the_rest() {
@@ -842,6 +854,40 @@ mod tests {
         assert_eq!(rows[1].act, RowAction::Call("plugin", switch("origin/feat/pay")));
         assert!(matches!(&rows[0].act, RowAction::Call(_, input) if input["input"]["action"] == "create" && input["input"]["name"] == "pay"));
         assert_eq!(branch_sections(&refs, "", "en").remove(0).rows[0].act, RowAction::Type(String::new()));
+    }
+
+    #[test]
+    fn the_app_update_command_carries_the_advertised_version() {
+        let app_update_action = |app_update: serde_json::Value| {
+            let mut store = crate::host::store::Store::default();
+            store.ready(serde_json::json!({"snapshot": {"version": "1", "appUpdate": app_update}})).unwrap();
+            commands(&store, &SlashCommandCatalog::default(), &[], false, &Default::default())
+                .into_iter()
+                .find(|command| command.0.id == "app:update")
+                .map(|command| command.0.act)
+        };
+        assert_eq!(app_update_action(serde_json::Value::Null), None);
+        assert_eq!(
+            app_update_action(serde_json::json!({"current": "0.1.0", "latest": "0.2.0", "url": "u"})),
+            Some(RowAction::Call("appUpdate", serde_json::json!({"version": "0.2.0"})))
+        );
+    }
+
+    #[test]
+    fn project_folder_actions_carry_the_current_project_path() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"locale": "pt", "conversation": {"workspace": {
+            "name": "Loja", "source": "/loja.code-workspace", "folders": [{"path": "/app"}]
+        }}}})).unwrap();
+        let mut rows = Vec::new();
+        action_commands(&mut rows, &store);
+
+        let edit = &rows.iter().find(|row| row.0.id == "project:edit").unwrap().0;
+        assert_eq!(edit.title, "Editar projeto…");
+        assert_eq!(edit.act, RowAction::EditProject(ProjectTarget { path: "/loja.code-workspace".into(), name: "Loja".into() }));
+        let add = &rows.iter().find(|row| row.0.id == "workspace:add-folder").unwrap().0;
+        assert_eq!(add.title, "Adicionar pasta ao projeto…");
+        assert_eq!(add.act, RowAction::Call("projectFolderAdd", json!({"path": "/loja.code-workspace"})));
     }
 
     #[test]

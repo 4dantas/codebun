@@ -41,6 +41,7 @@ pub struct UsageBucket {
     pub cache_read_tokens: Option<f64>,
     pub cache_creation_tokens: Option<f64>,
     pub cost_usd: Option<f64>,
+    pub cost_partial: bool,
     pub reports: u64,
     pub approximate: bool,
 }

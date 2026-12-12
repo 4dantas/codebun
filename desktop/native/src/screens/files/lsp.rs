@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use super::{DocumentRef, open_document};
 use crate::host::model::Model;
 
+mod semantic_tokens;
+
 const COMPLETION_LIMIT: usize = 200;
 
 pub fn offset_of_lsp_position(text: &Rope, line: u64, character: u64) -> usize {
@@ -152,7 +154,7 @@ impl Client {
         }
     }
 
-    fn request_at(&self, name: &str, text: &Rope, at: usize, cx: &App) -> Task<Result<Value, String>> {
+    pub(super) fn request_at(&self, name: &str, text: &Rope, at: usize, cx: &App) -> Task<Result<Value, String>> {
         self.sync(&text.to_string(), cx);
         let (line, character) = lsp_position(text, at);
         self.request(name, json!({ "path": self.path, "line": line, "character": character }), cx)
@@ -163,7 +165,7 @@ impl Client {
         self.request("format", json!({ "path": self.path, "tabSize": tab_size, "insertSpaces": spaces }), cx)
     }
 
-    pub fn attach(self: &Rc<Self>, editor: &Entity<EditorState>, cx: &mut App) {
+    pub fn attach(self: &Rc<Self>, editor: &Entity<EditorState>, has_semantic_tokens: bool, cx: &mut App) {
         let client = self.clone();
         editor.update(cx, |editor, cx| {
             let document_client = client.clone();
@@ -171,6 +173,7 @@ impl Client {
             lsp.completion_provider = Some(client.clone());
             lsp.hover_provider = Some(client.clone());
             lsp.definition_provider = Some(client.clone());
+            lsp.semantic_tokens_provider = has_semantic_tokens.then(|| client.clone() as _);
             lsp.show_document = Some(Rc::new(move |document, _, cx| {
                 let Some(path) = uri_path(document.uri.as_str()) else { return false };
                 if path == document_client.path {
@@ -180,7 +183,11 @@ impl Client {
                 open_document(DocumentRef { path, line, reveal: false }, &document_client.model, cx);
                 true
             }));
-            cx.notify();
+            if has_semantic_tokens {
+                editor.refresh(cx);
+            } else {
+                cx.notify();
+            }
         });
     }
 }

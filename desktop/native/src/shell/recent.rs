@@ -29,6 +29,7 @@ pub(crate) fn recent_entries(recent: &[String], open: &[&str]) -> Vec<Recent> {
 }
 
 pub(crate) fn open_paths(snapshot: &Value) -> Vec<&str> {
-    let workspace = &snapshot["conversation"]["workspace"];
-    workspace["source"].as_str().or_else(|| workspace["folders"][0]["path"].as_str()).into_iter().collect()
+    project_path(snapshot).into_iter().collect()
 }
+
+pub(crate) use crate::host::store::project_path;

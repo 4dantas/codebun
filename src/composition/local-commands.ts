@@ -1,9 +1,8 @@
 import { inventory } from "../adapters/workspace/extensions";
-import { findWorkspaces } from "../adapters/workspace/load";
 import type { Coordinator } from "../application/coordinator";
 import { command as dispatchCommand, type CommandInterface } from "../presentation/commands/commands";
 
-const workspaceDiscovery = { inventory, findWorkspaces };
+const workspaceDiscovery = { inventory };
 
 export function runLocalCommand(
   core: Coordinator,

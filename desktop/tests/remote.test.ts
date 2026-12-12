@@ -7,7 +7,11 @@ import {
   remoteCall,
   type RemoteDispatchContext,
 } from "../src/host/commands/remote-dispatch";
-import type { RemoteRequest } from "../src/contracts/remote";
+import {
+  maxRemoteSessionTitleLength,
+  remoteCommands,
+  type RemoteRequest,
+} from "../src/contracts/remote";
 const cleanup: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
   for (const action of cleanup.splice(0).reverse()) await action();
@@ -73,9 +77,8 @@ test("requires the QR token, rejects foreign origins and desktop-only commands, 
   expect(
     (await fixture.api(request, { Origin: "https://attacker.test" })).status,
   ).toBe(403);
-  expect(
-    (await fixture.api({ ...request, name: "terminalWrite" })).status,
-  ).toBe(403);
+  for (const name of ["terminalWrite", "sessionDelete"])
+    expect((await fixture.api({ ...request, name })).status).toBe(403);
   const authorized = await fixture.api(request);
   expect(authorized.status).toBe(200);
   expect(await authorized.json()).toEqual({ result: { accepted: true } });
@@ -152,7 +155,7 @@ test("foreign peers and rebinding hostnames are rejected before dispatch", async
   ).toBe(403);
   expect(fixture.calls).toHaveLength(0);
 });
-test("the phone can only open projects saved and not archived on the computer", async () => {
+test("the phone can only open projects saved, not archived and still on disk", async () => {
   const opened: string[] = [];
   const context = {
     swapQueue: Promise.resolve(),
@@ -166,6 +169,7 @@ test("the phone can only open projects saved and not archived on the computer", 
       projects: [
         { path: "/work/saved", archived: false },
         { path: "/work/archived", archived: true },
+        { path: "/work/gone", archived: false, missing: true },
       ],
     }),
     handlers: {
@@ -181,8 +185,96 @@ test("the phone can only open projects saved and not archived on the computer", 
       conversationId: "session",
       rootId: "root",
     });
-  for (const path of ["/etc", "/work/saved/..", "/work/archived", ""])
+  for (const path of ["/etc", "/work/saved/..", "/work/archived", "/work/gone", ""])
     await expect(openProject(path)).rejects.toThrow();
   await openProject("/work/saved");
   expect(opened).toEqual(["/work/saved"]);
+});
+
+test("the phone cannot see or answer a private secret request", async () => {
+  const permissions = [{ id: "normal" }, { id: "private", kind: "secret" }];
+  const answers: unknown[] = [];
+  const context = {
+    swapQueue: Promise.resolve(),
+    core: {
+      conversation: { id: "session", workspace: { activeRootId: "root" } },
+      permissions,
+      messages: () => [],
+    },
+    locale: "en",
+    stopping: false,
+    swapsInProgress: 0,
+    snapshot: () => ({ permissions }),
+    handlers: { answerPermission: (answer: unknown) => void answers.push(answer) },
+  } as unknown as RemoteDispatchContext;
+  const scope = { conversationId: "session", rootId: "root" };
+  expect(await remoteCall(context, { ...scope, name: "ready" })).toMatchObject({
+    snapshot: { permissions: [{ id: "normal" }] },
+  });
+  await expect(remoteCall(context, {
+    ...scope,
+    name: "answerPermission",
+    input: { id: "private", answer: { allow: false } },
+  })).rejects.toThrow();
+  await expect(remoteCall(context, {
+    ...scope,
+    name: "answerPermission",
+    input: { id: "normal", answer: { allow: true, secret: "test" } },
+  })).rejects.toThrow();
+  expect(answers).toEqual([]);
+});
+
+test("the phone renames, stars, snoozes and archives a session only with checked values, and never deletes one", async () => {
+  const changes: [string, unknown][] = [];
+  const recordAs = (name: string) => (input: unknown) => void changes.push([name, input]);
+  const context = {
+    swapQueue: Promise.resolve(),
+    core: { conversation: { id: "session", workspace: { activeRootId: "root" } } },
+    locale: "en",
+    stopping: false,
+    swapsInProgress: 0,
+    handlers: {
+      sessionRename: recordAs("sessionRename"),
+      setSessionStarred: recordAs("setSessionStarred"),
+      sessionArchive: recordAs("sessionArchive"),
+      sessionSnooze: recordAs("sessionSnooze"),
+      sessionDelete: recordAs("sessionDelete"),
+    },
+  } as unknown as RemoteDispatchContext;
+  const send = (name: string, input: unknown) =>
+    remoteCall(context, {
+      name: name as RemoteRequest["name"],
+      input,
+      conversationId: "session",
+      rootId: "root",
+    });
+  const refused = [
+    ["sessionRename", { id: "a", title: "x".repeat(maxRemoteSessionTitleLength + 1) }],
+    ["sessionRename", { id: "a", title: "   " }],
+    ["sessionRename", { id: "x".repeat(201), title: "Name" }],
+    ["setSessionStarred", { id: "a", starred: "yes" }],
+    ["sessionArchive", { id: "a" }],
+    ["sessionSnooze", { id: "a", snoozed: true, duration: "year" }],
+    ["sessionSnooze", { id: "a", snoozed: false, duration: "hour" }],
+    ["sessionSnooze", { id: 7, snoozed: true }],
+    ["sessionDelete", { id: "a" }],
+  ] as const;
+  for (const [name, input] of refused) await expect(send(name, input)).rejects.toThrow();
+  expect(changes).toEqual([]);
+  await send("sessionRename", { id: "a", title: "New name" });
+  await send("setSessionStarred", { id: "a", starred: true });
+  await send("sessionArchive", { id: "a", archived: false });
+  await send("sessionSnooze", { id: "a", snoozed: true, duration: "tomorrow" });
+  await send("sessionSnooze", { id: "a", snoozed: true });
+  await send("sessionSnooze", { id: "a", snoozed: false });
+  expect(changes).toEqual([
+    ["sessionRename", { id: "a", title: "New name" }],
+    ["setSessionStarred", { id: "a", starred: true }],
+    ["sessionArchive", { id: "a", archived: false }],
+    ["sessionSnooze", { id: "a", snoozed: true, duration: "tomorrow" }],
+    ["sessionSnooze", { id: "a", snoozed: true }],
+    ["sessionSnooze", { id: "a", snoozed: false }],
+  ]);
+  const allowed: readonly string[] = remoteCommands;
+  expect(allowed).not.toContain("sessionDelete");
 });

@@ -1,4 +1,4 @@
-import { readdir, lstat, realpath, rm, rmdir } from "node:fs/promises";
+import { readdir, lstat, readFile, realpath, rm, rmdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { terminalStates, type Task } from "../../domain/types";
 import { isProcessAlive } from "../storage/store";
@@ -8,6 +8,8 @@ export const WORKTREE_MAX_AGE_DAYS = 7;
 export const WORKTREE_SWEEP_MS = 6 * 3_600_000;
 
 const DAY_MS = 86_400_000;
+const CACHE_DIRECTORY_TAG = "CACHEDIR.TAG";
+const CACHE_DIRECTORY_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 
 export interface WorktreeUsage {
   count: number;
@@ -121,6 +123,9 @@ async function removeFinishedWorktrees(
       entry.task ? canRemoveTaskWorktree(entry) : isExpired(entry),
     ),
   );
+  for (const entry of candidates)
+    if (entry.task && terminalStates.includes(entry.task.state) && !removable.has(entry))
+      await removeBuildCaches(entry.path);
   const repositories = new Set<string>();
   let removed = 0;
   for (const entry of removable) {
@@ -140,6 +145,21 @@ async function removeFinishedWorktrees(
   for (const repository of repositories)
     await git(repository, ["worktree", "prune"]).catch(() => {});
   return removed;
+}
+
+async function isTaggedCacheDirectory(directory: string) {
+  const tag = await readFile(join(directory, CACHE_DIRECTORY_TAG), "utf8").catch(() => "");
+  return tag.startsWith(CACHE_DIRECTORY_SIGNATURE);
+}
+
+export async function removeBuildCaches(directory: string): Promise<void> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === ".git") continue;
+    const path = join(directory, entry.name);
+    if (await isTaggedCacheDirectory(path)) await rm(path, { recursive: true, force: true }).catch(() => {});
+    else await removeBuildCaches(path);
+  }
 }
 
 export const CACHE_RETENTION_DAYS = 7;

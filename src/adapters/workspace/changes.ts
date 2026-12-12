@@ -35,7 +35,7 @@ export async function createChangeSet(
     baseline,
   ]);
   const executionRoot = join(worktree, relative(root.repository, root.path));
-  const setupLog = await runSetup(worktree, executionRoot, root.repository);
+  const setupLog = await setupNewWorktree(worktree, executionRoot, root.repository);
   return {
     id,
     repository: root.repository,
@@ -47,6 +47,21 @@ export async function createChangeSet(
     ...(setupLog === undefined ? {} : { setupLog }),
   };
 }
+
+async function setupNewWorktree(worktree: string, executionRoot: string, repository: string) {
+  try {
+    return await runSetup(worktree, executionRoot, repository);
+  } catch (setupError) {
+    await git(repository, ["worktree", "remove", "--force", worktree]).catch(
+      (cleanupError) => console.error(`Failed to remove worktree ${worktree}`, cleanupError),
+    );
+    await git(repository, ["worktree", "prune"]).catch(
+      (cleanupError) => console.error(`Failed to prune worktrees in ${repository}`, cleanupError),
+    );
+    throw setupError;
+  }
+}
+
 async function runWorktreeCommand(
   command: string[],
   cwd: string,

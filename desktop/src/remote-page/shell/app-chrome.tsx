@@ -39,6 +39,7 @@ export function TopBar({
   const t = useT();
   const snapshot = useSnapshot();
   const online = connection === "online";
+  const failed = snapshot.sessionState === "failed";
   return (
     <header className="remote-top">
       {isChat ? (
@@ -69,7 +70,7 @@ export function TopBar({
                   ? "warning"
                   : snapshot.principal.busy
                     ? "accent"
-                    : "success"
+                    : failed ? "error" : "success"
             }
             pulse={
               connection === "connecting" || (online && snapshot.principal.busy)
@@ -77,7 +78,7 @@ export function TopBar({
           />
           <span className="truncate">
             {online
-              ? snapshot.notice
+              ? [failed && t("remote.failed"), snapshot.notice].filter(Boolean).join(" · ")
               : t(
                   connection === "connecting"
                     ? "remote.connecting"

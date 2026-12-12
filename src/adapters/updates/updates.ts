@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { EngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { agentManifests } from "../engines/manifest";
+import { agentManifests, agentManifest } from "../engines/manifest";
 import { executableProbe } from "../engines/rpc";
 import { run } from "../process/process";
 
@@ -63,7 +63,7 @@ const updateChecks: Record<
 export const updateSources: UpdateSource[] = (
   Object.keys(updateChecks) as EngineId[]
 ).map((engine) => {
-  const { binary, npmPackage } = agentManifests[engine];
+  const { binary, npmPackage } = agentManifest(engine);
   const check = updateChecks[engine];
   return {
     engine,
@@ -78,7 +78,7 @@ export const updateSources: UpdateSource[] = (
 });
 
 async function update(source: UpdateSource, say: (text: string) => void) {
-  const name = agentManifests[source.engine].name;
+  const name = agentManifest(source.engine).name;
   const probe = await executableProbe(source.bin);
   const current = versionIn(probe.version);
   if (!probe.executable || !current) return;

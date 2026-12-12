@@ -48,3 +48,30 @@ test("unavailable IDE inputs and reserved MCP names fail explicitly", async () =
     await sandbox.cleanup();
   }
 });
+
+test("a missing MCP variable omits only that workspace server and emits a warning", async () => {
+  const sandbox = await fixture();
+  try {
+    const path = join(sandbox.directory, "mcp.json");
+    const workspace = await loadWorkspace(sandbox.repo);
+    const warnings: Array<{server: string; message: string}> = [];
+    await writeFile(path, JSON.stringify({
+      mcpServers: {
+        missing: { url: "${env:CODEBUN_TEST_WORKSPACE_MCP_UNSET}", type: "http" },
+        working: { command: "fake-mcp", args: ["${CODEBUN_TEST_WORKSPACE_MCP_UNSET:-fallback}"] },
+      },
+    }));
+    const servers = await loadMcpSources([path], workspace, sandbox.repo, undefined, (warning) => warnings.push(warning));
+    expect(Object.keys(servers)).toEqual(["working"]);
+    expect(servers.working?.args).toEqual(["fallback"]);
+    expect(warnings).toEqual([
+      { server: "missing", message: expect.stringContaining("CODEBUN_TEST_WORKSPACE_MCP_UNSET") },
+    ]);
+    await writeFile(path, JSON.stringify({
+      mcpServers: { malformed: { command: "${env:CODEBUN_TEST_WORKSPACE_MCP_UNSET}", env: { invalid: 42 } } },
+    }));
+    await expect(loadMcpSources([path], workspace, sandbox.repo)).rejects.toThrow();
+  } finally {
+    await sandbox.cleanup();
+  }
+});

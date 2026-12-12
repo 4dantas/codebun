@@ -315,7 +315,7 @@ impl FileTab {
         cx.notify();
     }
 
-    fn fix_with_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn fix_with_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((excerpt, anchor)) = self.excerpts(cx).into_iter().next().filter(|_| self.editable()) else { return };
         let diagnostics = diagnostics_on_lines(&self.diagnostics, excerpt.start, excerpt.end);
         if diagnostics.is_empty() {
@@ -513,6 +513,23 @@ fn server_code_action(raw: &Value) -> CodeAction {
     }
 }
 
+impl FileTab {
+    pub(super) fn request_server_code_actions(&self, text: &Rope, range: Range<usize>, cx: &App) -> Option<Task<Vec<CodeAction>>> {
+        let client = self.lsp.clone()?;
+        client.sync(&text.to_string(), cx);
+        let at = |offset: usize| {
+            let (line, character) = lsp::lsp_position(text, offset.min(text.len()));
+            json!({ "line": line, "character": character })
+        };
+        let range = json!({ "start": at(range.start), "end": at(range.end) });
+        let actions_request = client.request("codeAction", json!({ "path": self.path, "range": range }), cx);
+        Some(cx.spawn(async move |_| {
+            let found = actions_request.await.unwrap_or_default();
+            found.as_array().into_iter().flatten().map(server_code_action).collect()
+        }))
+    }
+}
+
 impl CodeActionProvider for Actions {
     fn id(&self) -> SharedString {
         "codebun".into()
@@ -526,18 +543,10 @@ impl CodeActionProvider for Actions {
             agent_code_action(pick(locale_code, "Corrigir com o agente", "Fix with the agent"), FIX_WITH_AGENT_COMMAND),
             agent_code_action(pick(locale_code, "Explicar com o agente", "Explain with the agent"), EXPLAIN_WITH_AGENT_COMMAND),
         ];
-        let Some(client) = tab.lsp.clone() else { return Task::ready(Ok(agent)) };
         let text = editor.read(cx).text().clone();
-        client.sync(&text.to_string(), cx);
-        let at = |offset: usize| {
-            let (line, character) = lsp::lsp_position(&text, offset.min(text.len()));
-            json!({ "line": line, "character": character })
-        };
-        let range = json!({ "start": at(range.start), "end": at(range.end) });
-        let actions_request = client.request("codeAction", json!({ "path": tab.path, "range": range }), cx);
+        let Some(request) = tab.request_server_code_actions(&text, range, cx) else { return Task::ready(Ok(agent)) };
         cx.spawn(async move |_| {
-            let found = actions_request.await.unwrap_or_default();
-            let mut actions: Vec<CodeAction> = found.as_array().into_iter().flatten().map(server_code_action).collect();
+            let mut actions = request.await;
             actions.append(&mut agent);
             Ok(actions)
         })

@@ -1,5 +1,5 @@
-use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogButtonProps, DialogFooter};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
@@ -132,17 +132,23 @@ impl Memory {
         window.open_dialog(cx, move |dialog, _, _| {
             let (view, scope, note) = (view.clone(), scope.clone(), note.clone());
             let (summary_field, body_field) = (summary.clone(), body.clone());
-            let buttons = DialogButtonProps::default().show_cancel(true).cancel_text(cancel).ok_text(save).on_ok(move |_, window, cx| {
+            let submit = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let input = memory_save_input(&scope, note.as_ref(), &summary_field.read(cx).value(), &body_field.read(cx).value());
                 let Some(input) = input else { return false };
                 let _ = view.update(cx, |this, cx| this.mutate_if_idle("memorySave", input, Some(saved_notice), window, cx));
-                let should_close_before_host_accepts = false;
-                should_close_before_host_accepts
-            });
+                false
+            };
+            let save_by_click = submit.clone();
+            let footer = DialogFooter::new()
+                .child(ui::button("memory-note-cancel", cancel).on_click(|_, window, cx| window.close_dialog(cx)))
+                .child(ui::button("memory-note-save", save).primary().on_click(move |event, window, cx| {
+                    save_by_click(event, window, cx);
+                }));
             dialog
                 .w(px(480.))
                 .title(title)
-                .button_props(buttons)
+                .on_ok(submit)
+                .footer(footer)
                 .child(div().flex().flex_col().gap(px(12.))
                     .child(div().flex().flex_col().gap(px(4.)).child(summary_label).child(Input::new(&summary)))
                     .child(div().flex().flex_col().gap(px(4.)).child(body_label).child(Textarea::new(&body))))
@@ -156,7 +162,7 @@ impl Memory {
         let summary = note["summary"].as_str().unwrap_or_default().to_owned();
         let input = json!({"scope": self.scope.as_ref(), "id": note["id"], "revision": note["updatedAt"]});
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let (view, input) = (view.clone(), input.clone());
             let buttons = DialogButtonProps::default()
                 .show_cancel(true)
@@ -167,7 +173,7 @@ impl Memory {
                     let _ = view.update(cx, |this, cx| this.mutate_if_idle("memoryForget", input.clone(), None, window, cx));
                     true
                 });
-            dialog.w(px(360.)).title(title).button_props(buttons).child(summary.clone())
+            dialog.width(px(360.)).title(title).description(summary.clone()).button_props(buttons)
         });
     }
 }
@@ -182,8 +188,8 @@ impl Memory {
         let mut consolidate = ui::panel_header(pick(locale_code, "Consolidar diariamente", "Consolidate daily"), None, theme)
             .border_b_0()
             .child(ui::info_hint("memory-hint", pick(locale_code,
-                "Funde duplicatas e remove notas antigas sem uso enquanto o CodeBun está aberto.",
-                "Merges duplicates and removes old unused notes while CodeBun is open."), theme));
+                "Vale para a memória do usuário e de todos os projetos: uma vez por dia, enquanto o CodeBun está aberto, funde duplicatas e remove notas antigas sem uso.",
+                "Applies to user memory and every project: once a day, while CodeBun is open, merges duplicates and removes old unused notes."), theme));
         if data["canUndo"] == true {
             consolidate = consolidate.child(ui::icon_action(
                 "memory-undo", "Undo2", pick(locale_code, "Desfazer consolidação", "Undo consolidation"), is_busy, theme,

@@ -1,5 +1,9 @@
+use crate::design::i18n::effort_label;
 use crate::design::kit;
+use gpui_kit::base::A11yDisabledExt as _;
+use gpui_kit::component::spinner::Spinner;
 use super::*;
+use super::steer;
 
 const MODEL_NAME_MAX_WIDTH: Pixels = px(208.);
 
@@ -59,7 +63,7 @@ impl Composer {
     fn render_unblock_action(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = &self.view;
         let locale = view.locale.as_str();
-        if view.switching || view.dictation || (view.connected && view.is_principal_connected) {
+        if view.switching || view.dictation.is_some() || (view.connected && view.is_principal_connected) {
             return None;
         }
         let button = |id: &'static str, glyph: &str, label: &'static str| {
@@ -75,7 +79,7 @@ impl Composer {
                 .dropdown_menu_with_anchor(Anchor::BottomRight, self.agent_menu(cx))
                 .into_any_element()
         } else if view.welcome {
-            button("composer-folder", "FolderOpen", pick(locale, "Abrir workspace…", "Open workspace…"))
+            button("composer-folder", "FolderOpen", pick(locale, "Abrir projeto…", "Open project…"))
                 .on_click(cx.listener(|this, _, window, cx| this.run("workspacePick", Value::Null, window, cx)))
                 .into_any_element()
         } else {
@@ -124,6 +128,7 @@ impl Composer {
             .child(truncated(name))
             .when(offline, |chip| chip.child(icon("Unplug", theme.icon.xs)))
             .child(chevrons(theme))
+            .toolbar_focus(tooltip, theme)
             .tooltip(tip(tooltip))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, self.agent_menu(cx))
     }
@@ -136,14 +141,16 @@ impl Composer {
             .clone()
             .unwrap_or_else(|| pick(locale, "padrão", "default").to_owned());
         let mut model_chip = Chip::new("composer-model", theme, theme.muted)
+            .toolbar_focus(pick(locale, "Modelo e esforço", "Model and effort"), theme)
             .tooltip(tip(pick(locale, "Modelo e esforço", "Model and effort")))
             .child(truncated(model_name).max_w(MODEL_NAME_MAX_WIDTH));
         if view.ultracode {
             model_chip = model_chip.child(
-                render_model_badge("Zap", "Ultra Code".into(), theme.accent, theme.accent.opacity(0.15), theme),
+                render_model_badge("Zap", "Ultra Code", theme.accent, theme.accent.opacity(0.15), theme),
             );
-        } else if let Some(effort) = view.effort.clone().filter(|_| !view.efforts.is_empty()) {
-            model_chip = model_chip.child(render_model_badge("Gauge", effort, theme.subtle, theme.raised, theme));
+        } else if let Some(effort) = view.effort.as_deref().filter(|_| !view.efforts.is_empty()) {
+            let label = effort_label(effort, locale);
+            model_chip = model_chip.child(render_model_badge("Gauge", label, theme.subtle, theme.raised, theme));
         }
         model_chip.child(chevrons(theme))
     }
@@ -155,6 +162,7 @@ impl Composer {
             .child(icon(glyph, theme.icon.xs))
             .child(truncated(label.to_owned()))
             .child(chevrons(theme))
+            .toolbar_focus(pick(locale, "Modo de execução", "Run mode"), theme)
             .tooltip(tip(pick(locale, "Modo de execução", "Run mode")))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, self.mode_menu(cx))
     }
@@ -232,8 +240,12 @@ impl Composer {
                 div()
                     .id("composer-switching")
                     .flex_shrink_0()
-                    .text_color(theme.subtle)
-                    .child(icon("loader-circle", theme.icon.sm))
+                    .child(
+                        Spinner::new()
+                            .icon(icon("loader-circle", theme.icon.sm))
+                            .with_size(theme.icon.sm)
+                            .color(theme.subtle),
+                    )
                     .tooltip(tip(pick(locale, "Trocando de agente…", "Switching agent…"))),
             );
         }
@@ -244,17 +256,22 @@ impl Composer {
             } else {
                 (theme.accent, theme.on_accent, theme.accent_hover)
             };
+            let label = pick(locale, "Parar (Esc)", "Stop (Esc)");
             pill("composer-stop", theme.control.sm)
+                .role(Role::Button)
+                .aria_label(label)
                 .rounded(theme.radius)
                 .bg(background)
                 .text_color(foreground)
                 .hover(move |style| style.bg(hover))
                 .child(div().size(px(10.)).rounded(px(2.)).bg(foreground))
-                .tooltip(tip(pick(locale, "Parar (Esc)", "Stop (Esc)")))
+                .tooltip(tip(label))
                 .map(|this| match view.cancelling {
                     true => this.opacity(0.5),
-                    false => this.on_click(cx.listener(|this, _, window, cx| this.run("stopSessionWork", Value::Null, window, cx))),
+                    false => focus_toolbar_button(this, &theme, background)
+                        .on_click(cx.listener(|this, _, window, cx| this.run("stopSessionWork", Value::Null, window, cx))),
                 })
+                .a11y_disabled(view.cancelling)
         });
         bar = bar.child(self.mic(&theme, cx));
         if !filled {
@@ -280,15 +297,30 @@ impl Composer {
         } else {
             pick(locale, "Enviar (Enter)", "Send (Enter)")
         };
-        bar.child(
+        let steer_label = pick(locale, "Enviar agora (Ctrl+Enter)", "Send now (Ctrl+Enter)");
+        let steer = (steer::steer_command(view, &draft, &self.attachments).is_some()).then(|| {
+            focus_toolbar_button(ghost_pill_button("composer-steer", theme.control.sm, &theme), &theme, theme.raised)
+                .role(Role::Button)
+                .aria_label(steer_label)
+                .child(icon("Send", theme.icon.md))
+                .tooltip(tip(steer_label))
+                .on_click(cx.listener(|this, _, window, cx| this.send_now(window, cx)))
+        });
+        bar.children(steer).child(
             pill("composer-send", theme.control.sm)
+                .role(Role::Button)
+                .aria_label(label)
                 .bg(background)
                 .text_color(foreground)
-                .hover(move |style| style.bg(if primary { theme.accent_hover } else { theme.active }))
+                .hover(|style| style.bg(if primary { theme.accent_hover } else { theme.active }))
                 .when(!enabled, |this| this.opacity(0.5))
                 .child(icon(if queue { "ListPlus" } else { "ArrowUp" }, theme.icon.md))
                 .tooltip(tip(label))
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+                .when(enabled, |button| {
+                    focus_toolbar_button(button, &theme, background)
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                })
+                .a11y_disabled(!enabled),
         )
         .children(stop)
     }
@@ -302,7 +334,7 @@ fn mode_label(mode: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn render_model_badge(glyph: &str, label: String, color: Hsla, background: Hsla, theme: &Theme) -> Div {
+fn render_model_badge(glyph: &str, label: &str, color: Hsla, background: Hsla, theme: &Theme) -> Div {
     div()
         .flex()
         .items_center()
@@ -315,7 +347,7 @@ fn render_model_badge(glyph: &str, label: String, color: Hsla, background: Hsla,
         .line_height(px(16.))
         .text_color(color)
         .child(icon(glyph, theme.icon.xs))
-        .child(label)
+        .child(div().font(theme.prose_font()).child(label.to_owned()))
 }
 
 #[derive(IntoElement)]
@@ -347,6 +379,11 @@ impl Chip {
             hover: theme.hover,
             fg: theme.fg,
         }
+    }
+
+    pub(super) fn toolbar_focus(mut self, label: &'static str, theme: &Theme) -> Self {
+        self.base = focus_toolbar_button(self.base.role(Role::Button).aria_label(label), theme, theme.raised);
+        self
     }
 
     pub(crate) fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {

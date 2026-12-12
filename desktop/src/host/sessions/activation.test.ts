@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activate, activationAddress, replacedOnDisk } from "./activation";
+import { activate, activationAddress, replacedOnDisk, watchExecutableReplacement } from "./activation";
 import type { WindowIntent } from "../windows/window";
 
 const linux = process.platform === "linux" ? test : test.skip;
+const unix = test.skipIf(process.platform === "win32");
 const uid = process.getuid?.() ?? -1;
 const welcome = { welcome: true };
 
@@ -27,7 +29,7 @@ linux("activation keys are scoped to the graphical session, channel, user and ca
   }
 });
 
-linux("two launches elect one owner, replay one request only once, and report a failed create", async () => {
+unix("two launches elect one owner, replay one request only once, and report a failed create", async () => {
   const home = await mkdtemp("/tmp/cb-ipc-");
   const address = join(home, "app");
   const opens: WindowIntent[] = [];
@@ -58,10 +60,10 @@ linux("two launches elect one owner, replay one request only once, and report a 
   }
 });
 
-linux("a killed owner leaves a socket which a new owner can replace", async () => {
+unix("a killed owner leaves a socket which a new owner can replace", async () => {
   const home = await mkdtemp("/tmp/cb-dead-");
   const address = join(home, "app");
-  const source = join(import.meta.dir, "activation.ts");
+  const source = import.meta.resolve("./activation.ts");
   const child = Bun.spawn([process.execPath, "-e", `
     const { activate } = await import(${JSON.stringify(source)});
     const owner = await activate(${JSON.stringify(address)}, process.getuid(), {welcome:true}, async () => {});
@@ -89,7 +91,7 @@ linux("a killed owner leaves a socket which a new owner can replace", async () =
   }
 });
 
-linux("activation forwards only validated launch fields to the owner", async () => {
+unix("activation forwards only validated launch fields to the owner", async () => {
   const home = await mkdtemp("/tmp/cb-intent-");
   const address = join(home, "app");
   const opens: WindowIntent[] = [];
@@ -107,7 +109,7 @@ linux("activation forwards only validated launch fields to the owner", async () 
 });
 
 test("a process whose binary an install replaced knows it", async () => {
-  const home = await mkdtemp("/tmp/cb-replaced-");
+  const home = await mkdtemp(join(tmpdir(), "cb-replaced-"));
   try {
     const [old, fresh] = [join(home, "old"), join(home, "fresh")];
     await writeFile(old, "a");
@@ -121,7 +123,7 @@ test("a process whose binary an install replaced knows it", async () => {
   }
 });
 
-linux("an owner an install replaced hands the next launch over and keeps out of its way", async () => {
+unix("an owner an install replaced hands the next launch over and keeps out of its way", async () => {
   const home = await mkdtemp("/tmp/cb-handover-");
   const address = join(home, "app");
   const old: WindowIntent[] = [];
@@ -141,5 +143,58 @@ linux("an owner an install replaced hands the next launch over and keeps out of 
     if (!owner.forwarded) await owner.stop();
     if (next && !next.forwarded) await next.stop();
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+unix(
+  "macOS activation scopes a private socket to the user, channel and state",
+  async () => {
+    const directory = await mkdtemp("/tmp/cb-mac-activation-");
+    try {
+      const state = join(directory, "state");
+      const address = activationAddress(state, "stable", {}, uid, "darwin");
+      expect(address).toStartWith(`/tmp/codebun-${uid}/`);
+      expect(
+        activationAddress(
+          state,
+          "stable",
+          { DISPLAY: ":1", XDG_RUNTIME_DIR: directory },
+          uid,
+          "darwin",
+        ),
+      ).toBe(address);
+      expect(activationAddress(state, "canary", {}, uid, "darwin")).not.toBe(
+        address,
+      );
+      expect(
+        activationAddress(state, "stable", {}, uid + 1, "darwin"),
+      ).not.toBe(address);
+      expect(
+        activationAddress(
+          join(directory, "other"),
+          "stable",
+          {},
+          uid,
+          "darwin",
+        ),
+      ).not.toBe(address);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test("macOS detects replacement of the executable without procfs", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "cb-executable-"));
+  const path = join(directory, "bun");
+  try {
+    await writeFile(path, "old");
+    const wasReplaced = watchExecutableReplacement(path, "darwin");
+    expect(wasReplaced()).toBe(false);
+    await rename(path, join(directory, "bun-previous"));
+    await writeFile(path, "new");
+    expect(wasReplaced()).toBe(true);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

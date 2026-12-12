@@ -37,7 +37,7 @@ export async function configureAgent(
       kind: "agent",
       selectedValue: core.conversation.engine,
       choices: probes.map((probe) => ({
-        name: core.infrastructure.engineProfiles[probe.engine].name,
+        name: core.infrastructure.engineProfile(probe.engine).name,
         description:
           probe.error || [probe.auth, probe.version].filter(Boolean).join(" · "),
         value: probe.engine,

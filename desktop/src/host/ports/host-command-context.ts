@@ -1,4 +1,5 @@
 import type { HostManagedTools } from "../composition/managed-tools";
+import type { EditorSnapshot } from "../../../../src/ports/editor-access";
 import type {
   EngineId,
   ModelOption,
@@ -6,6 +7,8 @@ import type {
   RootFolder,
 } from "../../../../src/domain/types";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
+import type { RegistryAgents } from "../../../../src/adapters/engines/registry/registry-agents";
+import type { AppUpdate } from "../../../../src/domain/updates";
 import type { DesktopSession } from "./session-port";
 import type { Modal } from "../../../../src/presentation/commands/commands";
 import type { FeatureServices } from "../../features/kernel/services";
@@ -31,6 +34,7 @@ import type { WorkspaceFiles } from "../workspace/workspace-files";
 export type LocalCommands = Pick<
   Handlers,
   | "insightsLoad"
+  | "stopHeaviestAgent"
   | "insightsAnalyze"
   | "insightsRead"
   | "searchSessions"
@@ -54,6 +58,7 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly isWelcomeScreen: boolean;
   readonly schedule: () => void;
   readonly managedTools: HostManagedTools;
+  readonly registryAgents: RegistryAgents;
   readonly terminals: TerminalPort;
   readonly options: HostOptions;
   readonly refreshAgentConnections: () => Promise<void>;
@@ -64,9 +69,11 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly markSeen: (id: string) => void;
   shouldResetTranscript: boolean;
   unsavedFileCount: number;
+  setEditorSnapshot(snapshot: EditorSnapshot): void;
   readonly unretainedDrafts: Set<string>;
   hasAskedForUpdates: boolean;
   readonly checkUpdates: (announce?: boolean) => Promise<void>;
+  readonly appUpdate: AppUpdate | undefined;
   readonly voice: Voice;
   readonly btw: Btw;
   readonly snapshot: () => Snapshot;
@@ -101,6 +108,7 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly connectedEngines: () => EngineId[];
   guarded(operation: string, work: () => unknown): void;
   readonly engineBusy: (engine: EngineId) => boolean;
+  readonly startPeriodicUpdateCheck: () => void;
   readonly isInstallationStateRequested: boolean;
   readonly login: (engine: EngineId) => Promise<TerminalInfo>;
   readonly project: (id?: string) => RootFolder;
@@ -124,5 +132,4 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly existingFolderId: (id: string) => string;
   readonly recentWorkspaces: () => string[];
   readonly containers: Containers;
-  notifications: boolean;
 }

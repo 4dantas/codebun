@@ -53,7 +53,7 @@ impl GitView {
                 view.repository.commit_message_error = SharedString::default();
                 cx.notify();
             }));
-        let commit = self.commit_button(status.staged_count(), cx);
+        let commit = self.commit_button(status, cx);
         div().flex().items_center().gap(px(4.)).px(px(6.)).pb(px(6.)).child(generate).child(amend).child(div().flex_1()).child(commit)
     }
 
@@ -80,20 +80,21 @@ impl GitView {
             .on_click(cx.listener(|view, _, window, cx| view.generate_commit_message(window, cx)))
     }
 
-    fn commit_button(&self, staged_count: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn commit_button(&self, status: &Status, cx: &mut Context<Self>) -> Stateful<Div> {
         let height = Theme::global(cx).control.xs;
         let shortcut = if cx.platform_info().is_mac() { "⌘ Enter" } else { "Ctrl+Enter" };
         let commit = Button::new("git-commit")
             .small()
             .h(height)
             .primary()
-            .label(commit_button_label(staged_count, self.scope.is_portuguese))
+            .label(commit_button_label(status.staged_count(), self.scope.is_portuguese))
             .disabled(!self.can_commit(cx))
             .on_click(cx.listener(|view, _, window, cx| view.commit(window, cx)));
+        let (hint, keys) = if status.has_conflicts() { ("commitConflict", None) } else { ("commit", Some(shortcut.into())) };
         div()
             .id("git-commit-shortcut")
             .flex_shrink_0()
-            .tooltip(crate::design::key_badge::tooltip_with_shortcut(self.translate("commit").into(), Some(shortcut.into())))
+            .tooltip(crate::design::key_badge::tooltip_with_shortcut(self.translate(hint).into(), keys))
             .child(commit)
     }
 }

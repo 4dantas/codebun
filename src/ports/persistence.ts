@@ -16,14 +16,21 @@ export interface Preferences {
   deletePreference(key: string): void;
 }
 
+export interface PrincipalSwitchRecord {
+  actorId: string;
+  event: EventData["switch"];
+}
+
 export interface ConversationStore {
   conversation(id: string): Conversation | undefined;
   saveConversation(conversation: Conversation): void;
   saveConversationSettings(
     conversation: Conversation,
     preferences: Readonly<Record<string, string>>,
+    principalSwitch?: PrincipalSwitchRecord,
   ): void;
   conversations(workspaceId: string): Conversation[];
+  workspaceFolderPaths(): string[];
   claim(conversationId: string): void;
   release(conversationId: string): void;
   holder(conversationId: string): number | undefined;
@@ -121,5 +128,8 @@ export interface StoredSession {
   folder?: string;
   starred: boolean;
   archived: boolean;
+  snoozed: boolean;
+  snoozedUntil?: string;
+  needsFollowUp: boolean;
   holderPid?: number;
 }

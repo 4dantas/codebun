@@ -1,7 +1,11 @@
 import { memoryT } from "../../../../src/i18n/memory";
 import { Store } from "../../../../src/adapters/storage/store";
 import type { Coordinator } from "../../../../src/application/coordinator";
-import { memoryStore } from "../../../../src/adapters/memory/context";
+import { existsSync } from "node:fs";
+import {
+  memoryStore,
+  projectMemoryDirectory,
+} from "../../../../src/adapters/memory/context";
 import type { MemoryScope } from "../../../../src/domain/memory";
 import { MemoryStore } from "../../../../src/adapters/memory/store";
 import type { MemoryCommands } from "../../contracts/memory";
@@ -9,6 +13,7 @@ import type { MemoryCommands } from "../../contracts/memory";
 const jobsKey = "memory:dailyJobs";
 const legacyPrefix = "feature:schedule";
 const day = 86400_000;
+const MAX_MEMORY_JOBS = 200;
 interface Job {
   directory: string;
   next: number;
@@ -17,7 +22,7 @@ function jobs(core: Pick<Coordinator, "store">): Job[] {
   const value = JSON.parse(core.store.preference(jobsKey) || "[]");
   if (
     !Array.isArray(value) ||
-    value.length > 200 ||
+    value.length > MAX_MEMORY_JOBS ||
     value.some(
       (job) =>
         !job || typeof job.directory !== "string" || !Number.isFinite(job.next),
@@ -26,7 +31,37 @@ function jobs(core: Pick<Coordinator, "store">): Job[] {
     throw new Error(memoryT("invalid"));
   return value;
 }
-export function nextMemoryMaintenance(core: Coordinator) {
+function knownMemoryDirectories(core: Pick<Coordinator, "store" | "conversation">) {
+  const projectDirectories = core.store
+    .workspaceFolderPaths()
+    .map(projectMemoryDirectory)
+    .filter((directory) => existsSync(directory));
+  return [memoryStore(core, "user").directory, ...projectDirectories];
+}
+function withEveryDirectory(current: Job[], directories: string[], next: number) {
+  const listed = new Set(current.map((job) => job.directory));
+  const added = [...new Set(directories)]
+    .filter((directory) => !listed.has(directory))
+    .map((directory) => ({ directory, next }));
+  return [...current, ...added].slice(0, MAX_MEMORY_JOBS);
+}
+function includeKnownDirectories(
+  core: Pick<Coordinator, "store" | "conversation">,
+  store: Store,
+) {
+  const directories = knownMemoryDirectories(core);
+  store.db
+    .transaction(() => {
+      const current = jobs({ store });
+      if (!current.length) return;
+      store.setPreference(
+        jobsKey,
+        JSON.stringify(withEveryDirectory(current, directories, Date.now() + day)),
+      );
+    })
+    .immediate();
+}
+export function nextMemoryMaintenance(core: Pick<Coordinator, "store">) {
   return jobs(core)
     .map((job) => job.next)
     .sort((a, b) => a - b)[0];
@@ -88,6 +123,7 @@ export async function maintainMemory(core: Coordinator, signal: AbortSignal) {
   const store = new Store(core.store.path);
   const preferences = { store };
   try {
+    includeKnownDirectories(core, store);
     const due = jobs(preferences).filter((job) => job.next <= Date.now());
     for (const job of due) {
       signal.throwIfAborted();
@@ -129,11 +165,12 @@ export function memoryHandlers(
   const state = (scope: MemoryScope) => {
     const current = core();
     const memory = memoryStore(current, scope);
-    const job = jobs(current).find((job) => job.directory === memory.directory);
+    const dailyJobs = jobs(current);
+    const job = dailyJobs.find((job) => job.directory === memory.directory);
     return {
       notes: memory.list(),
-      daily: !!job,
-      next: job?.next,
+      daily: dailyJobs.length > 0,
+      next: job?.next ?? nextMemoryMaintenance(current),
       canUndo: memory.canUndo(),
     };
   };
@@ -159,24 +196,15 @@ export function memoryHandlers(
     memoryDaily: async ({ scope, enabled }) => {
       if (typeof enabled !== "boolean") throw new Error(memoryT("invalid"));
       const current = core();
-      const memory = memoryStore(current, scope);
+      const directories = enabled
+        ? [memoryStore(current, scope).directory, ...knownMemoryDirectories(current)]
+        : [];
       current.store.db
         .transaction(() => {
-          const remaining = jobs(current).filter(
-            (job) => job.directory !== memory.directory,
-          );
-          if (enabled) {
-            const previous = jobs(current).find(
-              (job) => job.directory === memory.directory,
-            );
-            remaining.push(
-              previous ?? {
-                directory: memory.directory,
-                next: Date.now() + day,
-              },
-            );
-          }
-          current.store.setPreference(jobsKey, JSON.stringify(remaining));
+          const enabledJobs = enabled
+            ? withEveryDirectory(jobs(current), directories, Date.now() + day)
+            : [];
+          current.store.setPreference(jobsKey, JSON.stringify(enabledJobs));
         })
         .immediate();
       wakeMaintenance();

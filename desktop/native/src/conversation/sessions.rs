@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +17,6 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::conversation::session_analysis::{OpenSessionAnalysis, ShowAnalysisMessage};
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::{Model, ModelEvent};
@@ -26,14 +24,19 @@ use crate::host::store::{SessionSummary, SessionsDelta, Store};
 use crate::design::theme::{ControlHeights, Theme};
 
 mod dialogs;
+mod groups;
 mod row_menu;
 mod header;
 mod folder_summary;
 mod listing;
 mod live_state;
 mod marks;
+mod navigation;
+mod pressure;
 mod projects;
+mod rename;
 mod rows;
+mod search;
 #[cfg(test)]
 mod tests;
 mod time;
@@ -41,14 +44,22 @@ mod types;
 
 pub use dialogs::confirm_delete;
 pub use listing::*;
+pub use navigation::{SessionStep, jump_shortcut_label};
 pub use live_state::*;
 pub use time::*;
 pub use types::*;
 use marks::*;
-use row_menu::*;
+use navigation::SessionNavigation;
+use rename::InlineRename;
+use pressure::PressureState;
+pub(crate) use groups::*;
+pub(crate) use row_menu::{SessionMenuTarget, session_menu_button};
+use row_menu::{background_project_path, session_actions_menu};
+use row_menu::{held_elsewhere_label, session_row_tooltip, session_star_glyph, session_star_label};
 use dialogs::confirm_remove_project;
 use folder_summary::FolderSummary;
 use projects::no_conversations_hint;
+use search::{ContentSearch, SearchRow};
 
 const LIST_PAD_X: f32 = 6.0;
 const LIST_PAD_Y: f32 = 8.0;
@@ -87,11 +98,12 @@ enum VirtualRow {
         project: ProjectSummary,
         summary: FolderSummary,
     },
-    ProjectSession(SessionSummary),
+    ProjectSession { session: SessionSummary, project: ProjectSummary },
     ElsewhereSession(BackgroundSession),
     UnlistedWorkspace(BackgroundSession),
     ArchivedProjectsToggle(usize),
     ArchivedProject(ProjectSummary),
+    Search(SearchRow),
 }
 
 impl VirtualRow {
@@ -102,6 +114,7 @@ impl VirtualRow {
             Self::ErrorRow(_) => error_row_height(controls),
             Self::EmptyFiltered => controls.lg,
             Self::ShowMore { .. } => controls.sm,
+            Self::Search(row) => row.height(controls),
             _ => controls.sm + ROW_GAP,
         }
     }
@@ -112,7 +125,6 @@ fn error_row_height(controls: ControlHeights) -> Pixels {
 }
 
 pub struct SessionsView {
-    open_session_analysis: OpenSessionAnalysis,
     model: Entity<Model>,
     sidebar_snapshot: SidebarSnapshot,
     search_open: bool,
@@ -126,11 +138,13 @@ pub struct SessionsView {
     sessions_error: Option<String>,
     expanded_projects: HashSet<String>,
     finished_elsewhere: Vec<BackgroundSession>,
-    project_sessions: HashMap<String, Result<Vec<SessionSummary>, String>>,
     archived_projects_open: bool,
     hovered_row: Option<SharedString>,
     open_menu_row: Option<SharedString>,
     row_focus: HashMap<SharedString, SessionRowFocus>,
+    pressure: PressureState,
+    navigation: SessionNavigation,
+    rename: Option<InlineRename>,
     now_ms: i64,
     is_duration_timer_running: bool,
     rows: Vec<VirtualRow>,
@@ -138,6 +152,7 @@ pub struct SessionsView {
     item_control_heights: ControlHeights,
     scroll_handle: VirtualListScrollHandle,
     search_input: Entity<InputState>,
+    content_search: ContentSearch,
     _changes: Subscription,
     _search_subscription: Subscription,
     _duration_timer: Option<Task<()>>,
@@ -149,7 +164,7 @@ struct SessionRowFocus {
 }
 
 impl SessionsView {
-    pub fn new(model: Entity<Model>, open_session_analysis: OpenSessionAnalysis, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_snapshot = SidebarSnapshot::from_store(&model.read(cx).store);
         let placeholder = pick(
             &initial_snapshot.locale,
@@ -158,28 +173,30 @@ impl SessionsView {
         );
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
 
-        let _search_subscription = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let next = input.read(cx).value().to_string();
-                if next != this.query {
-                    this.query = next;
-                    this.rebuild_rows(cx);
-                    cx.notify();
-                }
-            }
+        let _search_subscription = cx.subscribe_in(&search_input, window, |this, input, event: &InputEvent, window, cx| {
+            this.handle_search_input_event(input, event, window, cx);
         });
 
         let _changes = cx.subscribe_in(
             &model,
             window,
             |this, model, event: &ModelEvent, window, cx| {
+                if matches!(event, ModelEvent::SessionListsChanged) {
+                    this.rebuild_rows(cx);
+                    cx.notify();
+                    return;
+                }
                 let ModelEvent::Changed(changed) = event else {
                     return;
                 };
-                if !changed.sessions && !changed.snapshot && !changed.ui {
+                if !changed.sessions && !changed.snapshot && !changed.ui && !changed.pressure {
                     return;
                 }
                 let mut dirty = changed.sessions;
+                if changed.pressure {
+                    this.apply_pressure_change(cx);
+                    dirty = true;
+                }
                 if changed.sessions {
                     this.sessions_error = None;
                 }
@@ -194,9 +211,12 @@ impl SessionsView {
                             &mut this.finished_elsewhere,
                             &this.sidebar_snapshot.background,
                             &next_slice.background,
+                            &next_slice.failed_background_sessions,
                             next_slice.conversation_id.as_deref(),
                         );
                         this.sidebar_snapshot = next_slice;
+                        this.ensure_background_projects(cx);
+                        model.update(cx, |model, cx| model.ensure_session_groups(cx));
                         dirty = true;
                         if locale_changed {
                             let search_placeholder = pick(
@@ -241,11 +261,13 @@ impl SessionsView {
             sessions_error: None,
             expanded_projects: HashSet::new(),
             finished_elsewhere: Vec::new(),
-            project_sessions: HashMap::new(),
             archived_projects_open: false,
             hovered_row: None,
             open_menu_row: None,
             row_focus: HashMap::new(),
+            pressure: PressureState::load(),
+            navigation: SessionNavigation::default(),
+            rename: None,
             now_ms: current_epoch_ms(),
             is_duration_timer_running: false,
             rows: Vec::new(),
@@ -253,11 +275,13 @@ impl SessionsView {
             item_control_heights: Theme::global(cx).control,
             scroll_handle: VirtualListScrollHandle::new(),
             search_input,
+            content_search: ContentSearch::new(),
             _changes,
             _search_subscription,
-            open_session_analysis,
             _duration_timer: None,
         };
+        view.ensure_background_projects(cx);
+        view.model.update(cx, |model, cx| model.ensure_session_groups(cx));
         view.fetch_sessions_once_per_workspace(cx);
         view.rebuild_rows(cx);
         view.sync_duration_timer(cx);
@@ -441,14 +465,14 @@ impl SessionsView {
         }
 
         let summary = FolderSummary::from_current(&matches, has_sessions_list);
-        let rows = self.project_tree_rows(session_rows, summary);
+        let rows = self.project_tree_rows(session_rows, summary, cx);
 
         self.row_focus.retain(|key, _| {
             rows.iter()
                 .any(|row| matches!(row, VirtualRow::SessionRow { row_key, .. } if row_key == key))
         });
 
-        self.rows = rows;
+        self.rows = self.with_search_rows(rows);
         self.resize_virtual_rows(Theme::global(cx).control);
     }
 
@@ -510,6 +534,7 @@ impl SessionsView {
             self.search_open = false;
             let had_filters = !self.query.is_empty() || self.filter != SessionFilter::All;
             self.query.clear();
+            self.reset_content_search();
             self.filter = SessionFilter::All;
             self.search_input.update(cx, |state, cx| {
                 state.set_value("", window, cx);
@@ -562,12 +587,13 @@ impl Render for SessionsView {
                             move |view, visible_range, window, cx| {
                                 visible_range
                                     .map(|row_index| {
-                                        view.render_virtual_item(
+                                        let item = view.render_virtual_item(
                                             row_index,
                                             shows_relative_times,
                                             window,
                                             cx,
-                                        )
+                                        );
+                                        view.decorate_search_option(row_index, item)
                                     })
                                     .collect()
                             },
@@ -578,5 +604,6 @@ impl Render for SessionsView {
                     )
                     .child(Scrollbar::vertical(&self.scroll_handle)),
             )
+            .children(self.render_pressure_notice(cx))
     }
 }

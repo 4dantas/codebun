@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { Rtk } from "../adapters/rtk";
 import { Lightpanda } from "../adapters/browser/lightpanda";
 import { Codegraph } from "../adapters/codegraph";
-import { agentManifests } from "../adapters/engines/manifest";
+import { agentManifest } from "../adapters/engines/manifest";
 import { memoryContext } from "../adapters/memory/context";
 import { memoryProposal } from "../adapters/memory/proposal";
 import { activeManagedMcps, activeManagedSkills } from "../adapters/mcp/registry";
@@ -40,7 +40,7 @@ export function createCoordinator(
     workspace,
     adapters,
     {
-      engineProfiles: agentManifests,
+      engineProfile: agentManifest,
       sessionReaders: { activeManagedMcps, activeManagedSkills, inheritedInstructions, loadMcpSources, memoryContext },
       readReviewGuide,
       proposeMemory: memoryProposal,

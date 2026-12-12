@@ -201,7 +201,9 @@ impl Configuration {
 }
 
 fn about(title: &'static str, text: &'static str, theme: &Theme) -> Div {
-    row().flex_1().min_w_0().gap(px(6.)).child(title).child(parts::hint_icon(title, "Info", theme.icon.sm, theme.subtle, text))
+    row().flex_1().min_w_0().gap(px(6.))
+        .child(div().min_w_0().child(title))
+        .child(parts::hint_icon(title, "Info", theme.icon.sm, theme.subtle, text).flex_shrink_0())
 }
 
 fn panel(theme: &Theme) -> Div {

@@ -1,4 +1,5 @@
 use super::status_bar::{PluginData, plugin_items, status_state};
+use super::project_editor::{ProjectTarget, edit_project_label};
 use super::title_bar::{leave_label, title_state};
 use super::views::{feature_flag_cases, gear_items, menu_views, tab_items};
 use super::{ViewItem, active_tasks, recent_entries};
@@ -28,6 +29,8 @@ fn a_tooltip_gives_its_shortcut_to_the_key_badge() {
     assert_eq!(split_shortcut("Delete (Delete)"), ("Delete", Some("Delete")));
     assert_eq!(split_shortcut("Control from your phone (QR code)"), ("Control from your phone (QR code)", None));
     assert_eq!(split_shortcut("Option (x)"), ("Option (x)", None));
+    assert_eq!(split_shortcut("Rectangle (R)"), ("Rectangle", Some("R")));
+    assert_eq!(split_shortcut("Plan (AB)"), ("Plan (AB)", None));
     assert!(is_shortcut("Ctrl K") && is_shortcut("Shift F12") && is_shortcut("Ctrl+`") && is_shortcut("F5"));
     assert!(!is_shortcut("") && !is_shortcut("~/code/app") && !is_shortcut("/help") && !is_shortcut("Fox"));
     assert_eq!(key_word("(Ctrl+Shift+F)."), Some(("Ctrl+Shift+F", ".".to_owned())));
@@ -111,6 +114,21 @@ fn recent_entries_name_folders_and_workspace_files_without_the_open_one() {
     let recent = ["/a/one".to_owned(), "/a/two.code-workspace".to_owned()];
     let rows = recent_entries(&recent, &["/a/one"]);
     assert_eq!((rows.len(), rows[0].name.as_str(), rows[0].place.as_str()), (1, "two", "/a"));
+}
+
+#[test]
+fn project_edit_uses_the_source_or_first_folder_and_is_hidden_on_welcome() {
+    let mut snapshot = json!({"conversation": {"workspace": {
+        "name": "Loja", "source": "/loja.code-workspace", "activeRootId": "docs",
+        "folders": [{"id": "app", "path": "/app"}, {"id": "docs", "path": "/docs"}]
+    }}});
+    assert_eq!(ProjectTarget::current(&snapshot), Some(ProjectTarget { path: "/loja.code-workspace".into(), name: "Loja".into() }));
+    snapshot["conversation"]["workspace"]["source"] = serde_json::Value::Null;
+    assert_eq!(ProjectTarget::current(&snapshot).unwrap().path, "/app");
+    snapshot["welcome"] = json!(true);
+    assert_eq!(ProjectTarget::current(&snapshot), None);
+    assert_eq!(ProjectTarget::current(&json!({"conversation": {"workspace": {}}})), None);
+    assert_eq!((edit_project_label("pt"), edit_project_label("en")), ("Editar projeto…", "Edit project…"));
 }
 
 #[test]

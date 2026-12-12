@@ -19,7 +19,7 @@ import { coreLocale } from "../../../../src/i18n/core";
 
 const pt = {
   outside:
-    "Escolha arquivos e destino dentro das pastas disponíveis do workspace.",
+    "Escolha arquivos e destino dentro das pastas disponíveis do projeto.",
   recursive: "Uma pasta não pode ser copiada para dentro de si mesma.",
   exists: "O destino já existe. Nenhum item existente foi substituído.",
   symlink:
@@ -27,7 +27,7 @@ const pt = {
   special: "Somente arquivos regulares e pastas podem ser copiados.",
 };
 const en: Record<keyof typeof pt, string> = {
-  outside: "Choose files and a destination inside available workspace folders.",
+  outside: "Choose files and a destination inside available project folders.",
   recursive: "A folder cannot be copied inside itself.",
   exists: "The destination already exists. No existing item was replaced.",
   symlink:

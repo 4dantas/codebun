@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
 use super::{EditorPreferences, set_editor_preferences};
+use super::error_lens;
 use crate::design::i18n::pick;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
@@ -20,6 +21,7 @@ use crate::design::theme::Theme;
 const DIFF_PAUSE: Duration = Duration::from_millis(200);
 const BLAME_PAUSE: Duration = Duration::from_millis(600);
 const MAX_SUMMARY_CHARS: usize = 72;
+const INLINE_LABEL_GAP: Pixels = px(32.);
 
 pub fn toggle(cx: &mut App) {
     set_editor_preferences(cx, |preferences| preferences.hide_blame = !preferences.hide_blame);
@@ -293,41 +295,132 @@ impl GitLines {
     }
 }
 
-pub fn overlay(git: Entity<GitLines>) -> impl IntoElement {
+struct InlineLabelPosition {
+    origin: Point<Pixels>,
+    height: Pixels,
+}
+
+struct InlineLabel {
+    line: ShapedLine,
+    position: InlineLabelPosition,
+}
+
+impl InlineLabel {
+    fn paint(&self, window: &mut Window, cx: &mut App) {
+        let _ = self.line.paint(self.position.origin, self.position.height, TextAlign::Left, None, window, cx);
+    }
+
+    fn end(&self) -> Pixels {
+        self.position.origin.x + self.line.width()
+    }
+}
+
+impl InlineLabelPosition {
+    fn for_row(editor: &EditorState, row: usize) -> Option<Self> {
+        let text = editor.text();
+        if row >= text.lines_len() {
+            return None;
+        }
+        let end = text.line_end_offset(row);
+        let caret = editor.range_to_bounds(&(end..end))?;
+        let area = editor.input_bounds();
+        let height = caret.size.height;
+        let origin = point(caret.right() + INLINE_LABEL_GAP, caret.top());
+        (origin.y >= area.top() && origin.y + height <= area.bottom() && origin.x < area.right())
+            .then_some(Self { origin, height })
+    }
+
+    fn diagnostic_width(&self, editor: &EditorState, row: usize) -> Option<Pixels> {
+        let start = editor.text().line_start_offset(row);
+        let first_column = editor.range_to_bounds(&(start..start))?.left() - editor.scroll_offset().x;
+        (self.origin.x >= first_column).then(|| editor.input_bounds().right() - self.origin.x)
+    }
+}
+
+fn shape_inline_label(label: &str, color: Hsla, theme: &Theme, window: &Window) -> ShapedLine {
+    let run = TextRun {
+        len: label.len(),
+        font: font(theme.mono.clone()),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(label.to_owned().into(), theme.text_xs.size, &[run], None)
+}
+
+fn layout_diagnostic_label(
+    editor: &EditorState,
+    diagnostic: (usize, &error_lens::LineDiagnostic<'_>),
+    theme: &Theme,
+    window: &Window,
+) -> Option<InlineLabel> {
+    let (row, diagnostic) = diagnostic;
+    let position = InlineLabelPosition::for_row(editor, row)?;
+    let available_width = position.diagnostic_width(editor, row)?;
+    let color = diagnostic.color(theme);
+    let shape = |label: &str| shape_inline_label(label, color, theme, window);
+    let label = diagnostic.label(|candidate| shape(candidate).width() <= available_width)?;
+    Some(InlineLabel { line: shape(&label), position })
+}
+
+fn layout_blame_label(
+    (row, label): (usize, &str),
+    editor: &EditorState,
+    theme: &Theme,
+    window: &mut Window,
+) -> Option<(InlineLabel, Hitbox)> {
+    let position = InlineLabelPosition::for_row(editor, row)?;
+    let line = shape_inline_label(label, theme.muted, theme, window);
+    let bounds = Bounds::new(position.origin, size(line.width(), position.height)).intersect(&editor.input_bounds());
+    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+    Some((InlineLabel { line, position }, hitbox))
+}
+
+pub(super) fn inline_label_ends(
+    editor: &EditorState,
+    git: Option<&GitLines>,
+    show_diagnostics: bool,
+    window: &Window,
+    cx: &App,
+) -> BTreeMap<usize, Pixels> {
+    let theme = Theme::global(cx);
+    let diagnostics = error_lens::visible_diagnostics(editor, show_diagnostics);
+    let mut label_ends: BTreeMap<usize, Pixels> = diagnostics
+        .iter()
+        .filter_map(|(&row, diagnostic)| Some((row, layout_diagnostic_label(editor, (row, diagnostic), theme, window)?.end())))
+        .collect();
+    let blame = git.and_then(|git| Some((git.row, error_lens::blame_label(git.label.as_deref(), diagnostics.contains_key(&git.row))?)));
+    if let Some((row, label)) = blame
+        && let Some(position) = InlineLabelPosition::for_row(editor, row)
+    {
+        let line = shape_inline_label(label, theme.muted, theme, window);
+        label_ends.insert(row, InlineLabel { line, position }.end());
+    }
+    label_ends
+}
+
+pub fn overlay(editor: Entity<EditorState>, git: Option<Entity<GitLines>>, show_diagnostics: bool) -> impl IntoElement {
     let painter = git.clone();
     canvas(
         move |_, window, cx| {
-            let git = git.read(cx);
-            let label = git.label.clone()?;
-            let editor = git.editor.read(cx);
-            let text = editor.text();
-            if git.row >= text.lines_len() {
-                return None;
-            }
-            let end = text.line_end_offset(git.row);
-            let caret = editor.range_to_bounds(&(end..end))?;
+            let editor = editor.read(cx);
             let area = editor.input_bounds();
             let theme = Theme::global(cx);
-            let run = TextRun {
-                len: label.len(),
-                font: font(theme.mono.clone()),
-                color: theme.muted,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let height = caret.size.height;
-            let origin = point(caret.right() + px(32.), caret.top());
-            if origin.y < area.top() || origin.y + height > area.bottom() || origin.x >= area.right() {
-                return None;
-            }
-            let line = window.text_system().shape_line(label.into(), theme.text_xs.size, &[run], None);
-            let hitbox = window.insert_hitbox(Bounds::new(origin, size(line.width, height)).intersect(&area), HitboxBehavior::Normal);
-            Some((line, origin, height, area, hitbox))
+            let diagnostics = error_lens::visible_diagnostics(editor, show_diagnostics);
+            let diagnostic_labels: Vec<_> = diagnostics.iter().filter_map(|(&row, diagnostic)| {
+                layout_diagnostic_label(editor, (row, diagnostic), theme, window)
+            }).collect();
+            let blame = git.as_ref().and_then(|git| {
+                let git = git.read(cx);
+                let label = error_lens::blame_label(git.label.as_deref(), diagnostics.contains_key(&git.row))?;
+                layout_blame_label((git.row, label), editor, theme, window)
+            });
+            (area, diagnostic_labels, blame)
         },
-        move |_, label_layout, window, cx| {
-            let hovered = label_layout.as_ref().map(|(.., hitbox)| hitbox).filter(|hitbox| hitbox.is_hovered(window)).map(|hitbox| hitbox.bounds);
-            if painter.read(cx).hovered_label_bounds != hovered {
+        move |_, (area, diagnostics, blame), window, cx| {
+            let hovered = blame.as_ref().map(|(.., hitbox)| hitbox).filter(|hitbox| hitbox.is_hovered(window)).map(|hitbox| hitbox.bounds);
+            if let Some(painter) = painter.filter(|painter| painter.read(cx).hovered_label_bounds != hovered) {
                 cx.defer(move |cx| {
                     painter.update(cx, |git, cx| {
                         git.hovered_label_bounds = hovered;
@@ -335,10 +428,15 @@ pub fn overlay(git: Entity<GitLines>) -> impl IntoElement {
                     });
                 });
             }
-            let Some((line, origin, height, area, hitbox)) = label_layout else { return };
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                let _ = line.paint(origin, height, TextAlign::Left, None, window, cx);
+                for label in &diagnostics {
+                    label.paint(window, cx);
+                }
+                if let Some((label, _)) = &blame {
+                    label.paint(window, cx);
+                }
             });
+            let Some((_, hitbox)) = blame else { return };
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
                 if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) != hovered.is_some() {
                     window.refresh();
@@ -426,7 +524,7 @@ mod tests {
 
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().relative().size_full().child(Editor::new(&self.0).h_full()).child(overlay(self.1.clone()))
+            div().relative().size_full().child(Editor::new(&self.0).h_full()).child(overlay(self.0.clone(), Some(self.1.clone()), true))
         }
     }
 

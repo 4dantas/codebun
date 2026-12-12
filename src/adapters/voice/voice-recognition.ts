@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { errorMessage } from "../../domain/types";
 import { t } from "../../i18n/core";
 import { nameProcess } from "../process/process-name";
 import { spokenLanguage } from "./voice-settings";
@@ -197,11 +198,15 @@ export async function transcribe(
 ): Promise<string> {
   const language = process.env.CODEBUN_STT_LANG || spoken;
   const customCommand = process.env.CODEBUN_STT_COMMAND;
-  if (customCommand) return transcribeWithCommand(file, customCommand);
-  if (process.env.CODEBUN_STT === "openai")
+  if (!customCommand && process.env.CODEBUN_STT === "openai")
     return transcribeWithOpenAi(file, language);
-  if (voiceInstalled()) return transcribeWithSherpa(file, workers);
-  return transcribeWithWhisper(file, language);
+  try {
+    if (customCommand) return await transcribeWithCommand(file, customCommand);
+    if (voiceInstalled()) return await transcribeWithSherpa(file, workers);
+    return await transcribeWithWhisper(file, language);
+  } catch (error) {
+    throw new Error(t("voice.transcriptionFailed", { detail: errorMessage(error) }), { cause: error });
+  }
 }
 
 async function transcribeWithCommand(file: string, customCommand: string) {

@@ -40,12 +40,40 @@ export interface Range {
   start: Point;
   end: Point;
 }
+export interface SemanticTokensLegend {
+  tokenTypes: string[];
+  tokenModifiers: string[];
+}
+export interface SemanticTokens {
+  legend: SemanticTokensLegend;
+  data: number[];
+}
 export interface Position extends Point {
   path: string;
 }
 export interface Location {
   path: string;
   range: Range;
+}
+export interface CallHierarchyItem extends Location {
+  uri: string;
+  name: string;
+  kind: number;
+  selectionRange: Range;
+  detail?: string;
+  tags?: number[];
+  data?: unknown;
+}
+export type PreparedCallHierarchy =
+  | { supported: false }
+  | { supported: true; items: CallHierarchyItem[] };
+export interface CallHierarchyRequest {
+  path: string;
+  item: CallHierarchyItem;
+}
+export interface CallHierarchyCall {
+  item: CallHierarchyItem;
+  sites: Location[];
 }
 export interface TextEdit {
   range: Range;
@@ -65,13 +93,37 @@ export interface Diagnostic {
   source?: string;
   code?: string | number;
 }
+export interface Diagnosis {
+  diagnostics: Record<string, Diagnostic[]>;
+  checkedPaths: string[];
+  unsupportedPaths: string[];
+}
+export interface Command {
+  title: string;
+  command: string;
+  arguments?: unknown[];
+}
+export interface CodeLens {
+  range: Range;
+  command?: Command;
+  data?: unknown;
+}
+export interface InlayHint {
+  position: Point;
+  label: string | { value: string }[];
+  kind?: 1 | 2;
+  textEdits?: TextEdit[];
+  paddingLeft?: boolean;
+  paddingRight?: boolean;
+  data?: unknown;
+}
 export interface CodeAction {
   title: string;
   kind?: string;
   isPreferred?: boolean;
   diagnostics?: Diagnostic[];
   edit?: unknown;
-  command?: { title: string; command: string; arguments?: unknown[] };
+  command?: Command;
   data?: unknown;
 }
 export interface CompletionItem {
@@ -90,23 +142,33 @@ export interface Requests {
     output: ServerState[];
   };
   install: { input: { id: string }; output: ServerState[] };
-  open: { input: { path: string; text: string }; output: { server: string } | undefined };
+  open: { input: { path: string; text: string }; output: { server: string; semanticTokens?: true } | undefined };
   change: { input: { path: string; text: string }; output: void };
   close: { input: { path: string }; output: void };
   completion: { input: Position; output: CompletionItem[] };
   hover: { input: Position; output: { contents: string; range?: Range } | undefined };
+  semanticTokens: { input: { path: string; range: Range }; output: SemanticTokens | undefined };
   signatureHelp: {
     input: Position & { triggerCharacter?: string };
     output: SignatureHelp | undefined;
   };
   definition: { input: Position; output: Location[] };
-  references: { input: Position; output: Location[] };
+  references: { input: Position & { includeDeclaration?: boolean }; output: Location[] };
+  prepareCallHierarchy: { input: Position; output: PreparedCallHierarchy };
+  "callHierarchy/incomingCalls": { input: CallHierarchyRequest; output: CallHierarchyCall[] };
+  "callHierarchy/outgoingCalls": { input: CallHierarchyRequest; output: CallHierarchyCall[] };
   rename: { input: Position & { newName: string }; output: Record<string, TextEdit[]> };
   format: { input: { path: string; tabSize: number; insertSpaces: boolean }; output: TextEdit[] };
   symbols: { input: { query: string }; output: WorkspaceSymbol[] | undefined };
   codeAction: { input: { path: string; range: Range }; output: CodeAction[] };
   codeActionApply: { input: { path: string; action: CodeAction }; output: Record<string, TextEdit[]> };
+  codeLens: { input: { path: string }; output: CodeLens[] };
+  codeLensResolve: { input: { path: string; lens: CodeLens }; output: CodeLens };
+  codeLensExecute: { input: { path: string; command: Command }; output: Record<string, TextEdit[]> };
+  inlayHint: { input: { path: string; range: Range }; output: InlayHint[] };
+  inlayHintResolve: { input: { path: string; hint: InlayHint }; output: InlayHint };
   problems: { input: void; output: Record<string, Diagnostic[]> };
+  diagnose: { input: { paths?: string[]; timeoutMs?: number }; output: Diagnosis };
 }
 
 export interface Notices {

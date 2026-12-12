@@ -14,6 +14,8 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { PortableMcp } from "../../domain/types";
+import type { McpRegistryTestResult } from "../../domain/mcp-registry";
+import { t } from "../../i18n/core";
 import {
   activeManagedMcps,
   activeManagedSkills,
@@ -47,6 +49,10 @@ export type ConnectUpstream = (
   name: string,
   config: PortableMcp,
 ) => Promise<UpstreamClient>;
+
+const MCP_TIMEOUT_MS = 8_000;
+
+class McpTimeoutError extends Error {}
 
 const BUILTIN_TOOLS: Tool[] = [
   {
@@ -89,7 +95,7 @@ async function withTimeout<T>(
         timer = setTimeout(
           () =>
             reject(
-              new Error(`Timeout after ${timeoutMs}ms connecting ${label}`),
+              new McpTimeoutError(`Timeout after ${timeoutMs}ms connecting ${label}`),
             ),
           timeoutMs,
         );
@@ -106,13 +112,13 @@ async function defaultConnectUpstream(
   config: PortableMcp,
   timeoutMs: number,
 ): Promise<UpstreamClient> {
-  const client = new Client({ name: "codebun-proxy", version: CODEBUN_VERSION });
-  const transport =
-    config.type === "stdio"
-      ? stdioTransport(name, config)
-      : httpTransport(name, config);
-
-  await withTimeout(client.connect(transport), timeoutMs, name);
+  const { client, transport } = createUpstreamConnection(name, config);
+  try {
+    await withTimeout(client.connect(transport), timeoutMs, name);
+  } catch (error) {
+    void client.close().catch(() => {});
+    throw error;
+  }
 
   return {
     listTools: () => client.listTools() as Promise<{ tools: Tool[] }>,
@@ -131,6 +137,44 @@ async function defaultConnectUpstream(
   };
 }
 
+function createUpstreamConnection(name: string, config: PortableMcp, cwd?: string) {
+  const client = new Client({ name: "codebun-proxy", version: CODEBUN_VERSION });
+  const transport = config.type === "stdio"
+    ? stdioTransport(name, config, cwd)
+    : httpTransport(name, config);
+  return { client, transport };
+}
+
+async function listUpstreamTools(client: Client): Promise<McpRegistryTestResult["tools"]> {
+  const tools: McpRegistryTestResult["tools"] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await client.listTools({ cursor });
+    tools.push(...page.tools.map(({ name, description }) => ({ name, description })));
+    cursor = page.nextCursor;
+  } while (cursor);
+  return tools;
+}
+
+export async function probeUpstreamMcp(
+  name: string,
+  config: PortableMcp,
+  cwd?: string,
+): Promise<McpRegistryTestResult> {
+  try {
+    const { client, transport } = createUpstreamConnection(name, config, cwd);
+    try {
+      const tools = await withTimeout(client.connect(transport).then(() => listUpstreamTools(client)), MCP_TIMEOUT_MS, name);
+      return { ok: true, tools };
+    } finally {
+      void client.close().catch(() => {});
+    }
+  } catch (error) {
+    const key = error instanceof McpTimeoutError ? "mcp.testTimeout" : "mcp.testFailed";
+    return { ok: false, tools: [], error: t(key, { name }) };
+  }
+}
+
 const textResult = (text: string) => ({
   content: [{ type: "text" as const, text }],
 });
@@ -140,22 +184,23 @@ const errorResult = (text: string) => ({ isError: true, ...textResult(text) });
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-async function readSkillResult(requestedName: unknown) {
+async function readSkillResult(requestedName: unknown, projectPath?: string) {
   const skillName =
     typeof requestedName === "string" ? requestedName.trim() : "";
   if (!skillName) return errorResult("Skill name is required.");
   try {
-    const { skill, content } = await readManagedSkill(skillName);
+    const { skill, content } = await readManagedSkill(skillName, projectPath);
     return textResult(`# Skill: ${skill.name}\n\n${content}`);
   } catch (error) {
     return errorResult(errorText(error));
   }
 }
 
-function stdioTransport(name: string, config: PortableMcp) {
+function stdioTransport(name: string, config: PortableMcp, cwd?: string) {
   if (!config.command) throw new Error(`Missing stdio command for MCP ${name}`);
   return new StdioClientTransport({
     command: config.command,
+    cwd,
     args: config.args ?? [],
     env: { ...process.env, ...(config.env ?? {}) } as Record<string, string>,
     stderr: "pipe",
@@ -188,7 +233,7 @@ export class McpProxyHub {
     } = {},
   ) {
     this.cwd = options.cwd ?? process.cwd();
-    this.timeoutMs = options.timeoutMs ?? 8000;
+    this.timeoutMs = options.timeoutMs ?? MCP_TIMEOUT_MS;
     this.connectUpstream =
       options.connectUpstream ??
       ((name, config) => defaultConnectUpstream(name, config, this.timeoutMs));
@@ -271,10 +316,10 @@ export class McpProxyHub {
 
   async invokeTool(name: string, args: Record<string, unknown> = {}) {
     if (name === "codebun_list_skills") {
-      const skills = await activeManagedSkills();
+      const skills = await activeManagedSkills(this.cwd);
       return textResult(JSON.stringify(skills, null, 2));
     }
-    if (name === "codebun_read_skill") return readSkillResult(args.name);
+    if (name === "codebun_read_skill") return readSkillResult(args.name, this.cwd);
     return this.callUpstreamTool(name, args);
   }
 
@@ -291,7 +336,7 @@ export class McpProxyHub {
   }
 
   async listSkillPrompts() {
-    const skills = await activeManagedSkills();
+    const skills = await activeManagedSkills(this.cwd);
     return skills.map((skill) => ({
       name: `skill:${skill.name}`,
       description: skill.description || `CodeBun managed skill: ${skill.name}`,
@@ -302,7 +347,7 @@ export class McpProxyHub {
     const skillName = promptName.startsWith("skill:")
       ? promptName.slice(6)
       : promptName;
-    const { skill, content } = await readManagedSkill(skillName);
+    const { skill, content } = await readManagedSkill(skillName, this.cwd);
     return {
       description: skill.description || `CodeBun skill: ${skill.name}`,
       messages: [

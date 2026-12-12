@@ -3,6 +3,8 @@ import type { EventSink, SessionOptions } from "../../domain/types";
 import { acpFiles } from "./acp-fs";
 import { elicitMcp } from "./codex-elicitation";
 import type { AcpSessionState } from "./acp-state";
+import type { AcpAgent } from "./acp";
+import { acpMessageKey } from "./acp-messages";
 
 const cancelledOutcome = () => ({ outcome: { outcome: "cancelled" } });
 const selectedOutcome = (optionId: unknown) => ({
@@ -137,7 +139,7 @@ async function reviewCursorPlan(
 }
 
 export function acpRequestHandler(
-  engine: "antigravity" | "cursor",
+  engine: AcpAgent["engine"],
   agentName: string,
   options: SessionOptions,
   sink: EventSink,
@@ -165,6 +167,6 @@ export function acpRequestHandler(
       return askCursorQuestion(params, sink, agentName);
     if (method === "cursor/create_plan")
       return reviewCursorPlan(params, options, sink, acpState);
-    throw new Error(t(`${engine}.capability`, { method }));
+    throw new Error(t(acpMessageKey(engine, "capability"), { method }));
   };
 }

@@ -1,15 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import { CatalogueRefresh } from "../../../../src/application/models";
 import {
-  engines,
   errorMessage,
   terminalStates,
   type EngineId,
   type ModelOption,
 } from "../../../../src/domain/types";
-import type { AgentUpdate } from "../../../../src/domain/updates";
+import type { AgentUpdate, AppUpdate } from "../../../../src/domain/updates";
 import { activeRoot } from "../../../../src/domain/workspace";
 import { t } from "../../../../src/i18n/core";
 import { AgentConnections } from "../../../../src/application/agent-connections";
@@ -22,7 +21,7 @@ import type { TerminalInfo } from "../../contracts/protocol";
 import { Btw } from "../sessions/btw";
 import type { HostOptions } from "../ports/host-ports";
 import { recentsKey, workspaceKey } from "../ports/host-ports";
-import { addProject } from "../sessions/host-projects";
+import { addProject, recentPaths } from "../sessions/host-projects";
 import type { Parked } from "../sessions/session-activity";
 
 const maxRecentWorkspaces = 12;
@@ -31,6 +30,7 @@ export interface HostWindowContext<Session extends DesktopSession> {
   readonly plugins: AgentConnections;
   readonly options: HostOptions;
   agentUpdates: AgentUpdate[];
+  appUpdate: AppUpdate | undefined;
   readonly schedule: () => void;
   guarded(operation: string, work: () => unknown): void;
   readonly core: Session;
@@ -60,13 +60,14 @@ export interface HostWindowContext<Session extends DesktopSession> {
 export function connectedEngines<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
 ): EngineId[] {
-  return engines.filter((id) => context.plugins.connected(id));
+  return context.plugins.ids().filter((id) => context.plugins.connected(id));
 }
 
 export async function checkUpdates<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
   announce = false,
 ): Promise<void> {
+  await checkAppUpdate(context, announce);
   const available = await context.options.updates
     ?.available(connectedEngines(context))
     .catch(() => undefined);
@@ -79,10 +80,24 @@ export async function checkUpdates<Session extends DesktopSession>(
       "info",
       t("updates.available", {
         list: available
-          .map((update) => `${agentManifests[update.engine].name} ${update.latest}`)
+          .map((update) => `${agentManifest(update.engine).name} ${update.latest}`)
           .join(", "),
       }),
     );
+}
+
+async function checkAppUpdate<Session extends DesktopSession>(
+  context: HostWindowContext<Session>,
+  announce: boolean,
+): Promise<void> {
+  const update = await context.options.appUpdates
+    ?.available()
+    .catch(() => undefined);
+  const isNewAnnouncement = update && update.latest !== context.appUpdate?.latest;
+  context.appUpdate = update;
+  context.schedule();
+  if (announce && isNewAnnouncement)
+    toast(context, "info", t("appUpdate.available", { version: update.latest }));
 }
 
 export function engineBusy<Session extends DesktopSession>(
@@ -96,6 +111,16 @@ export function engineBusy<Session extends DesktopSession>(
         (task) =>
           task.engine === engine && !terminalStates.includes(task.state),
       ),
+  );
+}
+
+export function hasBusySession<Session extends DesktopSession>(
+  context: HostWindowContext<Session>,
+): boolean {
+  return [context.core, ...[...context.parked.values()].map((parked) => parked.core)].some(
+    (core) =>
+      context.isBusy(core) ||
+      core.tasks.some((task) => !terminalStates.includes(task.state)),
   );
 }
 
@@ -222,11 +247,7 @@ export async function openWorkspace<Session extends DesktopSession>(
 export function recentWorkspaces<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
 ): string[] {
-  try {
-    return JSON.parse(context.core.store.preference(recentsKey) || "[]");
-  } catch {
-    return [];
-  }
+  return recentPaths(context.core.store);
 }
 
 export function currentWorkspaceSource<Session extends DesktopSession>(

@@ -14,13 +14,13 @@ const subagentStates: Record<string, NativeAgentState> = {
 const subagentState = (status: unknown): NativeAgentState =>
   subagentStates[String(status)] || "running";
 
-function toolEvent(update: any) {
+function toolEvent(update: any, acpState: AcpSessionState) {
   const location = update.locations?.[0];
   return {
     type: "tool" as const,
     id: update.toolCallId,
     ...(update.sessionUpdate === "tool_call" || update.title || update.kind
-      ? describeAcpTool(update)
+      ? describeAcpTool(update, acpState.mcpServers.map((server) => server.name))
       : { title: "", ...fileLocation(location?.path, location?.line) }),
     state: update.status || "running",
     detail:
@@ -89,7 +89,7 @@ export function acpUpdateListener(
       update.sessionUpdate === "tool_call" ||
       update.sessionUpdate === "tool_call_update"
     )
-      sink.emit(toolEvent(update));
+      sink.emit(toolEvent(update, acpState));
     if (
       update.sessionUpdate === "subagent_update" ||
       (update.kind === "agent" && update.subagent)

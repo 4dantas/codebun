@@ -11,6 +11,12 @@ impl Composer {
         if field(payload, "kind") == "quote" {
             merge_attachments(&mut self.attachments, list(&draft, "/attachments").to_vec());
             self.changed_context(window, cx);
+        } else if field(payload, "kind") == "append" {
+            let request = field(&draft, "text");
+            let end = self.input.read(cx).value().len();
+            self.input.update(cx, |input, cx| input.set_selected_range(end..end, cx));
+            let addition = if end == 0 { request.to_owned() } else { format!("\n\n{request}") };
+            self.insert_at_caret(&addition, false, window, cx);
         } else if self.is_empty(cx) {
             self.take_draft(&draft, false, window, cx);
         } else {

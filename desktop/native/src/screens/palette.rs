@@ -2,7 +2,7 @@ mod commands;
 use commands::ago;
 pub(crate) use commands::theme_toggle;
 mod files;
-pub(crate) mod fuzzy;
+mod fuzzy;
 mod symbols;
 
 use std::time::Duration;
@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use self::commands::{RowAction, Command, GitRef, Input, Row, Section, Session, branch_sections, commands, label, project_rows, sections};
 use self::files::{Found, file_query};
-use self::fuzzy::{Query, Scope, fold, marks, parse};
+use self::fuzzy::{Query, Scope, parse};
+use crate::design::fuzzy::{fold, marks};
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::{Model, ModelEvent};
@@ -22,16 +23,28 @@ use crate::screens::files::{DocumentRef, open_document};
 use crate::screens::terminal;
 use crate::design::key_badge::{key_hint, keys};
 use crate::shell::{navigate, new_session, open_agent, open_session, reload, run_command, toggle_inspector, toggle_panel};
+use crate::shell::project_editor::open_project_editor;
 use crate::design::theme::Theme;
 
 const HINTS: [(&str, &str, &str); 6] = [
     (">", "comandos", "commands"),
     ("/", "comando do agente", "agent command"),
     ("#", "símbolos", "symbols"),
-    ("%", "texto nos arquivos", "text in files"),
+    ("%", "texto", "text"),
     ("@", "sessões", "sessions"),
     (":", "linha", "line"),
 ];
+
+const LIST_PADDING: Pixels = px(6.);
+const MAX_LIST_HEIGHT: Pixels = px(440.);
+const MAX_LIST_SHARE_OF_WINDOW: f32 = 0.56;
+const TITLE_BAR_ALLOWANCE: Pixels = px(40.);
+const PANEL_TOP_SHARE_OF_WINDOW: f32 = 0.14;
+const PANEL_BOTTOM_MARGIN: Pixels = px(16.);
+const INPUT_ROW_VERTICAL_PADDING: Pixels = px(6.);
+const DIVIDER: Pixels = px(1.);
+const HEADING_TOP_PADDING: Pixels = px(10.);
+const HEADING_BOTTOM_PADDING: Pixels = px(4.);
 
 struct FilesFirst;
 
@@ -429,6 +442,7 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
             })
         }),
         RowAction::Call(name, input) => run_command(&model, name, input, window, cx),
+        RowAction::EditProject(project) => open_project_editor(model, project, window, cx),
         RowAction::NewSession => new_session(&model, window, cx),
         RowAction::OpenSession(id) => match model.read(cx).store.conversation_id() == Some(id.as_str()) {
             true => navigate(&model, "agent", cx),
@@ -441,6 +455,9 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
         RowAction::Open(path, line) => open_document(DocumentRef { path, line, reveal: false }, &model, cx),
         RowAction::OpenAgents => open_agent(&model, None, cx),
         RowAction::Editor { rename } => window.defer(cx, move |window, cx| crate::screens::files::run_in_editor(rename, window, cx)),
+        RowAction::CallHierarchy => window.defer(cx, |window, cx| {
+            window.dispatch_action(Box::new(crate::screens::files::ShowCallHierarchy { offset: None }), cx);
+        }),
         RowAction::PickFiles => crate::screens::files::pick_and_open(&model, window, cx).detach(),
         RowAction::Whiteboard => crate::screens::whiteboard::open_dock(&model, cx),
         RowAction::RoundChanges => crate::screens::files::open_round_changes(&model, window, cx),
@@ -453,6 +470,7 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
         }),
         RowAction::Terminals(command) => terminal::run_panel_command(&model, command, cx),
         RowAction::ToggleBlame => crate::screens::files::toggle_blame(cx),
+        RowAction::ClearTestRuns => crate::screens::files::TestRuns::clear(cx),
         RowAction::Remote => crate::screens::settings::open_remote(&model, window, cx),
         RowAction::Zoom(step) => crate::screens::settings::zoom(&model, step, cx),
         RowAction::RunCommand(root_id, id) => terminal::run_project_command(&model, root_id, id, window, cx),
@@ -492,10 +510,11 @@ impl Palette {
         div()
             .flex_shrink_0()
             .px(px(8.))
-            .pt(px(10.))
-            .pb(px(4.))
+            .pt(HEADING_TOP_PADDING)
+            .pb(HEADING_BOTTOM_PADDING)
             .truncate()
             .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted)
             .child(title)
@@ -560,8 +579,11 @@ impl Palette {
                 .when_some(row.shortcut.as_deref(), |el, shortcut| el.child(keys(shortcut, theme)))
     }
 
-    fn result_list(&mut self, sections: &[Section], text: &str, locale: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn result_list(&mut self, sections: &[Section], text: &str, locale: &str, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<Pixels>) {
         let theme = Theme::global(cx).clone();
+        let heading_height = HEADING_TOP_PADDING + HEADING_BOTTOM_PADDING + theme.text_xs.line;
+        let mut content_height = px(0.);
+        let mut row_bottoms = Vec::new();
         let count: usize = sections.iter().map(|section| section.rows.len()).sum();
         let active = self.index.min(count.saturating_sub(1));
         let mut children: Vec<AnyElement> = Vec::new();
@@ -570,20 +592,24 @@ impl Palette {
         for section in sections {
             if section.labelled && section.rows.first().is_some_and(|row| row.heading.is_empty()) {
                 children.push(Self::section_heading(label(section.scope, locale).to_owned(), &theme).into_any_element());
+                content_height += heading_height;
             }
             let mut last = "";
             for row in &section.rows {
                 if !row.heading.is_empty() && row.heading != last {
                     children.push(Self::section_heading(row.heading.clone(), &theme).into_any_element());
+                    content_height += heading_height;
                 }
                 last = &row.heading;
                 places.push(children.len());
                 children.push(self.result_row(position, position == active, row, text, cx).into_any_element());
+                content_height += theme.control.md;
+                row_bottoms.push(content_height);
                 position += 1;
             }
         }
         self.places = places;
-        children
+        (children, row_bottoms)
     }
 
     fn empty_message(&self, text: &str, locale: &str) -> String {
@@ -637,7 +663,7 @@ impl Palette {
         });
         div()
             .min_h(theme.control.lg)
-            .py(px(6.))
+            .py(INPUT_ROW_VERTICAL_PADDING)
             .flex_shrink_0()
             .px(px(16.))
             .flex()
@@ -649,6 +675,26 @@ impl Palette {
                 div().flex_1().min_w_0().text_size(theme.text_md.size).child(input),
             )
     }
+}
+
+fn panel_top(viewport_height: Pixels) -> Pixels {
+    (viewport_height - TITLE_BAR_ALLOWANCE) * PANEL_TOP_SHARE_OF_WINDOW
+}
+
+fn list_height_limit(viewport_height: Pixels, shows_prefix_hints: bool, theme: &Theme) -> Pixels {
+    let input_row = theme.control.lg + INPUT_ROW_VERTICAL_PADDING * 2. + DIVIDER;
+    let prefix_hints = if shows_prefix_hints { theme.control.md } else { px(0.) };
+    let chrome = input_row + prefix_hints + theme.control.md + DIVIDER * 2.;
+    let room_below_top = viewport_height - panel_top(viewport_height) - PANEL_BOTTOM_MARGIN - chrome;
+    MAX_LIST_HEIGHT
+        .min(viewport_height * MAX_LIST_SHARE_OF_WINDOW)
+        .min(room_below_top)
+        .max(theme.control.md + LIST_PADDING * 2.)
+}
+
+fn list_height_ending_on_a_row(row_bottoms: &[Pixels], limit: Pixels) -> Pixels {
+    let room = limit - LIST_PADDING * 2.;
+    row_bottoms.iter().rev().copied().find(|bottom| *bottom <= room).unwrap_or(room) + LIST_PADDING * 2.
 }
 
 fn hint_bar(theme: &Theme) -> Div {
@@ -677,11 +723,23 @@ impl Render for Palette {
             Query::Search(_, text) | Query::Slash(text) | Query::Line(text) => text.to_owned(),
         };
         let count: usize = built.iter().map(|section| section.rows.len()).sum();
-        let children = self.result_list(&built, &text, locale, cx);
+        let (children, row_bottoms) = self.result_list(&built, &text, locale, cx);
         let empty = self.empty_message(&text, locale);
         let viewport = window.viewport_size();
+        let shows_prefix_hints = self.query.is_empty() && self.only.is_none() && self.branches.is_none();
         let bar = || hint_bar(theme);
         let hint = |key: &'static str, text: &'static str| key_hint(key, text, theme);
+        let prefix_hints = HINTS.map(|(prefix, hint_pt, hint_en)| {
+            div()
+                .id(prefix)
+                .cursor_pointer()
+                .hover(|el| el.text_color(theme.fg))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.type_in(prefix.to_owned(), window, cx);
+                    this.ask_sessions(cx);
+                }))
+                .child(hint(prefix, pick(locale, hint_pt, hint_en)))
+        });
         let panel = div()
             .id("palette")
             .occlude()
@@ -699,20 +757,31 @@ impl Render for Palette {
                 cx.stop_propagation();
             })
             .child(self.input_row(locale, theme, cx))
-            .when(self.query.is_empty() && self.only.is_none() && self.branches.is_none(), |el| {
-                el.child(bar().border_b_1().border_color(theme.line_subtle).children(
-                    HINTS.map(|(prefix, hint_pt, hint_en)| hint(prefix, pick(locale, hint_pt, hint_en))),
+            .when(shows_prefix_hints, |el| {
+                el.child(bar().border_b_1().border_color(theme.line_subtle).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(theme.text_md.line)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(12.))
+                        .gap_y(theme.control.md)
+                        .overflow_hidden()
+                        .children(prefix_hints),
                 ))
             })
             .child(
                 div()
                     .id("palette-list")
-                    .max_h(px(440.).min(viewport.height * 0.56))
+                    .flex_shrink_0()
+                    .max_h(list_height_ending_on_a_row(&row_bottoms, list_height_limit(viewport.height, shows_prefix_hints, theme)))
                     .flex()
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .p(px(6.))
+                    .p(LIST_PADDING)
                     .when(count == 0, |el| {
                         el.child(div().px(px(12.)).py(px(24.)).text_center().text_color(theme.muted).child(empty))
                     })
@@ -730,7 +799,7 @@ impl Render for Palette {
             .flex()
             .flex_col()
             .items_center()
-            .pt((viewport.height - px(40.)) * 0.14)
+            .pt(panel_top(viewport.height))
             .bg(theme.scrim)
             .text_color(theme.fg)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx)))
@@ -740,4 +809,18 @@ impl Render for Palette {
 
 pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Palette::new(model, window, cx)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIST_PADDING, list_height_ending_on_a_row};
+    use gpui_kit::px;
+
+    #[test]
+    fn list_height_stops_at_the_last_row_that_fits() {
+        let row_bottoms = [px(30.), px(62.), px(94.), px(126.)];
+        assert_eq!(list_height_ending_on_a_row(&row_bottoms, px(120.)), px(94.) + LIST_PADDING * 2.);
+        assert_eq!(list_height_ending_on_a_row(&row_bottoms, px(400.)), px(126.) + LIST_PADDING * 2.);
+        assert_eq!(list_height_ending_on_a_row(&[], px(200.)), px(200.));
+    }
 }

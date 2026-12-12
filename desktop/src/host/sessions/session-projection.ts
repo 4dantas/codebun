@@ -9,7 +9,7 @@ import {
   type EngineId,
   type ModelOption,
 } from "../../../../src/domain/types";
-import type { AgentUpdate } from "../../../../src/domain/updates";
+import type { AgentUpdate, AppUpdate } from "../../../../src/domain/updates";
 import { AgentConnections } from "../../../../src/application/agent-connections";
 import type { AgentConnectionStatus } from "../../../../src/domain/agent-connections";
 import type { RtkStatus } from "../../../../src/domain/rtk";
@@ -26,7 +26,9 @@ import type {
 } from "../../contracts/protocol";
 import { Btw } from "./btw";
 import type { HostOptions, TerminalPort } from "../ports/host-ports";
-import { activeWork, type Parked } from "./session-activity";
+import { activeWork, resolveSessionWorkState, working, type Parked } from "./session-activity";
+import { findSessionOwnership } from "./session-ownership";
+import { readWorkStartedAt } from "../windows/focus-notifications";
 import { Voice } from "../voice/voice";
 import { taskSummary } from "./session-snapshot";
 
@@ -44,6 +46,7 @@ export interface SessionProjectionContext<Session extends DesktopSession> {
   delta(snapshot: Snapshot): SnapshotDelta | undefined;
   transcript(): TranscriptDelta;
   readonly core: Session;
+  readonly notifications: boolean;
   sessionRevision: () => number;
   heldElsewhere(id: string, local?: Session): boolean;
   readonly polledForeignRevision: number;
@@ -80,6 +83,7 @@ export interface SessionProjectionContext<Session extends DesktopSession> {
     models?: ModelOption[],
   ) => ModelOption[];
   readonly updates: AgentUpdate[];
+  readonly appUpdate: AppUpdate | undefined;
   readonly plugins: AgentConnections;
   readonly probes: AgentConnectionStatus[];
   readonly features: FeatureServices;
@@ -101,6 +105,11 @@ export interface SessionProjectionContext<Session extends DesktopSession> {
     | undefined;
 }
 
+export function hasExpiredSnoozes(rows: StoredSession[] | undefined, now = new Date()) {
+  const nowIso = now.toISOString();
+  return rows?.some(({ snoozedUntil }) => snoozedUntil !== undefined && snoozedUntil <= nowIso) ?? false;
+}
+
 function storedSessionRows<Session extends DesktopSession>(
   context: SessionProjectionContext<Session>,
 ): StoredSession[] {
@@ -108,7 +117,8 @@ function storedSessionRows<Session extends DesktopSession>(
   const key = `${conversation.workspace.id}:${context.sessionRevision()}:${context.polledForeignRevision}`;
   if (
     context.storedSessions?.store !== store ||
-    context.storedSessions.key !== key
+    context.storedSessions.key !== key ||
+    hasExpiredSnoozes(context.storedSessions.rows)
   ) {
     const rows = store.sessionRows(conversation.workspace.id);
     const holders = [
@@ -133,24 +143,26 @@ export function sessionList<Session extends DesktopSession>(
   const rows = isOpenWorkspace
     ? storedSessionRows(context)
     : store.sessionRows(workspaceId);
+  const ownership = findSessionOwnership(store);
   return rows.map((row) => {
     const isCurrent = row.id === conversation.id;
     const parkedCore = context.parked.get(row.id)?.core;
-    const liveCore = isCurrent ? context.core : parkedCore;
-    const running = isCurrent ? activeWork(context.core) : !!parkedCore;
-    const isWaiting = running && !!liveCore && liveCore.permissions.length > 0;
-    const finishedRecord = !running
-      ? context.finishedConversations.get(row.id)
-      : undefined;
-    const state = running
-      ? isWaiting
-        ? ("waiting" as const)
-        : ("running" as const)
-      : finishedRecord
-        ? ("finished" as const)
-        : ("idle" as const);
-    const startedAt =
-      running && liveCore ? context.workStartedAt(liveCore) : undefined;
+    const localCore = isCurrent ? context.core : parkedCore;
+    const foreignCore = localCore ? undefined : ownership?.findLiveSession(row.id);
+    const liveCore = localCore ?? foreignCore;
+    const isWorking = parkedCore ? working(parkedCore) : !!liveCore && activeWork(liveCore);
+    const work = isWorking ? "active" : !liveCore && row.holderPid ? "leased" : "inactive";
+    const activity = resolveSessionWorkState(store, row.id, liveCore, work);
+    const running = activity === "running" || activity === "waiting";
+    const isWaiting = activity === "waiting";
+    const finishedRecord = running ? undefined : context.finishedConversations.get(row.id);
+    const state = activity === "idle" && finishedRecord ? "finished" : activity;
+    const needsYou = row.needsFollowUp && !isCurrent && !running;
+    const snoozed = row.snoozed && (state === "idle" || state === "failed") && !needsYou;
+    const foreignStart = running && foreignCore ? readWorkStartedAt(foreignCore) : undefined;
+    const startedAt = running && localCore
+      ? context.workStartedAt(localCore)
+      : foreignStart === undefined ? undefined : new Date(foreignStart).toISOString();
     return {
       id: row.id,
       title: row.title,
@@ -171,6 +183,9 @@ export function sessionList<Session extends DesktopSession>(
       unseen: finishedRecord?.unseen || undefined,
       starred: row.starred || undefined,
       archived: row.archived || undefined,
+      snoozed: snoozed || undefined,
+      snoozedUntil: row.snoozedUntil,
+      needsYou: needsYou || undefined,
     };
   });
 }
@@ -218,7 +233,7 @@ function sessionListFingerprint<Session extends DesktopSession>(
     activeWork(core),
     core.permissions.length > 0,
     ...[...context.parked].map(
-      ([id, parked]) => `${id}:${parked.core.permissions.length > 0}`,
+      ([id, parked]) => `${id}:${working(parked.core)}:${parked.core.permissions.length > 0}`,
     ),
     ...[...context.finishedConversations].map(
       ([id, finished]) => `${id}:${finished.finishedAt}:${finished.unseen}`,

@@ -1,0 +1,160 @@
+why does this test only fail on CI?
+explain what this function does
+fix the bug that logs users out after five minutes
+if the build passes, open a PR with a summary of the changes
+review the current diff and point out regression risks
+split the payment service so validation is separate from charging
+what is causing this timeout when connecting to the database?
+run the linter and fix the warnings that are trivial
+add pagination to the orders list and update the tests
+write a test for the case where the cart is empty
+compare a job queue with a cron job for sending billing emails
+find out why memory keeps growing after a few hours
+create a migration that adds a status column to the users table
+summarize what has changed since the last tag
+where is this setting read at runtime?
+upgrade the packages with known vulnerabilities and see what breaks
+disable the save button while the request is in flight
+write a commit message for the staged changes
+document the parameters of the login route in the README
+why is this query so slow with a lot of rows?
+first reproduce the bug in a failing test, then fix it
+show me where the session token gets validated
+plan how to move the reports module to the new API with no downtime
+the CI pipeline breaks at the lint step, figure out why
+rename this hook so it is clear that it loads the profile data
+which files need to change to support dark mode?
+remove the dead code in this module, but check that nobody uses it first
+what is the difference between these two cache implementations?
+once the unit tests pass, run the integration suite too
+do an interactive rebase to squash the fixup commits
+the form clears every field on a validation error, find out why
+add an index to speed up the lookup by email address
+list the endpoints that still have no tests
+translate the signup error messages into Spanish
+how does token renewal work in this codebase?
+fix the table layout that breaks on small screens
+undo the last commit but keep my changes in the working tree
+measure how long the app takes to start and suggest improvements
+which package is this deprecation warning coming from?
+pull the date formatting logic into a shared helper
+why is the webhook being called twice?
+only review the test files in this diff
+write a script that seeds the local database with sample records
+I want to understand how events travel to the list component
+make the config file read async instead of blocking
+find everything that depends on the production environment variable
+the deploy pipeline failed, read the log and tell me what happened
+handle the case where the external API returns a 500
+simplify this component, it holds too much state
+generate a changelog from the commits since the previous release
+is there a resource leak in this read loop?
+move the tax ID validation into a pure function with tests
+what are the trade-offs of storing sessions in cookies versus the database?
+fix the flaky test that fails about one run in ten
+show the history of this function so I can see why it changed
+create a new branch for the monthly report fix
+check the bundle size and tell me what can be trimmed
+build an export to CSV button for the reports screen
+what is this regular expression trying to match?
+check whether the migration can be rolled back
+find which commit broke the search filter
+write a contract test for the payment gateway integration
+cache the repeated lookups so each request only queries once
+are there any unused variables in this file?
+research the best way to handle time zones here
+look at today's error logs and group them by cause
+add a loading state to the order details page
+make the README explain clearly how to start the local environment
+why did hot reload stop working after the upgrade?
+squash the last three commits and give them a better message
+verify that every required field is also checked on the server
+break this 200 line function into smaller pieces
+we need an endpoint that returns unread notifications
+check whether the snapshot test still means anything or just adds noise
+set up CI to run the tests in parallel
+explain how routing decides which screen to show
+build an accessible modal that traps focus and closes on Escape
+yesterday's deploy changed how the cart behaves, find the cause
+cut down the repeated queries on the home screen
+list the old TODOs that have already been resolved
+fix the button contrast so it passes the accessibility check
+why is the cache not invalidated when a product is edited?
+cherry-pick the fix commit onto the release branch
+diagnose what is making the build so slow
+add a maximum size check to image uploads
+which tests cover the discount rule for returning customers?
+convert these tests from callbacks to async await
+check whether the schema change breaks any consumer of the API
+write a short guide for contributing to the project
+the list sorts uppercase before lowercase, fix the ordering
+how can I test this scheduled job without waiting for it to run?
+audit the permissions on the admin route
+is this a bug or the expected behavior of the component?
+if the merge conflicts, resolve it by keeping main's version
+bump the Node version in CI and in the Dockerfile
+show the files that changed the most in the last three months
+rewrite the query with a join to avoid the N+1 problem
+give me an example of using this hook in another screen
+what happens if the user loses connection halfway through submitting?
+move the hardcoded interface strings into the translations file
+check the test coverage of the authentication module
+add structured logging to the import routine
+scroll back to the top whenever the page changes
+the container starts but the app never answers on the expected port, why?
+replace this date library with something native
+give me a second opinion on this approach before I build it
+confirm the lock file matches the dependency manifest
+write a test that reproduces the race between two simultaneous requests
+document the environment variables the service needs to run
+describe in a few lines what this branch does
+add the new route to the sidebar and guard it with a permission
+make the search box ignore accents
+what is the shortest path from the request to the database in this flow?
+revert yesterday's change to the inventory service, it caused slowness
+go over the function names in this file and suggest better ones
+the integration test passes alone but fails in the full suite, look into it
+set up prettier to follow the style the project already uses
+generate fake data so I can try the screen with a thousand items
+delete the outdated comment and let the function name carry the meaning
+check that passwords are stored with a secure hash
+implement retries with exponential backoff on network calls
+give me a digest of the errors from the last build
+make the settings page save by itself when a field loses focus
+how can I reproduce this bug deterministically?
+merge the two near-identical functions into one
+add an example file listing the environment variables
+see whether the Dockerfile gets smaller with a multi-stage build
+which parts of the code still use the old authentication API?
+fix the memory leak from the listener that is never removed
+write the PR description with context, motivation and testing steps
+try the password recovery flow by hand and tell me what you saw
+make sure the migration rollback restores the original data
+why does the notification counter go negative?
+add a keyboard shortcut to open search
+clean up unused imports across the whole project
+check whether the service can handle a thousand requests per second
+prepare the release: bump the version, update the changelog and tag it
+replace the spinner with a skeleton loader on the list
+walk me through this stack trace step by step
+find functions with high complexity and suggest where to start
+check out my colleague's branch and run the project so I can see it
+the date shows up one day early on screen, is it a time zone issue?
+add a feature flag so the new feature can be turned off without a deploy
+find every place where the order status is compared as a string
+tell me whether the 403 comes from the API or from the proxy
+implement soft deletion for users instead of removing the row
+review the accessibility of the checkout form
+I want a step by step plan to swap databases without stopping the system
+run only the tests affected by the changes since the last run
+give better names to the variables in the shipping cost routine
+check that the API docs still match how it really behaves
+what changed between the installed version of this library and the newest one?
+fix the icon alignment in the toolbar
+write a nightly database backup script
+judge whether replacing this dependency with our own code is worth it
+why does the modal close when I click inside it?
+add a test for an email address written in capital letters
+check whether the interest calculation rounds the right way
+show me who calls the routine that purges old sessions
+group the loose constants in this file into one config object

@@ -5,18 +5,16 @@ import type {
   AgentSkillItem,
 } from "../../domain/agent-profile";
 import type { EngineId, NativeResource } from "../../domain/types";
-import { manifestField, agentManifests } from "../engines/manifest";
+import { agentManifest } from "../engines/manifest";
 import type { Extension } from "./extensions";
 
-export const staticCapabilities: Record<EngineId, AdapterCapabilities> =
-  manifestField("staticCapabilities");
 
 export function skillTrigger(engine: EngineId, name: string): string {
-  return `${agentManifests[engine].skillPrefix}${name}`;
+  return `${agentManifest(engine).skillPrefix}${name}`;
 }
 
 function matchesProfileInstruction(engine: EngineId, filename: string) {
-  const { profileInstructionFiles, rulesDirectory } = agentManifests[engine];
+  const { profileInstructionFiles, rulesDirectory } = agentManifest(engine);
   return (
     profileInstructionFiles.includes(filename) ||
     (!!rulesDirectory && filename.startsWith(`${rulesDirectory}/`))
@@ -194,8 +192,8 @@ function antigravityFeatures(
       icon: "layers",
       title: { pt: "ACP multi-root", en: "Multi-root ACP" },
       description: {
-        pt: "Abre todas as pastas do workspace em uma única sessão ACP.",
-        en: "Opens every workspace folder in a single ACP session.",
+        pt: "Abre todas as pastas do projeto em uma única sessão ACP.",
+        en: "Opens every project folder in a single ACP session.",
       },
       badge: capabilities.multiRoot !== false ? "Multi-root" : undefined,
     },
@@ -276,12 +274,12 @@ export function buildAgentResources(input: {
   };
 }): AgentSessionResources {
   const { engine, inventory, native } = input;
-  const capabilities = { ...staticCapabilities[engine], ...input.capabilities };
+  const capabilities = { ...agentManifest(engine).staticCapabilities, ...input.capabilities };
   const skills = mergeAgentSkills(engine, inventory, native?.skill);
   const commands = firstResourcePerName(
     (native?.command ?? []).map((command) => ({
       name: command.name,
-      description: command.status || undefined,
+      description: command.description || command.status || undefined,
       native: true,
     })),
   );
@@ -352,7 +350,7 @@ function mergeAgentSkills(
     );
     skills.push({
       name: skill.name,
-      description: skill.status || undefined,
+      description: skill.description ?? localSkill?.description,
       path: skill.path ?? localSkill?.path,
       scope: nativeScope(skill.origin, localSkill),
       trigger: skillTrigger(engine, skill.name),
@@ -363,6 +361,7 @@ function mergeAgentSkills(
   )) {
     skills.push({
       name: skill.name,
+      description: skill.description,
       path: skill.path,
       scope: scopeOf(skill.origin),
       trigger: skillTrigger(engine, skill.name),

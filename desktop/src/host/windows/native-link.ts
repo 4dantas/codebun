@@ -1,4 +1,6 @@
+import { SQLiteError } from "bun:sqlite";
 import { errorMessage } from "../../../../src/domain/types";
+import { coreLocale } from "../../../../src/i18n/core";
 import {
   documentServiceId,
   isDocumentCommand,
@@ -21,8 +23,8 @@ export function nativeLink(
       let request: unknown;
       try {
         request = JSON.parse(line);
-      } catch (error) {
-        return report("native link: unreadable line", error);
+      } catch {
+        return report("native link: unreadable line", "Invalid JSON");
       }
       const {
         id,
@@ -35,7 +37,7 @@ export function nativeLink(
       };
       const input = sentInput ?? undefined;
       if (typeof id !== "number")
-        return report("native link: call without id", line.slice(0, 200));
+        return report("native link: call without id", "Missing numeric request id");
       const handler = findNativeHandler(handlers, command);
       if (!handler)
         return send({ id, error: `Unknown command: ${String(command)}` });
@@ -43,10 +45,43 @@ export function nativeLink(
         send({ id, result: (await handler(input)) ?? null });
       } catch (error) {
         report(String(command), error);
-        send({ id, error: errorMessage(error) });
+        send({ id, error: nativeRequestError(command, error) });
       }
     },
   };
+}
+
+const requestFailure = {
+  pt: {
+    submit: "Não foi possível enviar a mensagem.",
+    sessionNew: "Não foi possível criar a sessão.",
+    extensionInstall: "Não foi possível instalar a extensão.",
+    fallback: "Não foi possível concluir a operação.",
+    busy: "O armazenamento está ocupado. Tente novamente.",
+    full: "O armazenamento está cheio. Libere espaço e tente novamente.",
+    readonly: "O armazenamento está em modo somente leitura. Verifique as permissões e tente novamente.",
+  },
+  en: {
+    submit: "Could not send the message.",
+    sessionNew: "Could not create the session.",
+    extensionInstall: "Could not install the extension.",
+    fallback: "Could not complete the operation.",
+    busy: "Storage is busy. Try again.",
+    full: "Storage is full. Free some space and try again.",
+    readonly: "Storage is read-only. Check permissions and try again.",
+  },
+};
+
+function nativeRequestError(command: unknown, error: unknown): string {
+  if (!(error instanceof SQLiteError) || !error.code) return errorMessage(error);
+  const messages = requestFailure[coreLocale()];
+  const operation = command === "submit" || command === "sessionNew" || command === "extensionInstall"
+    ? messages[command]
+    : messages.fallback;
+  if (/^SQLITE_(BUSY|LOCKED)(_|$)/.test(error.code)) return `${operation} ${messages.busy}`;
+  if (error.code === "SQLITE_FULL") return `${operation} ${messages.full}`;
+  if (/^SQLITE_READONLY(_|$)/.test(error.code)) return `${operation} ${messages.readonly}`;
+  return errorMessage(error);
 }
 
 function findNativeHandler(handlers: NativeHandlers, command: unknown) {

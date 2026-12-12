@@ -33,6 +33,18 @@ pub struct ReplayEvent {
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn record_requests() -> (Self, std::sync::mpsc::Receiver<String>) {
+        let (requests, lines) = std::sync::mpsc::channel();
+        let bridge = Self {
+            next_request_id: Arc::new(AtomicU64::new(READY_CALL_ID + 1)),
+            pending_replies: Arc::new(Mutex::new(Some(HashMap::new()))),
+            requests: Some(requests),
+            recorded_replies: Arc::default(),
+        };
+        (bridge, lines)
+    }
+
     pub fn stdio() -> (Self, mpsc::UnboundedReceiver<Inbound>) {
         let (events, inbound) = mpsc::unbounded();
         let (requests, lines) = std::sync::mpsc::channel::<String>();

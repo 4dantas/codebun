@@ -20,6 +20,7 @@ async function inspectSkills(
         skill.enabled === false
           ? t("codex.skillDisabled")
           : t("codex.skillAnnounced"),
+      description: skill.shortDescription || skill.description || undefined,
       command: `$${skill.name}`,
     })),
   );

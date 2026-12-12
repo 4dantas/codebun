@@ -1,3 +1,4 @@
+use crate::design::glyph::{Glyph, mcp_server_glyph};
 use crate::design::art::engine_mark;
 use crate::design::kit;
 use gpui_kit::component::Sizable as _;
@@ -262,7 +263,7 @@ fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, 
         let open = {
             let (model, path) = (model.clone(), path.clone());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                let payload = serde_json::json!({ "path": path, "line": null, "preview": false });
+                let payload = serde_json::json!({ "path": path, "line": null });
                 crate::conversation::agent::signal(&model, "file", payload, cx);
             }
         };
@@ -292,8 +293,8 @@ fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, 
     div().flex().flex_wrap().items_start().gap(px(6.)).when(above_text, |this| this.mb(px(8.))).children(items)
 }
 
-fn sources(model: &Entity<Model>, row: &Message, locale: &str, theme: &Theme) -> Option<Div> {
-    let sources = super::links::sources(&row.text);
+fn sources(model: &Entity<Model>, row: &Message, locale: &str, theme: &Theme, cx: &App) -> Option<Div> {
+    let sources = super::markdown::reachable_sources(&row.text, cx);
     if sources.is_empty() {
         return None;
     }
@@ -316,7 +317,7 @@ fn sources(model: &Entity<Model>, row: &Message, locale: &str, theme: &Theme) ->
             entries.iter().fold(menu, |menu, (label, href)| {
                 let (model, href) = (model.clone(), href.clone());
                 menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
-                    super::markdown::follow(&model, &href, false, window, cx)
+                    super::markdown::follow(&model, &href, window, cx)
                 }))
             })
         });
@@ -339,6 +340,13 @@ fn message_kind(row: &Message) -> Kind {
     }
 }
 
+fn step_icon(step: &blocks::ToolStep) -> &'static str {
+    match step.server.as_deref() {
+        Some("codebun") | None => kind_icon(step.kind.unwrap_or(ToolKind::Other)),
+        Some(server) => mcp_server_glyph(server, false),
+    }
+}
+
 fn kind_icon(kind: ToolKind) -> &'static str {
     match kind {
         ToolKind::Read => "FileText",
@@ -353,7 +361,7 @@ fn kind_icon(kind: ToolKind) -> &'static str {
     }
 }
 
-fn spinner(spin: u8, size: Pixels, color: Hsla) -> Svg {
+fn spinner(spin: u8, size: Pixels, color: Hsla) -> Glyph {
     kit::icon("loader-circle", size, color)
         .with_transformation(Transformation::rotate(radians(spin as f32 * std::f32::consts::TAU / 12.)))
 }
@@ -363,7 +371,7 @@ fn loader(theme: &Theme) -> Div {
     div().h(px(20.)).flex().items_center().gap(px(3.)).child(dot()).child(dot()).child(dot())
 }
 
-fn chevron(open: bool, theme: &Theme) -> Svg {
+fn chevron(open: bool, theme: &Theme) -> Glyph {
     kit::icon("ChevronDown", theme.icon.xs, theme.subtle)
         .with_transformation(Transformation::rotate(radians(if open { std::f32::consts::PI } else { 0. })))
 }
@@ -442,12 +450,13 @@ impl BlockView {
         }
         div()
             .flex()
-            .justify_end()
+            .flex_col()
             .items_end()
-            .gap(px(8.))
-            .child(crate::conversation::agent::actions::bar(&self.model, row, props.locale, None, self.markdown.as_ref(), cx))
-            .child(time(&row.recorded_at, props.locale, theme))
+            .gap(px(2.))
             .child(bubble)
+            .child(div().flex().items_center().gap(px(8.))
+                .child(crate::conversation::agent::actions::bar(&self.model, row, props.locale, None, self.markdown.as_ref(), cx))
+                .child(time(&row.recorded_at, props.locale, theme)))
             .into_any_element()
     }
 
@@ -480,7 +489,7 @@ impl BlockView {
             .when(some, |this| this.children(self.markdown.clone()))
             .when(!some && live, |this| this.child(loader(theme)))
             .when(some && !live, |this| {
-                this.children(sources(&self.model, row, props.locale, theme)).child(
+                this.children(sources(&self.model, row, props.locale, theme, cx)).child(
                     div()
                         .mt(px(2.))
                         .mb(px(-4.))
@@ -703,7 +712,7 @@ impl BlockView {
         let open = detail.is_some() && self.steps_open.get(&id).copied().unwrap_or(failed);
         let line = step_line(id, theme).w_full()
             .font_family(theme.mono.clone())
-            .child(kit::icon(kind_icon(step.kind.unwrap_or(ToolKind::Other)), theme.icon.sm, theme.subtle))
+            .child(kit::icon(step_icon(step), theme.icon.sm, theme.subtle))
             .child(render_tool_step_label(step, state, locale, theme))
             .when_some(duration, |this, duration| this.child(render_step_metadata(duration, theme)))
             .when(detail.is_some(), |this| this.child(chevron(open, theme)));
@@ -796,7 +805,7 @@ fn render_live_trail_summary(items: &[TrailItem], locale: &str, theme: &Theme) -
     let (name, color, label) = match live {
         None => ("Wrench", theme.subtle, pick(locale, "Trabalhando…", "Working…").to_owned()),
         Some(TrailItem { step: Some(step), .. }) => (
-            kind_icon(step.kind.unwrap_or(ToolKind::Other)),
+            step_icon(step),
             theme.subtle,
             port::step_label(step, ToolState::Running, locale),
         ),
@@ -827,12 +836,15 @@ fn render_finished_trail_summary(items: &[TrailItem], locale: &str, theme: &Them
         }
         line = line.child(
             div()
+                .id(("trail-summary", index))
                 .flex()
-                .min_w_0()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(4.))
+                .aria_label(part.text.clone())
+                .tooltip(crate::design::key_badge::plain_tooltip(part.text.clone()))
                 .child(kit::icon(name, theme.icon.xs, color))
-                .child(div().truncate().child(part.text.clone())),
+                .child(part.compact.clone()),
         );
     }
     div().flex().flex_1().min_w_0().items_center().gap(px(6.)).child(line).when_some(failure, |this, failure| {

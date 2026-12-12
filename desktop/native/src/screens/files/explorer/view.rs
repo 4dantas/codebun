@@ -191,7 +191,7 @@ impl Explorer {
             .when(!self.is_replacing, |this| this.child(
                 div().flex_1().min_w_0().child(
                     kit::search_input(&self.query, theme)
-                        .aria_label(fill(text::filter_placeholder(is_portuguese), &[("root", &root_name)])),
+                        .aria_label(fill(text::filter_label(is_portuguese), &[("root", &root_name)])),
                 ),
             ))
             .when(self.git && !self.is_replacing, |this| {

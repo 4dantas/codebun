@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { agentManifests } from "../../../../src/adapters/engines/manifest";
 import { slashCommandCatalog } from "../../../../src/presentation/commands/slash-commands";
 import type { Events } from "../../contracts/protocol";
@@ -12,7 +13,7 @@ import type { ManagedWindow } from "./window-manager";
 
 export type NativeWindowPorts = Pick<
   HostOptions,
-  "invocation" | "version" | "updates" | "remoteAssets" | "newWindow"
+  "invocation" | "version" | "updates" | "appUpdates" | "remoteAssets" | "newWindow"
 >;
 
 export interface NativeInterface {
@@ -114,6 +115,7 @@ class NativeWindow {
     return {
       id: this.windowId,
       pid: () => this.interfaceProcess?.pid,
+      blocksAppUpdate: () => this.host.blocksAppUpdate(),
       requestClose: () => this.requestClose(),
       dispose: () => this.dispose(),
     };
@@ -146,6 +148,7 @@ class NativeWindow {
       stderr: "inherit",
       env: {
         ...process.env,
+        ...(process.platform === "win32" && !process.env.HOME && { HOME: homedir() }),
         ...this.nativeInterface.env,
         CODEBUN_UI_FRAME: framePreference,
       },
@@ -243,8 +246,13 @@ function connectNativeLink(
   );
 }
 
+const urlOpeners: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "/usr/bin/open",
+  win32: "explorer.exe",
+};
+
 function openExternalUrl(url: string) {
-  const opener = Bun.which("xdg-open");
+  const opener = Bun.which(urlOpeners[process.platform] ?? "xdg-open");
   if (!opener) return false;
   Bun.spawn([opener, url], {
     stdio: ["ignore", "ignore", "ignore"],

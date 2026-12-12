@@ -32,7 +32,7 @@ Os perfis, com tier, pontos fortes, versão verificada, preço, notas e fontes d
 
 ## Roteamento e resultados
 
-O perfil é o ponto de partida. A escolha final segue estas regras (`src/domain/models/select.ts`, `src/domain/models/outcomes.ts`):
+O perfil é o ponto de partida. A escolha final segue estas regras (`src/domain/models/select.ts`, `src/domain/models/outcomes.ts`): Agentes instalados do registro ACP (`acp:<id>`, ver `docs/extending.md`) não têm perfil, então o roteamento nunca os escolhe; eles só recebem uma tarefa quando o `spawn_agent` nomeia `engine: "acp:<id>"`.
 
 1. **Tier.** Sem `tier`, vale o padrão da tarefa: `quick` → fast; `debug`, `architecture` e `image` → strong; o resto → balanced. `quick` e `docs` ficam em balanced ou abaixo sempre que houver modelo apto nessa faixa: um pedido acima disso é rebaixado (a rota registra `capped`), e um modelo strong só é usado quando nenhum outro sabe fazer a tarefa. Pedir strong em outra tarefa exige `reason` ou `retry_of`, porque um modelo strong custa de 5 a 10 vezes mais; sem nenhum dos dois o pedido não falha: o `tier` é ignorado e vale o roteamento padrão da tarefa. Modelo explícito (`model`) e escalonamento automático não são afetados.
 2. **Ordenação.** Ganha quem estiver mais perto do tier pedido. Na mesma distância, o tier de cima vence o de baixo. Depois disso, ganha o mais barato, depois quem tem mais quota sobrando e, por fim, a engine preferida. O effort acompanha o tier do modelo escolhido.

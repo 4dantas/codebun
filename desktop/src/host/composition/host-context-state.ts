@@ -1,7 +1,8 @@
 import type { patchStats } from "../../../../src/application/best-of-n";
+import type { EditorSnapshot } from "../../../../src/ports/editor-access";
 import type { StoredSession } from "../../../../src/ports/persistence";
 import type { ChangeSet } from "../../../../src/domain/types";
-import type { AgentUpdate } from "../../../../src/domain/updates";
+import type { AgentUpdate, AppUpdate } from "../../../../src/domain/updates";
 import type { Locale } from "../../../../src/i18n";
 import type { ControlServer } from "../../../../src/adapters/mcp/control";
 import type { AgentConnectionStatus } from "../../../../src/domain/agent-connections";
@@ -61,6 +62,7 @@ export class HostContextState {
   probeRun = 0;
   isInstallationStateRequested = false;
   agentUpdates: AgentUpdate[] = [];
+  appUpdate: AppUpdate | undefined;
   hasAskedForUpdates = false;
   isUpdatingAgents = false;
   rtkRun = 0;
@@ -69,13 +71,13 @@ export class HostContextState {
     run: NonNullable<Modal["choose"]>;
   };
   unsavedFileCount = 0;
+  editorSnapshot?: EditorSnapshot;
   readonly unretainedDrafts = new Set<string>();
   pendingSettings?: {
     core: Coordinator;
     settings: CommandInput<"configure">;
   };
   isWindowFocused = true;
-  areNotificationsEnabled = true;
   notificationWatches = new WeakMap<Coordinator, WatchState>();
   workingSince = new Map<string, string>();
   finishedConversations = new Map<

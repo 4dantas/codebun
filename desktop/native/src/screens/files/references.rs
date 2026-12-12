@@ -7,17 +7,38 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use lsp_types::Position;
 use serde_json::{Value, json};
 
-use super::lsp::lsp_position;
+use super::lsp::{lsp_position, offset_of_lsp_position, uri_path};
 use super::model::{basename, relative};
 use super::ui::file_icon;
-use super::Files;
+use super::{FileTab, Files};
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::design::theme::Theme;
 
 actions!(references, [Previous, Next, Confirm, Dismiss, FindReferences]);
+
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = references, no_json)]
+pub(super) struct LensReferences {
+    path: String,
+    position: Position,
+    locations: Option<Vec<Value>>,
+}
+
+impl LensReferences {
+    pub(super) fn new(path: String, position: Position, command: &Value) -> Self {
+        let locations = command["arguments"][2].as_array().map(|locations| {
+            locations.iter().filter_map(|location| {
+                let path = uri_path(location["uri"].as_str()?)?;
+                Some(json!({"path": path, "range": location["range"]}))
+            }).collect()
+        });
+        Self { path, position, locations }
+    }
+}
 
 pub(super) fn bind(cx: &mut App) {
     cx.bind_keys([
@@ -62,7 +83,7 @@ fn places(found: &[Value]) -> Vec<Place> {
     sorted
 }
 
-fn byte_of_utf16_column(line: &str, column: u32) -> usize {
+pub(super) fn byte_of_utf16_column(line: &str, column: u32) -> usize {
     let mut units = 0;
     line.char_indices()
         .find(|(_, c)| {
@@ -73,7 +94,7 @@ fn byte_of_utf16_column(line: &str, column: u32) -> usize {
         .map_or(line.len(), |(at, _)| at)
 }
 
-fn snippet(line: &str, start: u32, end: u32) -> (String, Range<usize>) {
+pub(super) fn snippet(line: &str, start: u32, end: u32) -> (String, Range<usize>) {
     let indent = line.len() - line.trim_start().len();
     let shown = line.trim().to_owned();
     let clamp = |column| byte_of_utf16_column(line, column).saturating_sub(indent).min(shown.len());
@@ -108,10 +129,19 @@ pub struct References {
 impl Files {
     pub(super) fn find_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active() else { return };
-        let locale = self.model.read(cx).store.locale().to_owned();
+        self.show_references(tab, None, window, cx);
+    }
+
+    pub(super) fn find_lens_references(&mut self, lens: &LensReferences, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(&lens.path).cloned() else { return };
+        self.show_references(tab, Some(lens), window, cx);
+    }
+
+    fn show_references(&mut self, tab: Entity<FileTab>, lens: Option<&LensReferences>, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.model.read(cx).store.locale();
         let Some((editor, client)) = tab.read(cx).language_server() else {
             let message = pick(
-                &locale,
+                locale,
                 "Sem servidor de linguagem neste arquivo. Use Ctrl+D ou a busca (Ctrl+Shift+F).",
                 "No language server for this file. Use Ctrl+D or search (Ctrl+Shift+F).",
             );
@@ -119,21 +149,35 @@ impl Files {
             return;
         };
         let editor_state = editor.read(cx);
-        let (text, at) = (editor_state.text().clone(), editor_state.cursor());
-        let symbol = super::rename::word_at(&text.to_string(), at).map(|(_, word)| word).unwrap_or_default();
-        let (line, character) = lsp_position(&text, at);
+        let text = editor_state.text();
+        let at = lens.map_or_else(|| editor_state.cursor(), |lens| {
+            offset_of_lsp_position(text, u64::from(lens.position.line), u64::from(lens.position.character))
+        });
+        let position = text.offset_to_position(at);
+        let (line, character) = lsp_position(text, at);
+        let text = text.to_string();
+        let symbol = super::rename::word_at(&text, at).map(|(_, word)| word).unwrap_or_default();
         let path = tab.read(cx).path.clone();
-        client.sync(&text.to_string(), cx);
-        let reply = client.request("references", json!({ "path": path, "line": line, "character": character }), cx);
-        let position = editor_state.cursor_position();
+        let reply = match lens.and_then(|lens| lens.locations.clone()) {
+            Some(locations) => Task::ready(Ok(Value::Array(locations))),
+            None => {
+                client.sync(&text, cx);
+                client.request("references", json!({ "path": path, "line": line, "character": character, "includeDeclaration": lens.is_none() }), cx)
+            }
+        };
+        self.open_references(symbol, (path, position.line + 1, position.character + 1), reply, window, cx);
+    }
+
+    fn open_references(&mut self, symbol: String, origin: (String, u32, u32), reply: Task<Result<Value, String>>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let lookup_task = self.load_references(reply, window, cx);
+        self.call_hierarchy = None;
         self.references = Some(References {
             symbol,
             places: None,
             selected: 0,
-            origin: (path, position.line + 1, position.character + 1),
+            origin,
             focus,
             scroll: ScrollHandle::new(),
             pending_preview: None,
@@ -185,7 +229,7 @@ impl Files {
         })
     }
 
-    fn show_place(
+    pub(super) fn show_place(
         &mut self,
         (path, line, column): (String, u32, u32),
         preview: bool,
@@ -426,7 +470,7 @@ impl Files {
     }
 }
 
-fn relative_height() -> DefiniteLength {
+pub(super) fn relative_height() -> DefiniteLength {
     gpui_kit::relative(0.34)
 }
 
@@ -496,6 +540,77 @@ mod tests {
                 });
             })
             .detach();
+        });
+        finished.try_recv().expect("the test ran to its end");
+    }
+
+    #[test]
+    fn lens_click_opens_references_and_hint_double_click_applies_edits() {
+        use gpui_kit::component::input::RopeExt as _;
+        use gpui_kit::{App, MouseButton, MouseDownEvent, PlatformInput, Point, Pixels, Window, point, px};
+
+        let path = "/nowhere/annotations.ts";
+        let position = json!({"line": 0, "character": 0});
+        let range = json!({"start": position, "end": position});
+        let hint_position = json!({"line": 0, "character": 1});
+        let hint_range = json!({"start": hint_position, "end": hint_position});
+        let answers = json!({"answers": {
+            "fileRead": {"size": 2, "mtimeMs": 1, "binary": false, "truncated": false, "text": "a\n"},
+            "plugin:lsp.open": {"server": "typescript"},
+            "plugin:lsp.codeLens": [{"range": range, "data": 1}],
+            "plugin:lsp.codeLensResolve": {"range": range, "command": {
+                "title": "1 reference", "command": "rust-analyzer.showReferences",
+                "arguments": ["file:///nowhere/annotations.ts", position, [{"uri": "file:///nowhere/annotations.ts", "range": range}]]
+            }},
+            "plugin:lsp.inlayHint": [{"position": hint_position, "label": ": number", "data": 1}],
+            "plugin:lsp.inlayHintResolve": {"textEdits": [{"range": hint_range, "newText": ": number"}]},
+        }});
+        let (done, finished) = std::sync::mpsc::channel();
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, inbound) = Bridge::replay(answers, Vec::new(), Duration::ZERO);
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            model.update(cx, |model, _| model.store.snapshot = json!({"features": {"lsp": true}}));
+            super::super::init(cx);
+            cx.set_global(super::super::EditorPreferences { code_lens: true, inlay_hints: true, ..Default::default() });
+            let (window, files) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Files::new(model, window, cx))).unwrap();
+            window.update(cx, |_, window, cx| files.update(cx, |files, cx| files.open(vec![path.into()], false, window, cx))).unwrap();
+            cx.spawn(async move |cx| {
+                let pause = || cx.background_executor().timer(Duration::from_millis(400));
+                let click = |position: Point<Pixels>, click_count, window: &mut Window, cx: &mut App| {
+                    let event = MouseDownEvent { button: MouseButton::Left, position, click_count, ..Default::default() };
+                    window.dispatch_event(PlatformInput::MouseDown(event), cx);
+                };
+                pause().await;
+                cx.update(|cx| window.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let tab = files.read(cx).active().unwrap();
+                    let editor = tab.read(cx).editor_state().unwrap();
+                    let state = editor.read(cx);
+                    let end = state.text().line_end_offset(0);
+                    let caret = state.range_to_bounds(&(end..end)).unwrap();
+                    click(point(caret.right() + px(16.), caret.center().y), 2, window, cx);
+                }).unwrap());
+                pause().await;
+                cx.update(|cx| window.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let tab = files.read(cx).active().unwrap();
+                    assert_eq!(tab.read(cx).text(cx).as_deref(), Some("a: number\n"));
+                    let editor = tab.read(cx).editor_state().unwrap();
+                    let state = editor.read(cx);
+                    let text_left = state.text_bounds().unwrap().left() + state.text_origin_offset().unwrap();
+                    let lens_top = state.row_bounds(0).unwrap().top() - state.line_height().unwrap();
+                    click(point(text_left + px(5.), lens_top + px(5.)), 1, window, cx);
+                }).unwrap());
+                pause().await;
+                cx.update(|cx| {
+                    let references = files.read(cx).references.as_ref().expect("the lens opens the references panel");
+                    assert_eq!(references.places.as_ref().unwrap()[0].path, path);
+                    done.send(()).unwrap();
+                    cx.quit();
+                });
+            }).detach();
         });
         finished.try_recv().expect("the test ran to its end");
     }

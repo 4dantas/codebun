@@ -1,6 +1,6 @@
 import { createCoordinator, type LocalCoordinator } from "../src/composition/local-coordinator";
 import { test, expect, spyOn } from "bun:test";
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { join } from "node:path";
 import { deferred } from "../src/adapters/engines/rpc";
 import { fixture, fakeAdapters, until } from "./helpers";
@@ -261,6 +261,44 @@ test("a failed cross-engine handoff retains both uncertain writers until reconci
     expect(await harness.core.send("Continue")).toBe(true);
   } finally {
     await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("a failed promotion transaction closes the candidate and preserves the previous principal", async () => {
+  const harness = await setup();
+  const { core, store, adapters } = harness;
+  try {
+    await core.send("Before promotion");
+    const previous = core.main;
+    const previousEngine = store.preference("engine");
+    const open = adapters.claude.open.bind(adapters.claude);
+    const closeCandidate = spyOn(core, "closePrincipalSession");
+    let closeNativeCandidate: ReturnType<typeof spyOn> | undefined;
+    spyOn(adapters.claude, "open").mockImplementation(async (options, sink) => {
+      const candidate = await open(options, sink);
+      closeNativeCandidate = spyOn(candidate, "close");
+      return candidate;
+    });
+    store.db.exec(`
+      CREATE TEMP TRIGGER fail_principal_switch BEFORE INSERT ON events
+      WHEN NEW.kind = 'switch'
+      BEGIN SELECT RAISE(ABORT, 'promotion transaction failed'); END
+    `);
+    const failure = await core.switch("claude").catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SQLiteError);
+    expect(failure).toMatchObject({ message: "promotion transaction failed" });
+    expect(closeCandidate.mock.calls.map(([actor]) => actor.engine)).toEqual(["codex", "claude"]);
+    expect(closeNativeCandidate).toHaveBeenCalledTimes(1);
+    expect(core.main).toBe(previous);
+    expect([...core.actors.values()]).toEqual([previous]);
+    expect(store.conversations(core.conversation.workspace.id)[0]).toMatchObject({
+      engine: previous.engine,
+      generation: previous.generation,
+    });
+    expect(store.preference("engine")).toBe(previousEngine);
+  } finally {
+    await core.shutdown();
     await harness.cleanup();
   }
 });

@@ -4,6 +4,10 @@ import { compositeKey, type MetricsScope } from "./scope";
 import type { MetricsEvent } from "./types";
 import type { ModelBucket, UsageBucket } from "../../domain/metrics";
 
+export interface MeteredUsageBucket extends UsageBucket {
+  costPartial?: boolean;
+}
+
 type UsageEvent = Extract<MetricsEvent, { kind: "usage" }>;
 
 export function modelTally() {
@@ -39,7 +43,7 @@ export function modelTally() {
 export type ModelTally = ReturnType<typeof modelTally>;
 
 export function usageTally(scope: MetricsScope, models: ModelTally) {
-  const buckets = new Map<string, UsageBucket>();
+  const buckets = new Map<string, MeteredUsageBucket>();
   const latestRecordByStream = new Map<string, UsageRecord>();
   let isApproximate = false;
 
@@ -113,6 +117,7 @@ export function usageTally(scope: MetricsScope, models: ModelTally) {
         reports: 0,
         approximate: false,
       };
+      if (delta.costUsd === undefined) bucket.costPartial = true;
       Object.assign(bucket, addUsage(bucket, delta));
       bucket.reports++;
       bucket.approximate ||= record.approximate;

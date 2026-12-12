@@ -439,6 +439,30 @@ test("commit uses only the index, amend requires confirmation, history and blame
   );
 });
 
+test("filtered history opens the original path after multiple renames", async () => {
+  const fixtureRepo = await fixture();
+  const intermediatePath = "renamed\nfile.txt";
+  await fixtureRepo.git("mv", "file.txt", intermediatePath);
+  await fixtureRepo.git("commit", "-qm", "First rename");
+  await fixtureRepo.git("mv", intermediatePath, "current.txt");
+  await fixtureRepo.git("commit", "-qm", "Second rename");
+
+  const commits = await fixtureRepo.handlers.history({ path: "current.txt" });
+  expect(commits.map((commit) => commit.path)).toEqual([
+    "current.txt",
+    intermediatePath,
+    "file.txt",
+  ]);
+  const initial = commits[2]!;
+  const patch = await fixtureRepo.handlers.show({
+    hash: initial.hash,
+    path: initial.path!,
+  });
+  expect(patch).toContain("diff --git a/file.txt b/file.txt");
+  expect(patch).toContain("+line 1");
+  expect((await fixtureRepo.handlers.history({})).every((commit) => !("path" in commit))).toBe(true);
+});
+
 test("branches create, switch and compare; delete only merged branches after confirmation", async () => {
   const f = await fixture();
   await f.handlers.branch({ action: "create", name: "feature" });

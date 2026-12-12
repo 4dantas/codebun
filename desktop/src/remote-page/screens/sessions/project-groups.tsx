@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import type { ProjectSummary } from "../../../contracts/protocol";
 import { useSnapshot } from "../../host/store";
 import { useT } from "../../i18n";
-import { Button, StatusDot, Tile } from "../../design";
+import { Badge, Button, StatusDot, Tile } from "../../design";
+import { cx } from "../../design/cx";
 import { Folder, FolderOpen } from "../../design/icons";
 import { rowFromBackground, SessionList } from "./session-list";
 
@@ -32,8 +33,12 @@ function ProjectGroup({
   activity?: { count: number; isWaiting: boolean };
   children: ReactNode;
 }) {
+  const t = useT();
   return (
-    <Disclosure id={project.workspaceId} className="remote-project">
+    <Disclosure
+      id={project.workspaceId}
+      className={cx("remote-project", project.missing && "remote-project-missing")}
+    >
       <Disclosure.Heading>
         <Disclosure.Trigger className="remote-project-trigger">
           <Tile>
@@ -46,6 +51,9 @@ function ProjectGroup({
           <span className="min-w-0 flex-1 truncate text-left font-medium">
             {project.name}
           </span>
+          {project.missing && (
+            <Badge tone="warning">{t("remote.projectMissing")}</Badge>
+          )}
           {!!activity?.count && (
             <span className="remote-status">
               <StatusDot
@@ -81,6 +89,12 @@ function OtherProject({
   const sessions = background.filter(
     (session) => session.workspaceId === project.workspaceId,
   );
+  if (project.missing)
+    return (
+      <ProjectGroup project={project}>
+        <p className="text-sm text-muted">{t("remote.projectMissingHint")}</p>
+      </ProjectGroup>
+    );
   return (
     <ProjectGroup
       project={project}
@@ -131,6 +145,9 @@ export function ProjectGroups({
       {projects.map((project) =>
         project.current ? (
           <ProjectGroup key={project.workspaceId} project={project}>
+            {project.missing && (
+              <p className="text-sm text-muted">{t("remote.projectMissingHint")}</p>
+            )}
             {currentSessions}
           </ProjectGroup>
         ) : (

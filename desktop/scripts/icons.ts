@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { ICON_SOURCES } from "../src/remote-page/design/icon-sources";
+import { NATIVE_SOLAR_SOURCES } from "./native-icon-sources";
 
 type IconName = keyof typeof ICON_SOURCES;
 type Drawings = {
@@ -151,6 +152,22 @@ ${entries.join("\n")}
 `;
 }
 
+function generateNativeSolar() {
+  const sharedSources = Object.fromEntries(names.map((name) => [name, ICON_SOURCES[name].solar]));
+  const sources = { ...sharedSources, ...NATIVE_SOLAR_SOURCES };
+  const entries = Object.entries(sources).sort(([left], [right]) => left.localeCompare(right)).map(([name, source]) => {
+    const variants = packs.solar.weights.map((weight) => {
+      const drawing = renderIconMarkup("solar", source, weight, name);
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${packs.solar.size} ${packs.solar.size}">${drawing}</svg>`;
+    });
+    return `  ${JSON.stringify(name.toLowerCase())}: ${JSON.stringify(variants)}`;
+  });
+  return `{
+${entries.join(",\n")}
+}
+`;
+}
+
 function generateSolarPreview() {
   const drawings = SOLAR_PREVIEW_NAMES.map((name) =>
     renderIconMarkup("solar", name, packs.solar.weights[0]),
@@ -198,12 +215,15 @@ ${names.map((name) => `export const ${name} = /* @__PURE__ */ icon("${name}");`)
 }
 
 export function generateIconFiles() {
+  const licenses = `Lucide Icons\n\n${packs.lucide.notice}\n\n${packs.solar.notice}\n`;
   return {
     "src/remote-page/design/icons.tsx": generateComponents(),
     "src/remote-page/design/icon-packs/lucide.ts": generatePack("lucide"),
     "src/remote-page/design/icon-packs/solar.ts": generatePack("solar"),
     "native/assets/icon-packs/solar-preview.json": generateSolarPreview(),
-    "src/remote-page/public/assets/icon-licenses.txt": `Lucide Icons\n\n${packs.lucide.notice}\n\n${packs.solar.notice}\n`,
+    "native/assets/icon-packs/solar.json": generateNativeSolar(),
+    "native/assets/icons/LICENSES.txt": licenses,
+    "src/remote-page/public/assets/icon-licenses.txt": licenses,
   };
 }
 
@@ -211,5 +231,5 @@ if (import.meta.main) {
   const desktopDirectory = join(import.meta.dir, "..");
   for (const [file, source] of Object.entries(generateIconFiles()))
     await Bun.write(join(desktopDirectory, file), source);
-  console.log(`${names.length} icons per pack, Lucide and Solar`);
+  console.log(`${names.length} icons per remote pack, plus the native Solar catalog`);
 }

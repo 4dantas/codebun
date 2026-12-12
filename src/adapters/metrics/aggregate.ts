@@ -12,7 +12,7 @@ import {
 } from "./scope";
 import type { MetricsEvent, MetricsInput } from "./types";
 import type { Metrics, MetricsFilter } from "../../domain/metrics";
-import { modelTally, usageTally, type ModelTally } from "./usage-buckets";
+import { modelTally, usageTally, type MeteredUsageBucket, type ModelTally } from "./usage-buckets";
 
 type EventOf<Kind> = Extract<MetricsEvent, { kind: Kind }>;
 
@@ -153,7 +153,7 @@ function summarizeCalls(
 export function aggregateMetrics(
   input: MetricsInput,
   filter: MetricsFilter = {},
-): Metrics {
+): Metrics & { usage: MeteredUsageBucket[] } {
   const events = [...input.events].sort((left, right) => left.id - right.id);
   const scope = metricsScope(input, events, filter);
   const models = modelTally();

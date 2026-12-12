@@ -62,7 +62,11 @@ fn read_cards(store: &Store) -> Cards {
         side_open: !snapshot["sideConversation"].is_null(),
         queue: snapshot["queue"].clone(),
         paused: snapshot["queuePaused"] == true,
-        permissions: snapshot["permissions"].clone(),
+        permissions: Value::Array(items_of(&snapshot["permissions"])
+            .iter()
+            .filter(|request| request["kind"] != "secret")
+            .cloned()
+            .collect()),
         logins: snapshot["loginRequests"].clone(),
         goal: snapshot["goal"].clone(),
         plan: if snapshot["conversation"]["mode"] == "plan" {

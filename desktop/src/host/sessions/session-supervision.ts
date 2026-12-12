@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { EditorSnapshot } from "../../../../src/ports/editor-access";
 import { agentName } from "../../../../src/domain/agent-identity";
 import { workspaceAvailability } from "../../../../src/application/availability";
 import {
@@ -13,7 +14,7 @@ import { ControlServer } from "../../../../src/adapters/mcp/control";
 import { modelProfiles } from "../../../../src/application/model-profiles";
 import { selectRoute, type RouteCandidate } from "../../../../src/domain/models/select";
 import { AgentConnections } from "../../../../src/application/agent-connections";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import type { DesktopSession } from "../ports/session-port";
 import { type Modal } from "../../../../src/presentation/commands/commands";
 import {
@@ -100,6 +101,7 @@ export interface SessionSupervisionContext<Session extends DesktopSession> {
   checkNotifications: (core?: Session) => void;
   toast: (kind: "info" | "error", text: string) => void;
   unsavedFileCount: number;
+  readonly editorSnapshot?: EditorSnapshot;
   readonly options: HostOptions;
   readonly locale: "pt" | "en";
   isWelcomeScreen: boolean;
@@ -171,7 +173,7 @@ function requireDispatchable(core: DesktopSession) {
   if (core.engineEnabled?.(core.conversation.engine) === false)
     throw new Error(
       t("plugins.notConnected", {
-        name: agentManifests[core.conversation.engine].name,
+        name: agentManifest(core.conversation.engine).name,
       }),
     );
 }
@@ -271,12 +273,12 @@ export function startBackground<Session extends DesktopSession>(
         )
           throw new Error(
             t("core.agentUnavailable", {
-              name: agentManifests[initial.engine].name,
+              name: agentManifest(initial.engine).name,
             }),
           );
         if (!input.sessionId && !plugins.connected(initial.engine))
           throw new Error(
-            t("plugins.notConnected", { name: agentManifests[initial.engine].name }),
+            t("plugins.notConnected", { name: agentManifest(initial.engine).name }),
           );
         return input.sessionId ? undefined : initial;
       },

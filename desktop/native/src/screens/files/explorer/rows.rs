@@ -1,3 +1,4 @@
+use crate::design::glyph::Glyph;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -330,6 +331,6 @@ impl Explorer {
     }
 }
 
-fn chevron(open: bool, theme: &Theme) -> Svg {
+fn chevron(open: bool, theme: &Theme) -> Glyph {
     kit::icon(if open { "ChevronDown" } else { "ChevronRight" }, theme.icon.xs, theme.subtle)
 }

@@ -117,7 +117,8 @@ impl GitView {
         serde_json::from_value(value.clone()).ok()
     }
 
-    pub(super) fn diff_layout_toggle(&self, id: &'static str, view: &WeakEntity<Self>, theme: &Theme) -> Div {
+    pub(super) fn diff_layout_toggle(&self, diff: Option<&DiffView>, id: &'static str, view: &WeakEntity<Self>, theme: &Theme) -> Option<Div> {
+        diff?.state.as_ref()?;
         let option = |split: bool, key: &str, name: &str| {
             let view = view.clone();
             let selected_background = theme.active;
@@ -128,7 +129,7 @@ impl GitView {
                     window.refresh();
                 })
         };
-        div().flex().justify_end().gap(px(2.)).child(option(false, "inline", "List")).child(option(true, "split", "Split"))
+        Some(div().flex().justify_end().gap(px(2.)).child(option(false, "inline", "List")).child(option(true, "split", "Split")))
     }
 
     pub(super) fn diff_body(&self, diff: &DiffView, stage: Option<(&WeakEntity<Self>, &str, bool)>, cx: &App) -> AnyElement {
@@ -339,7 +340,7 @@ impl GitView {
         let is_portuguese = self.scope.is_portuguese;
         let open = Button::new("git-open-workspace")
             .small()
-            .label(if is_portuguese { "Abrir workspace…" } else { "Open workspace…" })
+            .label(if is_portuguese { "Abrir projeto…" } else { "Open project…" })
             .on_click(cx.listener(|this, _, window, cx| crate::shell::run_command(&this.model.clone(), "workspacePick", Value::Null, window, cx)));
         let title = if is_portuguese { "Nenhuma pasta aberta" } else { "No folder open" };
         art::empty_state(Art::OpenFolder, title, None, false, theme).child(open)
@@ -445,7 +446,10 @@ impl Render for GitView {
             .child(tabs)
             .children(error)
             .children(progress)
-            .child(div().flex_1().min_h_0().children(content))
+            .child(div().flex_1().min_h_0().children(content).when(
+                self.repository.status.is_none() && self.repository.status_task.is_some(),
+                |body| body.child(empty_note(self.translate("statusLoading"), theme)),
+            ))
             .children(output)
     }
 }

@@ -8,6 +8,7 @@ impl SessionsView {
         let locale = &self.sidebar_snapshot.locale;
         let search_label = pick(locale, "Buscar sessões", "Search sessions");
         let add_project_label = pick(locale, "Adicionar projeto…", "Add project…");
+        let collapse_all_label = pick(locale, "Retrair tudo", "Collapse all");
         let busy = self.is_busy();
         let search_active = self.search_open;
 
@@ -37,6 +38,13 @@ impl SessionsView {
                     }),
                 ),
             )
+            .child(
+                kit::disabled_icon_button(
+                    kit::IconButton::new("sessions-collapse-all", "ChevronsDownUp", collapse_all_label, theme),
+                    !self.has_expanded_folder(),
+                    cx.listener(|this, _, _, cx| this.collapse_all_folders(cx)),
+                ),
+            )
     }
 
     pub fn toggle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -57,7 +65,7 @@ impl SessionsView {
     fn workspace_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (muted, fg) = crate::shell::icon_colors(false, theme);
         let (hover, pressed) = (theme.hover, theme.active);
-        let label = pick(&self.sidebar_snapshot.locale, "Workspace e pastas (F2)", "Workspace and folders (F2)");
+        let label = pick(&self.sidebar_snapshot.locale, "Projeto e pastas (F2)", "Project and folders (F2)");
         div()
             .relative()
             .flex_1()
@@ -92,7 +100,7 @@ impl SessionsView {
     }
 
     pub(super) fn render_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
+        let theme = &Theme::global(cx).clone();
         div()
             .flex_shrink_0()
             .flex()
@@ -101,7 +109,7 @@ impl SessionsView {
             .p(px(8.0))
             .border_b_1()
             .border_color(theme.line_subtle)
-            .child(div().flex_1().min_w_0().child(kit::search_input(&self.search_input, theme)))
+            .child(self.search_keyboard_scope(kit::search_input(&self.search_input, theme), cx))
             .child(self.filter_menu(theme, cx))
     }
 
@@ -110,7 +118,7 @@ impl SessionsView {
         let label = pick(locale, "Filtrar sessões", "Filter sessions");
         let selected = self.filter;
         let color = if selected == SessionFilter::All { theme.muted } else { theme.accent };
-        let options = SessionFilter::ALL.map(|filter| (filter, filter_label(filter, locale)));
+        let options = SessionFilter::ALL.map(|filter| (filter, filter.label(locale)));
         let view = cx.entity().downgrade();
 
         Button::new("sessions-status-filter")
@@ -133,16 +141,6 @@ impl SessionsView {
                     }))
                 })
             })
-    }
-}
-
-fn filter_label(filter: SessionFilter, locale: &str) -> &'static str {
-    match filter {
-        SessionFilter::All => pick(locale, "Todas", "All"),
-        SessionFilter::Working => pick(locale, "Trabalhando", "Working"),
-        SessionFilter::Waiting => pick(locale, "aguardando você", "waiting for you"),
-        SessionFilter::Finished => pick(locale, "Concluídas", "Done"),
-        SessionFilter::Archived => pick(locale, "Arquivadas", "Archived"),
     }
 }
 

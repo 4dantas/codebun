@@ -23,7 +23,7 @@ pub(in crate::screens::files) struct TabReview {
     edited_rows: Vec<usize>,
     own_edits_pending: usize,
     lines: Option<gpui_kit::component::input::LineDecorationCollection>,
-    spaced: bool,
+    spacers: Vec<Spacer>,
     task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -65,6 +65,7 @@ pub(in crate::screens::files) fn attach(tab: &mut FileTab, editor: &Entity<gpui_
         }
     });
     tab.review._subscriptions.push(edits);
+    tab.review.spacers.clear();
     changed(tab, cx);
 }
 
@@ -80,7 +81,7 @@ fn refresh(tab: &mut FileTab, after: Duration, cx: &mut Context<FileTab>) {
     let Some((base, _)) = tab.review.base.clone() else {
         tab.review.task = None;
         tab.review.hunks = Rc::default();
-        decorate(tab, 0, cx);
+        decorate(tab, cx);
         return;
     };
     let version = tab.review.text_version;
@@ -92,9 +93,9 @@ fn refresh(tab: &mut FileTab, after: Duration, cx: &mut Context<FileTab>) {
         let work = cx.background_executor().spawn(async move {
             let absorbed = base_keeping_touched_hunks(&base, &text, &touched);
             let found_hunks = hunks(absorbed.as_deref().unwrap_or(&base), &text);
-            (absorbed, found_hunks, text.matches('\n').count() + 1)
+            (absorbed, found_hunks)
         });
-        let (absorbed, found_hunks, rows) = work.await;
+        let (absorbed, found_hunks) = work.await;
         let _ = this.update(cx, |tab, cx| {
             if tab.review.text_version != version {
                 return;
@@ -105,7 +106,7 @@ fn refresh(tab: &mut FileTab, after: Duration, cx: &mut Context<FileTab>) {
             }
             tab.review.hunks = Rc::new(found_hunks);
             tab.review.computed = version;
-            decorate(tab, rows, cx);
+            decorate(tab, cx);
             cx.notify();
         });
     }));
@@ -132,7 +133,7 @@ pub(super) fn up_to_date_hunks(tab: &mut FileTab, cx: &mut Context<FileTab>) -> 
     }
     tab.review.hunks = Rc::new(found_hunks);
     tab.review.computed = tab.review.text_version;
-    decorate(tab, text.matches('\n').count() + 1, cx);
+    decorate(tab, cx);
     tab.review.hunks.clone()
 }
 
@@ -164,7 +165,7 @@ pub(super) fn hunk_spacer(hunk: &Hunk, rows: usize) -> Spacer {
     if hunk.new.start < rows { Spacer::above(hunk.new.start, size) } else { Spacer::below(rows.saturating_sub(1), size) }
 }
 
-fn decorate(tab: &mut FileTab, rows: usize, cx: &mut Context<FileTab>) {
+fn decorate(tab: &mut FileTab, cx: &mut Context<FileTab>) {
     let Some(editor) = tab.editor.clone() else { return };
     let hunks = tab.review.hunks.clone();
     tab.set_agent_marks(hunks.iter().map(|hunk| hunk.new_bytes.clone()).collect(), cx);
@@ -173,12 +174,21 @@ fn decorate(tab: &mut FileTab, rows: usize, cx: &mut Context<FileTab>) {
         Some(lines) => lines.set_provider(added, cx),
         None => tab.review.lines = Some(editor.update(cx, |editor, cx| editor.create_line_decorations_collection(added, cx))),
     }
-    if hunks.is_empty() && !tab.review.spaced {
-        return;
-    }
-    tab.review.spaced = !hunks.is_empty();
-    let gaps: Option<Rc<dyn SpacerProvider>> = (!hunks.is_empty()).then(|| Rc::new(Gaps(hunks.iter().map(|hunk| hunk_spacer(hunk, rows)).collect())) as _);
-    editor.update(cx, |editor, cx| editor.set_spacer_provider(gaps, cx));
+    refresh_spacers(tab, cx);
+}
+
+pub(in crate::screens::files) fn refresh_spacers(tab: &mut FileTab, cx: &mut Context<FileTab>) {
+    use gpui_kit::component::input::RopeExt as _;
+
+    let Some(editor) = tab.editor.clone() else { return };
+    let rows = editor.read(cx).text().lines_len();
+    let gaps: Vec<_> = tab.review.hunks.iter().map(|hunk| hunk_spacer(hunk, rows))
+        .chain(tab.code_lens_rows().map(|row| Spacer::above(row, 1)))
+        .collect();
+    if gaps == tab.review.spacers { return; }
+    tab.review.spacers = gaps.clone();
+    let provider: Option<Rc<dyn SpacerProvider>> = (!gaps.is_empty()).then(|| Rc::new(Gaps(gaps)) as _);
+    editor.update(cx, |editor, cx| editor.set_spacer_provider(provider, cx));
 }
 
 pub(super) fn keep_hunk(tab: &mut FileTab, index: usize, cx: &mut Context<FileTab>) {

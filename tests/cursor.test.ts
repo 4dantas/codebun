@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CursorAdapter } from "../src/adapters/engines/cursor";
-import { connectionManifests } from "../src/adapters/engines/manifest";
+import { connectionManifest } from "../src/adapters/engines/manifest";
 import { parseCursorModels } from "../src/adapters/engines/cursor-models";
 import { cursorUsage } from "../src/adapters/engines/usage";
 import { AuthenticationRequiredError } from "../src/application/authentication";
@@ -549,7 +549,7 @@ test("Cursor starts disconnected with no preference and opens only after connect
   const checkoutRepo = await repository();
   const store = new Store(join(checkoutRepo.directory, "state/db"));
   const native = fakeAdapters();
-  const plugins = new AgentConnections(store, native, connectionManifests);
+  const plugins = new AgentConnections(store, native, connectionManifest);
   const options: SessionOptions = {
     actorId: "plugin-test",
     cwd: checkoutRepo.repo,

@@ -7,6 +7,7 @@ use crate::screens::whiteboard::scene::{self, Scene};
 
 impl Board {
     pub(super) fn down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_playback(cx);
         self.focus.focus(window, cx);
         self.commit_text(cx);
         let pointer = self.to_scene(event.position);

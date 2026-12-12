@@ -23,12 +23,12 @@ pub enum TransferError {
 impl TransferError {
     pub fn text(self, is_portuguese: bool) -> &'static str {
         let (portuguese, english) = match self {
-            Self::RootOperation => ("Selecione arquivos ou pastas dentro do workspace.", "Select files or folders inside the workspace."),
+            Self::RootOperation => ("Selecione arquivos ou pastas dentro do projeto.", "Select files or folders inside the project."),
             Self::Recursive => ("Uma pasta não pode ser colocada dentro de si mesma.", "A folder cannot be placed inside itself."),
             Self::SameFolder => ("O item já está nesta pasta.", "The item is already in this folder."),
             Self::Collision => ("Já existe um item chamado {name} no destino.", "An item named {name} already exists at the destination."),
             Self::Duplicate => ("Os itens selecionados têm o mesmo nome: {name}.", "The selected items have the same name: {name}."),
-            Self::Unavailable => ("Escolha uma pasta disponível do workspace.", "Choose an available workspace folder."),
+            Self::Unavailable => ("Escolha uma pasta disponível do projeto.", "Choose an available project folder."),
         };
         if is_portuguese { portuguese } else { english }
     }

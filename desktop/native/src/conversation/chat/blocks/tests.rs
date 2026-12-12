@@ -412,6 +412,10 @@ fn finished_trail_summarizes_thought_time_counts_and_failures() {
             (None, true),
         ]
     );
+    assert_eq!(
+        trail_summary(&items, "pt").into_iter().map(|part| part.compact).collect::<Vec<_>>(),
+        ["12s", "5", "2", "1"]
+    );
     let untimed = shared([thought(1, 0), tool(2, 0, "edit", "completed")]);
     assert_eq!(
         words(&trail_items(&untimed, None, false, false), "en"),
@@ -659,6 +663,18 @@ fn parse_step_accepts_json_with_a_string_title_and_preserves_legacy_text() {
             kind: Some(ToolKind::Read),
             target: Some("a.ts".into()),
             detail: Some("a reason".into()),
+            ..ToolStep::default()
+        }
+    );
+    assert_eq!(
+        parse_step(r#"{"title":"Delegou a","progress":"Delegando a","server":"codebun","target":"Iris","state":"done"}"#),
+        ToolStep {
+            title: "Delegou a".into(),
+            state: "done".into(),
+            target: Some("Iris".into()),
+            server: Some("codebun".into()),
+            progress: Some("Delegando a".into()),
+            ..ToolStep::default()
         }
     );
     for text in [

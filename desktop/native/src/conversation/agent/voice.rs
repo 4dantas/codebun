@@ -34,6 +34,7 @@ pub struct Recording {
     model: Entity<Model>,
     state: Option<String>,
     history: [f32; BARS],
+    preview: String,
     since: Option<Instant>,
     clock: Option<Task<()>>,
     _events: Subscription,
@@ -50,10 +51,19 @@ impl Recording {
                 this.history[0] = level(payload);
                 cx.notify();
             }
+            ModelEvent::Other(name, payload) if name == "dictationTextChunk" && this.active() => {
+                if let Some(piece) = payload.as_str().map(str::trim).filter(|piece| !piece.is_empty()) {
+                    if !this.preview.is_empty() {
+                        this.preview.push(' ');
+                    }
+                    this.preview.push_str(piece);
+                    cx.notify();
+                }
+            }
             ModelEvent::Changed(changed) if changed.snapshot => this.sync(cx),
             _ => {}
         });
-        let mut this = Self { model, state: None, history: [0.; BARS], since: None, clock: None, _events };
+        let mut this = Self { model, state: None, history: [0.; BARS], preview: String::new(), since: None, clock: None, _events };
         this.sync(cx);
         this
     }
@@ -64,6 +74,9 @@ impl Recording {
             return;
         }
         let recording = next.as_deref() == Some("recording");
+        if next.is_none() || next.as_deref() == Some("starting") {
+            self.preview.clear();
+        }
         self.state = next;
         self.history = [0.; BARS];
         self.since = recording.then(Instant::now);
@@ -157,7 +170,10 @@ impl Render for Recording {
                     .min_w_0()
                     .text_size(theme.text_sm.size)
                     .text_color(if recording { theme.fg } else { theme.muted })
-                    .child(label),
+                    .child(label)
+                    .when(!self.preview.is_empty(), |status| {
+                        status.child(div().truncate().text_color(theme.muted).child(self.preview.clone()))
+                    }),
             )
             .child(
                 kit::icon_button("dictation-discard", "X", pick(locale, "Descartar gravação (Esc)", "Discard recording (Esc)"), &theme)

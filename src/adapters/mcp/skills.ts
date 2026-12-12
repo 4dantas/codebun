@@ -6,11 +6,13 @@ import {
   readJsonArray,
   skillRegistryFile,
   skillsDir,
+  withRegistryFile,
   writeJson,
 } from "./registry-files";
-import { writeAtomic } from "./write-atomic";
+import { isEnabledInProject, setProjectVisibility } from "./project-visibility";
+import { DEFAULT_FILE_MODE, writeAtomic } from "./write-atomic";
 
-function parseFrontmatter(markdown: string): {
+export function parseFrontmatter(markdown: string): {
   name?: string;
   description?: string;
 } {
@@ -22,6 +24,7 @@ function parseFrontmatter(markdown: string): {
     if (!keyValueMatch) continue;
     const key = keyValueMatch[1]!.toLowerCase();
     const unquoted = keyValueMatch[2]!.trim().replace(/^["']|["']$/g, "");
+    if (/^[>|][-+]?$/.test(unquoted)) continue;
     if (key === "name") meta.name = unquoted;
     else if (key === "description") meta.description = unquoted;
   }
@@ -38,7 +41,11 @@ function normalizeSkillName(name: string): string {
   return clean;
 }
 
-export async function listManagedSkills(): Promise<ManagedSkill[]> {
+export function listManagedSkills(): Promise<ManagedSkill[]> {
+  return withRegistryFile(skillRegistryFile(), readManagedSkillRegistry);
+}
+
+async function readManagedSkillRegistry(): Promise<ManagedSkill[]> {
   const indexedSkills = await readJsonArray<ManagedSkill>(skillRegistryFile());
   const known = new Map(indexedSkills.map((skill) => [skill.name, skill]));
   const directories = await readdir(skillsDir(), { withFileTypes: true }).catch(
@@ -114,17 +121,26 @@ export async function installManagedSkill(input: {
   );
   const description =
     input.description?.trim() || frontmatter.description || undefined;
+  return withRegistryFile(skillRegistryFile(), () => saveManagedSkill({ name, markdown, source, description }));
+}
+
+async function saveManagedSkill(
+  { name, markdown, source, description }: { name: string; markdown: string; source: string; description?: string },
+): Promise<ManagedSkill> {
   const targetDir = join(skillsDir(), name);
   const targetFile = join(targetDir, "SKILL.md");
   await mkdir(targetDir, { recursive: true });
   await writeAtomic(
     targetFile,
     markdown.endsWith("\n") ? markdown : markdown + "\n",
+    DEFAULT_FILE_MODE,
   );
 
-  const skills = await listManagedSkills();
+  const skills = await readManagedSkillRegistry();
+  const previous = skills.find((skill) => skill.name === name);
   const record: ManagedSkill = {
     name,
+    ...(previous?.disabledProjects ? { disabledProjects: previous.disabledProjects } : {}),
     ...(description ? { description } : {}),
     enabled: true,
     source,
@@ -140,36 +156,41 @@ export async function installManagedSkill(input: {
 export async function toggleManagedSkill(
   name: string,
   enabled: boolean,
+  projectPath?: string,
 ): Promise<ManagedSkill> {
-  const skills = await listManagedSkills();
-  const index = skills.findIndex((skill) => skill.name === name);
-  if (index < 0) throw new Error(t("registry.skillNotFound", { name }));
-  const updated: ManagedSkill = { ...skills[index]!, enabled };
-  skills[index] = updated;
-  await writeJson(skillRegistryFile(), skills);
-  return updated;
+  return withRegistryFile(skillRegistryFile(), async () => {
+    const skills = await readManagedSkillRegistry();
+    const index = skills.findIndex((skill) => skill.name === name);
+    if (index < 0) throw new Error(t("registry.skillNotFound", { name }));
+    const skill = skills[index]!;
+    const updated = { ...skill, ...setProjectVisibility(skill, enabled, projectPath) };
+    skills[index] = updated;
+    await writeJson(skillRegistryFile(), skills);
+    return updated;
+  });
 }
 
 export async function removeManagedSkill(name: string): Promise<void> {
-  const skills = await listManagedSkills();
-  const next = skills.filter((skill) => skill.name !== name);
-  await writeJson(skillRegistryFile(), next);
-  await rm(join(skillsDir(), name), { recursive: true, force: true }).catch(
-    () => {},
-  );
+  return withRegistryFile(skillRegistryFile(), async () => {
+    const skills = await readManagedSkillRegistry();
+    const next = skills.filter((skill) => skill.name !== name);
+    await writeJson(skillRegistryFile(), next);
+    await rm(join(skillsDir(), name), { recursive: true, force: true }).catch(
+      () => {},
+    );
+  });
 }
 
-export async function activeManagedSkills(): Promise<ManagedSkill[]> {
-  return (await listManagedSkills()).filter((skill) => skill.enabled);
+export async function activeManagedSkills(projectPath?: string): Promise<ManagedSkill[]> {
+  return (await listManagedSkills()).filter((skill) => isEnabledInProject(skill, projectPath));
 }
 
 export async function readManagedSkill(
   name: string,
+  projectPath?: string,
 ): Promise<{ skill: ManagedSkill; content: string }> {
-  const skills = await listManagedSkills();
-  const skill =
-    skills.find((skill) => skill.name === name && skill.enabled) ??
-    skills.find((skill) => skill.name === name);
+  const skills = projectPath ? await activeManagedSkills(projectPath) : await listManagedSkills();
+  const skill = skills.find((skill) => skill.name === name);
   if (!skill) throw new Error(t("registry.skillNotFound", { name }));
   const content = await readFile(skill.path, "utf8");
   return { skill, content };

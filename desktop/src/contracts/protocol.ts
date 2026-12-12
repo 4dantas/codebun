@@ -23,13 +23,13 @@ import type {
   Task,
   ToolStep,
   Usage,
-  AgentFileWrite,
 } from "../../../src/domain/types";
 import type { LearningMode } from "../../../src/domain/models/types";
 import type { LoginRequest } from "../../../src/domain/authentication";
-import type { AgentUpdate } from "../../../src/domain/updates";
+import type { AgentUpdate, AppUpdate } from "../../../src/domain/updates";
 import type { Limits } from "../../../src/domain/limits";
 import type { AgentConnectionStatus } from "../../../src/domain/agent-connections";
+import type { RegistryAgentListing, RegistryCatalogue } from "../../../src/domain/agent-registry";
 import type { FeatureManifest } from "../features/api/manifest";
 import type { RtkStatus } from "../../../src/domain/rtk";
 import type { ProfiledModel } from "../../../src/domain/models/types";
@@ -40,7 +40,12 @@ import type {
   ExternalTargetId,
   ExternalTargetStatus,
   ManagedMcp,
+  ManagedMcpInput,
   ManagedSkill,
+  DiscoveredMcp,
+  McpRegistryTestResult,
+  McpSignIn,
+  McpWarning,
 } from "../../../src/domain/mcp-registry";
 import type { ExtensionId, ExtensionInstallResult, IconPackSnapshot } from "./extensions";
 import type { ThemeId, ThemeScope, ThemeSnapshot } from "./themes";
@@ -108,8 +113,11 @@ export interface Snapshot {
   revision: number;
   version: string;
   locale: Locale;
+  notificationsEnabled: boolean;
   welcome: boolean;
   conversation: Conversation;
+  sessionState?: SessionState;
+  failedBackgroundSessions?: string[];
   principal: {
     id: string;
     engine: EngineId;
@@ -136,7 +144,9 @@ export interface Snapshot {
   routingLearning: LearningMode;
   autoEscalate: boolean;
   reviewDeliveries: boolean;
+  sessionAutoArchiveDays: number;
   updates: AgentUpdate[];
+  appUpdate: AppUpdate | null;
   availability: { workspace: Availability; session?: Availability; agents: EngineId[] };
   limits: Limits;
   limitRange: Record<keyof Limits, { min: number; max: number }>;
@@ -172,14 +182,24 @@ export interface ProjectSummary {
   name: string;
   archived: boolean;
   current: boolean;
+  missing?: boolean;
+}
+
+export interface ProjectFolder {
+  id: string;
+  name: string;
+  path: string;
+  available: boolean;
+  primary: boolean;
+  removable: boolean;
 }
 
 export interface VoiceState {
   supported: boolean;
   installed: boolean;
+  canDictate: boolean;
   downloadBytes: number;
   installing?: number;
-  whiteboardRecording?: "starting" | "recording" | "transcribing";
   dictation?: "starting" | "recording" | "transcribing";
   call?: {
     state: "connecting" | "listening" | "transcribing" | "thinking" | "speaking";
@@ -193,7 +213,7 @@ export interface VoiceState {
 
 export type { VoiceSettings };
 
-export type SessionState = "idle" | "running" | "waiting" | "finished";
+export type SessionState = "idle" | "running" | "waiting" | "finished" | "failed";
 
 export interface BackgroundSession {
   workspaceId: string;
@@ -253,6 +273,34 @@ export interface SessionSummary {
   unseen?: boolean;
   starred?: boolean;
   archived?: boolean;
+  snoozed?: boolean;
+  snoozedUntil?: string;
+  needsYou?: boolean;
+}
+
+export type SnoozeDuration = "hour" | "tomorrow" | "week";
+export const sessionAutoArchiveDayChoices = [0, 7, 14, 30, 90] as const;
+
+export type HostPressureKind = "memory" | "disk" | "cpu" | "io";
+export type HostPressureSeverity = "warning" | "critical";
+
+export interface HostPressure {
+  kinds: HostPressureKind[];
+  severity: HostPressureSeverity;
+  memoryAvailableBytes: number | null;
+  memoryTotalBytes: number | null;
+  diskFreeBytes: number | null;
+  diskTotalBytes: number | null;
+  diskPath: string | null;
+  heaviestAgent: {
+    actorId: string;
+    sessionId: string;
+    name: string;
+    engine: EngineId;
+    model?: string;
+    memoryBytes: number;
+    cpuPercent: number;
+  } | null;
 }
 
 export interface SessionsDelta {
@@ -282,7 +330,21 @@ export interface StorageMaintenance extends StorageReport {
   progress?: number;
 }
 
+export interface ConversationResource {
+  kind: "file" | "page";
+  target: string;
+  line?: number;
+}
+
 export interface Commands extends MemoryCommands, DocumentCommands {
+  editorState(input: {
+    path: string | null;
+    line?: number;
+    column?: number;
+    selection?: { startLine: number; endLine: number; text: string };
+    openPaths: string[];
+    unsavedPaths: string[];
+  }): null;
   storageMaintenance(input?: { clean: true }): StorageMaintenance;
   remoteStatus(): RemoteStatus;
   remoteStart(input: { address: string }): RemoteStatus;
@@ -296,10 +358,13 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   setSideConversationModel(input: { model: string }): void;
   closeSideConversation(): void;
   stopSessionWork(): void;
+  stopHeaviestAgent(input: { actorId: string }): void;
+  conversationResources(input: { conversationId: string }): { outputs: ConversationResource[]; attachments: ConversationResource[] };
   checkpointList(input: { messageId?: number }): ChatCheckpoint[];
   checkpointReview(input: { ref: string; rootId: string }): { patch: string; truncated: boolean };
   checkpointRestore(input: { ref: string; rootId: string }): { status: string; backup: { ref: string }; message?: string };
   saveDraft(input: { conversationId?: string; text: string; attachments: Attachment[] }): void;
+  promptHistory(): string[];
   answerPermission(input: { id: string; answer: PermissionAnswer }): void;
   queueRemove(input: { id: string }): boolean;
   queueSendNow(input: { id: string }): void;
@@ -326,6 +391,7 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   cleanWorktrees(): { count: number; bytes: number };
   setReviewDeliveries(input: { enabled: boolean }): void;
   agentUpdate(input?: { engine?: EngineId }): void;
+  appUpdate(input: { version: string }): void;
   reviewStart(input: { taskId: string } | { rootId: string }): void;
   decideReviewFinding(input: { id: string; finding: string; action: "fix" | "invalidate" }): void;
   setLimits(input: Partial<Limits>): void;
@@ -342,6 +408,10 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   pluginConnect(input: { id: EngineId }): void;
   pluginDisconnect(input: { id: EngineId }): void;
   pluginsRefresh(): void;
+  agentRegistryList(input?: { query?: string }): RegistryCatalogue;
+  agentRegistryInstall(input: { id: string }): RegistryAgentListing;
+  agentRegistryCancel(input: { id: string }): void;
+  agentRegistryRemove(input: { id: string }): void;
   login(input: { engine: EngineId }): TerminalInfo;
   loginDismiss(input: { engine: EngineId }): void;
   usageRefresh(): void;
@@ -378,21 +448,24 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   sessionMove(input: { id: string; folder: string | null }): void;
   setSessionStarred(input: { id: string; starred: boolean }): void;
   sessionArchive(input: { id: string; archived: boolean }): void;
+  sessionSnooze(input: { id: string; snoozed: boolean; duration?: SnoozeDuration }): void;
+  sessionMoveToProject(input: { id: string; path: string }): void;
+  setSessionAutoArchiveDays(input: { days: number }): void;
   sessionDelete(input: { id: string }): void;
   workspaces(): string[];
   workspaceOpen(input: { path: string }): void;
   workspacePick(): boolean;
-  workspaceAddFolder(): boolean;
   rootSelect(input: { id: string }): void;
   projectSessions(input: { path: string }): SessionSummary[];
   projectArchive(input: { path: string; archived: boolean }): void;
   projectRemove(input: { path: string }): void;
+  projectRelocate(input: { path: string }): { path: string } | null;
+  projectFolders(input?: { path?: string }): ProjectFolder[];
+  projectFolderAdd(input?: { path?: string }): boolean;
+  projectFolderRemove(input: { path?: string; id: string }): void;
 
   voiceInstall(): void;
-  whiteboardRecord(): void;
-  whiteboardStop(): void;
-  whiteboardCancel(): void;
-  planWhiteboardDrawing(input: { speech: string; scene: unknown[]; conversationId: string }): unknown[];
+  planWhiteboardDrawing(input: { request: string; scene: unknown[]; conversationId: string }): unknown[];
   dictationStart(): void;
   dictationStop(): string | null;
   dictationCancel(): void;
@@ -436,10 +509,18 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   setNotificationsEnabled(input: { enabled: boolean }): void;
   openExternal(input: { url: string }): void;
 
-  mcpRegistryList(): { servers: ManagedMcp[]; curated: CuratedMcp[] };
-  mcpRegistrySave(input: Omit<ManagedMcp, "installedAt">): ManagedMcp;
-  mcpRegistryToggle(input: { name: string; enabled: boolean }): ManagedMcp;
+  mcpRegistryList(): {
+    servers: Array<ManagedMcp & { signIn: McpSignIn }>;
+    curated: CuratedMcp[];
+    warnings?: McpWarning[];
+  };
+  mcpRegistrySave(input: ManagedMcpInput): ManagedMcp;
+  mcpRegistryToggle(input: { name: string; enabled: boolean; projectPath?: string }): ManagedMcp;
+  mcpRegistryTest(input: { name: string; projectPath?: string }): McpRegistryTestResult;
+  mcpRegistryDiscover(): { servers: DiscoveredMcp[] };
   mcpRegistryRemove(input: { name: string }): void;
+  mcpOAuthStart(input: { name: string }): { authorizationUrl: string };
+  mcpOAuthSignOut(input: { name: string }): void;
   mcpProxyTargets(): { targets: ExternalTargetStatus[]; snippet: string };
   mcpProxyConnect(input: { target: ExternalTargetId }): ExternalTargetStatus;
   mcpProxyDisconnect(input: { target: ExternalTargetId }): ExternalTargetStatus;
@@ -450,7 +531,7 @@ export interface Commands extends MemoryCommands, DocumentCommands {
     content?: string;
     description?: string;
   }): ManagedSkill;
-  skillRegistryToggle(input: { name: string; enabled: boolean }): ManagedSkill;
+  skillRegistryToggle(input: { name: string; enabled: boolean; projectPath?: string }): ManagedSkill;
   skillRegistryRemove(input: { name: string }): void;
 }
 
@@ -468,19 +549,19 @@ export interface Events {
   snapshot: SnapshotDelta;
   transcript: TranscriptDelta;
   sessions: SessionsDelta;
+  hostPressure: HostPressure | null;
   callTranscript: TranscriptDelta;
   modal: ModalView | null;
   toast: { kind: "info" | "error"; text: string };
   terminalData: { id: string; outputText: string };
   microphoneLevel: number;
   callSpeech: { text: string; level: number; rowId: number | null; script: string };
-  whiteboardSpeech: { conversationId: string; speech: string; fromCall: boolean };
+  whiteboardRequest: { conversationId: string; request: string };
   callHearing: string;
   dictationTextChunk: string;
   navigate: { view: "task"; id: string } | { view: "documents" };
   restoreDraft: { text: string; attachments: Attachment[] };
   closeRequested: null;
-  agentFileWritten: AgentFileWrite;
   panelShow: { conversationId: string; url?: string; path?: string; line?: number };
   plugin: { id: string; name: string; payload: unknown };
 }

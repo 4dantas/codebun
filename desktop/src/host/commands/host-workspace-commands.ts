@@ -1,16 +1,12 @@
 import type { RootFolder } from "../../../../src/domain/types";
 import { t } from "../../../../src/i18n/core";
 import type { DesktopSession } from "../ports/session-port";
-import {
-  enclosingWorkspace,
-  findWorkspaces,
-  identity,
-  readWorkspaceFolder,
-} from "../../../../src/adapters/workspace/load";
-import { derivedT } from "../sessions/derived-conversation";
 import type { Handlers } from "../ports/host-ports";
 import { discoverCommands, markRunning, processes } from "./project-commands";
 import type { HostCommandsContext } from "../ports/host-command-context";
+
+import { sessionMutationCommands } from "./session-mutations";
+import { projectIdAt, projectPathOf } from "../sessions/host-projects";
 
 const reviewPatchLimit = 500_000;
 
@@ -56,6 +52,20 @@ export function checkpointCommands<Session extends DesktopSession>(
   } satisfies Partial<Handlers>;
 }
 
+function sessionProjectPath<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+  sessionId: string,
+) {
+  const workspace = context.core.store.conversation(sessionId)?.workspace;
+  return (
+    (workspace && projectPathOf(context.core.store, workspace.id)) ??
+    context.parked.get(sessionId)?.source ??
+    workspace?.source ??
+    workspace?.folders[0]?.path ??
+    context.currentWorkspaceSource()
+  );
+}
+
 function emptySessionOfToday<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
   source: string,
@@ -63,7 +73,7 @@ function emptySessionOfToday<Session extends DesktopSession>(
   const store = context.core.store;
   const today = new Date().toDateString();
   return context
-    .sessionList(identity(source))
+    .sessionList(projectIdAt(store, source))
     .find(
       (session) =>
         !session.running &&
@@ -82,15 +92,11 @@ export function sessionCommands<Session extends DesktopSession>(
   return {
     sessions: () => context.sessionList(),
     sessionOpen: ({ id }) => {
-      if (context.core.store.isSessionArchived(id))
-        context.core.store.setSessionArchived(id, false);
-      return context.openWorkspace(
-        context.parked.get(id)?.source ??
-          context.core.store.conversation(id)?.workspace.source ??
-          context.core.store.conversation(id)?.workspace.folders[0]?.path ??
-          context.currentWorkspaceSource(),
-        id,
-      );
+      const { store } = context.core;
+      store.setSessionArchived(id, false);
+      store.setSessionSnoozed(id, false);
+      store.acknowledgeFollowUp(id);
+      return context.openWorkspace(sessionProjectPath(context, id), id);
     },
     sessionNew: (input) => {
       const openEmptyOrNewSession = () => {
@@ -113,23 +119,7 @@ export function sessionCommands<Session extends DesktopSession>(
     },
     sessionDerive: (input) => context.deriveSession(input),
     sessionDuplicate: ({ id }) => context.duplicateSession(id),
-    sessionRename: ({ id, title }) => {
-      const validTitle = context.validSessionName(title);
-      const { store, conversation } = context.core;
-      const renamedConversation =
-        id === conversation.id
-          ? conversation
-          : (context.parked.get(id)?.core.conversation ??
-            store.conversation(id));
-      if (
-        !renamedConversation ||
-        renamedConversation.workspace.id !== conversation.workspace.id
-      )
-        throw new Error(derivedT(context.locale, "noSession"));
-      renamedConversation.title = validTitle;
-      store.saveConversation(renamedConversation);
-      context.schedule();
-    },
+    ...sessionMutationCommands(context),
     sessionFolders: () =>
       context.core.store.folders(context.core.conversation.workspace.id),
     sessionFolderCreate: ({ name }) => ({
@@ -147,96 +137,19 @@ export function sessionCommands<Session extends DesktopSession>(
       context.core.store.deleteFolder(context.existingFolderId(id));
       context.schedule();
     },
-    sessionMove: ({ id, folder }) => {
-      const store = requireSessionInCurrentWorkspace(context, id);
-      store.moveSession(
-        id,
-        folder === null ? null : context.existingFolderId(folder),
-      );
-      context.schedule();
-    },
-    setSessionStarred: ({ id, starred }) => {
-      const store = requireSessionInCurrentWorkspace(context, id);
-      store.setSessionStar(id, starred === true);
-      context.schedule();
-    },
-    sessionArchive: ({ id, archived }) => {
-      const store = requireSessionInCurrentWorkspace(context, id);
-      store.setSessionArchived(id, archived === true);
-      context.schedule();
-    },
-    sessionDelete: async ({ id }) => {
-      const session = context
-        .sessionList()
-        .find((summary) => summary.id === id);
-      if (!session) throw new Error(derivedT(context.locale, "noSession"));
-      if (session.running || session.heldElsewhere)
-        throw new Error(derivedT(context.locale, "deleteBusy"));
-      if (session.current)
-        await context.openWorkspace(context.currentWorkspaceSource(), "new");
-      if (context.core.conversation.id === id || context.parked.has(id))
-        throw new Error(derivedT(context.locale, "deleteBusy"));
-      context.core.store.deleteConversation(id);
-      context.schedule();
-    },
   } satisfies Partial<Handlers>;
-}
-
-function requireSessionInCurrentWorkspace<Session extends DesktopSession>(
-  context: HostCommandsContext<Session>,
-  sessionId: string,
-) {
-  const { store, conversation } = context.core;
-  if (store.conversation(sessionId)?.workspace.id !== conversation.workspace.id)
-    throw new Error(derivedT(context.locale, "noSession"));
-  return store;
 }
 
 export function workspaceCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
   return {
-    workspaces: async () => [
-      ...new Set([
-        ...context.recentWorkspaces(),
-        ...(await findWorkspaces(context.currentWorkspaceSource()).catch(
-          () => [],
-        )),
-      ]),
-    ],
+    workspaces: () => context.recentWorkspaces(),
     workspaceOpen: ({ path }) => context.openWorkspace(path, "last"),
-    workspaceAddFolder: async () => {
-      const core = context.core;
-      if (context.isWelcomeScreen) return false;
-      const path = await context.options.pickFolder();
-      if (!path) return false;
-      const folder = await readWorkspaceFolder(path);
-      if (core !== context.core || core.closing) return false;
-      if (!folder.available) throw new Error(t("core.folderUnavailable"));
-      const workspace = core.conversation.workspace;
-      const existing = workspace.folders.find((root) => root.id === folder.id);
-      if (existing?.available) return false;
-      if (!existing) core.store.addWorkspaceFolder(workspace.id, folder.path);
-      for (const session of context.liveSessions()) {
-        const current = session.conversation.workspace;
-        if (current.id !== workspace.id || session.closing) continue;
-        const folders = current.folders.some((root) => root.id === folder.id)
-          ? current.folders.map((root) => root.id === folder.id ? { ...folder, name: root.name } : root)
-          : [...current.folders, folder];
-        session.conversation.workspace = { ...current, folders };
-        session.store.saveConversation(session.conversation);
-        session.notify();
-      }
-      return true;
-    },
     workspacePick: async () => {
       const path = await context.options.pickFolder();
       if (!path) return false;
-      await context.openWorkspace(
-        (await enclosingWorkspace(path).catch(() => undefined)) || path,
-        "last",
-        path,
-      );
+      await context.openWorkspace(path, "last", path);
       return true;
     },
     rootSelect: ({ id }) =>

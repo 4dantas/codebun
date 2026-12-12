@@ -59,12 +59,13 @@ test("native session resources merge with disk ones without duplicates", () => {
     engine: "claude",
     inventory: [file("skill", "simplify"), file("mcp", "lp")],
     native: {
-      skill: [{ kind: "skill", name: "simplify", origin: "workspace", status: "n" }, { kind: "skill", name: "loop", origin: "builtin", status: "n" }],
+      skill: [{ kind: "skill", name: "simplify", origin: "workspace", status: "n" }, { kind: "skill", name: "loop", origin: "builtin", status: "n", description: "Run on an interval" }],
       command: [{ kind: "command", name: "compact", origin: "native", status: "Compactar" }],
       mcp: [{ kind: "mcp", name: "lp", origin: "native", status: "ok" }],
     },
   });
   expect(resources.skills.map((skill) => skill.name)).toEqual(["simplify", "loop"]);
+  expect(resources.skills[1]?.description).toBe("Run on an interval");
   expect(resources.skills[1]?.scope).toBe("native");
   expect(resources.commands).toEqual([{ name: "compact", description: "Compactar", native: true }]);
   expect(resources.mcp.map((server) => server.name)).toEqual(["lp"]);
@@ -98,7 +99,7 @@ test("the host answers agentResources from disk skills", async () => {
   const f = await fixture();
   cleanup.push(f.cleanup);
   await mkdir(join(f.repo, ".codex/skills/zz-demo"), { recursive: true });
-  await writeFile(join(f.repo, ".codex/skills/zz-demo/SKILL.md"), "# demo");
+  await writeFile(join(f.repo, ".codex/skills/zz-demo/SKILL.md"), "---\nname: zz-demo\ndescription: Draw a demo chart\n---\n# demo");
   await mkdir(join(f.repo, ".claude/skills/zz-claude"), { recursive: true });
   await writeFile(join(f.repo, ".claude/skills/zz-claude/SKILL.md"), "# demo");
   await writeFile(join(f.repo, "AGENTS.md"), "rules");
@@ -126,6 +127,7 @@ test("the host answers agentResources from disk skills", async () => {
   const codex = await host.handlers.agentResources({ engine: "codex" });
   expect(codex.engine).toBe("codex");
   expect(codex.skills.find((skill) => skill.name === "zz-demo")?.trigger).toBe("$zz-demo");
+  expect(codex.skills.find((skill) => skill.name === "zz-demo")?.description).toBe("Draw a demo chart");
   expect(codex.skills.some((skill) => skill.name === "zz-claude")).toBe(false);
   expect(codex.instructions.map((instruction) => instruction.name)).toContain("AGENTS.md");
   const claude = await host.handlers.agentResources({ engine: "claude" });

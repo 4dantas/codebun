@@ -1,9 +1,10 @@
-import { t } from "../../../../src/i18n/core";
+import { t, variants } from "../../../../src/i18n/core";
 import type { ControlServer } from "../../../../src/adapters/mcp/control";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
 import type { Workspace } from "../../../../src/domain/types";
 import { SessionOwnershipError } from "../../features/api/host";
-import { activeWork, working, type Parked } from "../sessions/session-activity";
+import { createEditorAccess } from "../sessions/editor-access";
+import { activeWork, readPrincipalFailure, working, type Parked } from "../sessions/session-activity";
 import type { SessionOwnership } from "../sessions/session-ownership";
 import type { DesktopSession } from "../ports/session-port";
 import type {
@@ -45,6 +46,7 @@ export async function prepareSession<Session extends DesktopSession>(
     reservation!.core = core;
     core.engineEnabled = plugins.connected;
     core.canRememberPrincipalDefaults = () => session === context.core;
+    core.editor = createEditorAccess(context, () => session === context.core);
     if (!id && title?.trim()) {
       core.conversation.title = title.trim();
       store.saveConversation(core.conversation);
@@ -105,6 +107,7 @@ export async function leaveCurrentSession<Session extends DesktopSession>(
   context: SessionSupervisionContext<Session>,
 ): Promise<void> {
   const core = context.core;
+  context.voice.dictationCancel();
   await context.voice.callEnd();
   await context.btw.close();
   core.off("change", context.onSessionChange);
@@ -165,22 +168,42 @@ export function reviewParkedSession<Session extends DesktopSession>(
   if (isWaiting && !parked.wasWaitingForPermission)
     context.toast("info", t("host.backgroundWaiting", { title }));
   parked.wasWaitingForPermission = isWaiting;
-  clearTimeout(parked.disposalTimer);
-  if (working(core)) return;
+  if (working(core)) {
+    clearTimeout(parked.disposalTimer);
+    parked.disposalTimer = undefined;
+    return;
+  }
+  if (parked.disposalTimer) return;
+  context.recordFinished(core.conversation.id, true);
+  const failure = readPrincipalFailure(core.store, core.conversation.id);
+  if (failure) {
+    const label = t(failure === "uncertain" ? "state.unknown" : "state.failed");
+    const notice = core.notice && !variants("state.idle").includes(core.notice) ? core.notice : undefined;
+    context.toast("error", [title, label, notice].filter(Boolean).join(" · "));
+  } else {
+    context.toast("info", t("host.backgroundDone", { title }));
+  }
+  scheduleParkedDisposal(context, parked);
+}
+
+function scheduleParkedDisposal<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  parked: Parked<Session>,
+): void {
+  const { core } = parked;
   parked.disposalTimer = setTimeout(
     () =>
       context.guarded("background disposal", async () => {
+        parked.disposalTimer = undefined;
         if (
           context.parked.get(core.conversation.id) !== parked ||
           working(core)
         )
           return;
         if (context.swapsInProgress > 0)
-          return reviewParkedSession(context, parked);
+          return scheduleParkedDisposal(context, parked);
         context.parked.delete(core.conversation.id);
         core.off("change", parked.onSessionChange);
-        context.recordFinished(core.conversation.id, true);
-        context.toast("info", t("host.backgroundDone", { title }));
         context.schedule();
         await close(context, core, parked.control);
       }),

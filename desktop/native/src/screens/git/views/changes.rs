@@ -144,7 +144,7 @@ impl GitView {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(self.diff_layout_toggle("changes", &view, theme))
+                .children(self.diff_layout_toggle(self.repository.diff.as_ref(), "changes", &view, theme))
                 .when(!self.repository.patch_error.is_empty(), |this| this.child(error_line(self.repository.patch_error.clone(), theme)))
                 .when_some(self.repository.diff.as_ref(), |this, diff| {
                     this.child(div().flex_1().min_h_0().child(self.diff_body(diff, Some((&view, path, *staged)), cx)))

@@ -1,4 +1,4 @@
-import type { Commands, Snapshot, TranscriptDelta } from "./protocol";
+import type { Commands, Snapshot, SnoozeDuration, TranscriptDelta } from "./protocol";
 
 export interface RemoteAddress {
   name: string;
@@ -30,7 +30,13 @@ export const remoteCommands = [
   "goalAction",
   "queueResume",
   "queueRemove",
+  "sessionRename",
+  "setSessionStarred",
+  "sessionArchive",
+  "sessionSnooze",
 ] as const satisfies readonly (keyof Commands)[];
+export const maxRemoteSessionTitleLength = 60;
+export const remoteSnoozeDurations = ["hour", "tomorrow", "week"] as const satisfies readonly SnoozeDuration[];
 export type RemoteCommand = (typeof remoteCommands)[number];
 export type RemoteCommandInput<K extends RemoteCommand> = K extends "submit"
   ? [input: { text: string }]

@@ -2,10 +2,30 @@ import { useEffect, useState } from "react";
 import type { SessionSummary } from "../../../contracts/protocol";
 import { call, useSnapshot } from "../../host/store";
 import { useT } from "../../i18n";
-import { Button, EmptyState, Problem, SessionsArt, Skeleton } from "../../design";
+import {
+  Button,
+  EmptyState,
+  Problem,
+  Select,
+  SessionsArt,
+  Skeleton,
+} from "../../design";
 import { Folder, SquarePen } from "../../design/icons";
-import { useExclusiveAction } from "../../host/exclusive-action";
+import {
+  useExclusiveAction,
+  type ExclusiveAction,
+} from "../../host/exclusive-action";
 import { ProjectGroups } from "./project-groups";
+import {
+  RenameSessionModal,
+  type RenameRequest,
+} from "./rename-session-modal";
+import { SessionActions } from "./session-actions";
+import {
+  listSessionsInFilter,
+  sessionFilters,
+  type SessionFilter,
+} from "./session-filter";
 import { rowFromSummary, SessionList } from "./session-list";
 
 const sessionRefreshMs = 5000;
@@ -69,11 +89,97 @@ function WorkspaceFolders({
   );
 }
 
+function SessionFilterSelect({
+  filter,
+  onChange,
+}: {
+  filter: SessionFilter;
+  onChange: (filter: SessionFilter) => void;
+}) {
+  const t = useT();
+  const labels = {
+    all: t("remote.filter.all"),
+    snoozed: t("remote.filter.snoozed"),
+    archived: t("remote.filter.archived"),
+  } satisfies Record<SessionFilter, string>;
+  return (
+    <Select
+      label={t("remote.filter")}
+      value={filter}
+      onChange={onChange}
+      options={sessionFilters.map((value) => ({ value, label: labels[value] }))}
+      className="w-full"
+    />
+  );
+}
+
+function FilteredSessions({
+  sessions,
+  disabled,
+  action,
+  onSelect,
+}: {
+  sessions: SessionSummary[];
+  disabled: boolean;
+  action: ExclusiveAction;
+  onSelect: (id: string) => void;
+}) {
+  const t = useT();
+  const [filter, setFilter] = useState<SessionFilter>("all");
+  const [renameRequest, setRenameRequest] = useState<RenameRequest>();
+  const shown = listSessionsInFilter(sessions.map(rowFromSummary), filter);
+  const closeRename = () =>
+    setRenameRequest((request) => request && { ...request, isOpen: false });
+  const rename = async (title: string) => {
+    const id = renameRequest!.id;
+    setRenameRequest((request) => request && { ...request, wasSubmitted: true });
+    if (await action.run(() => call("sessionRename", { id, title })))
+      closeRename();
+  };
+  return (
+    <>
+      <SessionFilterSelect filter={filter} onChange={setFilter} />
+      {shown.length ? (
+        <SessionList
+          label={t("remote.sessions")}
+          sessions={shown}
+          disabled={disabled}
+          onSelect={onSelect}
+          actions={(session) => (
+            <SessionActions
+              session={session}
+              disabled={disabled}
+              runChange={action.run}
+              onRename={() => setRenameRequest({ ...session, isOpen: true })}
+            />
+          )}
+        />
+      ) : (
+        <EmptyState
+          compact
+          className="remote-empty"
+          illustration={<SessionsArt />}
+          title={t("shell.empty.sessions.title")}
+        />
+      )}
+      <RenameSessionModal
+        request={renameRequest}
+        busy={action.busy}
+        error={renameRequest?.isOpen && renameRequest.wasSubmitted ? action.error : ""}
+        onRename={(title) => void rename(title)}
+        onClose={closeRename}
+      />
+    </>
+  );
+}
+
 function CurrentSessions({
   disabled,
+  action,
   onSelect,
 }: {
   disabled: boolean;
+  action: ExclusiveAction;
   onSelect: (id: string) => void;
 }) {
   const t = useT();
@@ -93,10 +199,10 @@ function CurrentSessions({
       />
     );
   return (
-    <SessionList
-      label={t("remote.sessions")}
-      sessions={sessions.map(rowFromSummary)}
+    <FilteredSessions
+      sessions={sessions}
       disabled={disabled}
+      action={action}
       onSelect={onSelect}
     />
   );
@@ -110,7 +216,8 @@ export function Sessions({
   onOpen: () => void;
 }) {
   const t = useT();
-  const { busy, error, run } = useExclusiveAction();
+  const action = useExclusiveAction();
+  const { busy, error, run } = action;
   const isLocked = disabled || busy;
   const openAfter = async (action: () => Promise<unknown>) => {
     if (await run(action)) onOpen();
@@ -140,6 +247,7 @@ export function Sessions({
         currentSessions={
           <CurrentSessions
             disabled={isLocked}
+            action={action}
             onSelect={(id) =>
               void openAfter(() => call("sessionOpen", { id }))
             }

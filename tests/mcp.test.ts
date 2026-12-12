@@ -28,7 +28,7 @@ test("MCP bridge reaches the same coordinator and rejects superseded-principal a
     const bridge = core.bridgeFor!(core.main);
     client = new Client({ name: "codebun-test", version: "1" });
     await client.connect(
-      new StdioClientTransport({ ...bridge, stderr: "pipe" }),
+      new StdioClientTransport({ ...bridge, env: { ...bridge.env, CODEBUN_CONTROL_ENGINE: "claude" }, stderr: "pipe" }),
     );
     const tools = (await client.listTools()).tools;
     expect(tools.map((t) => t.name)).toContain("spawn_agent");
@@ -36,8 +36,9 @@ test("MCP bridge reaches the same coordinator and rejects superseded-principal a
     expect(spawnTool.inputSchema.properties!.name).toMatchObject({ type: "string" });
     expect(spawnTool.inputSchema.required || []).not.toContain("name");
     const engineSchema = tools.find((tool) => tool.name === "spawn_agent")!
-      .inputSchema.properties!.engine as { enum: string[] };
-    expect(engineSchema.enum).toEqual([...engines]);
+      .inputSchema.properties!.engine as { anyOf: [{ enum: string[] }, { pattern: string }] };
+    expect(engineSchema.anyOf[0].enum).toEqual([...engines]);
+    expect(new RegExp(engineSchema.anyOf[1].pattern).test("acp:goose")).toBe(true);
     const contextTool = tools.find((tool) => tool.name === "get_context")!;
     expect(contextTool.inputSchema.properties!.after_message_id).toMatchObject({ type: "number" });
     const recordMessage = (text: string) => core.store.addMessage(core.conversation.id, core.main.id, "user", text);
@@ -252,7 +253,8 @@ test("MCP proposes sourced profiles for principal approval and routes task/tier 
     store.setPreference(modelsKey("claude"), JSON.stringify([{ id: "fixture-5-thinker", name: "Thinker", efforts: [] }]));
     await server.start();
     client = new Client({ name: "profile-test", version: "1" });
-    await client.connect(new StdioClientTransport({ ...core.bridgeFor!(core.main), stderr: "pipe" }));
+    const bridge = core.bridgeFor!(core.main);
+    await client.connect(new StdioClientTransport({ ...bridge, env: { ...bridge.env, CODEBUN_CONTROL_ENGINE: "claude" }, stderr: "pipe" }));
     const tools = (await client.listTools()).tools;
     expect(tools.map((tool) => tool.name)).toContain("propose_model_profile");
     const spawn = tools.find((tool) => tool.name === "spawn_agent")!;

@@ -8,7 +8,7 @@ import { t } from "../../i18n/core";
 import type { ManagedTool } from "../../ports/managed-tool";
 import type { Preferences } from "../../ports/persistence";
 import { engines, type EngineId, type SessionOptions } from "../../domain/types";
-import { manifestField, resolveEngineHome } from "../engines/manifest";
+import { agentManifest, resolveEngineHome } from "../engines/manifest";
 import { run } from "../process/process";
 
 export interface RtkOptions {
@@ -17,8 +17,6 @@ export interface RtkOptions {
 }
 
 
-export const rtkInitArgs: Record<EngineId, string[]> =
-  manifestField("rtkInitArgs");
 
 export const prefixCommandsInstruction =
   "RTK is installed: it prints the same information in compact form, so you spend fewer tokens. Prefix these shell commands with `rtk`: git (`rtk git status`, `rtk git diff`, `rtk git log`), search and listing (`rtk grep pattern src`, `rtk rg pattern`, `rtk ls src`, `rtk find . -name '*.ts'`), test, lint and build runners (`rtk cargo test`, `rtk pytest -q`, `rtk tsc`, `rtk npm run build`), `rtk gh …` and `rtk docker …`. In a chain, prefix each of them (`rtk git add . && rtk git commit -m msg`). Run every other command as it is, and run one of these without the prefix when you need its raw output. Never wrap a command in `rtk proxy`: it compacts nothing.";
@@ -270,7 +268,7 @@ export class Rtk implements ManagedTool<RtkStatus> {
   async initCommand(engine: EngineId): Promise<string[]> {
     const found = await this.detect();
     if (!found) throw new Error(t("rtk.notInstalled"));
-    return [found.executable, "init", ...rtkInitArgs[engine]];
+    return [found.executable, "init", ...agentManifest(engine).rtkInitArgs];
   }
 }
 

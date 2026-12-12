@@ -17,6 +17,7 @@ export interface TestRun {
   output: string;
   cases: TestCase[];
 }
+export type TestRunMode = "all" | "file" | "failed" | "single";
 export interface TestState {
   detected?: TestCommand;
   running: boolean;
@@ -25,7 +26,7 @@ export interface TestState {
 export interface Requests {
   state: { input: void; output: TestState };
   run: {
-    input: { mode: "all" | "file" | "failed"; file?: string };
+    input: { mode: TestRunMode; file?: string; testName?: string };
     output: TestState;
   };
 }
@@ -33,9 +34,53 @@ export interface Notices {
   state: TestState;
 }
 
+export function commandForSingleTest(
+  detected: TestCommand,
+  file: string | undefined,
+  testName: string | undefined,
+) {
+  const path = file?.trim() ?? "";
+  const name = testName?.trim() ?? "";
+  if (!name || name.startsWith("-") || /[\r\n]/.test(name))
+    throw new Error("Invalid test name");
+  if (
+    detected.runner !== "cargo" &&
+    (!path ||
+      path.startsWith("-") ||
+      path.startsWith("/") ||
+      path.split(/[\\/]/).includes(".."))
+  )
+    throw new Error("Invalid test file");
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (detected.runner === "cargo") return [...detected.command, name];
+  if (detected.runner === "go")
+    return [
+      ...detected.command,
+      path.includes("/") ? "./" + path.slice(0, path.lastIndexOf("/")) + "/..." : "./...",
+      "-run",
+      "^" + escapedName + "$",
+    ];
+  if (detected.runner === "pytest") return [...detected.command, `${path}::${name}`];
+  if (detected.runner === "script") throw new Error("Unsupported runner");
+  const flags =
+    detected.runner === "vitest"
+      ? ["--run"]
+      : detected.runner === "jest"
+        ? ["--watch=false"]
+        : [];
+  return [
+    ...detected.command,
+    ...(detected.separator ? ["--"] : []),
+    ...flags,
+    path,
+    "-t",
+    escapedName,
+  ];
+}
+
 export function commandFor(
   detected: TestCommand,
-  mode: "all" | "file" | "failed",
+  mode: Exclude<TestRunMode, "single">,
   file?: string,
   failed: string[] = [],
   failedNames: string[] = [],

@@ -28,6 +28,7 @@ function PrincipalCard({
 }) {
   const t = useT();
   const { engine, busy } = snapshot.principal;
+  const state = busy ? "running" : snapshot.sessionState === "failed" ? "failed" : "idle";
   return (
     <Card>
       <Card.Header className="remote-head">
@@ -40,8 +41,8 @@ function PrincipalCard({
             {t("orchestrator.principal")}
           </Card.Description>
         </div>
-        <Badge tone={busy ? "accent" : "neutral"}>
-          {t(`orchestrator.state.${busy ? "running" : "idle"}`)}
+        <Badge tone={stateTone[state] ?? "neutral"}>
+          {t(`orchestrator.state.${state}`)}
         </Badge>
       </Card.Header>
       <Card.Content className="gap-3">

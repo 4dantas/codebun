@@ -1,14 +1,19 @@
-import type { ManagedMcp } from "../../domain/mcp-registry";
 import { resolve } from "node:path";
-import type { PortableMcp } from "../../domain/types";
+import type { ManagedMcp, ManagedMcpInput, McpWarning } from "../../domain/mcp-registry";
+import type { CodebunInvocation, PortableMcp } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { mcpRegistryFile, readJsonArray, writeJson } from "./registry-files";
+import { isPortableMcpReference } from "./environment-references";
+import { isEnabledInProject, setProjectVisibility } from "./project-visibility";
+import { assertHttpUrl, resolveManagedMcp } from "./registry-resolution";
+import { hasLiteralSecrets, removeUnusedMcpSecrets, storeMcpOAuthSecret, storeMcpSecrets } from "./registry-secrets";
+import { mcpRegistryFile, readJsonArray, withRegistryFile, writeJson } from "./registry-files";
+import { mcpSignInState, removeOAuthSignIn } from "./oauth/credentials";
 
 export { CURATED_MCPS } from "./curated-mcps";
 export { registryRoot } from "./registry-files";
 export * from "./skills";
 
-function validateMcpName(name: string): string {
+export function validateMcpName(name: string): string {
   const clean = name.trim();
   if (!clean || clean === "codebun" || clean === "codebun-proxy") {
     throw new Error(t("mcp.reservedName", { name: clean || "codebun" }));
@@ -20,20 +25,31 @@ function validateMcpName(name: string): string {
 }
 
 function sanitizeStringRecord(
-  value?: Record<string, string>,
+  fields?: Record<string, string>,
 ): Record<string, string> | undefined {
-  if (!value) return undefined;
-  const entries = Object.entries(value)
-    .map(([key, value]) => [key.trim(), String(value)] as const)
+  if (!fields) return undefined;
+  const entries = Object.entries(fields)
+    .map(([key, template]) => [key.trim(), String(template)] as const)
     .filter(([key]) => key.length > 0);
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
-export async function listManagedMcps(): Promise<ManagedMcp[]> {
-  return readJsonArray<ManagedMcp>(mcpRegistryFile());
+async function readManagedMcpRegistry(): Promise<ManagedMcp[]> {
+  const mcps = await readJsonArray<ManagedMcp>(mcpRegistryFile());
+  if (!mcps.some(hasLiteralSecrets)) return mcps;
+  const migrated: ManagedMcp[] = [];
+  for (const server of mcps) {
+    migrated.push(hasLiteralSecrets(server) ? await storeMcpSecrets(server) : server);
+  }
+  await writeJson(mcpRegistryFile(), migrated);
+  return migrated;
 }
 
-type McpInput = Omit<ManagedMcp, "installedAt"> & { installedAt?: string };
+export function listManagedMcps(): Promise<ManagedMcp[]> {
+  return withRegistryFile(mcpRegistryFile(), readManagedMcpRegistry);
+}
+
+type McpInput = ManagedMcpInput & { installedAt?: string };
 
 function stdioFields(input: McpInput, name: string) {
   const command = input.command?.trim() ?? "";
@@ -50,20 +66,9 @@ function stdioFields(input: McpInput, name: string) {
   };
 }
 
-function assertHttpUrl(url: string) {
-  let protocol = "";
-  try {
-    protocol = new URL(url).protocol;
-  } catch {
-    throw new Error(t("mcp.urlProtocol"));
-  }
-  if (protocol !== "http:" && protocol !== "https:")
-    throw new Error(t("mcp.urlProtocol"));
-}
-
 function httpFields(input: McpInput) {
   const url = input.url?.trim() ?? "";
-  assertHttpUrl(url);
+  if (!isPortableMcpReference(url)) assertHttpUrl(url);
   const headers = sanitizeStringRecord(input.headers);
   return {
     transport: "http" as const,
@@ -72,7 +77,7 @@ function httpFields(input: McpInput) {
   };
 }
 
-export async function upsertManagedMcp(input: McpInput): Promise<ManagedMcp> {
+function createManagedMcp(input: McpInput, previous?: ManagedMcp): ManagedMcp {
   const name = validateMcpName(input.name);
   const scope = input.scope === "project" ? "project" : "global";
   const projectPath =
@@ -82,7 +87,9 @@ export async function upsertManagedMcp(input: McpInput): Promise<ManagedMcp> {
   }
   const connection =
     input.transport === "http" ? httpFields(input) : stdioFields(input, name);
-  const record: ManagedMcp = {
+  const disabledProjects = input.disabledProjects?.map((projectPath) => resolve(projectPath)) ?? previous?.disabledProjects;
+  const oauth = connection.transport === "http" ? (input.oauth ?? previous?.oauth) : undefined;
+  return {
     name,
     enabled: input.enabled ?? true,
     scope,
@@ -91,84 +98,80 @@ export async function upsertManagedMcp(input: McpInput): Promise<ManagedMcp> {
     ...(input.description?.trim()
       ? { description: input.description.trim() }
       : {}),
-    installedAt: input.installedAt || new Date().toISOString(),
+    installedAt: input.installedAt || previous?.installedAt || new Date().toISOString(),
+    ...(disabledProjects ? { disabledProjects } : {}),
+    ...(input.secrets ? { secrets: input.secrets } : {}),
+    ...(oauth ? { oauth: { clientId: oauth.clientId, hasClientSecret: oauth.hasClientSecret ?? previous?.oauth?.hasClientSecret, scopes: oauth.scopes } } : {}),
   };
-
-  const mcps = await listManagedMcps();
-  const next = mcps.filter((server) => server.name !== name);
-  next.push(record);
-  await writeJson(mcpRegistryFile(), next);
-  return record;
 }
 
-export async function toggleManagedMcp(
-  name: string,
-  enabled: boolean,
-): Promise<ManagedMcp> {
-  const mcps = await listManagedMcps();
-  const index = mcps.findIndex((server) => server.name === name);
-  if (index < 0) throw new Error(t("registry.mcpNotFound", { name }));
-  const updated: ManagedMcp = { ...mcps[index]!, enabled };
-  mcps[index] = updated;
-  await writeJson(mcpRegistryFile(), mcps);
-  return updated;
-}
-
-export async function removeManagedMcp(name: string): Promise<void> {
-  const mcps = await listManagedMcps();
-  const next = mcps.filter((server) => server.name !== name);
-  await writeJson(mcpRegistryFile(), next);
-}
-
-function expandRegistryValue(value: string, cwd?: string): string {
-  return value.replace(/\$\{([^}]+)\}/g, (full, variable: string) => {
-    if (variable === "workspaceFolder" && cwd) return cwd;
-    if (variable.startsWith("env:"))
-      return process.env[variable.slice(4)] ?? full;
-    return full;
+export function upsertManagedMcp(input: McpInput): Promise<ManagedMcp> {
+  return withRegistryFile(mcpRegistryFile(), async () => {
+    const mcps = await readManagedMcpRegistry();
+    const previous = mcps.find((server) => server.name === input.name.trim());
+    const stored = await storeMcpSecrets(createManagedMcp(input, previous), previous);
+    const server = await storeMcpOAuthSecret(stored, input.oauth?.clientSecret);
+    await writeJson(mcpRegistryFile(), [...mcps.filter(({ name }) => name !== server.name), server]);
+    if (previous) await removeUnusedMcpSecrets(previous, server);
+    if (previous?.oauth && previous.url !== server.url) await removeOAuthSignIn(previous);
+    return server;
   });
 }
 
-function isInScope(server: ManagedMcp, resolvedCwd: string | undefined) {
-  if (server.scope !== "project") return true;
-  if (!resolvedCwd || !server.projectPath) return false;
-  return resolve(server.projectPath) === resolvedCwd;
+export function toggleManagedMcp(
+  name: string,
+  enabled: boolean,
+  projectPath?: string,
+): Promise<ManagedMcp> {
+  return withRegistryFile(mcpRegistryFile(), async () => {
+    const mcps = await readManagedMcpRegistry();
+    const index = mcps.findIndex((server) => server.name === name);
+    const server = mcps[index];
+    if (!server) throw new Error(t("registry.mcpNotFound", { name }));
+    const updated = { ...server, ...setProjectVisibility(server, enabled, projectPath) };
+    mcps[index] = updated;
+    await writeJson(mcpRegistryFile(), mcps);
+    return updated;
+  });
 }
 
-function portableConfig(
-  server: ManagedMcp,
-  resolvedCwd: string | undefined,
-): PortableMcp | undefined {
-  const expand = (value: string) => expandRegistryValue(value, resolvedCwd);
-  const expandValues = (record: Record<string, string> | undefined) =>
-    Object.fromEntries(
-      Object.entries(record ?? {}).map(([key, value]) => [key, expand(value)]),
-    );
-  if (server.transport === "stdio" && server.command)
-    return {
-      type: "stdio",
-      command: expand(server.command),
-      args: (server.args ?? []).map(expand),
-      env: expandValues(server.env),
-    };
-  if (server.transport === "http" && server.url)
-    return {
-      type: "http",
-      url: expand(server.url),
-      headers: expandValues(server.headers),
-    };
+export function removeManagedMcp(name: string): Promise<void> {
+  return withRegistryFile(mcpRegistryFile(), async () => {
+    const mcps = await readManagedMcpRegistry();
+    await writeJson(mcpRegistryFile(), mcps.filter((server) => server.name !== name));
+    const removed = mcps.find((server) => server.name === name);
+    if (removed) await removeUnusedMcpSecrets(removed);
+  });
+}
+
+export function isManagedMcpActive(server: ManagedMcp, projectPath?: string): boolean {
+  return isEnabledInProject(server, projectPath) && (
+    server.scope !== "project" ||
+    !!(projectPath && server.projectPath && resolve(server.projectPath) === resolve(projectPath))
+  );
+}
+
+async function resolveSessionMcp(server: ManagedMcp, cwd: string | undefined, codebun: CodebunInvocation | undefined) {
+  if (!server.oauth || server.transport !== "http") return resolveManagedMcp(server, cwd);
+  if ((await mcpSignInState(server)) !== "signed-in")
+    return { warning: { server: server.name, message: t("mcp.signInRequired", { name: server.name }) } };
+  if (!codebun) return {};
+  const relay: PortableMcp = { type: "stdio", command: codebun.command, args: [...codebun.args, "mcp-relay", server.name] };
+  return { config: relay };
 }
 
 export async function activeManagedMcps(
   cwd?: string,
+  onWarning?: (warning: McpWarning) => void,
+  projectPath = cwd,
+  codebun?: CodebunInvocation,
 ): Promise<Record<string, PortableMcp>> {
-  const mcps = await listManagedMcps();
-  const resolvedCwd = cwd ? resolve(cwd) : undefined;
-  const active: Record<string, PortableMcp> = {};
-  for (const server of mcps) {
-    if (!server.enabled || !isInScope(server, resolvedCwd)) continue;
-    const config = portableConfig(server, resolvedCwd);
-    if (config) active[server.name] = config;
+  const active: Array<[string, PortableMcp]> = [];
+  for (const server of await listManagedMcps()) {
+    if (!isManagedMcpActive(server, projectPath)) continue;
+    const connection = await resolveSessionMcp(server, cwd, codebun);
+    if (connection.config) active.push([server.name, connection.config]);
+    if (connection.warning) onWarning?.(connection.warning);
   }
-  return active;
+  return Object.fromEntries(active);
 }

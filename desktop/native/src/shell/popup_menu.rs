@@ -57,6 +57,10 @@ pub(crate) fn toggle_menu<V: 'static>(
     *slot(view) = Some(Popup { id, menu, previous, _dismissed: dismissed });
 }
 
+pub(super) fn is_menu_open(open: &Option<Popup>, id: &str) -> bool {
+    open.as_ref().is_some_and(|open| open.id == id)
+}
+
 pub(crate) fn menu_at(open: &Option<Popup>, id: &str, anchor: Anchor) -> Option<Div> {
     let menu = open.as_ref().filter(|open| open.id == id)?.menu.clone();
     let place = div().absolute();

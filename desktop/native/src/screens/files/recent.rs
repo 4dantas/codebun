@@ -16,7 +16,7 @@ use super::ui::{file_icon, frame};
 use super::{Files, RecentFiles, RecentPlaces};
 use crate::design::kit;
 use crate::host::model::Model;
-use crate::screens::palette::fuzzy::fuzzy;
+use crate::design::fuzzy::fuzzy;
 use crate::design::theme::Theme;
 
 const MAX_RECENT_FILES: usize = 50;

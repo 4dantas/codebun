@@ -1,16 +1,85 @@
-use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffSide};
-use gpui_kit::{App, AppContext as _, WindowOptions, platform};
+use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
+use gpui_kit::{App, AppContext as _, Context, Window, WindowOptions, platform};
 use serde_json::json;
 
 use super::repository::{Change, ConflictTarget, Status, ai_session_state, initial_selection, follow_selection, hunk_button_position, latest_local_review, parse_nullable};
 use super::translations::translate;
 use super::views::commit_button_label;
-use super::{FormFields, GitView, RepositoryState, workspace_scope, request_target};
+use super::{DiffView, FormFields, GitView, RepositoryState, workspace_scope, request_target};
 use crate::host::bridge::Bridge;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
 const PATCH: &str = "diff --git a/src/cart/totals.ts b/src/cart/totals.ts\nindex 1234567..abcdef0 100644\n--- a/src/cart/totals.ts\n+++ b/src/cart/totals.ts\n@@ -1,4 +1,4 @@\n export function total(price: number, quantity: number) {\n-  const amount = price * quantity;\n+  const amount = Math.round(price * quantity * 100) / 100;\n   return amount;\n }\n";
+
+fn check_git_view(check: impl FnOnce(&mut GitView, &mut Window, &mut Context<GitView>) + 'static) {
+    let (send, receive) = std::sync::mpsc::channel();
+    platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        let assertion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(json!({}), Vec::new(), std::time::Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let git = cx.new(|cx| GitView::new(model, window, cx));
+                git.update(cx, |view, cx| check(view, window, cx));
+                git
+            }).unwrap();
+        }));
+        send.send(assertion).unwrap();
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+    if let Err(panic) = receive.recv().unwrap() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[test]
+fn switching_diff_layout_keeps_the_comment_editor_and_diff_entities() {
+    check_git_view(|view, _, cx| {
+        view.split = false;
+        view.repository.diff = Some(DiffView::new(PATCH, false, &view.model, cx));
+        let diff = view.repository.diff.as_ref().unwrap();
+        let state = diff.state.as_ref().unwrap().clone();
+        let comments = diff.line_comments.as_ref().unwrap().clone();
+        for (is_split, mode) in [(true, DiffMode::Split), (false, DiffMode::Unified)] {
+            view.set_split(is_split, cx);
+            let diff = view.repository.diff.as_ref().unwrap();
+            assert_eq!(diff.line_comments.as_ref().unwrap().entity_id(), comments.entity_id());
+            assert_eq!(diff.state.as_ref().unwrap().entity_id(), state.entity_id());
+            assert_eq!(state.read(cx).mode(), mode);
+        }
+    });
+}
+
+#[test]
+fn layout_options_require_a_renderable_diff() {
+    check_git_view(|view, _, cx| {
+        let combined = "diff --cc file.txt\nindex aaa,bbb..ccc\n--- a/file.txt\n+++ b/file.txt\n@@@ -1,1 -1,1 +1,1 @@@\n++both\n";
+        let raw = DiffView::new(combined, false, &view.model, cx);
+        let rendered = DiffView::new(PATCH, false, &view.model, cx);
+        for (place, diff) in [("changes", Some(&raw)), ("compare", Some(&raw)), ("changes", None)] {
+            assert!(view.diff_layout_toggle(diff, place, &cx.entity().downgrade(), Theme::global(cx)).is_none());
+        }
+        assert!(view.diff_layout_toggle(Some(&rendered), "changes", &cx.entity().downgrade(), Theme::global(cx)).is_some());
+    });
+}
+
+#[test]
+fn staged_files_and_a_message_do_not_enable_commit_during_a_conflict() {
+    check_git_view(|view, window, cx| {
+        let staged = change("staged.rs", "M", " ");
+        let conflict = Change { conflict: true, ..change("merge.rs", "U", "U") };
+        view.repository.status = Some(Status { changes: vec![staged, conflict], ..Status::default() });
+        view.fields.commit_message.update(cx, |field, cx| field.set_value("Commit staged file", window, cx));
+        assert!(!view.can_commit(cx));
+        view.commit(window, cx);
+        assert!(view.repository.request_task.is_none());
+        view.repository.status.as_mut().unwrap().changes.pop();
+        assert!(view.can_commit(cx));
+    });
+}
 
 fn change(path: &str, index: &str, worktree: &str) -> Change {
     Change { path: path.into(), index: index.into(), worktree: worktree.into(), conflict: false }

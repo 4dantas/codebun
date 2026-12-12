@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import { stat } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Store } from "../../src/adapters/storage/store";
 import { ControlServer } from "../../src/adapters/mcp/control";
 import { fakeAdapters, fixture, until } from "../../tests/helpers";
@@ -223,21 +224,28 @@ for (const order of ["A", "B"] as const) {
       ).toBe(true);
       const firstBridge = bridge(first);
       const otherBridge = bridge(other);
+      const otherSocket = otherBridge.CODEBUN_CONTROL_SOCKET!;
+      if (process.platform === "win32") {
+        expect(otherSocket).toStartWith("\\\\.\\pipe\\codebun-control-");
+      } else {
+        expect((await stat(otherSocket)).mode & 0o777).toBe(0o600);
+        expect((await stat(dirname(otherSocket))).mode & 0o777).toBe(0o700);
+      }
       expect(firstBridge.CODEBUN_CONTROL_SOCKET).not.toBe(
-        otherBridge.CODEBUN_CONTROL_SOCKET,
+        otherSocket,
       );
       expect(firstBridge.CODEBUN_CONTROL_TOKEN).not.toBe(
         otherBridge.CODEBUN_CONTROL_TOKEN,
       );
       expect(
         await mcp(
-          otherBridge.CODEBUN_CONTROL_SOCKET!,
+          otherSocket,
           firstBridge.CODEBUN_CONTROL_TOKEN!,
         ),
       ).toHaveProperty("error");
       expect(
         await mcp(
-          otherBridge.CODEBUN_CONTROL_SOCKET!,
+          otherSocket,
           otherBridge.CODEBUN_CONTROL_TOKEN!,
         ),
       ).toHaveProperty("result");
@@ -445,6 +453,7 @@ test("global shutdown skips dirty-window vetoes, drains pending opens and finali
       if (id === 2) await starting.promise;
       return {
         id,
+        blocksAppUpdate: () => false,
         requestClose: () => {
           vetoes++;
         },
@@ -566,6 +575,7 @@ test("window manager isolates transports, reports a failed creation and waits fo
         id,
         pid: process.pid,
         rpc: {},
+        blocksAppUpdate: () => false,
         requestClose: () => closed(id),
         dispose: () => (id === 1 ? slow.promise : Promise.resolve()),
       };

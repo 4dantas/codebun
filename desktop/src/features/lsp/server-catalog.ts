@@ -1,7 +1,7 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import type { Locale } from "../api/host";
+import { basename, join } from "node:path";
+import type { HostContext, Locale } from "../api/host";
 import type { ServerConfig } from "./shared";
 
 interface Installer {
@@ -95,32 +95,47 @@ const isExecutableFile = (path: string) => {
   }
 };
 
-type Which = (name: string) => string | undefined;
+type ExecutableLookup = Pick<HostContext, "which" | "didCommandSucceed">;
 
-export const findInstalledExecutable = (name: string, which: Which) => {
-  const onPath = which(name);
-  if (onPath || name.includes("/")) return onPath;
-  const home = process.env.HOME || homedir();
-  return userBinaryFolders.map((folder) => join(home, folder, name)).find(isExecutableFile);
+const isRustupProxy = (path: string) => {
+  try {
+    return basename(realpathSync(path)) === "rustup";
+  } catch {
+    return false;
+  }
 };
 
-const findServerExecutable = (name: string, root: string, which: Which) => {
+const isRunnableExecutable = (path: string, name: string, executables: ExecutableLookup) =>
+  name === "rustup" || !isRustupProxy(path) ||
+  executables.didCommandSucceed([realpathSync(path), "which", name]);
+
+export const findInstalledExecutable = (name: string, executables: ExecutableLookup) => {
+  const onPath = executables.which(name);
+  if (name.includes("/")) return onPath;
+  const home = process.env.HOME || homedir();
+  const candidates = [onPath, ...userBinaryFolders.map((folder) => join(home, folder, name))];
+  return candidates.find(
+    (path): path is string => !!path && (path === onPath || isExecutableFile(path)) && isRunnableExecutable(path, name, executables),
+  );
+};
+
+const findServerExecutable = (name: string, root: string, executables: ExecutableLookup) => {
   const projectBinary = join(root, "node_modules/.bin", name);
   if (!name.includes("/") && isExecutableFile(projectBinary)) return projectBinary;
-  return findInstalledExecutable(name, which);
+  return findInstalledExecutable(name, executables);
 };
 
-export const resolveServerCommand = (config: ServerConfig, root: string, which: Which) => {
+export const resolveServerCommand = (config: ServerConfig, root: string, executables: ExecutableLookup) => {
   for (const [name, ...args] of commandCandidates(config)) {
-    const executable = name ? findServerExecutable(name, root, which) : undefined;
+    const executable = name ? findServerExecutable(name, root, executables) : undefined;
     if (executable) return [executable, ...args];
   }
   return undefined;
 };
 
-export const availableInstaller = (serverId: string, which: Which) => {
+export const availableInstaller = (serverId: string, executables: ExecutableLookup) => {
   for (const { requires, command } of findBuiltin(serverId)?.installers ?? []) {
-    const executable = findInstalledExecutable(requires, which);
+    const executable = findInstalledExecutable(requires, executables);
     if (executable) return { command, executableCommand: [executable, ...command.slice(1)] };
   }
   return undefined;

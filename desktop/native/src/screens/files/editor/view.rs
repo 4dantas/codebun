@@ -11,7 +11,7 @@ use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::screens::files::model::{abbreviate_home, breadcrumbs, is_inside, language_label};
 use crate::screens::files::ui::{Tone, bar, button, file_icon, file_size, fill, toggle_icon_button};
-use crate::screens::files::{Complete, FormatDocument, GoDefinition, Hover, blame, commands, review, set_editor_preferences, sticky, toggle_wrap};
+use crate::screens::files::{Complete, FormatDocument, GoDefinition, Hover, blame, call_hierarchy, commands, review, set_editor_preferences, sticky, test_gutter, toggle_wrap};
 
 impl Render for FileTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -114,7 +114,18 @@ impl FileTab {
         header = header.child(
             toggle_icon_button("blame", "GitBranch", label, !preferences.hide_blame, theme).on_click(cx.listener(|_, _, _, cx| blame::toggle(cx))),
         );
+        let label = text::error_lens(is_portuguese);
+        header = header.child(
+            toggle_icon_button("error-lens", "CircleAlert", label, !preferences.hide_error_lens, theme).on_click(cx.listener(|_, _, _, cx| {
+                set_editor_preferences(cx, |preferences| preferences.hide_error_lens = !preferences.hide_error_lens);
+            })),
+        );
+        let locale = if is_portuguese { "pt" } else { "en" };
         header
+            .child(toggle_icon_button("code-lens", "Focus", "Code Lens", preferences.code_lens, theme)
+                .on_click(cx.listener(|_, _, _, cx| set_editor_preferences(cx, |preferences| preferences.code_lens = !preferences.code_lens))))
+            .child(toggle_icon_button("inlay-hints", "Type", pick(locale, "Dicas de código", "Inlay hints"), preferences.inlay_hints, theme)
+                .on_click(cx.listener(|_, _, _, cx| set_editor_preferences(cx, |preferences| preferences.inlay_hints = !preferences.inlay_hints))))
     }
 
     fn with_path_buttons(&self, header: Div, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -165,45 +176,52 @@ impl FileTab {
             .unwrap_or_default()
     }
 
-    fn breadcrumb_trail(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn breadcrumb_trail(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let workspace_roots = self.workspace_root_paths(cx);
         let crumbs = breadcrumbs(&self.path);
         let last = crumbs.len().saturating_sub(1);
-        let mut trail = div()
-            .id("crumbs")
+        let mut folders = div().flex().min_w_0().items_center().overflow_hidden();
+        let trail = div()
             .ml(px(4.))
             .flex()
             .flex_1()
             .min_w(px(160.))
             .items_center()
-            .overflow_x_scroll()
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size);
+        let mut file = None;
         for (index, (name, target)) in crumbs.into_iter().enumerate() {
             let reachable = !self.is_outside_workspace && workspace_roots.iter().any(|root| target == *root || is_inside(&target, root));
-            if index > 0 {
-                trail = trail.child(div().px(px(2.)).text_color(theme.disabled).child("/"));
+            let crumb = cx.listener(move |_, _, _, cx| cx.emit(TabEvent::Reveal(target.clone())));
+            let segment = div()
+                .id(("crumb", index))
+                .min_w_0()
+                .truncate()
+                .px(px(2.))
+                .rounded(theme.radius_sm)
+                .when(!reachable, |this| this.text_color(theme.subtle))
+                .when(reachable, |this| {
+                    this.cursor_pointer()
+                        .when(index == last, |this| this.text_color(theme.fg))
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(crumb)
+                })
+                .child(name);
+            if index == last {
+                file = Some(segment.flex_shrink_0().max_w_full());
+            } else {
+                if index > 0 {
+                    folders = folders.child(div().px(px(2.)).text_color(theme.disabled).child("/"));
+                }
+                folders = folders.child(segment);
             }
-            trail = trail.child(
-                div()
-                    .id(("crumb", index))
-                    .flex_shrink_0()
-                    .px(px(2.))
-                    .rounded(theme.radius_sm)
-                    .when(!reachable, |this| this.text_color(theme.subtle))
-                    .when(reachable, |this| {
-                        this.cursor_pointer()
-                            .when(index == last, |this| this.text_color(theme.fg))
-                            .hover(|style| style.bg(theme.hover))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TabEvent::Reveal(target.clone()))))
-                    })
-                    .child(name),
-            );
-        }
-        if matches!(self.load, Load::Text { .. }) && self.mode != Mode::Preview {
-            trail = trail.children(sticky::crumbs(&self.sticky.path, theme, cx));
         }
         trail
+            .when(last > 0, |trail| trail.child(folders).child(div().px(px(2.)).text_color(theme.disabled).child("/")))
+            .children(file)
+            .when(matches!(self.load, Load::Text { .. }) && self.mode != Mode::Preview, |trail| {
+                trail.child(div().flex().min_w_0().items_center().overflow_hidden().children(sticky::crumbs(&self.sticky.path, theme, cx)))
+            })
     }
 
     fn notice_bars(&mut self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -380,13 +398,18 @@ impl FileTab {
         let pinned = (!preferences.hide_sticky).then(|| self.sticky.overlay(theme, cx)).flatten();
         let tab = cx.entity().downgrade();
         let overlay = review::overlay(self, cx);
+        let annotations = annotations::annotation_overlay(self, cx);
+        let diagnostic_card = self.diagnostic_card_overlay(cx);
         self.editor.clone().map(|editor| {
             let (definition, complete, hover) = (editor.clone(), editor.clone(), editor.clone());
+            let menu_editor = editor.clone();
             div()
                 .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.track_pointer_over_squiggle(event.position, cx)))
+                .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| this.leave_pointer_from_editor(cx)))
                 .on_action(move |_: &GoDefinition, window, cx| {
                     definition.focus_handle(cx).dispatch_action(&GoToDefinition, window, cx)
                 })
@@ -406,6 +429,7 @@ impl FileTab {
                 .on_action(cx.listener(review::previous_action))
                 .child(
                     Editor::new(&editor)
+                        .context_menu(move |menu, _, cx| call_hierarchy::add_menu_item(menu, menu_editor.read(cx), is_portuguese, cx))
                         .appearance(false)
                         .bordered(false)
                         .h_full()
@@ -414,11 +438,14 @@ impl FileTab {
                         .line_height(theme.text_code.line)
                         .aria_label(fill(text::editor_label(is_portuguese), &[("name", &self.name)])),
                 )
+                .child(blame::overlay(editor.clone(), self.git.as_ref().map(|(git, _)| git.clone()), !preferences.hide_error_lens))
+                .children(annotations)
                 .when(!preferences.hide_sticky, |pane| pane.child(sticky::probe(editor.clone(), tab.clone())).children(pinned))
                 .map(|pane| commands::attach_commands(pane, &editor, &self.name, &self.commands))
-                .children(self.git.as_ref().map(|(git, _)| blame::overlay(git.clone())))
                 .children(self.git.as_ref().and_then(|(git, _)| blame::card(git, cx)))
+                .children(self.test_gutter.as_ref().map(|gutter| test_gutter::overlay(gutter.clone())))
                 .children(overlay)
+                .children(diagnostic_card)
                 .into_any_element()
         })
     }

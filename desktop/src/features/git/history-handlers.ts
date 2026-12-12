@@ -1,8 +1,30 @@
 import type { Handlers } from "../api/host";
-import type { Requests } from "./shared";
+import type { Commit, Requests } from "./shared";
 import { nonEmptyLines } from "./status-parsing";
 import { patchFormatArgs } from "./commands";
 import type { GitSession } from "./session";
+
+const commitFormat = "%H%x00%an%x00%aI%x00%s";
+
+function readHistoryCommit([hash, author, date, subject]: string[]): Commit {
+  return { hash: hash!, author: author!, date: date!, subject: subject! };
+}
+
+function readFollowedHistory(output: string): Commit[] {
+  const fields = output.split("\0");
+  const commits: Commit[] = [];
+  let index = 1;
+  while (fields[index]) {
+    const commit = readHistoryCommit(fields.slice(index, index + 4));
+    index += 4;
+    const path = fields[index]?.replace(/^\n/, "");
+    if (path) commit.path = path;
+    while (fields[index]) index++;
+    index++;
+    commits.push(commit);
+  }
+  return commits;
+}
 
 export function createHistoryHandlers({
   guards,
@@ -21,20 +43,16 @@ export function createHistoryHandlers({
   return {
     history: async ({ path }) => {
       if (!(await head())) return [];
-      const followArgs = path
-        ? ["--follow", "--", await requirePathInRepository(path)]
-        : ["--"];
-      const output = await git([
-        "log",
-        "-n",
-        "100",
-        "--format=%H%x00%an%x00%aI%x00%s",
-        ...followArgs,
-      ]);
-      return nonEmptyLines(output).map((line) => {
-        const [hash, author, date, subject] = line.split("\0");
-        return { hash: hash!, author: author!, date: date!, subject: subject! };
-      });
+      if (path) {
+        const repositoryPath = await requirePathInRepository(path);
+        const output = await git([
+          "log", "-n", "100", `--format=%x00${commitFormat}`,
+          "--name-only", "-z", "--follow", "--", repositoryPath,
+        ]);
+        return readFollowedHistory(output);
+      }
+      const output = await git(["log", "-n", "100", `--format=${commitFormat}`, "--"]);
+      return nonEmptyLines(output).map((line) => readHistoryCommit(line.split("\0")));
     },
     show: async ({ hash, path }) =>
       git([

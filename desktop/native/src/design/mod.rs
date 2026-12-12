@@ -1,8 +1,12 @@
+pub(crate) mod assets;
+pub(crate) mod glyph;
+pub(crate) mod icon_pack;
 pub mod agents;
 pub(crate) mod raster;
 pub(crate) mod mermaid;
 pub mod art;
 pub mod format;
+pub mod fuzzy;
 pub mod i18n;
 pub(crate) mod key_badge;
 pub mod kit;

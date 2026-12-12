@@ -17,14 +17,19 @@ pub(super) fn elsewhere_by_workspace<'a>(
 
 pub(super) const FINISHED_BACKGROUND_STATE: &str = "finished";
 
-pub(super) fn is_background_finished(session: &BackgroundSession) -> bool {
-    session.state.as_deref() == Some(FINISHED_BACKGROUND_STATE)
+pub(super) fn background_state(session: &BackgroundSession) -> SessionState {
+    if is_background_waiting(session) {
+        SessionState::Waiting
+    } else {
+        SessionState::parse(session.state.as_deref()).unwrap_or(SessionState::Running)
+    }
 }
 
 pub(super) fn keep_finished_elsewhere(
     finished: &mut Vec<BackgroundSession>,
     previous_background: &[BackgroundSession],
     next_background: &[BackgroundSession],
+    failed_sessions: &HashSet<String>,
     open_session_id: Option<&str>,
 ) {
     let is_live = |id: &str| next_background.iter().any(|session| session.id == id);
@@ -34,7 +39,8 @@ pub(super) fn keep_finished_elsewhere(
         if is_live(&session.id) || is_open(&session.id) || finished.iter().any(|kept| kept.id == session.id) {
             continue;
         }
-        finished.push(BackgroundSession { waiting: false, state: Some(FINISHED_BACKGROUND_STATE.to_owned()), ..session.clone() });
+        let state = if failed_sessions.contains(&session.id) { "failed" } else { FINISHED_BACKGROUND_STATE };
+        finished.push(BackgroundSession { waiting: false, state: Some(state.to_owned()), ..session.clone() });
     }
 }
 
@@ -56,6 +62,9 @@ pub fn session_state(summary: &SessionSummary) -> SessionState {
     {
         return explicit.unwrap_or(SessionState::Idle);
     }
+    if explicit == Some(SessionState::Failed) {
+        return SessionState::Failed;
+    }
     if explicit == Some(SessionState::Finished)
         || summary.finished_at.is_some()
         || summary.unseen == Some(true)
@@ -71,6 +80,14 @@ pub fn sort_waiting_first<T: Clone>(list: &[T], is_waiting: impl Fn(&T) -> bool)
     sorted
 }
 
+fn is_in_filter_scope(session: &ResolvedSession, filter: SessionFilter) -> bool {
+    match filter {
+        SessionFilter::Archived => session.archived,
+        SessionFilter::Snoozed => session.snoozed && !session.archived,
+        _ => !session.archived && !session.snoozed,
+    }
+}
+
 pub fn matches_session(
     session: &ResolvedSession,
     query: &str,
@@ -78,18 +95,18 @@ pub fn matches_session(
     workspace_name: &str,
     agents: &crate::design::agents::Agents,
 ) -> bool {
-    if session.archived != (filter == SessionFilter::Archived) {
+    if !is_in_filter_scope(session, filter) {
         return false;
     }
     match filter {
-        SessionFilter::All | SessionFilter::Archived => {}
+        SessionFilter::All | SessionFilter::Archived | SessionFilter::Snoozed => {}
         SessionFilter::Working => {
-            if !matches!(session.state, SessionState::Running | SessionState::Waiting) {
+            if !session.running {
                 return false;
             }
         }
         SessionFilter::Waiting => {
-            if session.state != SessionState::Waiting {
+            if session.state != SessionState::Waiting && !session.needs_you {
                 return false;
             }
         }
@@ -156,7 +173,7 @@ struct SessionActivity {
     is_unseen: bool,
 }
 
-fn resolve_session(
+pub(super) fn resolve_session(
     session: &SessionSummary,
     is_current: bool,
     current_live: Option<&CurrentSessionLive>,
@@ -173,6 +190,7 @@ fn resolve_session(
         resolve_inactive_activity(session, recorded_state, was_running)
     };
 
+    let needs_you = session.needs_you == Some(true) && !activity.state.is_active();
     ResolvedSession {
         id: session.id.clone(),
         title: session.title.clone(),
@@ -182,15 +200,18 @@ fn resolve_session(
         held_elsewhere: session.held_elsewhere,
         folder: session.folder.clone(),
         project: session.project.clone(),
-        running: matches!(activity.state, SessionState::Running | SessionState::Waiting),
+        running: activity.state.is_active(),
         waiting: activity.state == SessionState::Waiting,
-        state: activity.state,
+        state: if needs_you && activity.state != SessionState::Failed { SessionState::Waiting } else { activity.state },
         started_at: activity.started_at,
         updated_at: activity.updated_at,
         finished_at: activity.finished_at,
         unseen: activity.is_unseen,
         starred: session.starred.unwrap_or(false),
         archived: session.archived.unwrap_or(false),
+        snoozed: session.snoozed.unwrap_or(false),
+        snoozed_until: session.snoozed_until.clone(),
+        needs_you,
     }
 }
 
@@ -207,6 +228,10 @@ fn resolve_current_activity(
         || is_active && (session.waiting == Some(true) || recorded_state == Some(SessionState::Waiting)),
         |live| live.state == SessionState::Waiting,
     );
+    let has_failed = !is_active &&
+        current_live.map_or(recorded_state == Some(SessionState::Failed), |live| {
+            live.state == SessionState::Failed || (live.state == SessionState::Idle && recorded_state == Some(SessionState::Failed))
+        });
     let is_finished = !is_active
         && (current_live.is_some_and(|live| live.state == SessionState::Finished)
             || recorded_state == Some(SessionState::Finished)
@@ -219,13 +244,13 @@ fn resolve_current_activity(
         } else if is_active {
             SessionState::Running
         } else {
-            inactive_state(is_finished)
+            inactive_state(has_failed, is_finished)
         },
         started_at: is_active.then(|| {
             current_live.and_then(|live| live.started_at.clone()).or_else(|| session.started_at.clone())
         }).flatten(),
         updated_at: session.updated_at.clone(),
-        finished_at: is_finished.then(|| {
+        finished_at: (is_finished || has_failed).then(|| {
             current_live.and_then(|live| live.finished_at.clone()).or_else(|| session.finished_at.clone())
         }).flatten(),
         is_unseen: false,
@@ -247,26 +272,46 @@ fn resolve_inactive_activity(
     recorded_state: Option<SessionState>,
     was_running: bool,
 ) -> SessionActivity {
+    if session.held_elsewhere && was_running {
+        return SessionActivity {
+            state: if session.waiting == Some(true) || recorded_state == Some(SessionState::Waiting) {
+                SessionState::Waiting
+            } else {
+                SessionState::Running
+            },
+            started_at: session.started_at.clone(),
+            updated_at: session.updated_at.clone(),
+            finished_at: None,
+            is_unseen: false,
+        };
+    }
+    let has_failed = recorded_state == Some(SessionState::Failed);
     let is_finished = was_running
         || recorded_state == Some(SessionState::Finished)
         || session.finished_at.is_some()
         || session.unseen == Some(true);
 
     SessionActivity {
-        state: inactive_state(is_finished),
+        state: inactive_state(has_failed, is_finished),
         started_at: None,
         updated_at: session.updated_at.clone(),
-        finished_at: if is_finished {
+        finished_at: if is_finished || has_failed {
             session.finished_at.clone().or_else(|| session.updated_at.clone())
         } else {
             None
         },
-        is_unseen: is_finished && session.unseen.unwrap_or(was_running),
+        is_unseen: session.unseen.unwrap_or(is_finished && !has_failed && was_running),
     }
 }
 
-fn inactive_state(is_finished: bool) -> SessionState {
-    if is_finished { SessionState::Finished } else { SessionState::Idle }
+fn inactive_state(has_failed: bool, is_finished: bool) -> SessionState {
+    if has_failed {
+        SessionState::Failed
+    } else if is_finished {
+        SessionState::Finished
+    } else {
+        SessionState::Idle
+    }
 }
 
 pub fn partition_sidebar_sections(

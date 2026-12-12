@@ -1,10 +1,9 @@
 import { createTerminals } from "../src/host/workspace/terminals";
-import { test, expect, mock, spyOn } from "bun:test";
+import { test, expect, mock, setSystemTime, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
-  mkdtemp,
   readdir,
   realpath,
   rename,
@@ -13,11 +12,9 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   activeRoot,
-  enclosingWorkspace,
   loadWorkspace,
 } from "../../src/adapters/workspace/load";
 import { trashByHand } from "../../src/adapters/workspace/files";
@@ -27,15 +24,18 @@ import { fakeRtk } from "../../tests/rtk-stand-in";
 import { prefixCommandsInstruction as rtkInstruction } from "../../src/adapters/rtk";
 import { Host, isExternalUrl } from "../src/host/host";
 import { maxBackground } from "../src/host/sessions/session-supervision";
+import { sessionAutoArchiveDaysKey, sweepInactiveSessions } from "../src/host/sessions/session-maintenance";
+import { OutcomeUnknownError, type Conversation, type Task } from "../../src/domain/types";
 import {
   sendNotification,
   type SystemNotification,
 } from "../src/host/windows/notifications";
 import { callAgent, callTimings, type VoiceEngine } from "../src/host/voice/voice";
+import { parseDrawingReply, readDrawingRequest } from "../src/features/excalidraw/speech";
 import { ICON_SIZES, packageRpm, stageRpm } from "../scripts/package-rpm";
 import { Store } from "../../src/adapters/storage/store";
 import { deferred } from "../../src/adapters/engines/rpc";
-import { setCoreLocale, t } from "../../src/i18n/core";
+import { setCoreLocale, t, textIn } from "../../src/i18n/core";
 import type { DictationOptions, SpeechOptions } from "../../src/adapters/voice/voice";
 import type { RepositoryStatus } from "../src/features/api/repository-reader";
 import type { Events, Snapshot, SnapshotDelta } from "../src/contracts/protocol";
@@ -173,6 +173,7 @@ function fakeVoice() {
 async function setup(
   options: {
     seed?: (store: Store) => void;
+    statePath?: string;
     login?: string;
     rtk?: boolean;
     quiet?: boolean;
@@ -193,7 +194,7 @@ async function setup(
   const merge = (delta: SnapshotDelta) => {
     held = mergeSnapshot(held, delta);
   };
-  const statePath = join(harness.directory, "state/db");
+  const statePath = options.statePath ?? join(harness.directory, "state/db");
   if (options.seed) {
     const store = new Store(statePath);
     options.seed(store);
@@ -929,7 +930,7 @@ test("A failed login releases the login guard for the next attempt", async () =>
     await rename(harness.repo, `${harness.repo}.away`);
     expect(
       await rejection(() => host.handlers.login({ engine: "antigravity" })),
-    ).toMatch(/ENOENT/);
+    ).toBe(t("workspace.activeUnavailable"));
     await rename(`${harness.repo}.away`, harness.repo);
     expect(
       await rejection(() => host.handlers.login({ engine: "antigravity" })),
@@ -1114,6 +1115,62 @@ test("typing a draft does not resend the snapshot; the draft still arrives with 
     await host.handlers.sessionOpen({ id: first });
     await until(() => view().conversation.id === first);
     expect(view().draft.text).toBe("half a thought");
+  } finally {
+    await done();
+  }
+});
+
+test("a draft save rolls back the text if the attachments write fails", async () => {
+  const { host, view, done } = await setup();
+  try {
+    await host.handlers.ready(undefined);
+    await host.handlers.saveDraft({ text: "previous draft", attachments: [] });
+    const attachmentsKey = `attachments:${view().conversation.id}`;
+    const store = host.core.store;
+    const setPreference = store.setPreference.bind(store);
+    using preferenceWrite = spyOn(store, "setPreference").mockImplementation((key, preference) => {
+      if (key === attachmentsKey) throw new Error("database is locked");
+      return setPreference(key, preference);
+    });
+
+    expect(await rejection(() =>
+      host.handlers.saveDraft({ text: "pending draft", attachments: [] }),
+    )).toBe("database is locked");
+    expect(store.preference(`draft:${view().conversation.id}`)).toBe("previous draft");
+    expect(preferenceWrite).toHaveBeenCalledWith(attachmentsKey, "[]");
+  } finally {
+    await done();
+  }
+});
+
+test("steer clears only a matching accepted draft and restores rejected text", async () => {
+  const { host, view, last, done } = await setup();
+  try {
+    await host.handlers.ready(undefined);
+    const accepted = deferred<boolean>();
+    const steer = spyOn(host.core, "steer").mockImplementation(() => accepted.promise);
+    const saveDraft = (text: string) => host.handlers.saveDraft({ text, attachments: [] });
+    const persistedDraft = () => host.core.store.preference(`draft:${view().conversation.id}`);
+
+    await saveDraft("send now");
+    await host.handlers.steer({ text: "send now" });
+    accepted.resolve(true);
+    await until(() => persistedDraft() === "");
+
+    const next = deferred<boolean>();
+    steer.mockImplementation(() => next.promise);
+    await saveDraft("second request");
+    await host.handlers.steer({ text: "second request" });
+    await saveDraft("new draft");
+    next.resolve(true);
+    await next.promise;
+    expect(persistedDraft()).toBe("new draft");
+
+    steer.mockResolvedValue(false);
+    await host.handlers.steer({ text: "rejected request" });
+    await until(() => !!last("restoreDraft"));
+    expect(last("restoreDraft")).toEqual({ text: "rejected request", attachments: [] });
+    expect(persistedDraft()).toBe("new draft");
   } finally {
     await done();
   }
@@ -1804,7 +1861,7 @@ test("the mode picker works without a native connection and publishes each saved
   const { native, host, view, toasts, done } = await setup();
   try {
     await host.handlers.ready(undefined);
-    const adapter = native[host.core.conversation.engine];
+    const adapter = native[host.core.conversation.engine as keyof typeof native];
     adapter.failOpen = true;
     for (const mode of ["goal", "plan", "auto"] as const) {
       await host.handlers.configure({ mode });
@@ -1974,6 +2031,7 @@ test("a session that is working stays alive behind a new one, and is the same se
       unseen: true,
       finishedAt: expect.any(String),
     });
+    await until(() => first.closing);
     await host.handlers.sessionOpen({ id });
     await until(() => view().conversation.id === id);
     const seen = (await host.handlers.sessions(undefined)).find(
@@ -2152,10 +2210,10 @@ test("adding a workspace folder keeps the conversation and makes its files menti
     await writeFile(sharedFile, "context");
     await host.handlers.submit({ text: "first turn" });
     await until(() => !host.core.main.busy && native.claude.sessions.length > 0);
-    expect(await host.handlers.workspaceAddFolder(undefined)).toBe(false);
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(false);
     picked = [sibling];
-    expect(await host.handlers.workspaceAddFolder(undefined)).toBe(true);
-    expect(await host.handlers.workspaceAddFolder(undefined)).toBe(false);
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(true);
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(false);
     expect(host.core.conversation.id).toBe(conversationId);
     expect(host.core.conversation.workspace.activeRootId).toBe(workspace.activeRootId);
     expect((await host.handlers.fileSearch({ folders: true, query: "" })).slice(0, 2)).toEqual([
@@ -2188,15 +2246,101 @@ test("additional folders belong to the opened workspace and preserve its manifes
     await symlink(sibling, alias);
     await host.handlers.workspaceOpen({ path: manifest });
     picked = [alias];
-    expect(await host.handlers.workspaceAddFolder(undefined)).toBe(true);
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(true);
     picked = [sibling];
-    expect(await host.handlers.workspaceAddFolder(undefined)).toBe(false);
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(false);
     await host.handlers.workspaceOpen({ path: harness.repo });
     expect(host.core.conversation.workspace.folders).toHaveLength(1);
     expect(await host.handlers.fileSearch({ query: "library", folders: true })).toEqual([]);
     await host.handlers.workspaceOpen({ path: manifest });
     expect(host.core.conversation.workspace.folders.map((folder) => folder.name)).toEqual(["App", "library"]);
     expect(await Bun.file(manifest).text()).toBe(manifestText);
+  } finally {
+    await done();
+  }
+});
+
+test("a workspace file is imported once: later edits and its deletion do not change the project", async () => {
+  const { f: harness, host, done } = await setup({ quiet: true });
+  try {
+    const manifest = join(harness.directory, "team.code-workspace");
+    const library = join(harness.directory, "library");
+    const tools = join(harness.directory, "tools");
+    await mkdir(library);
+    await mkdir(tools);
+    await writeFile(manifest, '{ "folders": [{ "name": "App", "path": "repo" }, { "path": "library" }] }');
+    await host.handlers.workspaceOpen({ path: manifest });
+    const projectId = host.core.conversation.workspace.id;
+    await writeFile(manifest, '{ "folders": [{ "path": "tools" }] }');
+    await host.handlers.workspaceOpen({ path: harness.repo });
+    await host.handlers.workspaceOpen({ path: manifest });
+    expect(host.core.conversation.workspace.folders.map((folder) => folder.name)).toEqual(["App", "library"]);
+    await rm(manifest);
+    await host.handlers.workspaceOpen({ path: harness.repo });
+    await host.handlers.workspaceOpen({ path: manifest });
+    expect(host.core.conversation.workspace.id).toBe(projectId);
+    expect(host.core.conversation.workspace.folders.map((folder) => folder.path)).toEqual([harness.repo, library]);
+    expect(await host.handlers.projectFolders({ path: manifest })).toMatchObject([
+      { name: "App", primary: false, removable: true },
+      { name: "library", primary: false, removable: true },
+    ]);
+    const pipe = join(harness.directory, "pipe.code-workspace");
+    await Bun.spawn(["mkfifo", pipe]).exited;
+    await expect(loadWorkspace(pipe)).rejects.toThrow();
+  } finally {
+    await done();
+  }
+});
+
+test("opening a folder covered by a workspace file opens that folder alone", async () => {
+  const { f: harness, host, done } = await setup({ quiet: true });
+  try {
+    const library = join(harness.directory, "library");
+    await mkdir(library);
+    await writeFile(join(harness.directory, "team.code-workspace"), '{ "folders": [{ "path": "repo" }, { "path": "library" }] }');
+    picked = [library];
+    expect(await host.handlers.workspacePick(undefined)).toBe(true);
+    expect(host.core.conversation.workspace.source).toBeUndefined();
+    expect(host.core.conversation.workspace.folders.map((folder) => folder.path)).toEqual([library]);
+  } finally {
+    await done();
+  }
+});
+
+test("removing a project folder keeps the main folder, the last folder and a folder a session works in", async () => {
+  const { f: harness, host, native, done } = await connected(await setup({ quiet: true }));
+  try {
+    const library = join(harness.directory, "library");
+    const nested = join(library, "docs");
+    await mkdir(nested, { recursive: true });
+    picked = [library];
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(true);
+    picked = [nested];
+    expect(await rejection(() => host.handlers.projectFolderAdd(undefined))).toBe(
+      t("core.folderOverlapsProject", { folder: nested, other: library }),
+    );
+    picked = [harness.directory];
+    expect(await rejection(() => host.handlers.projectFolderAdd(undefined))).toBe(
+      t("core.folderOverlapsProject", { folder: harness.directory, other: harness.repo }),
+    );
+    const [mainFolder, libraryFolder] = await host.handlers.projectFolders(undefined);
+    expect(mainFolder).toMatchObject({ path: harness.repo, primary: true, removable: false });
+    expect(libraryFolder).toMatchObject({ path: library, primary: false, removable: true });
+    expect(await rejection(() => host.handlers.projectFolderRemove({ id: mainFolder!.id }))).toBe(t("core.folderRequired"));
+    await host.handlers.rootSelect({ id: libraryFolder!.id });
+    await until(() => host.core.conversation.workspace.activeRootId === libraryFolder!.id);
+    await host.handlers.submit({ text: "work in the library" });
+    await until(() => !host.core.main.busy && native.claude.sessions.length > 0);
+    expect(await rejection(() => host.handlers.projectFolderRemove({ id: libraryFolder!.id }))).toBe(
+      t("core.folderInUse", { folder: "library" }),
+    );
+    await host.handlers.sessionNew(undefined);
+    await host.handlers.projectFolderRemove({ id: libraryFolder!.id });
+    expect(host.core.conversation.workspace.folders.map((folder) => folder.path)).toEqual([harness.repo]);
+    expect(host.core.conversation.workspace.activeRootId).toBe(mainFolder!.id);
+    await host.handlers.sessionNew(undefined);
+    expect(host.core.conversation.workspace.folders.map((folder) => folder.path)).toEqual([harness.repo]);
+    expect(await host.handlers.projectFolders(undefined)).toHaveLength(1);
   } finally {
     await done();
   }
@@ -2336,8 +2480,6 @@ test("workspace files open all named roots through direct, folder and file picke
     expect(host.core.conversation.workspace.folders).toHaveLength(1);
     picked = [harness.repo];
     expect(await host.handlers.workspacePick(undefined)).toBe(true);
-    expect(host.core.conversation.workspace.source).toBe(file);
-    await host.handlers.workspaceOpen({ path: harness.repo });
     expect(host.core.conversation.workspace.source).toBeUndefined();
     picked = [file];
     expect(await host.handlers.filePick(undefined)).toEqual([file]);
@@ -2831,6 +2973,10 @@ test("a dictation records, transcribes and gives the text back; one at a time, a
     );
     expect(voice.mics).toEqual([]);
     voice.other = true;
+    expect((await host.handlers.ready(undefined)).snapshot.voice).toMatchObject({
+      installed: false,
+      canDictate: true,
+    });
     await host.handlers.dictationStart(undefined);
     await until(() => view().voice.dictation === "recording");
     const mic = voice.mics[0]!;
@@ -2845,9 +2991,11 @@ test("a dictation records, transcribes and gives the text back; one at a time, a
       t("voice.dictating"),
     );
 
+    mic.options.onPiece!("escreva");
+    expect(last("dictationTextChunk")).toBe("escreva");
     const stopped = host.handlers.dictationStop(undefined);
     await until(() => view().voice.dictation === "transcribing");
-    mic.text.resolve("escreva um teste");
+    mic.text.resolve("um teste");
     expect(await stopped).toBe("escreva um teste");
     await until(() => view().voice.dictation === undefined);
     expect(await host.handlers.dictationStop(undefined)).toBe("");
@@ -2863,6 +3011,7 @@ test("a dictation cancelled, or cut by a reload, closes the microphone and repor
     await host.handlers.ready(undefined);
     await host.handlers.dictationStart(undefined);
     await until(() => view().voice.dictation === "recording");
+    voice.mics[0]!.options.onPiece!("discard this");
     await host.handlers.dictationCancel(undefined);
     await until(
       () => voice.mics[0]!.cancelled && view().voice.dictation === undefined,
@@ -2870,6 +3019,7 @@ test("a dictation cancelled, or cut by a reload, closes the microphone and repor
     events.length = 0;
     voice.mics[0]!.options.onLevel!(0.9);
     voice.mics[0]!.options.onRecorded!();
+    voice.mics[0]!.options.onPiece!("ignore this");
     await Bun.sleep(40);
     expect(events).toEqual([]);
 
@@ -2885,6 +3035,11 @@ test("a dictation cancelled, or cut by a reload, closes the microphone and repor
     voice.broken = undefined;
     await host.handlers.dictationStart(undefined);
     await until(() => view().voice.dictation === "recording");
+    const mic = voice.mics.at(-1)!;
+    mic.options.onPiece!("keep");
+    const stopped = host.handlers.dictationStop(undefined);
+    mic.text.resolve("this");
+    expect(await stopped).toBe("keep this");
   } finally {
     await done();
   }
@@ -2934,6 +3089,7 @@ test("downloading the voice reports progress about ten times a second, and a fai
     expect(first.snapshot.voice).toEqual({
       supported: true,
       installed: false,
+      canDictate: false,
       downloadBytes: 644e6,
     } as any);
     await host.handlers.voiceInstall(undefined);
@@ -2964,6 +3120,7 @@ test("downloading the voice reports progress about ten times a second, and a fai
     expect(view().voice).toEqual({
       supported: true,
       installed: true,
+      canDictate: true,
       downloadBytes: 0,
     } as any);
     expect(toasts()).toHaveLength(1);
@@ -4068,6 +4225,31 @@ test("system notifications fire only when unfocused and enabled, and clicking fo
   }
 });
 
+test("disabling notifications in one window updates the other window's snapshot and mutes its turns", async () => {
+  const first = await setup({ quiet: true });
+  try {
+    const second = await connected(await setup({
+      quiet: true,
+      statePath: first.statePath,
+      workspace: async () => first.f.repo,
+    }));
+    try {
+      expect(second.view().notificationsEnabled).toBe(true);
+      first.host.handlers.setNotificationsEnabled({ enabled: false });
+      expect(second.host.snapshot().notificationsEnabled).toBe(false);
+      await until(() => second.view().notificationsEnabled === false);
+      second.host.setFocused(false);
+      await second.host.handlers.submit({ text: "Muted in the second window" });
+      await until(() => !second.host.core.main.busy);
+      expect(second.notifications).toEqual([]);
+    } finally {
+      await second.done();
+    }
+  } finally {
+    await first.done();
+  }
+});
+
 test("closing a window cancels its pending notification action and reaps the helper", async () => {
   const harness = await fixture();
   const lifetime = new AbortController();
@@ -4538,120 +4720,27 @@ test("without an updater nothing is checked and an update is refused", async () 
   }
 });
 
-test("a folder launched inside one workspace file opens the whole workspace; ambiguity and explicit files stay as given", async () => {
-  const dirs: string[] = [];
+test("a saved conversation keeps its active folder when the project is reopened", async () => {
+  const { f: harness, host, done } = await setup({ quiet: true });
   try {
-    const root = await mkdtemp(join(tmpdir(), "codebun-enclosing-"));
-    dirs.push(root);
-    const web = join(root, "web");
-    const svc = join(root, "svc");
-    await mkdir(web);
-    await mkdir(svc);
-    const file = join(root, "team.code-workspace");
-    await writeFile(file, '{"folders":[{"path":"web"},{"path":"svc"}]}');
-    expect(await enclosingWorkspace(web)).toBe(await realpath(file));
-    expect(await enclosingWorkspace(svc)).toBe(await realpath(file));
-    expect(await enclosingWorkspace(root)).toBe(await realpath(file));
-    await writeFile(
-      join(root, "other.code-workspace"),
-      '{"folders":[{"path":"web"}]}',
-    );
-    expect(await enclosingWorkspace(web)).toBeUndefined();
-    expect(await enclosingWorkspace(svc)).toBe(await realpath(file));
-    expect(await enclosingWorkspace(join(root, "nope"))).toBeUndefined();
-  } finally {
-    for (const d of dirs) await rm(d, { recursive: true, force: true });
-  }
-});
-
-test("enclosing workspace: a manifest inside the folder, a subfolder of a root, symlinks, ambiguity and non-regular files", async () => {
-  const base = await realpath(
-    await mkdtemp(join(tmpdir(), "codebun-enclosing2-")),
-  );
-  try {
-    const proj = join(base, "proj");
-    await mkdir(join(proj, "web/src"), { recursive: true });
-    await mkdir(join(proj, "svc"));
-    const file = join(proj, "team.code-workspace");
-    await writeFile(
-      file,
-      '// c\n{"folders":[{"path":"web"},{"path":"svc"},],}',
-    );
-    expect(await enclosingWorkspace(proj)).toBe(file);
-    expect(await enclosingWorkspace(join(proj, "web/src"))).toBe(file);
-    await symlink(join(proj, "web"), join(base, "link"));
-    await symlink(file, join(proj, "alias.code-workspace"));
-    expect(await enclosingWorkspace(join(base, "link"))).toBe(file);
-    expect(await enclosingWorkspace(proj)).toBe(file);
-    await writeFile(
-      join(proj, "other.code-workspace"),
-      '{"folders":[{"path":"web"}]}',
-    );
-    expect(await enclosingWorkspace(join(proj, "web/src"))).toBeUndefined();
-    await rm(join(proj, "other.code-workspace"));
-    const external = join(base, "external");
-    await mkdir(external);
-    await symlink(external, join(proj, "external-link"));
-    await writeFile(file, '{"folders":[{"path":"external-link"}]}');
-    expect(await enclosingWorkspace(join(proj, "external-link"))).toBe(file);
-    const shared = join(base, "shared");
-    const child = join(shared, "project");
-    await mkdir(child, { recursive: true });
-    const sharedManifest = join(shared, "public.code-workspace");
-    await writeFile(
-      sharedManifest,
-      '{"folders":[{"path":"."},{"path":"../external"}]}',
-    );
-    await chmod(shared, 0o777);
-    expect(await enclosingWorkspace(child)).toBeUndefined();
-    expect((await loadWorkspace(sharedManifest)).folders).toHaveLength(2);
-    await Bun.spawn(["mkfifo", join(base, "pipe.code-workspace")]).exited;
-    expect(await enclosingWorkspace(base)).toBeUndefined();
-    await expect(
-      loadWorkspace(join(base, "pipe.code-workspace")),
-    ).rejects.toThrow();
-  } finally {
-    await rm(base, { recursive: true, force: true });
-  }
-});
-
-test("host start: a new conversation starts in the root the launch was in; a saved one keeps its choice", async () => {
-  let second = "";
-  const {
-    f: harness,
-    host,
-    done,
-  } = await setup({
-    quiet: true,
-    workspace: async (harness) => {
-      await writeFile(
-        join(harness.directory, "team.code-workspace"),
-        '{"folders":[{"path":"repo"},{"path":"other"}]}',
-      );
-      second = join(harness.directory, "other");
-      await mkdir(second, { recursive: true });
-      return second;
-    },
-  });
-  try {
-    const workspace = host.core.conversation.workspace;
-    expect(activeRoot(workspace).path).toBe(await realpath(second));
-    const repo = workspace.folders.find(
-      (root) => root.path !== activeRoot(workspace).path,
-    )!;
-    await host.handlers.rootSelect({ id: repo.id });
-    await until(
-      () => host.core.conversation.workspace.activeRootId === repo.id,
-    );
-    picked = [second];
-    await host.handlers.workspacePick(undefined);
-    expect(activeRoot(host.core.conversation.workspace).id).toBe(repo.id);
+    const library = join(harness.directory, "library");
+    const elsewhere = join(harness.directory, "elsewhere");
+    await mkdir(library);
+    await mkdir(elsewhere);
+    picked = [library];
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(true);
+    const libraryFolder = host.core.conversation.workspace.folders.find((folder) => folder.path === library)!;
+    await host.handlers.rootSelect({ id: libraryFolder.id });
+    await until(() => host.core.conversation.workspace.activeRootId === libraryFolder.id);
+    await host.handlers.workspaceOpen({ path: elsewhere });
+    await host.handlers.workspaceOpen({ path: harness.repo });
+    expect(activeRoot(host.core.conversation.workspace).id).toBe(libraryFolder.id);
   } finally {
     await done();
   }
 });
 
-test("host start: a folder argument inside a workspace file opens all its roots", async () => {
+test("host start: a folder argument inside a workspace file opens that folder alone", async () => {
   const {
     f: harness,
     host,
@@ -4667,10 +4756,8 @@ test("host start: a folder argument inside a workspace file opens all its roots"
     },
   });
   try {
-    expect(host.core.conversation.workspace.source).toBe(
-      join(harness.directory, "team.code-workspace"),
-    );
-    expect(host.core.conversation.workspace.folders).toHaveLength(2);
+    expect(host.core.conversation.workspace.source).toBeUndefined();
+    expect(host.core.conversation.workspace.folders.map((folder) => folder.path)).toEqual([harness.repo]);
   } finally {
     await done();
   }
@@ -4846,10 +4933,11 @@ test("a session becomes available after its owning window exits without releasin
     const store = host.core.store;
     store.saveConversation({ ...host.core.conversation, id: "held-elsewhere" });
     store.setPreference("lease:held-elsewhere", String(owner.pid));
+    store.saveOperation("principal:held-elsewhere", { status: "running" });
     const first = await host.handlers.ready(undefined);
     expect(
-      first.sessions!.rows.find((row) => row.id === "held-elsewhere")?.heldElsewhere,
-    ).toBe(true);
+      first.sessions!.rows.find((row) => row.id === "held-elsewhere"),
+    ).toMatchObject({ heldElsewhere: true, state: "idle" });
     owner.kill();
     await owner.exited;
     await until(
@@ -4858,7 +4946,7 @@ test("a session becomes available after its owning window exits without releasin
           (event) =>
             event.name === "sessions" &&
             (event.payload as Events["sessions"]).rows.some(
-              (row) => row.id === "held-elsewhere" && !row.heldElsewhere,
+              (row) => row.id === "held-elsewhere" && !row.heldElsewhere && row.state === "failed",
             ),
         ),
       3500,
@@ -5026,62 +5114,78 @@ test("Opening an archived session restores it to the list and deletion removes i
   }
 });
 
-test("whiteboard recording routes pieces and the final phrase only to the drawing", async () => {
-  const { host, view, events, voice, done } = await setup();
+test("A session that ends on a question needs you until opened, and a snoozed one comes back on opening", async () => {
+  const { host, done } = await setup();
   try {
     await host.handlers.ready(undefined);
-    await host.handlers.whiteboardRecord(undefined);
-    await until(() => view().voice.whiteboardRecording === "recording");
-    expect(view().voice.dictation).toBeUndefined();
-    const microphone = voice.mics[0]!;
-    microphone.options.onPiece!("uma caixa de entrada");
-    await host.handlers.dictationCancel(undefined);
-    expect(microphone.cancelled).toBe(false);
-    const stopped = host.handlers.whiteboardStop(undefined);
-    microphone.text.resolve("e uma seta");
-    await stopped;
-    expect(events.filter(event => event.name === "dictationTextChunk")).toHaveLength(0);
-    expect(events.filter(event => event.name === "whiteboardSpeech").map(event => event.payload.speech))
-      .toEqual(["uma caixa de entrada", "e uma seta"]);
-    microphone.options.onPiece!("retorno atrasado");
-    expect(events.filter(event => event.name === "whiteboardSpeech")).toHaveLength(2);
+    host.core.store.saveConversation({
+      ...host.core.conversation,
+      id: "other",
+      title: "Other",
+    });
+    host.core.store.addMessage("other", "main", "assistant", "Done.\n\nShould I also change module X?");
+    const row = () => host.sessionList().find((summary) => summary.id === "other");
+    expect(row()).toMatchObject({ needsYou: true });
+
+    host.handlers.sessionSnooze({ id: "other", snoozed: true });
+    expect(row()?.snoozed).toBeUndefined();
+    host.core.store.addMessage("other", "main", "user", "yes");
+    host.core.store.addMessage("other", "main", "assistant", "Applied.");
+    host.handlers.sessionSnooze({ id: "other", snoozed: true });
+    expect(row()).toMatchObject({ snoozed: true });
+    expect(row()?.needsYou).toBeUndefined();
+
+    await host.handlers.sessionOpen({ id: "other" });
+    expect(host.core.store.sessionRows(host.core.conversation.workspace.id).find((stored) => stored.id === "other")?.snoozed).toBe(false);
   } finally {
     await done();
   }
 });
 
-test("disabling the whiteboard suppresses speech but still allows recording cleanup", async () => {
-  const { host, last, voice, done } = await setup();
-  const setEnabled = (enabled: boolean) =>
-    host.handlers.featureEnable({ id: "excalidraw", enabled });
-  const featureOff = "Quadro está desligado. Ligue em Extensões.";
+test("a drawing command sent in the chat goes to the whiteboard and anything else goes to the agent", async () => {
+  const { host, native, events, last, done } = await connected(await setup());
+  const requests = () => events.filter(event => event.name === "whiteboardRequest");
+  const prompts = () => native.claude.sessions.flatMap(session => session.prompts);
   try {
-    await host.handlers.ready(undefined);
-    await host.handlers.whiteboardRecord(undefined);
-    setEnabled(false);
-    const microphone = voice.mics[0]!;
-    microphone.options.onPiece!("uma caixa");
-    expect(last("toast")).toMatchObject({ kind: "error", text: featureOff });
-    expect(last("whiteboardSpeech")).toBeUndefined();
-    const stopped = host.handlers.whiteboardStop(undefined);
-    microphone.text.resolve("uma seta");
-    await stopped;
-    expect(last("whiteboardSpeech")).toBeUndefined();
-    expect(() => host.handlers.whiteboardRecord(undefined)).toThrow(featureOff);
-    expect(await host.handlers.planWhiteboardDrawing({
-      conversationId: host.core.conversation.id,
-      scene: [],
-      speech: "uma seta",
-    })).toEqual([]);
+    const conversationId = host.core.conversation.id;
+    host.core.store.setSessionArchived(conversationId, true);
+    await host.handlers.submit({ text: "Desenhe um fluxo de login no quadro" });
+    await until(() => !!last("whiteboardRequest"));
+    expect(last("whiteboardRequest")).toEqual({ conversationId, request: "um fluxo de login" });
+    expect(prompts()).toEqual([]);
+    expect(host.core.store.isSessionArchived(conversationId)).toBe(false);
+    expect(host.core.store.userMessages(5)).toContain("Desenhe um fluxo de login no quadro");
 
-    setEnabled(true);
-    await host.handlers.whiteboardRecord(undefined);
-    setEnabled(false);
-    host.handlers.whiteboardCancel(undefined);
-    await until(() => voice.mics[1]!.cancelled);
+    host.handlers.featureEnable({ id: "excalidraw", enabled: false });
+    await host.handlers.submit({ text: "desenha no quadro um círculo" });
+    await until(() => prompts().length === 1);
+    expect(prompts()[0]).toContain("desenha no quadro um círculo");
+    expect(requests()).toHaveLength(1);
   } finally {
     await done();
   }
+});
+
+test("only messages that start by asking for a drawing on the board are drawing commands", () => {
+  for (const [message, request] of [
+    ["desenhe no quadro um fluxo de login", "um fluxo de login"],
+    ["Por favor, desenhe no Excalidraw um fluxo de login.", "um fluxo de login."],
+    ["desenha a arquitetura do host no quadro.", "a arquitetura do host"],
+    ["pode desenhar um círculo no quadro?", "um círculo"],
+    ["Desenhe um gráfico de barras no canvas.", undefined],
+    ["Draw a circle on the canvas.", undefined],
+    ["desenhe no quadro um fluxo\ne depois implemente o login", undefined],
+    ["esboce no quadro: três caixas ligadas", "três caixas ligadas"],
+    ["Draw on the whiteboard a login flow", "a login flow"],
+    ["can you sketch the release pipeline on the whiteboard?", "the release pipeline"],
+    ["Implemente um botão que desenhe no canvas.", undefined],
+    ["desenhe um fluxo de login", undefined],
+    ["Desenhe um círculo no quadro, por favor", "um círculo"],
+    ["Draw a circle on the whiteboard, please.", "a circle"],
+    ["Desenhar no quadro é mais rápido que escrever?", undefined],
+    ["no quadro tem um bug", undefined],
+  ] as const)
+    expect(readDrawingRequest(message)).toBe(request);
 });
 
 test("only an explicit call drawing command reaches the whiteboard", async () => {
@@ -5092,33 +5196,517 @@ test("only an explicit call drawing command reaches the whiteboard", async () =>
     heard(voice.mics[1]!, "Por favor, desenhe no Excalidraw um fluxo de login.");
     await until(() => voice.mics.length === 3);
     expect(attendant.prompts).toEqual([]);
-    expect(last("whiteboardSpeech")).toEqual({
-      speech: "um fluxo de login.", fromCall: true, conversationId: host.core.conversation.id,
+    expect(last("whiteboardRequest")).toEqual({
+      request: "um fluxo de login.", conversationId: host.core.conversation.id,
     });
     heard(voice.mics[2]!, "Implemente um botão que desenhe no canvas.");
     await until(() => attendant.prompts.length === 1);
     expect(attendant.prompts[0]).toContain("Implemente um botão");
-    expect(last("whiteboardSpeech")?.speech).toBe("um fluxo de login.");
+    expect(last("whiteboardRequest")?.request).toBe("um fluxo de login.");
   } finally {
     await done();
   }
 });
 
-test("the whiteboard planner uses a read-only turn on the session engine", async () => {
+test("the whiteboard planner reads the session context in a read-only turn on the session engine", async () => {
   const { host, native, done } = await connected(await setup());
   try {
     const shapes = [{ kind: "ellipse", x: 0, y: 0, width: 120, height: 80, label: "Entrada" }];
     const conversationId = host.core.conversation.id;
-    const speech = "Um círculo chamado Entrada";
+    const request = "Um círculo chamado Entrada";
+    host.core.store.addMessage(conversationId, host.core.main.id, "user", "Vamos revisar o fluxo de login");
     native.claude.hold = true;
-    const drawing = host.handlers.planWhiteboardDrawing({ conversationId, scene: [], speech });
+    const drawing = host.handlers.planWhiteboardDrawing({ conversationId, scene: [], request });
     await until(() => !!native.claude.sessions.at(-1)?.wait);
     const planner = native.claude.sessions.at(-1)!;
     expect(planner.options.readOnly).toBe(true);
-    expect(planner.prompts).toEqual([JSON.stringify({ speech, scene: [] })]);
-    planner.wait!.resolve({ text: JSON.stringify(shapes), status: "completed" });
+    expect(planner.options.canReadWorkspace).toBe(true);
+    expect(planner.prompts).toHaveLength(1);
+    const plannerInput = JSON.parse(planner.prompts[0]!);
+    expect(plannerInput).toMatchObject({ request, scene: [] });
+    expect(plannerInput.session).toContain(host.core.conversation.workspace.name);
+    expect(plannerInput.session).toContain("Vamos revisar o fluxo de login");
+    planner.wait!.resolve({ text: `Segue o desenho:\n${JSON.stringify(shapes)}`, status: "completed" });
     expect(await drawing).toEqual(shapes);
-    expect(await host.handlers.planWhiteboardDrawing({ conversationId: "closed", scene: [], speech })).toEqual([]);
+    expect(await host.handlers.planWhiteboardDrawing({ conversationId: "closed", scene: [], request })).toEqual([]);
+    host.handlers.featureEnable({ id: "excalidraw", enabled: false });
+    expect(await host.handlers.planWhiteboardDrawing({ conversationId, scene: [], request })).toEqual([]);
+  } finally {
+    await done();
+  }
+});
+
+test("a drawing reply is read from its JSON root, its fenced block or the array inside prose", () => {
+  const shapes = [{ kind: "rectangle", x: 0, y: 0, width: 120, height: 80 }];
+  const invalid = () => "invalid drawing";
+  const written = JSON.stringify(shapes);
+  expect(parseDrawingReply(written, invalid)).toEqual(shapes);
+  expect(parseDrawingReply(`Segue o desenho:\n${written}`, invalid)).toEqual(shapes);
+  expect(parseDrawingReply(`Referência [1]\n\`\`\`json\n${written}\n\`\`\``, invalid)).toEqual(shapes);
+  expect(() => parseDrawingReply(JSON.stringify({ approved: false, examples: shapes }), invalid)).toThrow("invalid drawing");
+  expect(() => parseDrawingReply("Não consigo desenhar isso.", invalid)).toThrow("invalid drawing");
+});
+
+async function createOtherProject(host: Host, directory: string) {
+  const path = join(directory, "other-project");
+  await mkdir(path);
+  const workspace = await loadWorkspace(path);
+  const session: Conversation = { ...host.core.conversation, id: "other-session", workspace };
+  host.core.store.saveConversation(session);
+  return { path, session };
+}
+
+test("session actions target a saved session and its group in another project", async () => {
+  const { host, f, done } = await setup();
+  try {
+    const { path, session } = await createOtherProject(host, f.directory);
+    const { id } = session;
+    const { store } = host.core;
+    const ownGroup = host.handlers.sessionFolderCreate({ name: "Current" }) as { id: string };
+    const otherGroup = store.createFolder(session.workspace.id, "Other");
+
+    expect(() => host.handlers.sessionMove({ id, folder: ownGroup.id })).toThrow(/grupo/);
+    host.handlers.sessionMove({ id, folder: otherGroup });
+    host.handlers.sessionRename({ id, title: "Renamed" });
+    host.handlers.setSessionStarred({ id, starred: true });
+    host.handlers.sessionArchive({ id, archived: true });
+    host.handlers.sessionSnooze({ id, snoozed: true });
+    expect(host.handlers.projectSessions({ path })).toEqual([
+      expect.objectContaining({ id, title: "Renamed", folder: otherGroup, starred: true, archived: true, snoozed: true }),
+    ]);
+    host.handlers.sessionMove({ id, folder: null });
+    expect(store.folderOf(session.workspace.id).has(id)).toBe(false);
+    await host.handlers.sessionDelete({ id });
+    expect(store.conversation(id)).toBeUndefined();
+  } finally {
+    await done();
+  }
+});
+
+test("renaming from another window saves the live conversation and deletion refuses its owner", async () => {
+  const { host, f, done } = await setup();
+  const { path, session } = await createOtherProject(host, f.directory);
+  const otherHost = new Host({ ...host["options"], workspace: path, emit: () => {} });
+  try {
+    await otherHost.start();
+    expect(otherHost.core.conversation.id).toBe(session.id);
+    otherHost.core.conversation.effort = "high";
+    host.handlers.sessionRename({ id: session.id, title: "Live title" });
+    expect(otherHost.core.conversation.title).toBe("Live title");
+    expect(host.core.store.conversation(session.id)).toMatchObject({ title: "Live title", effort: "high" });
+    await expect(Promise.resolve(host.handlers.sessionDelete({ id: session.id }))).rejects.toThrow();
+  } finally {
+    await otherHost.shutdown();
+    await done();
+  }
+});
+
+function historicalTask(conversation: Conversation, state: Task["state"]): Task {
+  return {
+    id: "historical-task",
+    conversationId: conversation.id,
+    parentId: "main",
+    engine: "codex",
+    rootId: conversation.workspace.activeRootId,
+    prompt: "Earlier delegated work",
+    depth: 1,
+    state,
+    editing: false,
+    generation: conversation.generation,
+    createdAt: conversation.createdAt,
+    updatedAt: conversation.createdAt,
+  };
+}
+
+test("moving the current session starts a new one, preserves its history and opens a fresh native agent at the destination", async () => {
+  const { host, native, f, done } = await connected(await setup());
+  try {
+    const { path, session: destination } = await createOtherProject(host, f.directory);
+    const { conversation, store } = host.core;
+    const { id, workspace } = conversation;
+    const sourceGroup = store.createFolder(workspace.id, "Origin");
+    store.moveSession(id, sourceGroup);
+    store.setSessionArchived(id, true);
+    store.setSessionStar(id, true);
+    store.setSessionSnoozed(id, true);
+    store.addMessage(id, "main", "assistant", "History survives.");
+    store.saveTask(historicalTask(conversation, "completed"));
+    store.saveNative(id, `principal:${workspace.activeRootId}`, "claude", "old-native", f.repo);
+
+    await host.handlers.sessionMoveToProject({ id, path });
+    expect(host.core.conversation).toMatchObject({ workspace: { id: workspace.id } });
+    expect(host.core.conversation.id).not.toBe(id);
+    const destinationStore = host.core.store;
+    expect(destinationStore.conversation(id)?.workspace).toEqual(destination.workspace);
+    expect(destinationStore.sessionRows(destination.workspace.id)).toContainEqual(
+      expect.objectContaining({ id, folder: undefined, archived: true, starred: true, snoozed: true }),
+    );
+    expect(destinationStore.sessionRows(workspace.id).some((row) => row.id === id)).toBe(false);
+    expect(destinationStore.native(id, `principal:${workspace.activeRootId}`, "claude")).toBeNull();
+
+    await host.handlers.sessionOpen({ id });
+    expect(host.core.tasks).toContainEqual(expect.objectContaining({ rootId: workspace.activeRootId, state: "completed" }));
+    expect(host.core.messages()).toContainEqual(expect.objectContaining({ text: "History survives." }));
+    await host.core.submitMessage("Continue from the history");
+    expect(native.claude.sessions.at(-1)?.options).toMatchObject({ cwd: path, resume: undefined });
+  } finally {
+    await done();
+  }
+});
+
+test("moving rejects pending work, permissions, foreign leases and missing sessions, and skips the same project", async () => {
+  const { host, f, done } = await setup();
+  const owner = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 30000)"]);
+  try {
+    const { path, session } = await createOtherProject(host, f.directory);
+    const { store } = host.core;
+    const move = (id = session.id) => Promise.resolve(host.handlers.sessionMoveToProject({ id, path: f.repo }));
+    await host.handlers.sessionMoveToProject({ id: session.id, path });
+    await expect(move("missing")).rejects.toThrow(/não encontrada/);
+
+    const task = historicalTask(session, "unknown");
+    store.saveTask(task);
+    await expect(move()).rejects.toThrow(/movê-la/);
+    store.saveTask({ ...task, state: "completed" });
+    store.db.query("INSERT INTO pending_permissions VALUES(?,?,?)").run("pending", session.id, "{}");
+    await expect(move()).rejects.toThrow(/movê-la/);
+    store.clearPending("pending");
+    store.setPreference(`lease:${session.id}`, String(owner.pid));
+    await expect(move()).rejects.toThrow(/movê-la/);
+    await expect(Promise.resolve(host.handlers.sessionDelete({ id: session.id }))).rejects.toThrow();
+    expect(() => host.handlers.sessionRename({ id: session.id, title: "Held" })).toThrow(/outro processo/);
+    expect(host.core.store.conversation(session.id)?.workspace).toEqual(session.workspace);
+  } finally {
+    owner.kill();
+    await owner.exited;
+    await done();
+  }
+});
+
+test("timed snoozes use hours, local tomorrow morning and weeks, including expiry on cached reads", async () => {
+  const { host, done } = await setup();
+  const now = new Date(2026, 11, 31, 22, 20);
+  try {
+    setSystemTime(now);
+    const id = "timed-session";
+    host.core.store.saveConversation({ ...host.core.conversation, id });
+    const readSession = () => host.sessionList().find((session) => session.id === id);
+    const oneHourLater = new Date(2026, 11, 31, 23, 20);
+    host.handlers.sessionSnooze({ id, snoozed: true, duration: "hour" });
+    expect(readSession()).toMatchObject({ snoozed: true, snoozedUntil: oneHourLater.toISOString() });
+    setSystemTime(oneHourLater);
+    expect(readSession()).toMatchObject({ snoozed: undefined, snoozedUntil: undefined });
+
+    setSystemTime(now);
+    host.handlers.sessionSnooze({ id, snoozed: true, duration: "tomorrow" });
+    expect(readSession()?.snoozedUntil).toBe(new Date(2027, 0, 1, 9).toISOString());
+    host.handlers.sessionSnooze({ id, snoozed: true, duration: "week" });
+    expect(readSession()?.snoozedUntil).toBe(new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString());
+    host.handlers.sessionSnooze({ id, snoozed: true });
+    expect(readSession()).toMatchObject({ snoozed: true, snoozedUntil: undefined });
+    host.handlers.sessionSnooze({ id, snoozed: false });
+    expect(readSession()?.snoozed).toBeUndefined();
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("a running session cannot move, and a parked session is renamed through its live core", async () => {
+  const { host, native, f, done } = await connected(await setup());
+  try {
+    const { path } = await createOtherProject(host, f.directory);
+    const original = host.core;
+    const { id } = original.conversation;
+    native.claude.hold = true;
+    await host.handlers.submit({ text: "Hold this turn" });
+    await until(() => native.claude.active === 1);
+    const move = () => Promise.resolve(host.handlers.sessionMoveToProject({ id, path }));
+    await expect(move()).rejects.toThrow(/movê-la/);
+    await host.handlers.sessionNew({ path });
+    expect(host.core.conversation.id).not.toBe(id);
+    original.conversation.effort = "high";
+    host.handlers.sessionRename({ id, title: "Parked title" });
+    expect(original.conversation.title).toBe("Parked title");
+    expect(host.core.store.conversation(id)).toMatchObject({ title: "Parked title", effort: "high" });
+    await expect(move()).rejects.toThrow(/movê-la/);
+  } finally {
+    await done();
+  }
+});
+
+test("the sweep works across projects and uses the latest stored activity and all exclusions", async () => {
+  const { host, done } = await setup();
+  const owner = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 30000)"]);
+  try {
+    const { conversation, store } = host.core;
+    const now = new Date("2026-04-01T12:00:00.000Z");
+    const cutoff = "2026-03-02T12:00:00.000Z";
+    const recent = "2026-03-02T12:00:00.001Z";
+    const oldSessions = ["due", "expired", "starred", "indefinite", "timed", "live", "held", "question", "message", "activity"];
+    for (const id of oldSessions)
+      store.saveConversation({ ...conversation, id, workspace: { ...conversation.workspace, id: "elsewhere" }, createdAt: cutoff });
+    store.saveConversation({ ...conversation, createdAt: cutoff });
+    store.saveConversation({ ...conversation, id: "recent", createdAt: recent });
+
+    setSystemTime(new Date(cutoff));
+    store.addMessage("question", "main", "assistant", "Would you like to continue?");
+    setSystemTime(new Date(recent));
+    store.addMessage("message", "main", "assistant", "Done.");
+    store.db.query("INSERT INTO session_activity VALUES(?,?)").run("activity", recent);
+    store.setSessionStar("starred", true);
+    store.setSessionSnoozed("indefinite", true);
+    store.setSessionSnoozed("timed", true, "2026-04-02T12:00:00.000Z");
+    store.setSessionSnoozed("expired", true, now.toISOString());
+    store.setPreference("lease:held", String(owner.pid));
+
+    const isLive = (sessionId: string) => sessionId === conversation.id || sessionId === "live";
+    expect(sweepInactiveSessions(store, isLive, now)).toBe(true);
+    expect(sweepInactiveSessions(store, isLive, now)).toBe(false);
+    expect(store.sessionRows("elsewhere", now).filter((session) => session.archived).map(({ id }) => id).sort())
+      .toEqual(["due", "expired"]);
+    expect(store.sessionRows(conversation.workspace.id, now).some((session) => session.archived)).toBe(false);
+    expect(store.db.query("SELECT 1 FROM session_snooze WHERE conversation_id='expired'").get()).toBeNull();
+  } finally {
+    setSystemTime();
+    owner.kill();
+    await owner.exited;
+    await done();
+  }
+});
+
+function seedInactiveProjectSession(store: Store, id: string) {
+  store.saveConversation({
+    id, title: id, engine: "codex", mode: "auto", generation: 0,
+    createdAt: "2020-01-01T00:00:00.000Z",
+    workspace: { id: "elsewhere", name: "Elsewhere", folders: [], activeRootId: "" },
+  });
+}
+
+test("host startup sweeps saved projects and periodic polling respects the auto-archive preference", async () => {
+  const { host, view, done } = await setup({
+    seed: (store) => seedInactiveProjectSession(store, "startup"),
+  });
+  try {
+    await host.handlers.ready(undefined);
+    const { store } = host.core;
+    expect(view().sessionAutoArchiveDays).toBe(30);
+    expect(store.isSessionArchived("startup")).toBe(true);
+    store.setSessionArchived("startup", false);
+    expect(sweepInactiveSessions(store, () => false, new Date())).toBe(false);
+    expect(store.isSessionArchived("startup")).toBe(false);
+    expect(() =>
+      host.handlers.sessionSnooze({ id: "startup", snoozed: true, duration: "month" as "week" }),
+    ).toThrow(/prazos/);
+    expect(() => host.handlers.setSessionAutoArchiveDays({ days: 6 })).toThrow(/prazos/);
+    host.handlers.setSessionAutoArchiveDays({ days: 0 });
+    expect(store.preference(sessionAutoArchiveDaysKey)).toBe("0");
+    await until(() => view().sessionAutoArchiveDays === 0);
+
+    seedInactiveProjectSession(store, "periodic");
+    store.setSessionSnoozed("periodic", true, "2020-02-01T00:00:00.000Z");
+    const now = Date.now();
+    setSystemTime(now + 120_000);
+    await until(() => !store.db.query("SELECT 1 FROM session_snooze WHERE conversation_id='periodic'").get());
+    expect(store.isSessionArchived("periodic")).toBe(false);
+
+    host.handlers.setSessionAutoArchiveDays({ days: 7 });
+    await until(() => view().sessionAutoArchiveDays === 7);
+    setSystemTime(now + 240_000);
+    await until(() => store.isSessionArchived("periodic"));
+  } finally {
+    setSystemTime();
+    await done();
+  }
+});
+
+test("session groups use the new vocabulary in both host locales", () => {
+  expect(textIn("pt", "derived.noFolder")).toContain("grupo");
+  expect(textIn("en", "derived.noFolder")).toContain("group");
+});
+
+async function holdSessionTurn(context: Awaited<ReturnType<typeof setup>>) {
+  const { host, native } = context;
+  await host.handlers.ready(undefined);
+  native.claude.hold = true;
+  await host.handlers.pluginConnect({ id: "claude" });
+  await until(() => host.core.main.engine === "claude" && !host.core.switching);
+  await host.handlers.submit({ text: "Check the session status" });
+  await until(() => !!native.claude.sessions.at(-1)?.wait);
+  return native.claude.sessions.at(-1)!.wait!;
+}
+
+for (const [label, failure] of [
+  ["a confirmed", new Error("HTTP 503 Service Unavailable")],
+  ["an uncertain", new OutcomeUnknownError("Connection dropped after dispatch")],
+] as const) {
+  test(`session state retains ${label} failure after closing its host`, async () => {
+    const context = await setup({ quiet: true });
+    const { host, f, statePath, done } = context;
+    const sessionId = host.core.conversation.id;
+    const turn = await holdSessionTurn(context);
+    try {
+      turn.reject(failure);
+      await until(() => !host.core.main.busy);
+      expect(host.sessionList().find((session) => session.id === sessionId)?.state).toBe("failed");
+      await host.shutdown();
+      const reopened = await setup({ quiet: true, statePath, workspace: async () => f.repo });
+      try {
+        expect(reopened.host.sessionList().find((session) => session.id === sessionId)?.state).toBe("failed");
+      } finally {
+        await reopened.done();
+      }
+    } finally {
+      await done();
+    }
+  });
+}
+
+test("session state publishes parked failure before disposal and shows the error", async () => {
+  const context = await setup({ quiet: true });
+  const { host, view, last, toasts, done } = context;
+  const turn = await holdSessionTurn(context);
+  const parkedCore = host.core;
+  const sessionId = parkedCore.conversation.id;
+  try {
+    await host.handlers.sessionNew(undefined);
+    await until(() => view().background.some((session) => session.id === sessionId));
+    turn.reject(new Error("HTTP 503 Service Unavailable"));
+    await until(() => !parkedCore.main.busy);
+    expect(host.sessionList().find((session) => session.id === sessionId)).toMatchObject({
+      state: "failed",
+      unseen: true,
+    });
+    await until(() => last("sessions")?.rows.some((session) => session.id === sessionId && session.state === "failed") === true);
+    expect(parkedCore.closing).toBe(false);
+    expect(view().background).toEqual([]);
+    expect(toasts().at(-1)).toMatchObject({ kind: "error", text: expect.stringContaining("HTTP 503") });
+  } finally {
+    turn.resolve({ text: "", status: "cancelled" });
+    await done();
+  }
+});
+
+test("a parked session records another turn after its disposal timer finds it busy", async () => {
+  const context = await setup({ quiet: true });
+  const { host, native, toasts, done } = context;
+  const firstTurn = await holdSessionTurn(context);
+  const parkedCore = host.core;
+  const sessionId = parkedCore.conversation.id;
+  let nextTurn: ReturnType<typeof parkedCore.send> | undefined;
+  try {
+    await host.handlers.sessionNew(undefined);
+    const parked = host["parked"].get(sessionId)!;
+    const previousToastCount = toasts().length;
+    firstTurn.resolve({ text: "First response", status: "completed" });
+    await until(() => toasts().length === previousToastCount + 1);
+    expect(toasts().at(-1)).toMatchObject({ kind: "info" });
+    expect(parked.disposalTimer).toBeDefined();
+
+    parkedCore.off("change", parked.onSessionChange);
+    nextTurn = parkedCore.send("Another background turn");
+    await until(() => !!native.claude.sessions.at(-1)?.wait);
+    const secondTurn = native.claude.sessions.at(-1)!.wait!;
+    await until(() => parked.disposalTimer === undefined);
+    parkedCore.on("change", parked.onSessionChange);
+    secondTurn.reject(new Error("Second turn failed"));
+    await nextTurn;
+
+    expect(toasts()).toHaveLength(previousToastCount + 2);
+    expect(toasts().at(-1)).toMatchObject({ kind: "error", text: expect.stringContaining("Second turn failed") });
+    expect(host.sessionList().find((session) => session.id === sessionId)).toMatchObject({
+      state: "failed",
+      unseen: true,
+    });
+    await until(() => parkedCore.closing);
+  } finally {
+    firstTurn.resolve({ text: "", status: "cancelled" });
+    native.claude.sessions.at(-1)?.wait?.resolve({ text: "", status: "cancelled" });
+    await nextTurn?.catch(() => {});
+    await done();
+  }
+}, 10_000);
+
+test("session list remains available when the open database path goes missing", async () => {
+  const { host, statePath, done } = await setup({ quiet: true });
+  const movedPath = `${statePath}.away`;
+  try {
+    await rename(statePath, movedPath);
+    try {
+      expect(host.sessionList()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: host.core.conversation.id, current: true }),
+      ]));
+    } finally {
+      await rename(movedPath, statePath);
+    }
+  } finally {
+    await done();
+  }
+});
+
+test("session state publishes live work in another window while keeping the session locked", async () => {
+  const owner = await setup({ quiet: true });
+  const { host, f, statePath } = owner;
+  const sessionId = host.core.conversation.id;
+  const observer = await setup({ quiet: true, statePath, workspace: async () => f.repo });
+  await observer.host.handlers.ready(undefined);
+  const turn = await holdSessionTurn(owner);
+  try {
+    expect(observer.host.sessionList().find((session) => session.id === sessionId)).toMatchObject({
+      state: "running",
+      heldElsewhere: true,
+    });
+    await until(() => observer.last("sessions")?.rows.some((session) => session.id === sessionId && session.running) === true);
+    turn.reject(new Error("HTTP 503 Service Unavailable"));
+    await until(() => observer.last("sessions")?.rows.some((session) => session.id === sessionId && session.state === "failed") === true);
+  } finally {
+    turn.resolve({ text: "", status: "cancelled" });
+    await observer.done();
+    await owner.done();
+  }
+});
+
+test("session state cancels dictation and discards delayed transcription on switch", async () => {
+  const { host, voice, events, view, done } = await setup({ quiet: true });
+  try {
+    await host.handlers.ready(undefined);
+    await host.handlers.dictationStart(undefined);
+    const recording = voice.mics[0]!;
+    const stopped = host.handlers.dictationStop(undefined);
+    const originalSession = host.core.conversation.id;
+    host.core.store.addMessage(originalSession, "main", "user", "Existing conversation");
+    await host.handlers.sessionNew(undefined);
+    await until(() => view().conversation.id !== originalSession);
+    const firstEvent = events.length;
+    recording.options.onPiece?.("late chunk");
+    recording.text.resolve("late transcription");
+    expect(await stopped).toBeNull();
+    expect(recording.cancelled).toBe(true);
+    expect(events.slice(firstEvent).some((event) => event.name === "dictationTextChunk")).toBe(false);
+    await until(() => view().voice.dictation === undefined);
+  } finally {
+    voice.mics[0]?.text.resolve("");
+    await done();
+  }
+});
+
+test("session state ignores corrupt drafts and recent workspace preferences", async () => {
+  const { host, f, done } = await setup({ quiet: true });
+  try {
+    const { store, conversation } = host.core;
+    for (const preference of ["{bad", "null", "[null]"]) {
+      store.setPreference(`attachments:${conversation.id}`, preference);
+      expect((await host.handlers.ready(undefined)).snapshot.draft.attachments).toEqual([]);
+    }
+    for (const preference of ["{bad", "null", "{}", "[null,1]"]) {
+      store.setPreference("desktop:recent-workspaces", preference);
+      expect(await host.handlers.workspaces(undefined)).toEqual([]);
+    }
+    store.setPreference("desktop:recent-workspaces", JSON.stringify([null, f.repo]));
+    expect(await host.handlers.workspaces(undefined)).toEqual([f.repo]);
+    store.setPreference("desktop:recent-workspaces", "null");
+    await host.handlers.projectRemove({ path: join(f.directory, "old-project") });
+    expect(store.preference("desktop:recent-workspaces")).toBe("[]");
   } finally {
     await done();
   }

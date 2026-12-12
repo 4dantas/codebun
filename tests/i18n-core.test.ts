@@ -97,6 +97,7 @@ test("a message composed in one language still splits after the language changes
   const files = [
     { id: "1", kind: "file" as const, name: "a.ts", path: "/repo/a.ts" },
   ];
+  expect(splitReferences("Veja\n\nArquivos referenciados:\n- /repo/a.ts")).toEqual({ text: "Veja", files: ["/repo/a.ts"] });
   const portuguese = composeMessage("veja", files);
   expect(portuguese).toContain("Arquivos de referência");
   setCoreLocale("en");

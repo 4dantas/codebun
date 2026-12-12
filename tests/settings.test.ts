@@ -415,7 +415,7 @@ test("usage refresh starts all providers concurrently, streams partial results a
       (adapter) => adapter.sessions.length,
     );
     const usageRequests: { engine: EngineId; cwd: string }[] = [];
-    const pendingUsageReports = {
+    const pendingUsageReports: Record<EngineId, ReturnType<typeof deferred<AgentUsage>>> = {
       codex: deferred<AgentUsage>(),
       claude: deferred<AgentUsage>(),
       antigravity: deferred<AgentUsage>(),

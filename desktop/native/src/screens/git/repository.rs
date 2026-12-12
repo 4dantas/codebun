@@ -64,6 +64,10 @@ pub struct Status {
 }
 
 impl Status {
+    pub(super) fn has_conflicts(&self) -> bool {
+        self.changes.iter().any(|change| change.conflict)
+    }
+
     pub(super) fn staged_count(&self) -> usize {
         self.changes.iter().filter(|change| change.is_staged()).count()
     }
@@ -119,6 +123,7 @@ pub struct Commit {
     pub author: String,
     pub date: String,
     pub subject: String,
+    pub path: Option<String>,
 }
 
 #[derive(Deserialize)]

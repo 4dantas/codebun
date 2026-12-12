@@ -53,6 +53,7 @@ export interface Commit {
   author: string;
   date: string;
   subject: string;
+  path?: string;
 }
 export interface Stash {
   stashReference: string;

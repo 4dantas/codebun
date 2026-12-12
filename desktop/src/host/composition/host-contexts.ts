@@ -2,7 +2,7 @@ import type { CatalogueRefresh } from "../../../../src/application/models";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
 import type { RtkStatus } from "../../../../src/domain/rtk";
 import type { LocalCoordinator as Coordinator } from "../../../../src/composition/local-coordinator";
-import { loadWorkspace } from "../../../../src/adapters/workspace/load";
+import { loadWorkspace, type SavedWorkspaceFolders } from "../../../../src/adapters/workspace/load";
 import { createDerivedConversation } from "../sessions/derived-conversation";
 import type { FocusNotificationsContext } from "../windows/focus-notifications";
 import type { HostCommandsContext } from "../ports/host-command-context";
@@ -16,12 +16,15 @@ import type { RemoteDispatchContext } from "../commands/remote-dispatch";
 import { searchSessions } from "../workspace/search";
 import type { SessionProjectionContext } from "../sessions/session-projection";
 import type { SessionSupervisionContext } from "../sessions/session-supervision";
+import { projectIdAt } from "../sessions/host-projects";
 
 export interface HostContextPorts {
   core: Coordinator;
+  readonly notifications: boolean;
   readonly features: HostCommandsContext<Coordinator>["features"];
   readonly parked: SessionSupervisionContext<Coordinator>["parked"];
   plugins: AgentConnections;
+  stopAgent(actorId: string): Promise<void>;
   options: HostOptions;
   handlers: Handlers;
   catalogues: CatalogueRefresh;
@@ -30,6 +33,7 @@ export interface HostContextPorts {
   themeSnapshot: HostCommandsContext<Coordinator>["themeSnapshot"];
   schedule: HostCommandsContext<Coordinator>["schedule"];
   readonly managedTools: HostCommandsContext<Coordinator>["managedTools"];
+  readonly registryAgents: HostCommandsContext<Coordinator>["registryAgents"];
   guarded: HostCommandsContext<Coordinator>["guarded"];
   refreshAgentConnections: HostCommandsContext<Coordinator>["refreshAgentConnections"];
   markSeen: HostCommandsContext<Coordinator>["markSeen"];
@@ -47,6 +51,7 @@ export interface HostContextPorts {
   pickerModels: HostCommandsContext<Coordinator>["pickerModels"];
   connectedEngines: HostCommandsContext<Coordinator>["connectedEngines"];
   engineBusy: HostCommandsContext<Coordinator>["engineBusy"];
+  startPeriodicUpdateCheck: HostCommandsContext<Coordinator>["startPeriodicUpdateCheck"];
   login: HostCommandsContext<Coordinator>["login"];
   project: HostCommandsContext<Coordinator>["project"];
   setLocale: HostCommandsContext<Coordinator>["setLocale"];
@@ -90,6 +95,7 @@ export function createCommandsContext(
     localCommands: {
       ...modelProfileHandlers(() => host.core.store),
       ...memoryHandlers(() => host.core, wakeMemory),
+      stopHeaviestAgent: ({ actorId }) => void host.stopAgent(String(actorId)),
       insightsLoad: ({ id }) =>
         insights.savedInsights(host.core.store, String(id).slice(0, 200)),
       insightsAnalyze: ({ id }) =>
@@ -122,6 +128,9 @@ export function createCommandsContext(
     schedule: host.schedule,
     get managedTools() {
       return host.managedTools;
+    },
+    get registryAgents() {
+      return host.registryAgents;
     },
     get terminals() {
       return sessionState.terminals;
@@ -159,6 +168,9 @@ export function createCommandsContext(
     set unsavedFileCount(unsavedCount) {
       sessionState.unsavedFileCount = unsavedCount;
     },
+    setEditorSnapshot(snapshot) {
+      sessionState.editorSnapshot = snapshot;
+    },
     get unretainedDrafts() {
       return sessionState.unretainedDrafts;
     },
@@ -169,6 +181,9 @@ export function createCommandsContext(
       sessionState.hasAskedForUpdates = hasAsked;
     },
     checkUpdates: host.checkUpdates,
+    get appUpdate() {
+      return sessionState.appUpdate;
+    },
     get voice() {
       return sessionState.voice;
     },
@@ -203,6 +218,7 @@ export function createCommandsContext(
     },
     connectedEngines: host.connectedEngines,
     engineBusy: host.engineBusy,
+    startPeriodicUpdateCheck: host.startPeriodicUpdateCheck,
     get isInstallationStateRequested() {
       return sessionState.isInstallationStateRequested;
     },
@@ -228,12 +244,6 @@ export function createCommandsContext(
     get containers() {
       return sessionState.containers;
     },
-    get notifications() {
-      return sessionState.areNotificationsEnabled;
-    },
-    set notifications(areEnabled) {
-      sessionState.areNotificationsEnabled = areEnabled;
-    },
   };
 }
 
@@ -241,18 +251,28 @@ export function createSessionSupervisionContext(
   sessionState: HostContextState,
   host: HostContextPorts,
 ): SessionSupervisionContext<Coordinator> {
+  const readingStore = <Answer>(read: (store: ReturnType<typeof host.openStore>) => Answer) => {
+    const store = host.openStore();
+    try {
+      return read(store);
+    } finally {
+      store.close();
+    }
+  };
+  const savedFolders: SavedWorkspaceFolders = {
+    savedWorkspaceFolders: (workspaceId) =>
+      readingStore((store) => store.savedWorkspaceFolders(workspaceId)),
+    hasImportedWorkspaceFile: (workspaceId) =>
+      readingStore((store) => store.hasImportedWorkspaceFile(workspaceId)),
+    importWorkspaceFile: (workspaceId, declaredFolders) =>
+      readingStore((store) => store.importWorkspaceFile(workspaceId, declaredFolders)),
+  };
   return {
     loadWorkspace(path, options) {
       return loadWorkspace(path, {
         ...options,
-        additionalFolders: (workspaceId) => {
-          const store = host.openStore();
-          try {
-            return store.additionalWorkspaceFolders(workspaceId);
-          } finally {
-            store.close();
-          }
-        },
+        savedFolders,
+        workspaceIdAt: (source) => readingStore((store) => projectIdAt(store, source)),
       });
     },
     backgroundWorkspace: host.backgroundWorkspace,
@@ -328,6 +348,9 @@ export function createSessionSupervisionContext(
     recordFinished: host.recordFinished,
     checkNotifications: host.checkNotifications,
     toast: host.toast,
+    get editorSnapshot() {
+      return sessionState.editorSnapshot;
+    },
     get unsavedFileCount() {
       return sessionState.unsavedFileCount;
     },
@@ -400,7 +423,7 @@ export function createFocusNotificationsContext(
       return host.core;
     },
     get notifications() {
-      return sessionState.areNotificationsEnabled;
+      return host.notifications;
     },
     get notificationSink() {
       return host.options.notifications;
@@ -418,6 +441,9 @@ export function createSessionProjectionContext(
     transcript: host.transcript,
     get core() {
       return host.core;
+    },
+    get notifications() {
+      return host.notifications;
     },
     sessionRevision: host.sessionRevision,
     heldElsewhere: (id, local) =>
@@ -489,6 +515,9 @@ export function createSessionProjectionContext(
     pickerModels: host.pickerModels,
     get updates() {
       return sessionState.agentUpdates;
+    },
+    get appUpdate() {
+      return sessionState.appUpdate;
     },
     get plugins() {
       return host.plugins;
@@ -570,6 +599,12 @@ export function createHostWindowContext(
     },
     get options() {
       return host.options;
+    },
+    get appUpdate() {
+      return sessionState.appUpdate;
+    },
+    set appUpdate(update) {
+      sessionState.appUpdate = update;
     },
     get agentUpdates() {
       return sessionState.agentUpdates;

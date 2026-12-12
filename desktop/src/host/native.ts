@@ -7,15 +7,32 @@ import {
   updateEngines,
   updateSources,
 } from "../../../src/adapters/updates/updates";
-import { nameProcess, namedTool } from "../../../src/adapters/process/process-name";
+import {
+  availableAppUpdate,
+  installAppUpdate,
+  realAppUpdatePorts,
+} from "../../../src/adapters/updates/app-update";
+import { t } from "../../../src/i18n/core";
+import {
+  nameProcess,
+  namedTool,
+} from "../../../src/adapters/process/process-name";
 import { stateDirectory } from "../../../src/adapters/storage/store";
-import { activate, activationAddress, buildChannel } from "./sessions/activation";
+import {
+  activate,
+  activationAddress,
+  buildChannel,
+} from "./sessions/activation";
 import {
   createNativeWindow,
   type NativeInterface,
   type NativeWindowPorts,
 } from "./windows/native-window";
-import { launchIntent, newWindowIntent, type WindowIntent } from "./windows/window";
+import {
+  launchIntent,
+  newWindowIntent,
+  type WindowIntent,
+} from "./windows/window";
 import { WindowManager, type ManagedWindow } from "./windows/window-manager";
 
 export interface NativeApp {
@@ -36,6 +53,7 @@ export function startNative(options: {
   create?: CreateNativeWindow;
   ui?: NativeInterface;
   ports?: Partial<NativeWindowPorts>;
+  createAppUpdatePorts?: typeof realAppUpdatePorts;
   notify?: () => void;
 }): NativeApp {
   const report = (error: unknown) =>
@@ -52,10 +70,20 @@ export function startNative(options: {
     options.create ??
     ((intent, ports, onClosed) =>
       createNativeWindow(intent, ports, onClosed, nativeInterface));
-  const ports = nativeWindowPorts(async (path) => {
-    await manager.open(newWindowIntent(path));
-  }, options.ports);
-  const manager = new WindowManager(
+  const appUpdates = Bun.env.CODEBUN_NO_UPDATE
+    ? undefined
+    : createNativeAppUpdates(
+        () => manager,
+        options.createAppUpdatePorts ?? realAppUpdatePorts,
+      );
+  const ports: NativeWindowPorts = nativeWindowPorts(
+    async (path) => {
+      await manager.open(newWindowIntent(path));
+    },
+    options.ports,
+    appUpdates,
+  );
+  const manager: WindowManager<ManagedWindow> = new WindowManager(
     (intent, onClosed) => createWindow(intent, ports, onClosed),
     (exitCode) =>
       options.exit(exitCode || (hasInterfaceStartupFailure ? 1 : 0)),
@@ -69,9 +97,48 @@ export function startNative(options: {
   };
 }
 
+function createNativeAppUpdates(
+  getManager: () => WindowManager<ManagedWindow>,
+  createUpdatePorts: typeof realAppUpdatePorts,
+): NonNullable<NativeWindowPorts["appUpdates"]> {
+  let isInstalling = false;
+  let installedVersion: string | undefined;
+  const requestQuitWhenIdle = () => {
+    if (!getManager().hasAppUpdateBlocker()) getManager().requestQuit();
+  };
+  return {
+    isInstalling: () => isInstalling,
+    available: () =>
+      availableAppUpdate(
+        CODEBUN_VERSION,
+        createUpdatePorts(requestQuitWhenIdle),
+      ),
+    install: async (version, reportProgress, workspace) => {
+      if (installedVersion)
+        throw new Error(
+          t("appUpdate.readyToRestart", { version: installedVersion }),
+        );
+      if (isInstalling) throw new Error(t("updates.running"));
+      if (getManager().hasAppUpdateBlocker()) throw new Error(t("appUpdate.busy"));
+      isInstalling = true;
+      try {
+        await installAppUpdate(
+          version,
+          reportProgress,
+          createUpdatePorts(requestQuitWhenIdle, workspace),
+        );
+        installedVersion = version;
+      } finally {
+        isInstalling = false;
+      }
+    },
+  };
+}
+
 function nativeWindowPorts(
   newWindow: NativeWindowPorts["newWindow"],
   overrides: Partial<NativeWindowPorts> | undefined,
+  appUpdates: NativeWindowPorts["appUpdates"],
 ): NativeWindowPorts {
   const sourcesForEngines = (engines: EngineId[]) =>
     updateSources.filter((source) => engines.includes(source.engine));
@@ -86,6 +153,7 @@ function nativeWindowPorts(
           install: (engines, reportProgress) =>
             updateEngines(reportProgress, sourcesForEngines(engines)),
         },
+    appUpdates,
     remoteAssets: existsSync(join(bundledAssets, "remote.html"))
       ? bundledAssets
       : join(import.meta.dir, "../../dist"),
@@ -105,11 +173,13 @@ function nativeWindowPorts(
 export function notifyStartFailure(
   env: NodeJS.ProcessEnv = process.env,
   which = (name: string) => Bun.which(name),
+  platform = process.platform,
 ) {
   const text = /^pt/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || "")
     ? "A interface nativa não iniciou. Rode codebun num terminal para ver o erro."
     : "The native interface did not start. Run codebun in a terminal to see the error.";
   console.error(`[native] ${text}`);
+  if (platform !== "linux") return;
   const notifySend = which("notify-send");
   const zenity = which("zenity");
   const notificationCommand = notifySend
@@ -132,18 +202,26 @@ export function notifyStartFailure(
 export function defaultInterface(
   env: NodeJS.ProcessEnv = process.env,
   hostDir = import.meta.dir,
+  platform = process.platform,
 ): NativeInterface {
   const installedDirectory = join(hostDir, "../native");
-  const buildOutput = join(import.meta.dir, "../../native/.out");
-  const releaseBinary = join(buildOutput, "codebun-ui-release");
+  const extension = platform === "win32" ? ".exe" : "";
+  const installedBinary = join(installedDirectory, `codebun-ui${extension}`);
+  const buildOutput = join(hostDir, "../../native/.out");
+  const releaseBinary = join(buildOutput, `codebun-ui-release${extension}`);
+  const isBundled = existsSync(join(hostDir, "native.js"));
+  const cargoTarget = join(hostDir, "../../native/target");
+  const developmentBinaries = [
+    releaseBinary,
+    join(buildOutput, `codebun-ui${extension}`),
+    join(cargoTarget, "release", `codebun-ui${extension}`),
+    join(cargoTarget, "debug", `codebun-ui${extension}`),
+  ];
   const binary =
     env.CODEBUN_UI_BIN ??
-    [
-      join(installedDirectory, "codebun-ui"),
-      releaseBinary,
-      join(buildOutput, "codebun-ui"),
-    ].find((path) => existsSync(path)) ??
-    releaseBinary;
+    (isBundled || existsSync(installedBinary)
+      ? installedBinary
+      : (developmentBinaries.find(existsSync) ?? releaseBinary));
   const assets =
     env.CODEBUN_UI_ASSETS ??
     (existsSync(join(installedDirectory, "assets"))
@@ -167,31 +245,33 @@ export async function launchNative(
     ),
 ): Promise<"forwarded" | NativeApp> {
   const initialIntent = launchIntent(argv, env);
+  if (process.platform !== "linux" && process.platform !== "darwin") {
+    const app = start(async () => {});
+    await app.open(initialIntent);
+    return app;
+  }
   const appReady = Promise.withResolvers<NativeApp>();
   void appReady.promise.catch(() => {});
-  const activation =
-    process.platform === "linux"
-      ? await activate(
-          address(),
-          process.getuid!(),
-          initialIntent,
-          async (intent) => (await appReady.promise).open(intent),
-        )
-      : undefined;
-  if (activation?.forwarded) return "forwarded";
-  const stopActivation = activation?.stop ?? (async () => {});
-  let app: NativeApp;
+  const activation = await activate(
+    address(),
+    process.getuid!(),
+    initialIntent,
+    async (intent) => (await appReady.promise).open(intent),
+  );
+  if (activation.forwarded) return "forwarded";
+  let app: NativeApp | undefined;
   try {
-    app = start(stopActivation);
+    app = start(activation.stop);
+    const firstWindow = app.open(initialIntent);
+    appReady.resolve(app);
+    await firstWindow;
+    return app;
   } catch (error) {
     appReady.reject(error);
-    await stopActivation();
+    app?.forceQuit();
+    await activation.stop();
     throw error;
   }
-  const firstWindow = app.open(initialIntent);
-  appReady.resolve(app);
-  await firstWindow;
-  return app;
 }
 
 if (import.meta.main) {
@@ -199,7 +279,8 @@ if (import.meta.main) {
   try {
     const app = await launchNative();
     if (app === "forwarded") process.exit(0);
-    process.once("SIGTERM", () => app.forceQuit());
+    if (process.platform !== "win32")
+      process.once("SIGTERM", () => app.forceQuit());
     process.once("SIGINT", () => app.forceQuit());
   } catch (error) {
     console.error(errorMessage(error));

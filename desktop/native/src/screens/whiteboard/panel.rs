@@ -3,6 +3,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::board::{Board, Tool};
+use super::island;
 use super::ops::{Order, locked};
 use super::scene::paint;
 use crate::design::i18n::pick;
@@ -18,18 +19,67 @@ fn color(paint: &str) -> Option<Hsla> {
     u32::from_str_radix(paint.strip_prefix('#')?, 16).ok().map(|value| rgb(value).into())
 }
 
-const PANEL_WIDTH: Pixels = px(204.);
+const PANEL_WIDTH: Pixels = px(196.);
+const COLLAPSED_PANEL_WIDTH: Pixels = px(108.);
+const PANEL_LEFT: Pixels = px(10.);
+const PANEL_BOTTOM: Pixels = px(58.);
+const CARD_PADDING: Pixels = px(12.);
+const COLLAPSED_CARD_PADDING: Pixels = px(3.);
 const SWATCH_SIZE: Pixels = px(20.);
-const SEGMENT_HEIGHT: Pixels = px(22.);
+const SWATCH_RING_GAP: Pixels = px(2.);
 
 #[derive(Clone, Copy)]
 enum SegmentLabel {
     Text(&'static str),
+    Sample(StyleSample, &'static str),
     Icon(&'static str, &'static str),
 }
 
+#[derive(Clone, Copy)]
+enum StyleSample {
+    Fill(usize),
+    Width(f32),
+    Roughness(f32),
+}
+
+fn style_sample(sample: StyleSample, ink: Hsla) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let at = |x, y| bounds.origin + point(px(x), px(y));
+        let width = match sample { StyleSample::Width(width) => width, _ => 1.5 };
+        let mut path = PathBuilder::stroke(px(width));
+        match sample {
+            StyleSample::Fill(2) => {
+                window.paint_quad(fill(Bounds::new(at(4., 2.), size(px(17.), px(12.))), ink));
+                return;
+            }
+            StyleSample::Fill(pattern) => {
+                for offset in [0., 4., 8., 12.] {
+                    path.move_to(at(4. + offset, 13.));
+                    path.line_to(at(9. + offset, 3.));
+                    if pattern == 1 {
+                        path.move_to(at(4. + offset, 3.));
+                        path.line_to(at(9. + offset, 13.));
+                    }
+                }
+            }
+            StyleSample::Width(_) => {
+                path.move_to(at(2., 8.));
+                path.line_to(at(24., 8.));
+            }
+            StyleSample::Roughness(amplitude) => {
+                path.move_to(at(1., 9.));
+                for step in 1..=24 {
+                    let x = step as f32;
+                    path.line_to(at(x, 9. - x * 0.1 + (x * 0.48).sin() * amplitude));
+                }
+            }
+        }
+        if let Ok(path) = path.build() { window.paint_path(path, ink); }
+    }).w(px(26.)).h(px(16.))
+}
+
 fn label(text: &'static str, theme: &Theme) -> Div {
-    div().mt(px(8.)).mb(px(2.)).text_size(theme.text_xs.size).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(text)
+    div().flex_shrink_0().mt(px(8.)).mb(px(2.)).text_size(theme.text_xs.size).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(text)
 }
 
 fn row() -> Div {
@@ -54,34 +104,33 @@ impl Board {
 
     fn segments(&self, key: &'static str, options: &[(SegmentLabel, Value)], theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = self.current(key);
-        let mut track = div().w_full().flex().gap(px(2.)).p(px(2.)).rounded_full().bg(theme.hover);
-        for (n, (name, value)) in options.iter().enumerate() {
-            let on = current.as_f64().zip(value.as_f64()).map_or(current == *value, |(a, b)| a == b);
+        let mut track = kit::segmented_track(theme.hover).w_full();
+        for (index, (segment_label, value)) in options.iter().enumerate() {
+            let is_selected = current.as_f64().zip(value.as_f64()).map_or(current == *value, |(a, b)| a == b);
             let (value, hover) = (value.clone(), theme.fg);
-            let segment = div()
-                .id(SharedString::from(format!("wb-{key}-{n}")))
+            let ink = if is_selected { theme.fg } else { theme.muted };
+            let name = match *segment_label {
+                SegmentLabel::Text(name) | SegmentLabel::Sample(_, name) | SegmentLabel::Icon(_, name) => name,
+            };
+            let segment = kit::focusable_choice(div().id(SharedString::from(format!("wb-{key}-{index}"))), name, is_selected, theme)
                 .flex_1()
                 .min_w_0()
-                .h(SEGMENT_HEIGHT)
-                .px(px(6.))
+                .h(theme.control.xs)
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
                 .text_size(theme.text_xs.size)
                 .cursor_pointer()
-                .map(|segment| match on {
+                .map(|segment| match is_selected {
                     true => segment.bg(theme.active).text_color(theme.fg),
                     false => segment.text_color(theme.muted).hover(move |style| style.text_color(hover)),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_style(key, value.clone(), cx)));
-            track = track.child(match *name {
-                SegmentLabel::Text(text) => segment.child(div().truncate().child(text)),
-                SegmentLabel::Icon(glyph, text) => segment
-                    .role(Role::Button)
-                    .aria_label(text)
-                    .tooltip(tooltip(text))
-                    .child(svg().path(kit::icon_path(glyph)).size(theme.icon.sm).text_color(if on { theme.fg } else { theme.muted })),
+            track = track.child(match *segment_label {
+                SegmentLabel::Text(text) => segment.child(text),
+                SegmentLabel::Sample(sample, text) => segment.tooltip(tooltip(text)).child(style_sample(sample, ink)),
+                SegmentLabel::Icon(glyph, text) => segment.tooltip(tooltip(text)).child(kit::icon(glyph, theme.icon.sm, ink)),
             });
         }
         track
@@ -89,47 +138,54 @@ impl Board {
 
     fn swatches(&self, key: &'static str, colors: [&'static str; 5], theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = self.current(key);
-        let dark = theme.mode.is_dark();
-        let mut line = div().flex().items_center().gap(px(6.));
-        for (n, value) in colors.into_iter().enumerate() {
-            let on = current.as_str() == Some(value);
-            let dot = div().size(SWATCH_SIZE).rounded_full().flex().items_center().justify_center().border_1().border_color(theme.line);
-            let dot = match color(&paint(value, dark)) {
-                Some(shown) => dot.bg(shown),
-                None => dot.child(kit::icon("Ban", theme.icon.sm, theme.muted)),
+        let is_dark = theme.mode.is_dark();
+        let hover_ring = theme.line_strong;
+        let mut line = div().flex_shrink_0().flex().items_center().gap(px(6.));
+        for (index, value) in colors.into_iter().enumerate() {
+            let is_selected = current.as_str() == Some(value);
+            let chip = div().size(SWATCH_SIZE).rounded(theme.radius_sm).flex().items_center().justify_center().border_1().border_color(theme.line);
+            let chip = match color(&paint(value, is_dark)) {
+                Some(shown) => chip.bg(shown),
+                None => chip.child(kit::icon("Ban", theme.icon.sm, theme.muted)),
             };
-            let ring = if on { theme.accent } else { transparent_black() };
-            let line_hover = theme.line_strong;
             line = line.child(
-                div()
-                    .id(SharedString::from(format!("wb-{key}-{n}")))
-                    .p(px(2.))
-                    .rounded_full()
+                kit::focusable_choice(div().id(SharedString::from(format!("wb-{key}-{index}"))), value, is_selected, theme)
+                    .p(SWATCH_RING_GAP)
+                    .rounded(theme.radius)
+                    .bg(theme.surface)
                     .border_2()
-                    .border_color(ring)
+                    .border_color(if is_selected { theme.accent } else { transparent_black() })
                     .cursor_pointer()
-                    .when(!on, |swatch| swatch.hover(move |style| style.border_color(line_hover)))
-                    .child(dot)
+                    .when(!is_selected, |swatch| swatch.hover(move |style| style.border_color(hover_ring)))
+                    .child(chip)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_style(key, json!(value), cx))),
             );
         }
         line
     }
 
-    fn shape_style_controls(&self, mut body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn fill_controls(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let locale = self.locale.as_str();
-        body = body
+        body
             .child(label(pick(locale, "Fundo", "Background"), theme))
             .child(self.swatches("backgroundColor", FILLS, theme, cx))
             .child(label(pick(locale, "Preenchimento", "Fill"), theme))
-            .child(self.choices(
-                "fillStyle",
-                &[(pick(locale, "Hachura", "Hachure"), json!("hachure")), (pick(locale, "Cruz", "Cross"), json!("cross-hatch")), (pick(locale, "Sólido", "Solid"), json!("solid"))],
-                theme,
-                cx,
-            ))
+            .child(self.segments("fillStyle", &[
+                (SegmentLabel::Sample(StyleSample::Fill(0), pick(locale, "Hachura", "Hachure")), json!("hachure")),
+                (SegmentLabel::Sample(StyleSample::Fill(1), pick(locale, "Cruzado", "Cross-hatch")), json!("cross-hatch")),
+                (SegmentLabel::Sample(StyleSample::Fill(2), pick(locale, "Sólido", "Solid")), json!("solid")),
+            ], theme, cx))
+    }
+
+    fn stroke_controls(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let locale = self.locale.as_str();
+        body
             .child(label(pick(locale, "Espessura", "Stroke width"), theme))
-            .child(self.choices("strokeWidth", &[(pick(locale, "Fina", "Thin"), json!(1)), (pick(locale, "Média", "Bold"), json!(2)), (pick(locale, "Grossa", "Extra"), json!(4))], theme, cx))
+            .child(self.segments("strokeWidth", &[
+                (SegmentLabel::Sample(StyleSample::Width(1.), pick(locale, "Fina", "Thin")), json!(1)),
+                (SegmentLabel::Sample(StyleSample::Width(2.), pick(locale, "Média", "Medium")), json!(2)),
+                (SegmentLabel::Sample(StyleSample::Width(4.), pick(locale, "Grossa", "Thick")), json!(4)),
+            ], theme, cx))
             .child(label(pick(locale, "Estilo do traço", "Stroke style"), theme))
             .child(self.segments(
                 "strokeStyle",
@@ -142,8 +198,11 @@ impl Board {
                 cx,
             ))
             .child(label(pick(locale, "Desenho à mão", "Sloppiness"), theme))
-            .child(self.choices("roughness", &[("0", json!(0)), ("1", json!(1)), ("2", json!(2))], theme, cx));
-        body
+            .child(self.segments("roughness", &[
+                (SegmentLabel::Sample(StyleSample::Roughness(0.), pick(locale, "Preciso", "Precise")), json!(0)),
+                (SegmentLabel::Sample(StyleSample::Roughness(1.3), pick(locale, "À mão", "Hand-drawn")), json!(1)),
+                (SegmentLabel::Sample(StyleSample::Roughness(2.8), pick(locale, "Esboço", "Sketch")), json!(2)),
+            ], theme, cx))
     }
 
     fn text_style_controls(&self, mut body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -190,61 +249,75 @@ impl Board {
         body
     }
 
+    fn style_header(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let title = pick(&self.locale, "Estilo", "Style");
+        div().id("wb-style-toggle").flex_shrink_0().flex().items_center().gap(px(8.)).py(px(8.))
+            .rounded(theme.radius).cursor_pointer()
+            .role(Role::Button).aria_label(title).aria_expanded(!self.style_collapsed).tab_index(0)
+            .focus_visible(|style| style.bg(theme.raised).shadow(kit::focus_ring(theme)))
+            .child(kit::icon("SlidersHorizontal", theme.icon.sm, theme.muted))
+            .child(div().flex_1().text_size(theme.text_sm.size).font_weight(FontWeight::SEMIBOLD).text_color(theme.fg).child(title))
+            .child(kit::icon(if self.style_collapsed { "ChevronDown" } else { "ChevronUp" }, theme.icon.xs, theme.muted))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|board, _, _, cx| { board.style_collapsed = !board.style_collapsed; cx.notify(); }))
+    }
+
+    fn style_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        island(theme)
+            .id("wb-properties-body")
+            .max_h_full()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(CARD_PADDING)
+            .pt(COLLAPSED_CARD_PADDING)
+            .pb(if self.style_collapsed { COLLAPSED_CARD_PADDING } else { CARD_PADDING })
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(self.style_header(theme, cx))
+    }
+
     pub(super) fn properties(&self, top: Pixels, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.selection.is_empty() && matches!(self.tool, Tool::Select | Tool::Hand | Tool::Eraser) {
+        if self.ai_activity || self.selection.is_empty() && matches!(self.tool, Tool::Select | Tool::Hand | Tool::Eraser) {
             return None;
         }
         let theme = Theme::global(cx).clone();
         let locale = self.locale.as_str();
         let kinds: Vec<&str> = self.selection.iter().filter_map(|&i| self.scene.elements.get(i)?["type"].as_str()).collect();
         let has_text = self.tool == Tool::Text || kinds.contains(&"text") || self.selection.iter().any(|&i| i < self.scene.elements.len() && self.scene.bound_text(i).is_some());
-        let only_text = !kinds.is_empty() && kinds.iter().all(|kind| *kind == "text");
-        let panel = div()
+        let only_text = if kinds.is_empty() { self.tool == Tool::Text } else { kinds.iter().all(|kind| *kind == "text") };
+        let has_fill = matches!(self.tool, Tool::Rectangle | Tool::Ellipse | Tool::Diamond)
+            || kinds.iter().any(|kind| matches!(*kind, "rectangle" | "ellipse" | "diamond"));
+        let panel_shell = div()
             .id("wb-properties")
             .absolute()
-            .left(px(10.))
+            .left(PANEL_LEFT)
             .top(top)
-            .bottom(px(10.))
-            .w(PANEL_WIDTH)
+            .bottom(PANEL_BOTTOM)
+            .w(if self.style_collapsed { COLLAPSED_PANEL_WIDTH } else { PANEL_WIDTH })
             .flex()
             .flex_col()
-            .items_start()
-            .child({
-                let mut body = div()
-                    .id("wb-properties-body")
-                    .max_h_full()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .px(px(12.))
-                    .pt(px(4.))
-                    .pb(px(12.))
-                    .rounded(theme.radius_xl)
-                    .border_1()
-                    .border_color(theme.line_subtle)
-                    .bg(theme.surface)
-                    .shadow_lg()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .child(label(pick(locale, "Traço", "Stroke"), &theme))
-                    .child(self.swatches("strokeColor", STROKES, &theme, cx));
-                if !only_text {
-                    body = self.shape_style_controls(body, &theme, cx);
-                }
-                if has_text {
-                    body = self.text_style_controls(body, &theme, cx);
-                }
-                body = body
-                    .child(label(pick(locale, "Opacidade", "Opacity"), &theme))
-                    .child(self.choices("opacity", &[("25", json!(25)), ("50", json!(50)), ("75", json!(75)), ("100", json!(100))], &theme, cx));
-                if !self.selection.is_empty() {
-                    body = self.arrangement_controls(body, &theme, cx);
-                }
-                body
-            });
-        Some(panel)
+            .items_start();
+        let mut body = self.style_card(&theme, cx);
+        if self.style_collapsed { return Some(panel_shell.child(body)); }
+        body = body.child(label(pick(locale, "Traço", "Stroke"), &theme))
+            .child(self.swatches("strokeColor", STROKES, &theme, cx));
+        if has_fill {
+            body = self.fill_controls(body, &theme, cx);
+        }
+        if !only_text {
+            body = self.stroke_controls(body, &theme, cx);
+        }
+        if has_text {
+            body = self.text_style_controls(body, &theme, cx);
+        }
+        body = body
+            .child(label(pick(locale, "Opacidade", "Opacity"), &theme))
+            .child(self.choices("opacity", &[("25", json!(25)), ("50", json!(50)), ("75", json!(75)), ("100", json!(100))], &theme, cx));
+        if !self.selection.is_empty() {
+            body = self.arrangement_controls(body, &theme, cx);
+        }
+        Some(panel_shell.child(body))
     }
 }

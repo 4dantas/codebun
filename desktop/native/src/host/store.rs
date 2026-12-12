@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::design::agents::Agents;
+use crate::host::pressure::HostPressure;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +63,12 @@ pub struct SessionSummary {
     pub starred: Option<bool>,
     #[serde(default)]
     pub archived: Option<bool>,
+    #[serde(default)]
+    pub snoozed: Option<bool>,
+    #[serde(default)]
+    pub snoozed_until: Option<String>,
+    #[serde(default)]
+    pub needs_you: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +93,7 @@ pub struct Changed {
     pub transcript: bool,
     pub sessions: bool,
     pub ui: bool,
+    pub pressure: bool,
 }
 
 impl Changed {
@@ -94,6 +102,7 @@ impl Changed {
         self.transcript |= changes.transcript;
         self.sessions |= changes.sessions;
         self.ui |= changes.ui;
+        self.pressure |= changes.pressure;
     }
 }
 
@@ -103,6 +112,17 @@ fn changes_feature_catalog(delta: &Map<String, Value>, snapshot: &Value) -> bool
     FEATURE_CATALOG_KEYS.iter().any(|key| delta.get(*key).is_some_and(|incoming| incoming != &snapshot[*key]))
 }
 
+fn system_locale(read_environment: impl Fn(&str) -> Option<String>) -> &'static str {
+    let language = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
+        .filter_map(read_environment)
+        .find(|language| !language.is_empty());
+    if language.as_deref().is_some_and(|tag| tag.to_ascii_lowercase().starts_with("pt")) {
+        "pt"
+    } else {
+        "en"
+    }
+}
+
 #[derive(Default)]
 pub struct Store {
     pub snapshot: Value,
@@ -110,6 +130,7 @@ pub struct Store {
     pub feature_catalog_revision: u64,
     pub rows: Vec<Arc<Message>>,
     pub sessions: Option<Sessions>,
+    pub host_pressure: Option<Arc<HostPressure>>,
     pub ui: Ui,
 }
 
@@ -209,6 +230,10 @@ impl Store {
                 self.apply_sessions(serde_json::from_value(payload)?);
                 Changed { sessions: true, ..Changed::default() }
             }
+            "hostPressure" => {
+                self.host_pressure = serde_json::from_value::<Option<HostPressure>>(payload)?.map(Arc::new);
+                Changed { pressure: true, ..Changed::default() }
+            }
             _ => Changed::default(),
         })
     }
@@ -306,6 +331,9 @@ impl Store {
     }
 
     pub fn locale(&self) -> &str {
+        if self.snapshot.is_null() {
+            return system_locale(|name| std::env::var(name).ok());
+        }
         self.snapshot.get("locale").and_then(Value::as_str).unwrap_or("en")
     }
 
@@ -345,6 +373,17 @@ fn merge_task_updates(snapshot: &mut Map<String, Value>, task_updates: Option<Va
         tasks.retain(|task| task.get("id").and_then(Value::as_str).is_none_or(|id| !updated_task_ids.contains(&id)));
         tasks.extend(updates);
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SessionFolder {
+    pub id: String,
+    pub name: String,
+}
+
+pub(crate) fn project_path(snapshot: &Value) -> Option<&str> {
+    let workspace = &snapshot["conversation"]["workspace"];
+    workspace["source"].as_str().or_else(|| workspace["folders"][0]["path"].as_str())
 }
 
 #[cfg(test)]
@@ -478,5 +517,28 @@ mod workspace_scope_tests {
         assert_eq!(store.workspace_scope().folders().len(), 2);
         store.snapshot["conversation"]["workspace"]["folders"] = json!({});
         assert!(store.workspace_scope().folders().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn startup_locale_respects_environment_priority_and_snapshot_preference() {
+        let locale = |all, messages, language| system_locale(|name| match name {
+            "LC_ALL" => all,
+            "LC_MESSAGES" => messages,
+            "LANG" => language,
+            _ => None,
+        }.map(str::to_owned));
+        assert_eq!(locale(Some("PT_BR.UTF-8"), Some("C"), None), "pt");
+        assert_eq!(locale(Some(""), Some("pt_PT.UTF-8"), Some("en_US")), "pt");
+        assert_eq!(locale(Some("C"), Some("pt_BR"), Some("pt_BR")), "en");
+        assert_eq!(locale(None, None, Some("pt_BR")), "pt");
+        assert_eq!(locale(None, None, None), "en");
+        let mut store = Store::default();
+        store.ready(serde_json::json!({"snapshot": {"locale":"pt"}})).unwrap();
+        assert_eq!(store.locale(), "pt");
     }
 }

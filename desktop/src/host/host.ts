@@ -1,5 +1,4 @@
 import { homedir } from "node:os";
-import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { CatalogueRefresh } from "../../../src/application/models";
 import type { ModelOption } from "../../../src/domain/types";
@@ -20,7 +19,7 @@ import {
 } from "../../../src/adapters/storage/store";
 import { type Modal } from "../../../src/presentation/commands/commands";
 import { trashEntry } from "../../../src/adapters/workspace/files";
-import { enclosingWorkspace, repositoryOf } from "../../../src/adapters/workspace/load";
+import { repositoryOf } from "../../../src/adapters/workspace/load";
 import {
   type BackgroundInput,
   type BackgroundResult,
@@ -72,8 +71,12 @@ import { readMetricsInWorker } from "./storage-client";
 import { createTerminals } from "./workspace/terminals";
 import { Voice } from "./voice/voice";
 import { WorkspaceFiles } from "./workspace/workspace-files";
+import { HostPressureMonitor } from "./services/host-pressure-monitor";
+import { createHostPressurePorts } from "./services/host-pressure-ports";
 export { isExternalUrl } from "./commands/host-commands";
 export type { HostOptions } from "./ports/host-ports";
+
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export class Host {
   private readonly contextState = new HostContextState();
@@ -83,9 +86,20 @@ export class Host {
   private isWelcomeScreen = false;
   private readonly sessionFactories: SessionFactories;
   private pushTimer?: ReturnType<typeof setTimeout>;
+  private updateCheckTimer?: ReturnType<typeof setInterval>;
+  private readonly hostPressure = new HostPressureMonitor(
+    createHostPressurePorts({
+      coordinators: () => [
+        ...(this.core ? [this.core] : []),
+        ...[...this.parked.values()].map((parked) => parked.core),
+      ],
+      emit: (pressure) => this.options.emit("hostPressure", pressure),
+    }),
+  );
   private rtk?: RtkStatus;
   private readonly agentLogin: AgentLogin;
   private readonly features: FeatureServices;
+  private readonly whiteboard: ReturnType<typeof bindWhiteboardService>;
   private readonly parked = new Map<string, Parked<Coordinator>>();
   private isApplyingPendingSettings = false;
 
@@ -107,6 +121,7 @@ export class Host {
     this.contextState.workspaceFiles = this.createWorkspaceFiles();
 
     const whiteboard = this.createWhiteboardService();
+    this.whiteboard = whiteboard;
     this.handlers = hostCommands(
       createCommandsContext(this.contextState, this.contextPorts, () =>
         this.memory.wake(),
@@ -123,6 +138,7 @@ export class Host {
     this.features = this.createFeatureServices();
     this.contextState.btw = this.createBtw();
     this.agentLogin = this.createAgentLogin();
+    this.hostPressure.start();
   }
 
   private createWorkspaceFiles() {
@@ -188,15 +204,11 @@ export class Host {
   private createWhiteboardService() {
     return bindWhiteboardService({
       isFeatureDisabled: (id) => this.features.map()[id] === false,
-      locale: () => this.contextState.locale,
       session: () => this.core,
-      recording: {
-        start: () => this.contextState.voice.dictationStart(true),
-        stop: () => this.contextState.voice.dictationStop(true),
-        cancel: () => this.contextState.voice.dictationCancel(true),
-      },
-      emitSpeech: (payload) => this.options.emit("whiteboardSpeech", payload),
-      toast: (kind, text) => this.toast(kind, text),
+      sessionContext: () =>
+        this.core.context(this.core.main, 0, undefined, true),
+      emitRequest: (payload) =>
+        this.options.emit("whiteboardRequest", payload),
     });
   }
 
@@ -212,8 +224,7 @@ export class Host {
         this.guarded("call speech", () =>
           this.options.emit("callSpeech", caption),
         ),
-      draw: whiteboard.receiveDictation,
-      interceptCallSpeech: whiteboard.interceptCallSpeech,
+      interceptCallSpeech: whiteboard.interceptDrawingCommand,
       hearing: (text) =>
         this.guarded("call hearing", () =>
           this.options.emit("callHearing", text),
@@ -287,10 +298,8 @@ export class Host {
       const locale = isLocale(savedLocale)
         ? savedLocale
         : detectLocale(Bun.env.LC_ALL || Bun.env.LC_MESSAGES || Bun.env.LANG);
-      this.contextState.areNotificationsEnabled =
-        store.preference(notificationsKey) !== "0";
       const lastWorkspace = store.preference(workspaceKey);
-      const subscription = observeSessions(realpathSync(store.path), {
+      const subscription = observeSessions(store.path, {
         ownershipChanged: () =>
           this.guarded("session ownership", () => {
             this.contextState.sentSessionsFingerprint = "";
@@ -318,11 +327,7 @@ export class Host {
     const launchedPath = welcome ? undefined : workspace || launchDirectory;
     let workspaceToReopen = welcome ? undefined : lastWorkspace;
     if (launchedPath) {
-      const workspaceManifest = await enclosingWorkspace(launchedPath).catch(
-        () => undefined,
-      );
       workspaceToReopen =
-        workspaceManifest ??
         workspace ??
         (await repositoryOf(launchedPath).catch(() => undefined)) ??
         lastWorkspace;
@@ -350,16 +355,21 @@ export class Host {
     this.memory.wake();
     this.contextState.maintenance =
       this.contextState.ownership.storageMaintenance(this.core.store.path);
+    this.guarded("session maintenance", () =>
+      this.contextState.ownership.sweepSessions(this.core.store),
+    );
   }
 
   private pollSessions() {
-    if (this.contextState.isStopping) return;
-    const revision = this.core?.store.sessionsVersion(
-      this.core.conversation.workspace.id,
-    );
-    if (revision === undefined) return;
+    const core = this.core;
+    if (this.contextState.isStopping || !core || core.closing) return;
+    this.contextState.ownership.sweepSessions(core.store);
+    if (this.contextState.sentKeys.get("notificationsEnabled") !== this.notifications)
+      this.schedule();
+    const revision = core.store.sessionsVersion(core.conversation.workspace.id);
     if (revision === this.contextState.polledForeignRevision) {
       if (
+        !sessionProjection.hasExpiredSnoozes(this.contextState.storedSessions?.rows) &&
         !this.contextState.storedSessions?.holders.some(
           (pid) => !isProcessAlive(pid),
         )
@@ -391,6 +401,8 @@ export class Host {
     this.contextState.isPageListening = false;
     this.contextState.unsavedFileCount = 0;
     clearTimeout(this.pushTimer);
+    clearInterval(this.updateCheckTimer);
+    this.hostPressure.stop();
     this.guarded("stop remote connection", () =>
       this.contextState.remote.stop(),
     );
@@ -579,7 +591,12 @@ export class Host {
       this.schedule();
     });
 
+  private get notifications() {
+    return this.core?.store.preference(notificationsKey) !== "0";
+  }
+
   private checkNotifications(core?: Coordinator): void {
+    if (!core || core.closing) return;
     return focusNotifications.checkNotifications(
       this.focusNotificationsContext,
       core,
@@ -649,6 +666,21 @@ export class Host {
 
   private checkUpdates(announce = false): Promise<void> {
     return hostWindow.checkUpdates(this.hostWindowContext, announce);
+  }
+
+  blocksAppUpdate(): boolean {
+    return (
+      this.contextState.unsavedFileCount > 0 ||
+      hostWindow.hasBusySession(this.hostWindowContext)
+    );
+  }
+
+  private startPeriodicUpdateCheck(): void {
+    this.updateCheckTimer ??= setInterval(
+      () => this.guarded("check updates", () => this.checkUpdates()),
+      UPDATE_CHECK_INTERVAL_MS,
+    );
+    this.updateCheckTimer.unref();
   }
 
   private engineBusy(engine: EngineId): boolean {
@@ -755,7 +787,14 @@ export class Host {
         throw new Error(t("core.waitSwitch"));
       if (core.store.isSessionArchived(core.conversation.id))
         core.store.setSessionArchived(core.conversation.id, false);
-      return await core.submitMessage(text, editable);
+      core.store.setSessionSnoozed(core.conversation.id, false);
+      const isDrawingCommand =
+        !editable?.attachments?.length &&
+        this.whiteboard.interceptDrawingCommand(editable?.draft ?? text);
+      if (!isDrawingCommand) return await core.submitMessage(text, editable);
+      core.log(core.main, text, "user");
+      core.announce(t("whiteboard.requested"));
+      return true;
     } catch (error) {
       this.toast("error", errorMessage(error));
       return false;
@@ -879,6 +918,9 @@ export class Host {
       set core(coordinator) {
         host.core = coordinator;
       },
+      get notifications() {
+        return host.notifications;
+      },
       get plugins() {
         return host.plugins;
       },
@@ -892,6 +934,7 @@ export class Host {
         return host.features;
       },
       parked: this.parked,
+      stopAgent: (actorId) => this.hostPressure.stopAgent(actorId),
       get handlers() {
         return host.handlers;
       },
@@ -916,6 +959,9 @@ export class Host {
       get managedTools() {
         return host.sessionFactories.managedTools;
       },
+      get registryAgents() {
+        return host.sessionFactories.registryAgents;
+      },
       checkNotifications: (...parameters) =>
         this.checkNotifications(...parameters),
       checkUpdates: (...parameters) => this.checkUpdates(...parameters),
@@ -927,6 +973,7 @@ export class Host {
       deriveSession: (...parameters) => this.deriveSession(...parameters),
       duplicateSession: (...parameters) => this.duplicateSession(...parameters),
       engineBusy: (...parameters) => this.engineBusy(...parameters),
+      startPeriodicUpdateCheck: () => this.startPeriodicUpdateCheck(),
       guarded: this.guarded,
       isBusy: (...parameters) => this.isBusy(...parameters),
       login: (...parameters) => this.login(...parameters),

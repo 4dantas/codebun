@@ -1,13 +1,15 @@
 import { agentManifests } from "../../src/adapters/engines/manifest";
 import { slashCommandCatalog } from "../../src/presentation/commands/slash-commands";
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFile, chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Store } from "../../src/adapters/storage/store";
-import { fakeAdapters, fixture } from "../../tests/helpers";
+import { fakeAdapters, fixture, until } from "../../tests/helpers";
 import { startNative } from "../src/host/native";
 import { createNativeWindow, nativeFrameKey } from "../src/host/windows/native-window";
 import { themes } from "../src/contracts/themes";
+import { bundleHost } from "../scripts/bundle";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -71,6 +73,58 @@ test("a crashed interface starts again on the same host", async () => {
   const { seen } = await nativeWindow({ NATIVE_UI_CRASH: "1" });
   expect(seen.picked).toHaveLength(1);
   expect(seen.ready).toEqual({ snapshot: true, transcript: true, themeCatalogReceived: true, slashCatalogReceived: true });
+}, 60_000);
+
+test.skipIf(process.platform === "win32")("the bundled host finds the interface and receives a second launch from another process", async () => {
+  const harness = await fixture();
+  cleanup.push(harness.cleanup);
+  const bundle = join(harness.directory, "CodeBun bundle ação");
+  const runtime = join(bundle, "bin", "bun");
+  const scripts = join(bundle, "Resources", "app", "bun");
+  const native = join(bundle, "Resources", "app", "native");
+  const assets = join(native, "assets");
+  const report = join(harness.directory, "launches.jsonl");
+  const interfaceScript = join(native, "interface.ts");
+  const interfaceExecutable = join(native, "codebun-ui");
+  await mkdir(join(bundle, "bin"), { recursive: true });
+  await mkdir(assets, { recursive: true });
+  await copyFile(process.execPath, runtime);
+  await chmod(runtime, 0o755);
+  await bundleHost(scripts);
+  await writeFile(interfaceExecutable, '#!/bin/sh\nexec "$CODEBUN_TEST_BUN" "$CODEBUN_TEST_INTERFACE"\n', { mode: 0o755 });
+  writeFileSync(interfaceScript, `
+    import { appendFileSync } from "node:fs";
+    const launch = { hostPid: process.ppid, assets: process.env.CODEBUN_UI_ASSETS };
+    appendFileSync(process.env.CODEBUN_TEST_REPORT, JSON.stringify(launch) + "\\n");
+    setInterval(() => {}, 1000);
+  `);
+  const env = {
+    ...process.env,
+    CODEBUN_UI_BIN: undefined,
+    CODEBUN_UI_ASSETS: undefined,
+    CODEBUN_WELCOME: undefined,
+    CODEBUN_STATE_DIR: join(harness.directory, "state"),
+    CODEBUN_NO_UPDATE: "1",
+    CODEBUN_TEST_BUN: runtime,
+    CODEBUN_TEST_INTERFACE: interfaceScript,
+    CODEBUN_TEST_REPORT: report,
+  };
+  const launch = () => Bun.spawn([runtime, join(scripts, "native.js"), harness.repo], {
+    cwd: harness.repo, env, stdout: "ignore", stderr: "inherit",
+  });
+  const readLaunches = () => existsSync(report)
+    ? readFileSync(report, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    : [];
+  const owner = launch();
+  cleanup.push(async () => { owner.kill(); await owner.exited; });
+  await until(() => readLaunches().length === 1);
+  const forwarded = launch();
+  cleanup.push(async () => { forwarded.kill(); await forwarded.exited; });
+  expect(await forwarded.exited).toBe(0);
+  await until(() => readLaunches().length === 2);
+  expect(readLaunches()).toEqual(Array(2).fill({ hostPid: owner.pid, assets }));
+  owner.kill();
+  expect(await owner.exited).toBe(0);
 }, 60_000);
 
 test.skipIf(process.platform === "win32")("an interface that stopped reading is not reported as a write failure", async () => {

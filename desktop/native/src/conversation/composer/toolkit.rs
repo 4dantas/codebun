@@ -85,6 +85,7 @@ impl Composer {
                 "Skills, comandos, regras e particularidades do agente selecionado",
                 "Skills, commands, rules and traits of the selected agent",
             )))
+            .toolbar_focus(pick(&locale, "Ferramentas do agente", "Agent tools"), theme)
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu: PopupMenu, _, _| {
                 entries.iter().fold(menu.scrollable(true).max_h(px(420.)).min_w(px(260.)), |mut menu, entry| {
                     if let Some(heading) = entry.group {

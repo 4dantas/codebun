@@ -5,12 +5,15 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
 
+use super::session_lists::SessionLists;
 use crate::host::bridge::{Bridge, Inbound};
 use crate::host::store::{Changed, Store};
+use crate::design::icon_pack::select_icon_pack;
 use crate::design::theme::{Theme, ThemeCatalog};
 
 pub enum ModelEvent {
     Changed(Changed),
+    SessionListsChanged,
     Window(String),
     Other(String, Value),
 }
@@ -50,6 +53,7 @@ pub struct Model {
     pub catalog: Value,
     pub slash_commands: SlashCommandCatalog,
     pub ready: bool,
+    pub(super) session_lists: SessionLists,
 }
 
 impl EventEmitter<ModelEvent> for Model {}
@@ -79,6 +83,7 @@ impl Model {
             catalog: Value::Null,
             slash_commands: SlashCommandCatalog::default(),
             ready: false,
+            session_lists: SessionLists::default(),
         }
     }
 
@@ -109,7 +114,7 @@ impl Model {
                     Ok(initial_changes) => changes.add(initial_changes),
                     Err(error) => eprintln!("codebun-ui: unreadable ready: {error}"),
                 }
-                self.select_theme(cx);
+                self.select_appearance(cx);
                 cx.emit(ModelEvent::Other("$ready".into(), Value::Null));
             }
             Err(error) => {
@@ -136,7 +141,7 @@ impl Model {
             _ if is_store_event(event_name) => match self.store.event(event_name, payload) {
                 Ok(store_changes) => {
                     if store_changes.snapshot {
-                        self.select_theme(cx);
+                        self.select_appearance(cx);
                     }
                     changed.add(store_changes);
                 }
@@ -167,6 +172,11 @@ impl Model {
         self.themes.set_appearance(appearance, cx);
     }
 
+    fn select_appearance(&mut self, cx: &mut App) {
+        select_icon_pack(self.store.snapshot.pointer("/iconPacks/active").and_then(Value::as_str), cx);
+        self.select_theme(cx);
+    }
+
     fn select_theme(&mut self, cx: &mut App) {
         if cx.try_global::<Theme>().is_some_and(|theme| !Arc::ptr_eq(&theme.agents, &self.store.agents)) {
             cx.global_mut::<Theme>().agents = self.store.agents.clone();
@@ -182,7 +192,7 @@ impl Model {
 }
 
 fn is_store_event(event_name: &str) -> bool {
-    matches!(event_name, "snapshot" | "transcript" | "sessions")
+    matches!(event_name, "snapshot" | "transcript" | "sessions" | "hostPressure")
 }
 
 fn emit_changes(changed: Changed, cx: &mut Context<Model>) {
@@ -194,3 +204,7 @@ fn emit_changes(changed: Changed, cx: &mut Context<Model>) {
 #[cfg(test)]
 #[path = "model/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "model/icon_pack_tests.rs"]
+mod icon_pack_tests;

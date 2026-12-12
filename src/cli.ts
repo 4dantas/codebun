@@ -26,7 +26,9 @@ async function main() {
       ? "codebun-mcp"
       : subcommand === "mcp-proxy"
         ? "codebun-mcp-proxy"
-        : "codebun-cli",
+        : subcommand === "mcp-relay"
+          ? "codebun-mcp-relay"
+          : "codebun-cli",
   );
   if (subcommand === "mcp-bridge") {
     const { startBridge } = await import("./adapters/mcp/bridge");
@@ -36,6 +38,11 @@ async function main() {
   if (subcommand === "mcp-proxy") {
     const { startMcpProxy } = await import("./adapters/mcp/proxy");
     await startMcpProxy();
+    return;
+  }
+  if (subcommand === "mcp-relay") {
+    const { startMcpRelay } = await import("./adapters/mcp/oauth/relay");
+    await startMcpRelay(engineArgument);
     return;
   }
   if (argumentsList.includes("--version")) {

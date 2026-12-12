@@ -42,6 +42,34 @@ test("preference deletion rejects an empty prefix and preserves all preferences"
   } finally { store.close(); await repositoryFixture.cleanup(); }
 });
 
+test("workspace folders saved as plain paths stay readable, and an imported workspace file keeps names and earlier additions", async () => {
+  const repositoryFixture = await fixture();
+  const store = new Store(join(repositoryFixture.directory, "state/db"));
+  try {
+    store.setPreference("workspace-folders:legacy", JSON.stringify(["/work/library"]));
+    expect(store.savedWorkspaceFolders("legacy")).toEqual([{ path: "/work/library" }]);
+    expect(store.hasImportedWorkspaceFile("legacy")).toBe(false);
+    store.addWorkspaceFolder("legacy", "/work/tools");
+    store.addWorkspaceFolder("legacy", "/work/tools");
+    expect(store.preference("workspace-folders:legacy")).toBe(JSON.stringify(["/work/library", "/work/tools"]));
+    store.importWorkspaceFile("legacy", [{ path: "/work/app", name: "App" }, { path: "/work/library" }]);
+    expect(store.hasImportedWorkspaceFile("legacy")).toBe(true);
+    expect(store.savedWorkspaceFolders("legacy")).toEqual([
+      { path: "/work/app", name: "App" },
+      { path: "/work/library" },
+      { path: "/work/tools" },
+    ]);
+    store.removeWorkspaceFolders("legacy", ["/work/library"]);
+    expect(store.savedWorkspaceFolders("legacy").map((folder) => folder.path)).toEqual(["/work/app", "/work/tools"]);
+    store.deletePreferences("workspace-folders:legacy");
+    expect(store.savedWorkspaceFolders("legacy")).toEqual([]);
+    expect(store.hasImportedWorkspaceFile("legacy")).toBe(false);
+  } finally {
+    store.close();
+    await repositoryFixture.cleanup();
+  }
+});
+
 test("schema v1 migrates without rewriting history and preserves authors/names across reopens", async () => {
   const repositoryFixture = await fixture();
   const path = join(repositoryFixture.directory, "legacy.db");
@@ -69,7 +97,7 @@ test("schema v1 migrates without rewriting history and preserves authors/names a
     legacyDatabase.close();
 
     store = new Store(path);
-    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     expect(store.messages("c").map((message) => [message.id, message.text, message.sender, message.recordedAt])).toEqual([
       [7, "Existing user text", undefined, at], [8, "Mensagem de old-id: legacy text", undefined, at],
     ]);
@@ -301,7 +329,7 @@ test("a version 2 database opens without folders, and deleting a folder never de
     legacyDatabase.query("INSERT INTO conversations VALUES(?,?,?)").run("c1", "w", JSON.stringify({ id: "c1", workspace: { id: "w" }, title: "Old" }));
     legacyDatabase.close();
     store = new Store(path);
-    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
     const queryPlan = store.db.query(`EXPLAIN QUERY PLAN SELECT task_json FROM tasks
       WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure')`).all();
     expect(JSON.stringify(queryPlan)).toContain("tasks_verified");
@@ -450,6 +478,94 @@ test("archiving keeps a session out of the list and deleting removes all of it, 
     expect(store.preference("draft:b")).toBe("kept");
     for (const table of ["messages", "session_stars", "session_archive"])
       expect(store.db.query(`SELECT count(*) AS n FROM ${table} WHERE conversation_id='a'`).get()).toEqual({ n: 0 });
+  } finally {
+    store.close();
+    await repositoryFixture.cleanup();
+  }
+});
+
+test("snoozing hides nothing in storage, survives an older database and goes away with the session", async () => {
+  const repositoryFixture = await fixture();
+  const path = join(repositoryFixture.directory, "snooze.db");
+  const conversation = (id: string) =>
+    ({ id, workspace: { id: "one", name: "one", source: repositoryFixture.directory, folders: [], activeRootId: "" }, title: id, engine: "codex", mode: "auto", generation: 0, createdAt: new Date().toISOString() }) as never;
+  const older = new Store(path);
+  older.db.exec("DROP TRIGGER session_rev_session_snooze_insert; DROP TRIGGER session_rev_session_snooze_delete; DROP TABLE session_snooze;");
+  older.close();
+  const store = new Store(path);
+  try {
+    store.saveConversation(conversation("a"));
+    const before = store.sessionsVersion("one");
+    store.setSessionSnoozed("a", true);
+    expect(store.sessionsVersion("one")).toBe(before + 1);
+    expect(store.sessionRows("one")[0]).toMatchObject({ id: "a", snoozed: true });
+    store.setSessionSnoozed("a", false);
+    expect(store.sessionRows("one")[0]?.snoozed).toBe(false);
+    store.setSessionSnoozed("a", true);
+    store.deleteConversation("a");
+    expect(store.db.query("SELECT count(*) AS n FROM session_snooze").get()).toEqual({ n: 0 });
+  } finally {
+    store.close();
+    await repositoryFixture.cleanup();
+  }
+});
+
+test("a session needs follow-up until the user opens it or answers", async () => {
+  const repositoryFixture = await fixture();
+  const store = new Store(join(repositoryFixture.directory, "follow-up.db"));
+  const conversation = (id: string) =>
+    ({ id, workspace: { id: "one", name: "one", source: repositoryFixture.directory, folders: [], activeRootId: "" }, title: id, engine: "codex", mode: "auto", generation: 0, createdAt: new Date().toISOString() }) as never;
+  const needsFollowUp = (id: string) => store.sessionRows("one").find((row) => row.id === id)?.needsFollowUp;
+  try {
+    store.saveConversation(conversation("a"));
+    store.addMessage("a", "main", "user", "apply it");
+    expect(needsFollowUp("a")).toBe(false);
+    store.addMessage("a", "main", "assistant", "Applied.\n\nWant me to do module X too?");
+    expect(needsFollowUp("a")).toBe(true);
+    store.acknowledgeFollowUp("a");
+    expect(needsFollowUp("a")).toBe(false);
+    store.addMessage("a", "main", "assistant", "Anything else?");
+    expect(needsFollowUp("a")).toBe(true);
+    store.addMessage("a", "main", "user", "no");
+    expect(needsFollowUp("a")).toBe(false);
+    store.addMessage("a", "main", "assistant", "Sure?");
+    store.deleteConversation("a");
+    expect(store.preference("followUpSeen:a")).toBeUndefined();
+  } finally {
+    store.close();
+    await repositoryFixture.cleanup();
+  }
+});
+
+test("a version 3 database preserves indefinite snoozes when it adds wake deadlines", async () => {
+  const repositoryFixture = await fixture();
+  const path = join(repositoryFixture.directory, "snooze-v3.db");
+  const legacy = new Database(path, { create: true });
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  legacy.exec(`
+    CREATE TABLE conversations(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, conversation_json TEXT NOT NULL);
+    CREATE TABLE session_snooze(conversation_id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+    PRAGMA user_version=3;
+  `);
+  legacy.query("INSERT INTO conversations VALUES(?,?,?)")
+    .run("session", "project", JSON.stringify({ title: "Saved", engine: "codex", createdAt }));
+  legacy.query("INSERT INTO session_snooze VALUES(?,?)").run("session", createdAt);
+  legacy.close();
+  const store = new Store(path);
+  try {
+    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(store.db.query("SELECT * FROM session_snooze").get()).toEqual({
+      conversation_id: "session", created_at: createdAt, wake_at: null,
+    });
+    expect(store.sessionRows("project", new Date("2026-02-01"))[0]).toMatchObject({ snoozed: true });
+    const wakeAt = "2026-02-02T00:00:00.000Z";
+    store.setSessionSnoozed("session", true, wakeAt);
+    expect(store.sessionRows("project", new Date("2026-02-01"))[0]).toMatchObject({
+      snoozed: true, snoozedUntil: wakeAt,
+    });
+    expect(store.sessionRows("project", new Date(wakeAt))[0]).toMatchObject({
+      snoozed: false, snoozedUntil: undefined,
+    });
   } finally {
     store.close();
     await repositoryFixture.cleanup();

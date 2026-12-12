@@ -1,5 +1,6 @@
 import { nativeAdapters } from "../../../../src/adapters/engines";
-import { connectionManifests } from "../../../../src/adapters/engines/manifest";
+import { connectionManifest } from "../../../../src/adapters/engines/manifest";
+import { RegistryAgents } from "../../../../src/adapters/engines/registry/registry-agents";
 import { ControlServer } from "../../../../src/adapters/mcp/control";
 import { Store } from "../../../../src/adapters/storage/store";
 import { AgentConnections } from "../../../../src/application/agent-connections";
@@ -10,10 +11,12 @@ import {
 import type { HostOptions } from "../ports/host-ports";
 import type { ManagedToolEntry } from "../ports/managed-tools";
 import type { SessionSupervisionContext } from "../sessions/session-supervision";
+import { rememberShownResource } from "../sessions/conversation-resources";
 import { createHostManagedTools } from "./managed-tools";
 
 export class SessionFactories {
   readonly managedTools;
+  readonly registryAgents: RegistryAgents;
 
   constructor(
     private readonly options: HostOptions,
@@ -22,6 +25,7 @@ export class SessionFactories {
     onRtkEnabledChange: (enabled: boolean) => void,
   ) {
     this.managedTools = createHostManagedTools(options, currentStore, onRtkEnabledChange);
+    this.registryAgents = new RegistryAgents(options.registryAgents);
   }
 
   openStore() {
@@ -32,7 +36,8 @@ export class SessionFactories {
     return new AgentConnections(
       store,
       this.options.native ?? nativeAdapters(),
-      connectionManifests,
+      connectionManifest,
+      () => this.registryAgents.adapters(),
     );
   }
 
@@ -48,14 +53,15 @@ export class SessionFactories {
         initial,
         Object.values<ManagedToolEntry>(this.managedTools).map((entry) => entry.getTool(store)),
       );
-      core.on("agentFileWrite", (write) =>
-        this.guarded("agent file write", () =>
-          this.options.emit("agentFileWritten", write),
-        ),
-      );
       core.on("panelShow", (target) =>
-        this.guarded("panel show", () =>
-          this.options.emit("panelShow", target),
+        this.guarded("panel show", () => {
+          rememberShownResource(store, target);
+          this.options.emit("panelShow", target);
+        }),
+      );
+      core.on("whiteboardRequest", (request) =>
+        this.guarded("whiteboard request", () =>
+          this.options.emit("whiteboardRequest", request),
         ),
       );
       return core;

@@ -18,7 +18,11 @@ import {
   sumUsage,
   usedPercent,
 } from "./format";
-import { formatCompactNumber, formatUsd } from "../../../../../src/presentation/format";
+import {
+  formatCompactNumber,
+  formatDateTime,
+  formatUsd,
+} from "../../../../../src/presentation/format";
 import { useExclusiveAction } from "../../host/exclusive-action";
 
 const usageTotalCards = [
@@ -49,7 +53,7 @@ function UsageTotals({ rows }: { rows: Parameters<typeof sumUsage>[0] }) {
   );
 }
 
-function UsageWindowMeter({ usageWindow }: { usageWindow: UsageWindow }) {
+export function UsageWindowMeter({ usageWindow }: { usageWindow: UsageWindow }) {
   const isOverLimit =
     Number.isFinite(usageWindow.usedPercent) && usageWindow.usedPercent! > 100;
   const percent = isOverLimit ? 100 : usedPercent(usageWindow);
@@ -81,7 +85,10 @@ function UsageWindowMeter({ usageWindow }: { usageWindow: UsageWindow }) {
         </ProgressBar>
       )}
       {usageWindow.resetsAt && (
-        <p className="mt-1 text-sm text-muted">{usageWindow.resetsAt}</p>
+        <p className="mt-1 text-sm text-muted">
+          {formatDateTime(usageWindow.resetsAt, i18n.locale) ||
+            usageWindow.resetsAt}
+        </p>
       )}
     </div>
   );

@@ -98,6 +98,84 @@ pub fn parse_file_link(href: &str) -> Option<FileLink> {
     Some(FileLink { path, line })
 }
 
+const MAX_EXTENSION_LENGTH: usize = 10;
+
+fn names_a_file(code: &str) -> bool {
+    if code.contains(char::is_whitespace) || code.starts_with("//") {
+        return false;
+    }
+    let Some(link) = parse_file_link(code) else { return false };
+    let Some((folder, name)) = link.path.rsplit_once('/') else { return false };
+    let has_extension = name.rsplit_once('.').is_some_and(|(_, extension)| {
+        (1..=MAX_EXTENSION_LENGTH).contains(&extension.len()) && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    });
+    has_extension || (link.path.starts_with('/') && !folder.is_empty() && !name.is_empty())
+}
+
+fn backtick_run(text: &str) -> usize {
+    text.len() - text.trim_start_matches('`').len()
+}
+
+fn closing_backticks(text: &str, ticks: usize) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(found) = text[offset..].find('`') {
+        let start = offset + found;
+        let run = backtick_run(&text[start..]);
+        if run == ticks {
+            return Some(start);
+        }
+        offset = start + run;
+    }
+    None
+}
+
+fn link_line_code_paths(line: &str, linked: &mut String) {
+    let mut depth = 0usize;
+    let mut rest = line;
+    while let Some(at) = rest.find(['`', '[', ']']) {
+        let (before, from) = rest.split_at(at);
+        linked.push_str(before);
+        let mark = from.as_bytes()[0];
+        if mark != b'`' {
+            depth = if mark == b'[' { depth + 1 } else { depth.saturating_sub(1) };
+            linked.push(mark as char);
+            rest = &from[1..];
+            continue;
+        }
+        let ticks = backtick_run(from);
+        let after = &from[ticks..];
+        let Some(end) = closing_backticks(after, ticks) else {
+            linked.push_str(from);
+            return;
+        };
+        let code = &after[..end];
+        let span = &from[..ticks * 2 + end];
+        if ticks == 1 && depth == 0 && names_a_file(code) {
+            linked.push_str(&format!("[{span}](<{code}>)"));
+        } else {
+            linked.push_str(span);
+        }
+        rest = &from[span.len()..];
+    }
+    linked.push_str(rest);
+}
+
+pub fn link_code_paths(text: &str) -> String {
+    let mut linked = String::with_capacity(text.len());
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        let lead = line.trim_start();
+        let is_fence = lead.starts_with("```") || lead.starts_with("~~~");
+        fenced ^= is_fence;
+        if fenced || is_fence {
+            linked.push_str(line);
+        } else {
+            link_line_code_paths(line, &mut linked);
+        }
+    }
+    linked
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Source {
     pub href: String,
@@ -133,7 +211,7 @@ fn line_links(line: &str) -> Vec<(String, String)> {
 pub fn sources(text: &str) -> Vec<Source> {
     let mut found_sources: Vec<Source> = Vec::new();
     let mut fenced = false;
-    for line in text.lines() {
+    for line in link_code_paths(text).lines() {
         if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
             fenced = !fenced;
         }
@@ -197,7 +275,7 @@ pub fn changed_files(rows: &[std::sync::Arc<crate::host::store::Message>], root:
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_files, parse_file_link, sources};
+    use super::{changed_files, link_code_paths, parse_file_link, sources};
     use crate::host::store::Message;
     use std::sync::Arc;
 
@@ -229,6 +307,22 @@ mod tests {
         let found: Vec<_> = sources(text).into_iter().map(|source| source.label).collect();
         assert_eq!(found, ["a.md", "example.com"]);
         assert!(sources("sem links").is_empty());
+    }
+
+    #[test]
+    fn code_spans_naming_files_become_links() {
+        let linked = |text: &str| link_code_paths(text);
+        assert_eq!(linked("em `docs/a.md`."), "em [`docs/a.md`](<docs/a.md>).");
+        assert_eq!(linked("`/tmp/x/resumo.png` e `/tmp/backup`"), "[`/tmp/x/resumo.png`](</tmp/x/resumo.png>) e [`/tmp/backup`](</tmp/backup>)");
+        assert_eq!(linked("`src/a.rs:12`"), "[`src/a.rs:12`](<src/a.rs:12>)");
+        for kept in [
+            "`/review`", "`and/or`", "`rm -rf /tmp/a.txt`", "`a.md`", "`https://x.io/a.md`", "`self.scan.text`",
+            "[ver `docs/a.md`](docs/a.md)", "``docs/a.md``", "```\n`docs/a.md`\n```\n", "`docs/a.md",
+        ] {
+            assert_eq!(linked(kept), kept);
+        }
+        let found: Vec<_> = sources("Prints: `/tmp/a/b.png`").into_iter().map(|source| source.label).collect();
+        assert_eq!(found, ["b.png"]);
     }
 
     #[test]

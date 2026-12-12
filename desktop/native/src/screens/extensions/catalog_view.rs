@@ -22,7 +22,6 @@ impl ExtensionsScreen {
             "tool:lightpanda" => "Globe",
             "tool:codegraph" => "Network",
             "tool:rtk" => "Funnel",
-            catalog::PROXY_ID => "Plug",
             _ => match extension.kind {
                 Kind::Mcp => extension.mcp_server.as_ref().map_or("Server", catalog::mcp_glyph),
                 Kind::Theme => "Palette",
@@ -59,6 +58,17 @@ impl ExtensionsScreen {
     fn row_action(&self, extension: &Extension, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let locale = &self.shown.locale;
         let element = SharedString::from(extension.id.clone());
+        if extension.mcp_server.is_some() && extension.installed() {
+            let extension_id = extension.id.clone();
+            let server_name = extension.name.clone();
+            return Some(ui::button((element, 3usize), pick(locale, "Testar", "Test"), Variant::Secondary, true,
+                self.is_server_testing(&server_name), theme, cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select(&extension_id, cx);
+                    this.tab = Tab::Details;
+                    this.test_project_server(&server_name, cx);
+                })).into_any_element());
+        }
         if extension.state == State::NotInstalled && extension.actions.install {
             let extension = extension.clone();
             let busy = self.pending.as_deref() == Some(extension.id.as_str());
@@ -127,7 +137,7 @@ impl ExtensionsScreen {
                 this.tooltip(crate::design::key_badge::tooltip(extension.description.clone()))
             })
             .child(self.mark(extension, false, theme))
-            .child(extension_row_title(extension, theme))
+            .child(extension_row_title(extension, theme).children(self.server_summary(extension).map(|summary| ui::line(summary, theme.muted, theme))))
             .when(!hides_state_marker, |this| this.child(state_marker(extension, locale, theme)))
             .children(action)
     }
@@ -138,22 +148,66 @@ impl ExtensionsScreen {
         let mut rows: Vec<AnyElement> = Vec::new();
         for kind in KINDS {
             let group: Vec<usize> = shown.iter().copied().filter(|&extension_index| list[extension_index].kind == kind).collect();
-            if group.is_empty() {
+            if group.is_empty() && !(kind == Kind::Mcp && self.kind_filter == Some(Kind::Mcp)) {
                 continue;
             }
-            let action = (kind == Kind::Mcp).then(|| self.add_mcp_server_button(&locale, theme, cx));
+            let action = self.registry_group_actions(kind, theme, cx);
             rows.push(group_heading(kind.group(&locale), group.len(), action, theme));
+            let mut previous_group = None;
             for extension_index in group {
                 let extension = &list[extension_index];
+                if extension.kind == Kind::Mcp && extension.mcp_server.is_some() {
+                    let group = super::registry_controls::server_group(extension);
+                    if previous_group != Some(group) {
+                        rows.push(div().px(px(12.)).pt(px(8.)).child(ui::line(group.label(&locale), theme.subtle, theme)).into_any_element());
+                        previous_group = Some(group);
+                    }
+                }
                 rows.push(self.row(extension, extension.id == current, theme, cx).into_any_element());
             }
+            if kind == Kind::Mcp && let Some(error) = &self.mcp.registry_error {
+                rows.push(div().px(px(12.)).child(ui::line(error.clone(), theme.warning, theme)).into_any_element());
+            }
         }
-        if shown.is_empty() {
+        if rows.is_empty() {
             let title = pick(&locale, "Nada encontrado", "Nothing found");
             let text = pick(&locale, "Tente outro nome ou filtro.", "Try another name or filter.");
             rows.push(ui::empty(None, title, text, theme).into_any_element());
         }
         rows
+    }
+
+    fn registry_group_actions(&self, kind: Kind, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let locale = &self.shown.locale;
+        let add = match kind {
+            Kind::Mcp => self.add_mcp_server_button(locale, theme, cx),
+            Kind::Agent => return Some(self.add_registry_agent_button(locale, theme, cx)),
+            _ => return None,
+        };
+        let refresh = ui::icon_button(
+            "refresh-mcp-registry",
+            "RefreshCw",
+            pick(locale, "Atualizar lista", "Refresh list"),
+            false,
+            theme,
+            cx.listener(|this, _, _, cx| {
+                this.reload_mcp_registry(cx);
+                this.reload_discovery(cx);
+            }),
+        );
+        Some(div().flex().items_center().child(refresh).child(add).into_any_element())
+    }
+
+    fn add_registry_agent_button(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        ui::icon_button(
+            "agent-registry-add",
+            "Plus",
+            pick(locale, "Adicionar do registro ACP", "Add from the ACP registry"),
+            false,
+            theme,
+            cx.listener(|this, _, window, cx| this.open_agent_registry(window, cx)),
+        )
+        .into_any_element()
     }
 
     fn add_mcp_server_button(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -425,7 +479,8 @@ fn extension_row_title(extension: &Extension, theme: &Theme) -> Div {
                 .items_center()
                 .gap(px(8.))
                 .min_w_0()
-                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(extension.name.clone()))
+                .child(div().id("extension-name").min_w_0().truncate().font_weight(FontWeight::MEDIUM)
+                    .tooltip(crate::design::key_badge::tooltip(extension.name.clone())).child(extension.name.clone()))
                 .child(
                     div()
                         .flex_1()

@@ -7,7 +7,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::{Composer, ComposerSnapshot, icon};
-use crate::design::i18n::pick;
+use crate::design::i18n::{effort_label, pick};
 use crate::design::theme::Theme;
 
 pub(super) struct ModelPanel {
@@ -232,10 +232,7 @@ impl ModelPanel {
                 .left(relative(fraction(step) - 0.5 / last as f32))
                 .w(relative(1. / last as f32))
                 .when(!view.ultracode, |target| target.cursor_pointer())
-                .tooltip({
-                    let effort = effort.clone();
-                    crate::design::key_badge::plain_tooltip(effort)
-                })
+                .tooltip(crate::design::key_badge::plain_tooltip(effort_label(&effort, locale).to_owned()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if !current {
                         this.configure(json!({ "effort": effort }), window, cx);
@@ -261,7 +258,7 @@ impl ModelPanel {
             .children(ticks)
             .child(thumb)
             .children(targets);
-        let value = if view.ultracode { "Ultra Code".to_owned() } else { view.efforts[index].clone() };
+        let value = composer_effort_label(&view.efforts[index], locale, view.ultracode).to_owned();
         div()
             .flex()
             .flex_col()
@@ -278,7 +275,7 @@ impl ModelPanel {
                     .justify_between()
                     .text_size(theme.text_xs.size)
                     .child(div().text_color(theme.muted).child(pick(locale, "Esforço", "Effort")))
-                    .child(div().font_family(theme.mono.clone()).text_color(tone).child(value)),
+                    .child(div().text_color(tone).child(value)),
             )
             .child(track)
             .child(
@@ -382,9 +379,21 @@ impl Composer {
     }
 }
 
+fn composer_effort_label<'a>(effort: &'a str, locale: &str, is_ultracode: bool) -> &'a str {
+    if is_ultracode { "Ultra Code" } else { effort_label(effort, locale) }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{matches, wrapped_row_after};
+    use super::{composer_effort_label, matches, wrapped_row_after};
+
+    #[test]
+    fn composer_effort_uses_the_interface_language() {
+        assert_eq!(composer_effort_label("medium", "pt", false), "Médio");
+        assert_eq!(composer_effort_label("medium", "en", false), "medium");
+        assert_eq!(composer_effort_label("custom", "pt", false), "custom");
+        assert_eq!(composer_effort_label("max", "pt", true), "Ultra Code");
+    }
 
     #[test]
     fn the_arrows_wrap_around_the_models() {

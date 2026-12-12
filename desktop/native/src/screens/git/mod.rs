@@ -67,6 +67,12 @@ impl DiffView {
         let line_comments = state.clone().map(|state| LineComments::new(model.clone(), state, comments::Target::Composer { origin: None }, cx));
         Self { state, line_comments, files, raw_patch: patch.to_owned().into() }
     }
+
+    fn set_mode(&self, mode: DiffMode, cx: &mut App) {
+        if let Some(state) = &self.state {
+            state.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
+    }
 }
 
 struct FormFields {
@@ -413,6 +419,7 @@ impl GitView {
         self.repository.status_task = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await.and_then(repository::parse_nullable::<Status>);
             let _ = this.update_in(cx, |this, window, cx| {
+                this.repository.status_task = None;
                 match answer {
                     Ok(None) => this.clear_status(),
                     Ok(Some(status)) => {
@@ -641,6 +648,7 @@ impl GitView {
 
     fn can_commit(&self, cx: &App) -> bool {
         !self.scope.switching && self.repository.can_generate_commit_message()
+            && self.repository.status.as_ref().is_some_and(|status| !status.has_conflicts())
             && !self.fields.commit_message.read(cx).value().trim().is_empty()
     }
 
@@ -672,11 +680,12 @@ impl GitView {
             return;
         }
         self.split = split;
-        if let Some(diff) = &mut self.repository.diff {
-            *diff = DiffView::new(&diff.raw_patch.clone(), split, &self.model, cx);
+        let mode = if split { DiffMode::Split } else { DiffMode::Unified };
+        if let Some(diff) = &self.repository.diff {
+            diff.set_mode(mode, cx);
         }
-        if let Some((_, diff)) = &mut self.comparison {
-            *diff = DiffView::new(&diff.raw_patch.clone(), split, &self.model, cx);
+        if let Some((_, diff)) = &self.comparison {
+            diff.set_mode(mode, cx);
         }
         cx.notify();
     }

@@ -119,6 +119,7 @@ export interface HostContext<E extends EventMap<E> = EventMap> extends Backgroun
   watch(path: string, listener: (paths: string[]) => void): () => void;
   spawn(command: string[], options?: { cwd?: string; env?: Record<string, string> }): Child;
   which(name: string): string | undefined;
+  didCommandSucceed(command: string[]): boolean;
   hold(): () => void;
 }
 

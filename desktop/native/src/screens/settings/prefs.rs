@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::host::model::Model;
 use crate::design::theme::{AppearancePreferences, Style};
@@ -21,10 +21,10 @@ pub(crate) struct Prefs {
     pub code_custom_font_family: String,
     pub ui_size: f64,
     pub code_size: f64,
-    pub notifications: bool,
     pub style: String,
     pub reduce_motion: bool,
     pub show_reasoning: bool,
+    pub shows_prompt_suggestions: bool,
 }
 
 impl Default for Prefs {
@@ -36,10 +36,10 @@ impl Default for Prefs {
             code_custom_font_family: String::new(),
             ui_size: DEFAULT_UI_SIZE,
             code_size: DEFAULT_CODE_SIZE,
-            notifications: true,
             style: "default".into(),
             reduce_motion: false,
             show_reasoning: false,
+            shows_prompt_suggestions: true,
         }
     }
 }
@@ -103,6 +103,7 @@ impl Prefs {
             },
             reduce_motion: self.reduce_motion,
             show_reasoning: self.show_reasoning,
+            shows_prompt_suggestions: self.shows_prompt_suggestions,
         }
     }
 
@@ -128,7 +129,11 @@ impl Prefs {
 
     pub fn save(&self) {
         let Some(path) = Self::preferences_path() else { return };
-        Self::save_json(&path, self, None);
+        self.save_at(&path);
+    }
+
+    fn save_at(&self, path: &Path) {
+        Self::save_json(path, self, None);
     }
 
     fn save_json(path: &Path, value: &impl Serialize, previous_json: Option<&str>) {
@@ -157,7 +162,13 @@ fn write_appearance_atomically(path: &Path, value: &impl Serialize, previous_jso
     let mut file_name = path.file_name().unwrap_or_default().to_owned();
     file_name.push(format!(".{}.tmp", std::process::id()));
     let temporary = path.with_file_name(file_name);
-    let bytes = serde_json::to_vec_pretty(value)?;
+    let appearance = serde_json::to_value(value)?;
+    let appearance = if previous_json.is_none() {
+        merge_saved_appearance(&path, appearance)
+    } else {
+        appearance
+    };
+    let bytes = serde_json::to_vec_pretty(&appearance)?;
     let written = std::fs::write(&temporary, bytes).and_then(|()| {
         if let Ok(metadata) = std::fs::metadata(&path) {
             std::fs::set_permissions(&temporary, metadata.permissions())?;
@@ -168,6 +179,17 @@ fn write_appearance_atomically(path: &Path, value: &impl Serialize, previous_jso
         let _ = std::fs::remove_file(&temporary);
     }
     written
+}
+
+fn merge_saved_appearance(path: &Path, mut appearance: Value) -> Value {
+    let saved = std::fs::read_to_string(path).ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    if let (Some(Value::Object(saved)), Some(fields)) = (saved, appearance.as_object_mut()) {
+        for (key, field) in saved {
+            fields.entry(key).or_insert(field);
+        }
+    }
+    appearance
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -201,19 +223,45 @@ pub(crate) fn zoom(model: &Entity<Model>, step: ZoomStep, cx: &mut App) {
 }
 
 pub fn restore(model: &Entity<Model>, cx: &mut App) {
-    let prefs = Prefs::load();
-    model.update(cx, |model, cx| {
-        model.set_appearance(prefs.appearance_preferences(), cx);
-        if !prefs.notifications {
-            model.call("setNotificationsEnabled", json!({"enabled": false}), cx).detach();
-        }
-    });
+    restore_preferences(Prefs::load(), model, cx);
+}
+
+fn restore_preferences(prefs: Prefs, model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |model, cx| model.set_appearance(prefs.appearance_preferences(), cx));
 }
 
 #[cfg(test)]
 mod tests {
     use super::Prefs;
     use serde_json::{Value, json};
+
+    #[test]
+    fn restoring_legacy_appearance_does_not_send_a_notifications_command() {
+        use crate::design::theme::Theme;
+        use crate::host::{bridge::Bridge, model::Model};
+        use gpui_kit::{AppContext as _, platform};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("native-appearance.json");
+        std::fs::write(&path, r#"{"notifications":false,"reduceMotion":true}"#).unwrap();
+        let mut prefs = Prefs::load_at(&path);
+        prefs.shows_prompt_suggestions = false;
+        prefs.save_at(&path);
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored["notifications"], false);
+        assert_eq!(stored["showsPromptSuggestions"], false);
+        let (bridge, requests) = Bridge::record_requests();
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            super::restore_preferences(prefs, &model, cx);
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+        let commands: Vec<_> = requests.try_iter().map(|line| serde_json::from_str::<Value>(&line).unwrap()).collect();
+        assert!(commands.iter().all(|request| request["command"] != "setNotificationsEnabled"), "{commands:?}");
+    }
 
     #[test]
     fn zoom_steps_both_sizes_within_range_and_reset_restores_defaults() {
@@ -234,6 +282,8 @@ mod tests {
         assert_eq!(prefs.appearance_preferences().sans.as_deref(), Some("Inter"));
         assert_eq!(Prefs::decode_stored_json(r#"{"codeFont":"custom"}"#).0.appearance_preferences().mono, None);
         assert_eq!(Prefs::default().appearance_preferences().code_size, None);
+        assert!(Prefs::decode_stored_json(r#"{"uiSize":13}"#).0.appearance_preferences().shows_prompt_suggestions);
+        assert!(!Prefs::decode_stored_json(r#"{"showsPromptSuggestions":false}"#).0.appearance_preferences().shows_prompt_suggestions);
     }
 
     #[test]

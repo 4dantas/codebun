@@ -15,6 +15,9 @@ use super::{TerminalInfo, TerminalPanel, tab_terminals};
 use crate::screens::find_feature_screen;
 use crate::shell::views::{feature_manifests, is_feature_on, localized_feature_text};
 
+const PROJECT_PICKER_MAX_WIDTH: Pixels = px(160.);
+const PROJECT_PICKER_HEADER_FRACTION: f32 = 0.2;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FeaturePanelTab {
     pub(super) id: &'static str,
@@ -48,6 +51,19 @@ struct FixedTab<'a> {
 }
 
 impl TerminalPanel {
+    pub(super) fn reveal_terminal_tab(&mut self, shown_id: Option<&str>) {
+        if self.revealed_tab.as_deref() == shown_id {
+            return;
+        }
+        self.revealed_tab = shown_id.map(str::to_owned);
+        if let Some(index) = tab_terminals(&self.state.terminals, self.selected.as_deref())
+            .iter()
+            .position(|terminal| Some(terminal.id.as_str()) == shown_id)
+        {
+            self.tabs_scroll.scroll_to_item(index);
+        }
+    }
+
     fn fixed_tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let locale = if self.state.is_portuguese { "pt" } else { "en" };
         let built_in_tabs = [
@@ -140,8 +156,9 @@ impl TerminalPanel {
             .outline()
             .small()
             .dropdown_caret(true)
-            .w(px(160.))
-            .label(name)
+            .w_full()
+            .accessibility_label(name.clone())
+            .child(div().min_w_0().truncate().child(name))
             .tooltip(if is_portuguese { "Projeto" } else { "Project" })
             .dropdown_menu(move |mut menu, _, _| {
                 for folder in &folders {
@@ -189,7 +206,8 @@ impl TerminalPanel {
             .border_b_1()
             .border_color(theme.line)
             .child(div().h_full().flex().flex_shrink_0().border_r_1().border_color(theme.line_subtle).children(self.fixed_tabs(theme, cx)))
-            .child(div().id("terminal-tabs").h_full().min_w(px(80.)).flex().overflow_x_scroll().children(self.terminal_tabs(shown_terminal_id, theme, cx)))
+            .child(div().id("terminal-tabs").h_full().flex_1().min_w_0().flex().overflow_x_scroll()
+                .track_scroll(&self.tabs_scroll).children(self.terminal_tabs(shown_terminal_id, theme, cx)))
             .child(new_button)
             .children(self.error.clone().map(|error| {
                 div()
@@ -198,8 +216,9 @@ impl TerminalPanel {
                     .tooltip(tooltip(error))
                     .child(kit::icon("CircleAlert", theme.icon.sm, theme.error))
             }))
-            .child(div().flex_1())
-            .children(project)
+            .children(project.map(|project| {
+                div().w(relative(PROJECT_PICKER_HEADER_FRACTION)).max_w(PROJECT_PICKER_MAX_WIDTH).min_w_0().child(project)
+            }))
             .child(close_panel)
     }
 }

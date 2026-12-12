@@ -81,14 +81,21 @@ pub struct UsageView {
     _changes: Subscription,
 }
 
-fn usage_cell(text: String, theme: &Theme) -> Div {
-    div().w(px(104.)).px(px(12.)).flex().justify_end().font_family(theme.mono.clone()).child(text)
+const USAGE_COLUMN_SHARES: [f32; 3] = [0.19, 0.19, 0.26];
+
+fn numeric_column(index: usize) -> Div {
+    div().w(relative(USAGE_COLUMN_SHARES[index])).flex_shrink_0().px(px(12.)).flex().justify_end()
 }
 
-fn usage_line(first: AnyElement, values: [String; 3], theme: &Theme) -> Div {
+fn usage_line(row_index: usize, first: AnyElement, values: [String; 3], theme: &Theme) -> Div {
     div().h(theme.control.lg).flex().items_center().text_size(theme.text_sm.size)
         .child(div().flex_1().min_w_0().px(px(12.)).flex().items_center().gap(px(8.)).child(first))
-        .children(values.map(|value| usage_cell(value, theme)))
+        .children(values.into_iter().enumerate().map(|(column, text)| {
+            numeric_column(column).child(div().id(("usage-cell", row_index * USAGE_COLUMN_SHARES.len() + column))
+                .min_w_0().truncate().font_family(theme.mono.clone())
+                .tooltip(crate::design::key_badge::tooltip(text.clone()))
+                .child(text))
+        }))
 }
 
 fn token_count(value: f64, locale: &str) -> String {
@@ -96,8 +103,8 @@ fn token_count(value: f64, locale: &str) -> String {
 }
 
 fn usage_head(locale: &str, theme: &Theme) -> Div {
-        let column = |id: &'static str, name: &str, hint: &str| {
-            div().w(px(104.)).px(px(12.)).flex().justify_end().child(mark(id, hint.to_owned(), kit::icon(name, theme.icon.sm, theme.subtle)))
+        let column = |index, id: &'static str, name: &str, hint: &str| {
+            numeric_column(index).child(mark(id, hint.to_owned(), kit::icon(name, theme.icon.sm, theme.subtle)))
         };
         div()
             .h(theme.control.sm)
@@ -106,9 +113,9 @@ fn usage_head(locale: &str, theme: &Theme) -> Div {
             .child(div().flex_1().px(px(12.)).child(
                 div().flex().child(mark("col-agent", pick(locale, "Agente", "Agent"), kit::icon("Bot", theme.icon.sm, theme.subtle))),
             ))
-            .child(column("col-in", "ArrowUp", pick(locale, "Tokens de entrada", "Input tokens")))
-            .child(column("col-out", "ArrowDown", pick(locale, "Tokens de saída", "Output tokens")))
-            .child(column("col-cost", "CircleDollarSign", pick(locale, "Custo", "Cost")))
+            .child(column(0, "col-in", "ArrowUp", pick(locale, "Tokens de entrada", "Input tokens")))
+            .child(column(1, "col-out", "ArrowDown", pick(locale, "Tokens de saída", "Output tokens")))
+            .child(column(2, "col-cost", "CircleDollarSign", pick(locale, "Custo", "Cost")))
 }
 
 impl UsageView {
@@ -193,7 +200,7 @@ impl UsageView {
             name = name.child(mark(("cumulative", index), pick(locale, "Acumulado", "Cumulative"), badge));
         }
         let dash = || "–".to_owned();
-        usage_line(name.into_any_element(), [
+        usage_line(index, name.into_any_element(), [
             usage_metric("inputTokens").map(tokens).unwrap_or_else(dash),
             usage_metric("outputTokens").map(tokens).unwrap_or_else(dash),
             usage_metric("costUsd").map(cost).unwrap_or_else(dash),
@@ -218,7 +225,7 @@ impl UsageView {
                 (None, _) => "–".to_owned(),
                 (Some(value), is_partial) => format!("{}{}", if is_partial { "≥ " } else { "" }, format(value)),
             };
-            table = table.child(usage_line(div().font_weight(FontWeight::MEDIUM).child("Total").into_any_element(), [
+            table = table.child(usage_line(rows.len(), div().font_weight(FontWeight::MEDIUM).child("Total").into_any_element(), [
                 total("inputTokens", &tokens),
                 total("outputTokens", &tokens),
                 total("costUsd", &cost),

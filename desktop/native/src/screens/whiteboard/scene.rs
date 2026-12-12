@@ -154,6 +154,20 @@ impl Scene {
         Scene { properties, elements: Vec::new() }
     }
 
+    pub(super) fn visible_drawing_json(&self) -> String {
+        let mut drawing = Self::empty();
+        drawing.properties.insert("appState".into(), self.properties.get("appState").cloned().unwrap_or_else(|| json!({})));
+        let mut files = Map::new();
+        for (_, element) in self.live() {
+            if let Some(id) = element["fileId"].as_str() && let Some(file) = self.file(id) {
+                files.entry(id).or_insert_with(|| file.clone());
+            }
+            drawing.elements.push(element.clone());
+        }
+        drawing.add_files(&files);
+        drawing.to_json()
+    }
+
     pub fn to_json(&self) -> String {
         let mut document = self.properties.clone();
         document.insert("elements".into(), Value::Array(self.elements.clone()));
@@ -533,6 +547,17 @@ mod tests {
         let scene = parse(SAMPLE).unwrap();
         assert_eq!(scene.elements.len(), 7);
         assert_eq!(scene.live().count(), 6, "the deleted element stays in the file but is not drawn");
+    }
+
+    #[test]
+    fn editable_chat_attachment_includes_only_live_shapes_and_their_assets() {
+        let mut scene = parse(SAMPLE).unwrap();
+        scene.add_files(json!({"unused": {"id":"unused"}}).as_object().unwrap());
+        let attachment = parse(&scene.visible_drawing_json()).unwrap();
+        assert_eq!(attachment.elements.len(), scene.live().count());
+        assert!(attachment.elements.iter().all(|element| element["id"] != "old"));
+        assert_eq!(attachment.file("img1"), scene.file("img1"));
+        assert!(attachment.file("unused").is_none());
     }
 
     #[test]

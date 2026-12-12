@@ -1,5 +1,6 @@
 use gpui_kit::{Modifiers, SharedString};
 
+use crate::conversation::sessions::SessionStep;
 use crate::design::key_badge::is_terminal_toggle_key;
 use crate::screens::settings::ZoomStep;
 use crate::shell::ViewItem;
@@ -12,6 +13,8 @@ pub(super) struct ShortcutContext {
     pub(super) workbench: bool,
     pub(super) dialog: bool,
     pub(super) whiteboard: bool,
+    pub(super) chat: bool,
+    pub(super) session_row_focused: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -29,6 +32,8 @@ pub(super) enum Shortcut {
     Inspector,
     WorkspaceMenu,
     Zoom(ZoomStep),
+    Session(SessionStep),
+    RenameSession,
 }
 
 fn zoom_step(key: &str) -> Option<ZoomStep> {
@@ -36,6 +41,18 @@ fn zoom_step(key: &str) -> Option<ZoomStep> {
         "=" | "+" => Some(ZoomStep::In),
         "-" | "_" => Some(ZoomStep::Out),
         "0" => Some(ZoomStep::Reset),
+        _ => None,
+    }
+}
+
+fn session_step(key: &str, modifiers: &Modifiers) -> Option<SessionStep> {
+    if modifiers.alt || !(modifiers.control || modifiers.platform) {
+        return None;
+    }
+    match (key, modifiers.shift) {
+        ("{", _) | ("[", true) => Some(SessionStep::Previous),
+        ("}", _) | ("]", true) => Some(SessionStep::Next),
+        (_, false) => key.parse().ok().filter(|number| (1..=9).contains(number)).map(SessionStep::Jump),
         _ => None,
     }
 }
@@ -53,11 +70,11 @@ pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: Short
     if shortcut_context.terminal && !is_terminal_toggle {
         return None;
     }
-    if shortcut_context.workbench && (is_command_chord && key == "k" || is_unmodified && key == "f10") {
-        return Some(Shortcut::Palette);
-    }
     if shortcut_context.dialog {
         return None;
+    }
+    if shortcut_context.workbench && (is_command_chord && key == "k" || is_unmodified && key == "f10") {
+        return Some(Shortcut::Palette);
     }
     if has_command_modifier && !modifiers.alt {
         match key {
@@ -69,6 +86,11 @@ pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: Short
     }
     if !shortcut_context.workbench {
         return None;
+    }
+    if shortcut_context.chat {
+        if let Some(step) = session_step(key, modifiers) {
+            return Some(Shortcut::Session(step));
+        }
     }
     if is_command_chord && key == "p" {
         return Some(Shortcut::Search);
@@ -93,6 +115,7 @@ pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: Short
         return None;
     }
     match key {
+        "f2" if shortcut_context.session_row_focused => Some(Shortcut::RenameSession),
         "f2" if shortcut_context.editor => None,
         "f2" => Some(Shortcut::WorkspaceMenu),
         "f4" => Some(Shortcut::Agent),

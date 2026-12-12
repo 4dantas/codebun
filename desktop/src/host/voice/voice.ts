@@ -51,7 +51,6 @@ export type VoiceEngine = typeof localVoiceEngine &
   ReturnType<typeof createVoiceAudio> & { tone: typeof playTone };
 
 export interface VoiceHost {
-  draw(text: string): void;
   interceptCallSpeech(utterance: string): boolean;
   engine?: Partial<VoiceEngine>;
   changed(): void;
@@ -163,7 +162,7 @@ export class Voice {
     microphone: Promise<Dictation>;
     state: NonNullable<VoiceState["dictation"]>;
     stopping?: boolean;
-    whiteboard: boolean;
+    pieces: string[];
   };
   private call?: Call;
   private callGeneration = 0;
@@ -198,14 +197,19 @@ export class Voice {
     runReportingErrors(work, (error) => this.host.report("voice", error));
   }
 
+  private canDictate(installed = this.engine.voiceInstalled()) {
+    return installed || this.engine.otherRecognition();
+  }
+
   state(): VoiceState {
+    const installed = this.engine.voiceInstalled();
     return {
       supported: this.engine.voiceSupported(),
-      installed: this.engine.voiceInstalled(),
+      installed,
+      canDictate: this.canDictate(installed),
       downloadBytes: this.engine.voiceDownloadSize(),
       installing: this.installing,
-      dictation: this.dictation?.whiteboard ? undefined : this.dictation?.state,
-      whiteboardRecording: this.dictation?.whiteboard ? this.dictation.state : undefined,
+      dictation: this.dictation?.state,
       call: this.call && {
         state: this.call.state,
         muted: this.call.muted,
@@ -239,25 +243,23 @@ export class Voice {
     });
   }
 
-  async dictationStart(whiteboard = false) {
+  async dictationStart() {
     if (this.call) throw new Error(t("voice.onCall"));
     if (this.dictation) throw new Error(t("voice.dictating"));
-    if (!this.engine.voiceInstalled() && !this.engine.otherRecognition())
-      throw new Error(t("voice.notInstalled"));
+    if (!this.canDictate()) throw new Error(t("voice.notInstalled"));
     const isCurrent = () => this.dictation === session;
     const session: NonNullable<Voice["dictation"]> = {
-      whiteboard,
       state: "starting",
+      pieces: [],
       microphone: Promise.resolve().then(() =>
         this.engine.startDictation({
-          transcribeAtPauses: whiteboard,
           onLevel: (level) => {
             if (isCurrent()) this.host.level(level);
           },
           onPiece: (text) => {
             if (!isCurrent()) return;
-            if (whiteboard) this.host.draw(text);
-            else this.host.piece(text);
+            session.pieces.push(text);
+            this.host.piece(text);
           },
           onRecorded: () => {
             if (!isCurrent()) return;
@@ -272,14 +274,8 @@ export class Voice {
     this.host.changed();
     try {
       const recording = await session.microphone;
-      void recording.text.then(
-        (text) => {
-          if (!whiteboard || !isCurrent() || session.stopping) return;
-          this.dictation = undefined;
-          if (text.trim()) this.host.draw(text);
-          this.host.changed();
-        },
-        (error) => this.runReportingErrors(() => {
+      void recording.text.catch((error) =>
+        this.runReportingErrors(() => {
           if (!isCurrent() || session.stopping) return;
           this.dictation = undefined;
           this.host.level(0);
@@ -299,16 +295,14 @@ export class Voice {
     this.host.changed();
   }
 
-  async dictationStop(whiteboard = false) {
+  async dictationStop() {
     const session = this.dictation;
-    if (!session || session.whiteboard !== whiteboard || session.stopping) return "";
+    if (!session || session.stopping) return "";
     session.stopping = true;
     try {
       const text = await (await session.microphone).stop();
       if (this.dictation !== session) return null;
-      if (!whiteboard) return text;
-      if (text.trim()) this.host.draw(text);
-      return null;
+      return [...session.pieces, text].map((piece) => piece.trim()).filter(Boolean).join(" ");
     } catch (error) {
       if (this.dictation !== session) return null;
       throw error;
@@ -321,9 +315,9 @@ export class Voice {
     }
   }
 
-  dictationCancel(whiteboard = false) {
+  dictationCancel() {
     const session = this.dictation;
-    if (!session || session.whiteboard !== whiteboard) return;
+    if (!session) return;
     this.dictation = undefined;
     this.host.level(0);
     session.microphone.then(
@@ -589,12 +583,12 @@ export class Voice {
   }
 
   reset() {
-    this.dictationCancel(this.dictation?.whiteboard);
+    this.dictationCancel();
     this.runReportingErrors(() => this.callEnd());
   }
 
   shutdown() {
-    this.dictationCancel(this.dictation?.whiteboard);
+    this.dictationCancel();
     this.sampleSpeech?.stop();
     this.sampleSpeech = undefined;
     if (this.call) this.runReportingErrors(() => this.callEnd(false));

@@ -1,5 +1,6 @@
 import { setCoreLocale } from "../../src/i18n/core";
 import { expect, test } from "bun:test";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createCoordinator } from "../../src/composition/local-coordinator";
 import { Store } from "../../src/adapters/storage/store";
@@ -120,6 +121,49 @@ test("daily memory is opt-in, persisted, disableable and wakes its timer", async
     expect(nextMemoryMaintenance(fixture.core)).toBe(enabled.next!);
     await fixture.handlers.memoryDaily({ scope: "project", enabled: false });
     expect(nextMemoryMaintenance(fixture.core)).toBeUndefined();
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("daily memory is one switch for the user and every project with notes, kept across restarts", async () => {
+  const fixture = await setup();
+  try {
+    const project = memoryStore(fixture.core);
+    const projectWithNotes = join(fixture.f.directory, "with-notes");
+    const projectWithoutNotes = join(fixture.f.directory, "without-notes");
+    mkdirSync(join(projectWithNotes, ".codebun", "memory"), { recursive: true });
+    mkdirSync(projectWithoutNotes, { recursive: true });
+    const conversation = fixture.core.conversation;
+    fixture.core.store.saveConversation({
+      ...conversation,
+      id: "other-projects",
+      workspace: {
+        ...conversation.workspace,
+        folders: [projectWithNotes, projectWithoutNotes].map((path) => ({ ...conversation.workspace.folders[0]!, path })),
+      },
+    });
+    const enabled = await fixture.handlers.memoryDaily({ scope: "project", enabled: true });
+    expect(enabled.daily).toBe(true);
+    expect((await fixture.handlers.memoryList({ scope: "user" })).daily).toBe(true);
+    const reopened = new Store(fixture.core.store.path);
+    try {
+      const directories = (JSON.parse(reopened.preference("memory:dailyJobs")!) as { directory: string }[]).map((job) => job.directory);
+      expect(directories).toContain(project.directory);
+      expect(directories).toContain(memoryStore(fixture.core, "user").directory);
+      expect(directories).toContain(join(projectWithNotes, ".codebun", "memory"));
+      expect(directories).not.toContain(join(projectWithoutNotes, ".codebun", "memory"));
+    } finally {
+      reopened.close();
+    }
+    fixture.core.store.setPreference(
+      "memory:dailyJobs",
+      JSON.stringify([{ directory: memoryStore(fixture.core, "user").directory, next: Date.now() + 1 }]),
+    );
+    expect((await fixture.handlers.memoryList({ scope: "project" })).daily).toBe(true);
+    const disabled = await fixture.handlers.memoryDaily({ scope: "user", enabled: false });
+    expect(disabled.daily).toBe(false);
+    expect((await fixture.handlers.memoryList({ scope: "project" })).daily).toBe(false);
   } finally {
     await fixture.close();
   }

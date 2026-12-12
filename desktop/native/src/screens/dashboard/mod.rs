@@ -324,8 +324,9 @@ impl DashboardView {
             PERIODS.iter().position(|days| *days == self.days).unwrap_or(1),
             move |index, _, cx| {
                 view.update(cx, |view, cx| {
-                    view.days = PERIODS[index];
-                    view.load_metrics(view.metrics_query(), cx);
+                    let mut query = view.metrics_query();
+                    query.insert("days".into(), json!(PERIODS[index]));
+                    view.load_metrics(query, cx);
                 })
             },
         )
@@ -339,8 +340,9 @@ impl DashboardView {
             SCOPES.iter().position(|scope| *scope == self.scope).unwrap_or(0),
             move |index, _, cx| {
                 view.update(cx, |view, cx| {
-                    view.scope = SCOPES[index].to_owned();
-                    view.load_metrics(view.metrics_query(), cx);
+                    let mut query = view.metrics_query();
+                    query.insert("scope".into(), json!(SCOPES[index]));
+                    view.load_metrics(query, cx);
                 })
             },
         )
