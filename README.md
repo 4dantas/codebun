@@ -5,11 +5,22 @@
   </picture>
 </p>
 
-<h1 align="center">Every coding agent, orchestrated as one.</h1>
+# Install CodeBun
 
-<p align="center">
-  Lightweight native workspace built with Bun and Rust for cross-agent orchestration, parallel Git worktrees, independent review, and zero markup.
-</p>
+```sh
+curl -fsSL https://github.com/4dantas/codebun/raw/main/install.sh | sh
+```
+
+Run `cbun` in your project folder to open CodeBun, or launch it from the app menu. If your shell can't find `cbun`, run `~/.local/bin/cbun`.
+
+## Technical details
+
+CodeBun is a native desktop workspace built with Bun and Rust. It coordinates coding agents, isolates parallel edits in Git worktrees and lets you review changes before merging.
+
+- **Installation** requires `curl`, `tar` and `sha256sum` on Linux x64. The installer verifies the downloads against the release's `SHA256SUMS`.
+- **Desktop** includes its runtime and installs in `~/.local/share/codebun/desktop`.
+- **Commands** live in `~/.local/bin`. Run `cb doctor` to check which agents CodeBun can find.
+- **Git 2.40+** is required for delegates that edit files.
 
 <p align="center">
   <a href="https://github.com/4dantas/codebun/actions/workflows/check.yml"><img src="https://github.com/4dantas/codebun/actions/workflows/check.yml/badge.svg" alt="Check"></a>
@@ -70,7 +81,7 @@ flowchart LR
 |---|---|---|
 | Linux | Wayland or X11 | The desktop app |
 | [Git](https://git-scm.com) | 2.40+ | Worktrees for delegated edits |
-| [Bun](https://bun.sh) | 1.4.3+ | Builds and runs CodeBun |
+| [Bun](https://bun.sh) | 1.4.3+ | Builds CodeBun from source |
 | [Rust](https://rustup.rs) | stable | Builds the native interface from source |
 | At least one agent CLI | — | `codex`, `claude`, `agy` or `cursor-agent`, installed and signed in |
 
@@ -81,15 +92,9 @@ cargo build --release --locked --manifest-path desktop/native/Cargo.toml
 bun desktop/scripts/bundle.ts --ui=desktop/native/target/release/codebun-ui
 ```
 
-## Install
+<a name="install"></a>
 
-On Linux x64, one command installs the desktop app, the `cb` command and a menu entry from the latest release:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/4dantas/codebun/main/install.sh | sh
-```
-
-It checks the downloads against the release's `SHA256SUMS`, puts the app in `~/.local/share/codebun/desktop` and `cb` and `cbun` in `~/.local/bin`. Then run `cbun` in a project folder, or open CodeBun from the app menu, and `cb doctor` to see which agents it found.
+## Manual installation
 
 ### From source
 
