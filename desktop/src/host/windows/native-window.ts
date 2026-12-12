@@ -234,7 +234,9 @@ function connectNativeLink(
     (line) => {
       if (hasClosedPipe) return;
       try {
-        runningInterface.stdin.write(line);
+        void Promise.resolve(runningInterface.stdin.write(line)).catch(
+          reportWriteError,
+        );
         void Promise.resolve(runningInterface.stdin.flush()).catch(
           reportWriteError,
         );
