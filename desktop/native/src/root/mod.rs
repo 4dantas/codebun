@@ -29,10 +29,13 @@ mod shortcuts;
 
 use self::shortcuts::{Shortcut, ShortcutContext, shortcut};
 
-use self::layout::{PanelResize, PanelSizes, ResizablePanel, ResizeDrag};
+use self::layout::{FittedHorizontalResize, PanelResize, PanelSizes, ResizablePanel, ResizeDrag, WorkbenchSizes};
 
-const MAX_PANEL_HEIGHT_FRACTION: f32 = 0.7;
-const MAX_INSPECTOR_WIDTH_FRACTION: f32 = 0.55;
+const MIN_CONVERSATION_WIDTH: Pixels = px(480.);
+const MIN_CONVERSATION_HEIGHT: Pixels = px(350.);
+const BASE_CONTROL_HEIGHT: Pixels = px(24.);
+const ZOOM_WIDTH_ALLOWANCE: f32 = 10.;
+const ZOOM_HEIGHT_ALLOWANCE: f32 = 4.;
 
 pub struct Root {
     title_bar: Entity<TitleBarView>,
@@ -50,11 +53,13 @@ pub struct Root {
     model: Entity<Model>,
     ui: Ui,
     views: HashMap<String, AnyView>,
+    screen_focus: FocusHandle,
     panels: HashMap<Option<String>, AnyView>,
     inspector: Option<AnyView>,
     palette: Option<AnyView>,
     sizes: PanelSizes,
     active_resize: Option<PanelResize>,
+    horizontal_resize: Option<FittedHorizontalResize>,
     should_show_onboarding: Option<bool>,
     welcome: Option<(Entity<Welcome>, Subscription)>,
     failure: Option<String>,
@@ -65,17 +70,18 @@ pub struct Root {
     _model_subscription: Subscription,
     _screen_requests: Subscription,
     _escape_subscription: Subscription,
-    _layout_subscriptions: [Subscription; 3],
+    _layout_subscriptions: [Subscription; 4],
 }
 
 impl Root {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        sync_locale(model.read(cx).store.locale().to_owned(), cx);
         let bars = cx.new(|cx| BarsView::new(model.clone(), window, cx));
         let composer = bars.read(cx).composer.clone();
         let side = BtwPanel::mount(&model, window, cx);
         let _escape_subscription = Self::observe_escape(window, cx);
         let _shortcut_subscription = Self::intercept_shortcuts(window, cx);
-        let _theme_subscription = cx.observe_global::<Theme>(|this: &mut Self, cx| this.apply_sidebar(cx));
+        let _theme_subscription = cx.observe_global_in::<Theme>(window, |this, window, cx| this.apply_sidebar(window, cx));
         let _unsaved_subscription = Self::guard_unsaved_window_close(window, cx);
         let _model_subscription = cx.subscribe_in(&model, window, |this: &mut Self, model, event: &ModelEvent, window, cx| {
             this.on_model_event(model, event, window, cx)
@@ -88,6 +94,7 @@ impl Root {
             cx.observe(&bars, |this: &mut Self, _, _| this.bars_panel.reset()),
             cx.observe(&composer, |this: &mut Self, _, _| this.composer_panel.reset()),
             cx.observe_global::<PreviewState>(|_, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, cx| this.follow_workbench_bounds(window, cx)),
         ];
         let title_bar = Self::mount_title_bar(&model, cx);
         let mut root = Self {
@@ -97,10 +104,10 @@ impl Root {
             side,
             title_bar,
             shown_feature_catalog_revision: model.read(cx).store.feature_catalog_revision,
-            sessions: cx.new(|cx| SessionsView::new(model.clone(), crate::screens::insights::open, window, cx)),
+            sessions: cx.new(|cx| SessionsView::new(model.clone(), window, cx)),
             header: cx.new(|cx| AgentHeader::new(model.clone(), crate::screens::insights::open, cx)),
             chat: cx.new(|cx| ChatView::new(model.clone(), window, cx)),
-            chat_side: cx.new(|cx| ChatSide::new(model.clone(), window, cx)),
+            chat_side: cx.new(|cx| ChatSide::new(model.clone(), composer.clone(), window, cx)),
             bars,
             composer,
             status_bar: cx.new(|cx| StatusBar::new(model.clone(), palette::open_branches, cx)),
@@ -108,11 +115,13 @@ impl Root {
             ui: model.read(cx).store.ui.clone(),
             model,
             views: HashMap::new(),
+            screen_focus: cx.focus_handle(),
             panels: HashMap::new(),
             inspector: None,
             palette: None,
             sizes: PanelSizes::load(),
             active_resize: None,
+            horizontal_resize: None,
             should_show_onboarding: None,
             welcome: None,
             failure: None,
@@ -125,9 +134,12 @@ impl Root {
         };
         crate::screens::terminal::mount(&root.model, window, cx);
         root.mount_shown_screens(window, cx);
-        root.apply_sidebar(cx);
+        root.apply_sidebar(window, cx);
         root.apply_preview(cx);
         root.onboard(window, cx);
+        if !root.model.read(cx).ready {
+            root.title_bar.update(cx, |bar, cx| bar.set_bare(true, cx));
+        }
         root
     }
 
@@ -200,6 +212,7 @@ impl Root {
     }
 
     fn follow_snapshot(&mut self, model: &Entity<Model>, ui_changed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        sync_locale(model.read(cx).store.locale().to_owned(), cx);
         self.refresh_title_bar(model, cx);
         if ui_changed {
             self.follow_ui(window, cx);
@@ -235,6 +248,10 @@ impl Root {
             },
             ModelEvent::Other(name, _) if name == "closeRequested" => close_dialog::request_close(window, cx),
             ModelEvent::Other(name, _) if name == "$ready" => {
+                if self.failure.is_none() && self.welcome.is_none() {
+                    self.title_bar.update(cx, |bar, cx| bar.set_bare(false, cx));
+                }
+                cx.notify();
                 let count = close_dialog::pending(cx).len();
                 if count > 0 {
                     model.read(cx).call("setUnsavedFileCount", json!({ "count": count }), cx).detach();
@@ -277,30 +294,40 @@ impl Root {
         });
     }
 
-    fn apply_sidebar(&mut self, cx: &mut Context<Self>) {
-        let width = px(self.sizes.sidebar);
+    fn apply_sidebar(&self, window: &Window, cx: &mut Context<Self>) {
+        let width = self.fit_workbench(window, cx).sidebar;
         if Theme::global(cx).sidebar_width != width {
             cx.global_mut::<Theme>().sidebar_width = width;
-            cx.notify();
+            cx.refresh_windows();
         }
+    }
+
+    fn follow_workbench_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (available, _) = self.workbench_space(window, cx);
+        self.horizontal_resize = self.horizontal_resize.filter(|resize| resize.is_at_width(available.width));
+        self.apply_sidebar(window, cx);
     }
 
     fn follow_ui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.ui, self.model.read(cx).store.ui.clone());
-        let entered_agent_view = previous.view != "agent" && self.ui.view == "agent";
+        self.horizontal_resize = self.horizontal_resize.and_then(|resize| resize.keep_for_visibility(&previous, &self.ui));
+        let changed_view = previous.view != self.ui.view;
         let left_terminal = previous.panel
             && !self.ui.panel
             && self.ui.view == "agent"
             && window.context_stack().iter().any(|context| context.contains("Terminal"));
-        if (entered_agent_view || left_terminal) && !self.ui.palette && !window.has_active_dialog(cx) {
-            self.composer.update(cx, |composer, cx| composer.focus(window, cx));
-        }
         self.mount_shown_screens(window, cx);
+        self.apply_sidebar(window, cx);
+        if (changed_view || left_terminal) && !self.ui.palette && !window.has_active_dialog(cx) {
+            if self.ui.view == "agent" {
+                self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+            } else {
+                self.screen_focus.focus(window, cx);
+            }
+        }
     }
 
     fn onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.model.read(cx).store.locale().to_owned();
-        cx.default_global::<close_dialog::Locale>().0 = locale;
         let model = self.model.read(cx);
         let welcome = model.store.snapshot["welcome"] == true;
         let connected = crate::screens::welcome::connected(&model.store.snapshot);
@@ -356,16 +383,18 @@ impl Root {
             composer: has_context("AgentColumn") && has_context("Input"),
             editor: has_context("Editor")
                 || self.ui.view == "agent" && cx.try_global::<crate::conversation::agent::search::Open>().is_some_and(|open| open.0),
-            workbench: self.welcome.is_none() && self.failure.is_none(),
+            workbench: self.is_workbench_visible(cx),
             dialog: window.has_active_dialog(cx),
             whiteboard: has_context("Whiteboard"),
+            chat: self.ui.view == "agent",
+            session_row_focused: self.ui.view == "agent" && self.sessions.read(cx).has_focused_session_row(window),
         };
         let model = self.model.clone();
         let Some(action) = shortcut(&keystroke.key, &keystroke.modifiers, shortcut_context, self.title_bar.read(cx).view_items()) else {
             return false;
         };
         self.run_shortcut(&action, &model, window, cx);
-        if !matches!(action, Shortcut::Palette | Shortcut::Search) {
+        if !matches!(action, Shortcut::Palette | Shortcut::Search | Shortcut::Symbols) {
             model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.palette = false));
         }
         true
@@ -395,6 +424,8 @@ impl Root {
                 self.sessions.update(cx, |sessions, cx| sessions.toggle_workspace_menu(window, cx));
             }
             Shortcut::Zoom(step) => crate::screens::settings::zoom(model, *step, cx),
+            Shortcut::Session(step) => self.sessions.update(cx, |sessions, cx| sessions.step_session(*step, window, cx)),
+            Shortcut::RenameSession => self.sessions.update(cx, |sessions, cx| sessions.rename_focused_session(window, cx)),
         }
     }
 }
@@ -421,7 +452,20 @@ impl Root {
     }
 }
 
+fn sync_locale(locale: String, cx: &mut App) {
+    let component_locale = if locale == "pt" { "pt-BR" } else { "en" };
+    if *gpui_kit::component::locale() != *component_locale {
+        gpui_kit::component::set_locale(component_locale);
+        cx.refresh_windows();
+    }
+    cx.default_global::<close_dialog::Locale>().0 = locale;
+}
+
 impl Root {
+    fn is_workbench_visible(&self, cx: &App) -> bool {
+        self.model.read(cx).ready && self.welcome.is_none() && self.failure.is_none()
+    }
+
     fn chat_column(&self, cx: &App) -> impl IntoElement + use<> {
         let theme = Theme::global(cx);
         let cached_style = StyleRefinement::default;
@@ -461,16 +505,15 @@ impl Root {
         .min_h_0()
     }
 
-    fn main_column(&mut self, is_wide_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn main_column(&self, is_wide_layout: bool, panel_height: Pixels, preview_width: Pixels, cx: &mut Context<Self>) -> Div {
         let is_agent_view = self.ui.view == "agent";
         let screen = (!is_agent_view).then(|| self.views.get(&self.ui.view).cloned()).flatten();
-        let panel = self.ui.panel.then(|| self.panels.get(&self.ui.panel_tab).cloned()).flatten();
-        let panel_resizer = panel.is_some().then(|| self.resizer(ResizablePanel::Panel, cx));
-        let is_preview_open = cx.try_global::<PreviewState>().is_some_and(|preview| preview.open);
-        let preview_resizer = (is_agent_view && is_wide_layout && is_preview_open).then(|| self.resizer(ResizablePanel::Preview, cx));
-        let chat_column = self.chat_column(cx);
-        let viewport = window.viewport_size();
-        let sizes = self.sizes;
+        let panel = (panel_height > px(0.)).then(|| self.panels.get(&self.ui.panel_tab).cloned()).flatten();
+        let panel_resizer = panel.is_some().then(|| self.resizer(ResizablePanel::Panel, panel_height, cx));
+        let preview = cx.try_global::<PreviewState>().copied().unwrap_or_default();
+        let is_preview_maximized = preview.open && preview.maximized;
+        let preview_resizer = (is_agent_view && is_wide_layout && preview.open && !is_preview_maximized).then(|| self.resizer(ResizablePanel::Preview, preview_width, cx));
+        let chat_column = (!is_preview_maximized).then(|| self.chat_column(cx));
         let theme = Theme::global(cx);
         div()
             .flex_1()
@@ -485,10 +528,12 @@ impl Root {
                     .min_h_0()
                     .flex()
                     .map(|main| match screen {
-                        Some(screen) => main.child(div().size_full().child(screen)),
+                        Some(screen) => main.child(
+                            div().size_full().track_focus(&self.screen_focus).tab_group().child(screen),
+                        ),
                         None => main
                             .when(!is_wide_layout, |el| el.flex_col_reverse())
-                            .child(chat_column)
+                            .children(chat_column)
                             .children(preview_resizer)
                             .child(self.chat_side.clone())
                             .children(self.side.clone()),
@@ -497,7 +542,7 @@ impl Root {
             .when_some(panel, |column, panel| {
                 column.children(panel_resizer).child(
                     div()
-                        .h(px(sizes.panel).min(viewport.height * MAX_PANEL_HEIGHT_FRACTION))
+                        .h(panel_height)
                         .flex_shrink_0()
                         .bg(theme.surface)
                         .child(panel),
@@ -505,19 +550,18 @@ impl Root {
             })
     }
 
-    fn workbench(&mut self, is_wide_layout: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let is_agent_view = self.ui.view == "agent";
+    fn workbench(&self, is_wide_layout: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let cached_style = StyleRefinement::default;
-        let inspector = (is_agent_view && self.ui.inspector).then(|| self.inspector.clone()).flatten();
-        let sidebar_resizer = (is_agent_view && self.ui.sidebar).then(|| self.resizer(ResizablePanel::Sidebar, cx));
-        let inspector_resizer = inspector.is_some().then(|| self.resizer(ResizablePanel::Inspector, cx));
-        let viewport = window.viewport_size();
-        let sizes = self.sizes;
+        let WorkbenchSizes { sidebar, inspector: inspector_width, panel } = self.fit_workbench(window, cx);
+        let inspector = (inspector_width > px(0.)).then(|| self.inspector.clone()).flatten();
+        let sidebar_resizer = (sidebar > px(0.)).then(|| self.resizer(ResizablePanel::Sidebar, sidebar, cx));
+        let inspector_resizer = inspector.is_some().then(|| self.resizer(ResizablePanel::Inspector, inspector_width, cx));
         let tiling = match window.window_decorations() {
             Decorations::Client { tiling } => Some(tiling),
             Decorations::Server => None,
         };
-        let main_column = self.main_column(is_wide_layout, window, cx);
+        let preview_width = self.chat_side.read(cx).panel_width(window, cx);
+        let main_column = self.main_column(is_wide_layout, panel, preview_width, cx);
         let theme = Theme::global(cx);
         div()
             .flex_1()
@@ -528,14 +572,14 @@ impl Root {
                     .when(!tiling.right, |row| row.mr(px(-1.)))
             })
             .when_some(sidebar_resizer, |row, resizer| {
-                row.child(self.sessions.clone().cached(cached_style().w(px(sizes.sidebar)).h_full().flex_shrink_0()))
+                row.child(self.sessions.clone().cached(cached_style().w(sidebar).h_full().flex_shrink_0()))
                     .child(resizer)
             })
             .child(main_column)
             .when_some(inspector, |row, inspector| {
                 row.children(inspector_resizer).child(
                     div()
-                        .w(px(sizes.inspector).min(viewport.width * MAX_INSPECTOR_WIDTH_FRACTION))
+                        .w(inspector_width)
                         .h_full()
                         .flex_shrink_0()
                         .border_l_1()
@@ -544,6 +588,24 @@ impl Root {
                         .child(inspector),
                 )
             })
+    }
+
+    fn fit_workbench(&self, window: &Window, cx: &App) -> WorkbenchSizes {
+        let (available, minimum) = self.workbench_space(window, cx);
+        self.sizes.fit_workbench(available, minimum, &self.ui, self.horizontal_resize)
+    }
+
+    fn workbench_space(&self, window: &Window, cx: &App) -> (Size<Pixels>, Size<Pixels>) {
+        let theme = Theme::global(cx);
+        let additional_control_height = (theme.control.xs - BASE_CONTROL_HEIGHT).max(px(0.));
+        let minimum = size(
+            MIN_CONVERSATION_WIDTH + additional_control_height * ZOOM_WIDTH_ALLOWANCE,
+            MIN_CONVERSATION_HEIGHT + additional_control_height * ZOOM_HEIGHT_ALLOWANCE,
+        );
+        let inset = window.client_inset().unwrap_or_default() * 2.;
+        let viewport = window.viewport_size();
+        let available = size(viewport.width - inset, viewport.height - inset - theme.title_bar_height - theme.status_bar_height);
+        (available, minimum)
     }
 }
 
@@ -559,7 +621,7 @@ impl Render for Root {
             let locale = self.model.read(cx).store.locale().to_owned();
             crate::screens::failure::view(&error, &locale, move |window, cx| shell::reload(&model, window, cx), cx)
         });
-        let is_workbench_visible = welcome.is_none() && failure.is_none();
+        let is_workbench_visible = self.is_workbench_visible(cx);
         let body = is_workbench_visible.then(|| self.workbench(is_wide_layout, window, cx));
         let theme = Theme::global(cx);
         div()
@@ -569,10 +631,13 @@ impl Render for Root {
             .flex_col()
             .bg(theme.app)
             .text_color(theme.fg)
-            .font_family(theme.sans.clone())
+            .font(theme.prose_font())
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                this.sessions.update(cx, |sessions, cx| sessions.follow_control_key(event.modifiers.control, cx));
+            }))
             .child(self.title_bar.clone().cached(cached_style().w_full().h(theme.title_bar_height).flex_shrink_0()))
-            .on_drag_move::<ResizeDrag>(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, _, cx| {
-                this.drag(event.event.position, cx)
+            .on_drag_move::<ResizeDrag>(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, window, cx| {
+                this.drag(event.event.position, window, cx)
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -588,7 +653,7 @@ impl Render for Root {
             .when(is_workbench_visible, |window_column| {
                 window_column.child(self.status_bar.clone().cached(cached_style().w_full().h(theme.status_bar_height).flex_shrink_0()))
             })
-            .children(palette.map(|palette| deferred(div().absolute().size_full().child(palette)).with_priority(1)))
+            .children(palette.filter(|_| is_workbench_visible).map(|palette| deferred(div().absolute().size_full().child(palette)).with_priority(1)))
     }
 }
 
@@ -662,7 +727,8 @@ mod tests {
         assert_eq!(press("f2", ShortcutContext { editor: true, ..shortcut_context }), None);
         let dialog = ShortcutContext { dialog: true, ..shortcut_context };
         assert_eq!(press("f5", dialog), None);
-        assert_eq!(press("ctrl-k", dialog), Some(Shortcut::Palette));
+        assert_eq!(press("ctrl-k", dialog), None);
+        assert_eq!(press("f10", dialog), None);
         let welcome = ShortcutContext::default();
         assert_eq!(press("ctrl-k", welcome), None);
         assert_eq!(press("f6", welcome), None);
@@ -680,6 +746,94 @@ mod tests {
         }
         assert_eq!(press("ctrl-=", ShortcutContext { whiteboard: true, ..workbench }), None);
         assert_eq!(press("=", workbench), None);
+    }
+
+    #[test]
+    fn session_keys_work_only_with_the_chat_visible_and_keep_zoom_and_the_editor_free() {
+        use crate::conversation::sessions::SessionStep;
+        let chat = ShortcutContext { workbench: true, chat: true, ..ShortcutContext::default() };
+        for (keys, step) in [
+            ("ctrl-1", SessionStep::Jump(1)),
+            ("ctrl-9", SessionStep::Jump(9)),
+            ("ctrl-shift-[", SessionStep::Previous),
+            ("ctrl-shift-{", SessionStep::Previous),
+            ("ctrl-{", SessionStep::Previous),
+            ("ctrl-shift-]", SessionStep::Next),
+            ("ctrl-shift-}", SessionStep::Next),
+            ("ctrl-}", SessionStep::Next),
+        ] {
+            assert_eq!(press(keys, chat), Some(Shortcut::Session(step)), "{keys}");
+        }
+        for keys in ["ctrl-0", "ctrl-alt-1", "ctrl-shift-1", "1", "ctrl-["] {
+            assert!(!matches!(press(keys, chat), Some(Shortcut::Session(_))), "{keys}");
+        }
+        assert_eq!(press("ctrl-0", chat), Some(Shortcut::Zoom(crate::screens::settings::ZoomStep::Reset)));
+        assert_eq!(press("ctrl-1", ShortcutContext { chat: false, ..chat }), None);
+        assert_eq!(press("ctrl-1", ShortcutContext { terminal: true, ..chat }), None);
+        assert_eq!(press("ctrl-1", ShortcutContext { dialog: true, ..chat }), None);
+    }
+
+    #[test]
+    fn f2_renames_when_a_session_row_has_focus_and_opens_the_workspace_menu_otherwise() {
+        let workbench = ShortcutContext { workbench: true, chat: true, ..ShortcutContext::default() };
+        assert_eq!(press("f2", workbench), Some(Shortcut::WorkspaceMenu));
+        assert_eq!(press("f2", ShortcutContext { session_row_focused: true, ..workbench }), Some(Shortcut::RenameSession));
+    }
+
+    fn with_root(test: impl FnOnce(&gpui_kit::Entity<super::Root>, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static) {
+        use crate::design::theme::Theme;
+        use crate::host::{bridge::Bridge, model::Model};
+        use gpui_kit::*;
+        use std::time::Duration;
+
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(serde_json::Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (handle, root) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| super::Root::new(model, window, cx))
+            }).unwrap();
+            handle.update(cx, |_, window, cx| test(&root, window, cx)).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn symbols_shortcut_keeps_the_palette_open() {
+        with_root(|root, window, cx| {
+            let model = root.read(cx).model.clone();
+            assert!(!root.read(cx).is_workbench_visible(cx));
+            window.dispatch_keystroke(Keystroke::parse("ctrl-t").unwrap(), cx);
+            assert!(!model.read(cx).store.ui.palette);
+            model.update(cx, |model, _| model.ready = true);
+            assert!(root.read(cx).is_workbench_visible(cx));
+            window.dispatch_keystroke(Keystroke::parse("ctrl-t").unwrap(), cx);
+            assert!(model.read(cx).store.ui.palette);
+        });
+    }
+
+    #[test]
+    fn a_view_shortcut_moves_tab_focus_into_the_destination_screen() {
+        with_root(|root, window, cx| {
+            let model = root.read(cx).model.clone();
+            model.update(cx, |model, cx| {
+                model.ready = true;
+                cx.emit(crate::host::model::ModelEvent::Other("$ready".into(), serde_json::Value::Null));
+            });
+            window.dispatch_keystroke(Keystroke::parse("f6").unwrap(), cx);
+            let root = root.clone();
+            window.defer(cx, move |window, cx| {
+                assert_eq!(root.read(cx).ui.view, "usage");
+                let screen_focus = root.read(cx).screen_focus.clone();
+                assert!(screen_focus.is_focused(window));
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                assert!(screen_focus.contains_focused(window, cx));
+                assert!(!screen_focus.is_focused(window));
+            });
+        });
     }
 
     #[test]

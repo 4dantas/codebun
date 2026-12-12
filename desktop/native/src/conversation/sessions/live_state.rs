@@ -45,7 +45,11 @@ pub fn live_current_state(snapshot: &Value) -> CurrentSessionLive {
     let running =
         waiting || main_busy || main_active || native_running || queue_active || tasks_active;
     if !running {
-        return CurrentSessionLive::default();
+        let state = SessionState::parse(snapshot["sessionState"].as_str());
+        return CurrentSessionLive {
+            state: state.filter(|state| !state.is_active()).unwrap_or(SessionState::Idle),
+            ..CurrentSessionLive::default()
+        };
     }
 
     let mut earliest_start_ms: Option<i64> = None;
@@ -106,6 +110,7 @@ pub struct SidebarSnapshot {
     pub switching: bool,
     pub current_live: CurrentSessionLive,
     pub background: Vec<BackgroundSession>,
+    pub(crate) failed_background_sessions: HashSet<String>,
     pub projects: Vec<ProjectSummary>,
 }
 
@@ -123,6 +128,7 @@ impl Default for SidebarSnapshot {
             switching: false,
             current_live: CurrentSessionLive::default(),
             background: Vec::new(),
+            failed_background_sessions: HashSet::new(),
             projects: Vec::new(),
         }
     }
@@ -182,6 +188,12 @@ impl SidebarSnapshot {
                 .unwrap_or(false),
             current_live: live_current_state(snapshot),
             background,
+            failed_background_sessions: snapshot["failedBackgroundSessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect(),
             projects,
         }
     }

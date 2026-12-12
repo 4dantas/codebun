@@ -1,3 +1,4 @@
+import type { SessionState } from "../../contracts/protocol";
 import type { DesktopSession } from "../ports/session-port";
 import type { ControlServer } from "../../../../src/adapters/mcp/control";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
@@ -26,6 +27,24 @@ export const activeWork = (core: DesktopSession) =>
 
 export const working = (core: DesktopSession) =>
   core.switching || activeWork(core);
+
+export function readPrincipalFailure(store: DesktopSession["store"], conversationId: string) {
+  const operation = store.operation(`principal:${conversationId}`);
+  if (operation?.status === "settled-error") return "failed";
+  if (operation?.status === "running") return "uncertain";
+}
+
+export function resolveSessionWorkState(
+  store: DesktopSession["store"],
+  conversationId: string,
+  liveCore?: DesktopSession,
+  work: "active" | "inactive" | "leased" = liveCore && activeWork(liveCore) ? "active" : "inactive",
+): SessionState {
+  if (work === "active") return liveCore?.permissions.length ? "waiting" : "running";
+  const failure = readPrincipalFailure(store, conversationId);
+  const hasFailed = failure === "failed" || (failure === "uncertain" && work !== "leased");
+  return hasFailed ? "failed" : "idle";
+}
 
 export interface Parked<Session extends DesktopSession> {
   core: Session;

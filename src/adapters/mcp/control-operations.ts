@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import { memoryRequest } from "./memory";
 import { t } from "../../i18n/core";
 import type { Coordinator } from "../../application/coordinator";
@@ -5,6 +6,8 @@ import { isEngine, terminalStates, type Task } from "../../domain/types";
 import { agentName } from "../../domain/agent-identity";
 import { proposeModelProfile } from "../../application/model-profiles";
 import { activeManagedSkills, readManagedSkill } from "./registry";
+import { requestMcpSecret } from "./agent-mcp-secrets";
+import { requestSecretSchema, updateMcpServer, updateMcpServerSchema } from "./agent-mcp-servers";
 
 function taskView(task: Task) {
   const {
@@ -140,13 +143,53 @@ function searchHistory(core: Coordinator, actorId: string, query: string) {
     );
 }
 
-function showInPanel(core: Coordinator, target: { url?: string; path?: string; line?: number }) {
+function resolveActorPath(core: Coordinator, actorId: string, path: string) {
+  if (isAbsolute(path)) return path;
+  const actor = core.actor(actorId);
+  const folder = core.conversation.workspace.folders.find(folder =>
+    folder.id === (actor.task?.rootId ?? core.conversation.workspace.activeRootId));
+  const directory = actor.metrics?.cwd ?? actor.task?.changeSet?.executionRoot ?? folder?.path;
+  return directory ? resolve(directory, path) : path;
+}
+
+function showInPanel(core: Coordinator, actorId: string, target: { url?: string; path?: string; line?: number }) {
   if (!target.url === !target.path) throw new Error(t("control.panelTarget"));
+  const path = target.path && resolveActorPath(core, actorId, target.path);
   core.emit("panelShow", {
     conversationId: core.conversation.id,
-    ...(target.url ? { url: target.url } : { path: target.path, line: target.line }),
+    ...(target.url ? { url: target.url } : { path, line: target.line }),
   });
   return { shown: true };
+}
+
+function drawOnWhiteboard(core: Coordinator, request: string) {
+  if (core.editor?.canDrawOnWhiteboard() === false)
+    return { requested: false, reason: t("control.whiteboardUnavailable") };
+  core.emit("whiteboardRequest", {
+    conversationId: core.conversation.id,
+    request,
+  });
+  return { requested: true };
+}
+
+function requireEditor(core: Coordinator) {
+  if (!core.editor) throw new Error(t("control.editorUnavailable"));
+  return core.editor;
+}
+
+function readDiagnostics(core: Coordinator, actorId: string, paths: string[] | undefined) {
+  const resolved = paths?.map((path) => resolveActorPath(core, actorId, path));
+  return requireEditor(core).diagnostics(resolved?.length ? resolved : undefined);
+}
+
+function readEditorState(core: Coordinator) {
+  return requireEditor(core).snapshot() ?? null;
+}
+
+function skillProjectPath(core: Coordinator, actorId: string): string | undefined {
+  const actor = core.actor(actorId);
+  const rootId = actor.task?.rootId ?? core.conversation.workspace.activeRootId;
+  return actor.metrics?.origin ?? core.conversation.workspace.folders.find((folder) => folder.id === rootId)?.path;
 }
 
 export async function runControlOperation(
@@ -166,6 +209,16 @@ export async function runControlOperation(
       return core.askDelegate(actorId, params.message);
     case "ask_user":
       return core.askUser(actorId, params);
+    case "request_secret": {
+      const request = requestSecretSchema.safeParse(params);
+      if (!request.success) throw new Error(t("mcp.invalidToolInput"));
+      return requestMcpSecret(core, actorId, request.data);
+    }
+    case "update_mcp_server": {
+      const update = updateMcpServerSchema.safeParse(params);
+      if (!update.success) throw new Error(t("mcp.invalidToolInput"));
+      return updateMcpServer(core, actorId, update.data);
+    }
     case "get_goal":
       assertPrincipal(core, actorId, "control.goalReadPrincipal");
       return core.goalStatus() ?? null;
@@ -212,11 +265,17 @@ export async function runControlOperation(
         patch: undefined,
       };
     case "show_in_panel":
-      return showInPanel(core, params);
+      return showInPanel(core, actorId, params);
+    case "draw_on_whiteboard":
+      return drawOnWhiteboard(core, params.request);
+    case "get_diagnostics":
+      return readDiagnostics(core, actorId, params.paths);
+    case "get_editor_state":
+      return readEditorState(core);
     case "list_skills":
-      return activeManagedSkills();
+      return activeManagedSkills(skillProjectPath(core, actorId));
     case "read_skill":
-      return readManagedSkill(params.name);
+      return readManagedSkill(params.name, skillProjectPath(core, actorId));
     default:
       throw new Error(t("control.unknownOperation"));
   }

@@ -214,12 +214,16 @@ impl Composer {
         }
     }
 
-    pub(in crate::conversation::composer) fn popup_close(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::conversation::composer) fn popup_close(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.drop_stale_mention(cx);
         let (commands, extras) = self.suggestions(cx);
         if self.extras.mention.take().is_some() || commands.len() + extras.len() > 0 {
             self.extras.search = None;
             self.extras.dismissed_list_text = Some(self.input.read(cx).value().to_string());
+            cx.stop_propagation();
+            cx.notify();
+        } else if self.prompt_suffix(window, cx).is_some() {
+            self.prompt_dismissed = true;
             cx.stop_propagation();
             cx.notify();
         }
@@ -235,6 +239,8 @@ impl Composer {
                 if self.choose_slash(selected_index, pressed_tab, window, cx) {
                     cx.stop_propagation();
                 }
+            } else if pressed_tab {
+                self.accept_prompt_suggestion(window, cx);
             }
             return;
         }
@@ -302,7 +308,7 @@ impl Composer {
                 window,
                 cx,
             ),
-        }
+        };
         self.input.update(cx, |input, cx| {
             let caret = input.cursor();
             let after = if input.value()[caret..].starts_with(' ') { 1 } else { 0 };
@@ -350,10 +356,11 @@ impl Composer {
             }))
             .enumerate()
             .map(|(index, (glyph, label, hint, description, origin))| {
-                let small = |text: String| div().flex_shrink_0().text_size(theme.text_xs.size).text_color(theme.subtle).child(text);
+                let small = |text: String| div().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.muted).child(text);
                 option(("slash", index), index == active, theme)
                     .children(glyph.map(|glyph| kit::icon(glyph, theme.icon.sm, theme.subtle)))
-                    .child(div().flex_shrink_0().text_size(theme.text_sm.size).text_color(theme.accent).child(label))
+                    .child(div().min_w_0().truncate().text_size(theme.text_sm.size).text_color(theme.accent).child(label.clone()))
+                    .tooltip(crate::design::key_badge::plain_tooltip(label))
                     .when(!hint.is_empty(), |row| row.child(small(hint)))
                     .child(
                         div().flex_1().min_w_0().truncate().text_right().font_family(theme.sans.clone())
@@ -400,7 +407,7 @@ impl Composer {
                 })
                 .child(kit::icon(glyph, theme.icon.sm, theme.subtle))
                 .child(div().min_w_0().max_w(relative(MENTION_LABEL_WIDTH_SHARE)).truncate().text_size(theme.text_sm.size).child(label))
-                .child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.subtle).child(detail))
+                .child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.muted).child(detail))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
                     this.popup_choose(Some(index), false, window, cx);

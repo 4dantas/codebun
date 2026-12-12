@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::{UsageView, format::{Pressure, date_time, percent, pressure, used_percent}, mark, ui};
+use super::{UsageView, format::{Pressure, date_time, percent, pressure, reported_used_percent, used_percent}, mark, ui};
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::design::theme::Theme;
@@ -24,11 +24,11 @@ pub(super) fn reset_text(reset_at: &str, locale: &str, now_ms: i64) -> (String, 
 }
 
 fn meter(window: &Value, locale: &str, now_ms: i64, index: usize, theme: &Theme) -> Div {
-    let reported_percent = window["usedPercent"].as_f64();
+    let reported_percent = reported_used_percent(window);
     let calculated_percent = used_percent(window);
-    let level = pressure(reported_percent.or(calculated_percent).unwrap_or(0.));
+    let level = pressure(calculated_percent.unwrap_or(0.));
     let remaining_amount = reported_percent.is_none().then(|| format_remaining_amount(window, locale)).flatten();
-    let ink = match (reported_percent.or(calculated_percent), level) {
+    let ink = match (calculated_percent, level) {
         (Some(_), Pressure::Error) => theme.error,
         (Some(_), Pressure::Warning) => theme.warning,
         (Some(_), Pressure::Ok) => theme.muted,
@@ -56,7 +56,7 @@ fn meter(window: &Value, locale: &str, now_ms: i64, index: usize, theme: &Theme)
             Pressure::Ok => theme.success,
         };
         div().mt(px(6.)).w_full().h(px(6.)).rounded(theme.radius_sm).bg(theme.raised)
-            .child(div().h_full().rounded(theme.radius_sm).bg(color).w(relative(used as f32 / FULL_PERCENT)).when(used > 0., |bar| bar.min_w(px(2.))))
+            .child(div().h_full().rounded(theme.radius_sm).bg(color).w(relative((used as f32).min(FULL_PERCENT) / FULL_PERCENT)).when(used > 0., |bar| bar.min_w(px(2.))))
     });
     let detail = detail.map(|(detail, date)| {
         div().id(("reset", index)).mt(px(6.)).text_size(theme.text_sm.size).text_color(theme.subtle).child(detail)

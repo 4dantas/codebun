@@ -1,6 +1,7 @@
 use super::*;
 use crate::design::art::engine_mark;
-use crate::shell::dialogs::{activate, badge, busy_indicator, focus_ring};
+use crate::design::kit::focus_ring;
+use crate::shell::dialogs::{activate, badge, busy_indicator};
 use crate::design::kit;
 use crate::design::theme::Theme;
 use gpui_kit::base::{Button, Progress, actions::Confirm};
@@ -316,6 +317,20 @@ impl QuestionDialog {
             .line_height(theme.text_sm.line);
         match &self.controls[self.step].field {
             Field::None => None,
+            Field::Secret(input) => {
+                let focused = input.focus_handle(cx).is_focused(window);
+                Some(
+                    box_style
+                        .border_color(if focused { theme.accent } else { theme.line })
+                        .bg(theme.raised)
+                        .px(px(10.))
+                        .child(
+                            Input::new(input)
+                                .appearance(false)
+                                .aria_label(self.request.questions[self.step].question.clone()),
+                        ),
+                )
+            }
             Field::Free(input) => {
                 let focused = input.focus_handle(cx).is_focused(window);
                 let question = &self.request.questions[self.step];
@@ -410,7 +425,7 @@ impl QuestionDialog {
                     .when(step + 1 < total, |row| row.child(self.render_next(view, locale, theme)))
             })
             .when(step + 1 == total || complete, |row| {
-                row.child(render_submit(view, locale, complete, sending, theme))
+                row.child(render_submit(view, locale, self.request.is_secret(), complete, sending, theme))
             })
     }
 
@@ -421,7 +436,7 @@ impl QuestionDialog {
                 .track_focus(&self.later)
                 .child(pick(locale, "Responder depois", "Answer later")),
             move |_, window, cx| {
-                let _ = later.update(cx, |this, cx| this.dismiss(false, window, cx));
+                let _ = later.update(cx, |this, cx| this.defer_question(window, cx));
             },
         )
     }
@@ -469,7 +484,7 @@ impl QuestionDialog {
     }
 }
 
-fn render_submit(view: &WeakEntity<Dialogs>, locale: &str, is_complete: bool, is_sending: bool, theme: &Theme) -> Button {
+fn render_submit(view: &WeakEntity<Dialogs>, locale: &str, is_secret: bool, is_complete: bool, is_sending: bool, theme: &Theme) -> Button {
     let send = view.clone();
     activate(
         footer_button("codebun-question-send", true, false, theme)
@@ -477,7 +492,11 @@ fn render_submit(view: &WeakEntity<Dialogs>, locale: &str, is_complete: bool, is
             .when(is_sending, |button| {
                 button.child(busy_indicator(pick(locale, "Enviando", "Sending"), theme))
             })
-            .child(pick(locale, "Enviar", "Send")),
+            .child(if is_secret {
+                pick(locale, "Salvar com segurança", "Save securely")
+            } else {
+                pick(locale, "Enviar", "Send")
+            }),
         move |_, window, cx| {
             let _ = send.update(cx, |this, cx| this.submit(window, cx));
         },

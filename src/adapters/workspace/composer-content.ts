@@ -68,7 +68,8 @@ export async function pastedFiles(text: string, cwd: string) {
 }
 
 export function splitReferences(text: string) {
-  const { referencesHeader, block } = variants("composer.references")
+  const headers = [...variants("composer.references"), "Referenced files:", "Arquivos referenciados:"];
+  const { referencesHeader, block } = headers
     .map((header) => {
       const referencesHeader = `${header}\n`;
       const at = text.lastIndexOf(`\n\n${referencesHeader}`);
@@ -86,8 +87,9 @@ export function splitReferences(text: string) {
     .slice(referencesHeader.length)
     .split("\n")) {
     try {
-      const path = JSON.parse(line.replace(/^- /, ""));
-      if (typeof path !== "string") return { text, files: [] };
+      const entry = line.replace(/^- /, "");
+      const path = line.startsWith("- ") && !entry.startsWith('"') ? entry : JSON.parse(entry);
+      if (typeof path !== "string" || !path) return { text, files: [] };
       files.push(path);
     } catch {
       return { text, files: [] };

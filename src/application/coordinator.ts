@@ -28,6 +28,7 @@ import {
 import { checkLimits, initialLimit, limitKeys, savedLimits, type Limits } from "./limits";
 import { orchestrationGuide } from "./orchestration-guide";
 import { normalizeQuestions } from "../domain/questions";
+import type { EditorAccess } from "../ports/editor-access";
 import { readOnlyTurn } from "./read-only-turn";
 import { cachedChoice, canRunWith, catalogueValidator, supportsUltracode } from "./run-settings";
 import { SavedCatalogues } from "./saved-catalogues";
@@ -49,7 +50,7 @@ import { pauseGoal as pausedGoal } from "../domain/goal";
 import * as goalTurns from "./goal-turns";
 import { automaticModelKey, modelsKey, newestModel } from "./models";
 import { OrderedWrites } from "./ordered-writes";
-import type { CoordinatorStore } from "../ports/persistence";
+import type { CoordinatorStore, PrincipalSwitchRecord } from "../ports/persistence";
 import * as principalSwitching from "./principal-switching";
 import * as sessionOpening from "./session-opening";
 import { TaskList } from "./task-list";
@@ -58,6 +59,7 @@ import type {
   AgentUsage,
   Availability,
   BridgeConfig,
+  CodebunInvocation,
   ChangeSet,
   Conversation,
   Delegation,
@@ -85,7 +87,6 @@ import type {
   Workspace,
 } from "../domain/types";
 import {
-  engines,
   isEngine,
   settledStates,
 } from "../domain/types";
@@ -95,6 +96,7 @@ import * as workspaceIntegration from "./workspace-integration";
 export type { Actor } from "./actor";
 export const principalTranscriptRowLimit = 400;
 const delegationUsageMaxAgeMs = 5 * 60 * 1000;
+const readOnlyTurnTimeoutMs = 3 * 60_000;
 
 export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends EventEmitter {
   static shutdownActorMs = 20000;
@@ -146,6 +148,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   decisions = new Map<string, (answer: PermissionAnswer) => void>();
   reviews = new Map<string, string>();
   applying = new Set<Promise<unknown>>();
+  choosingComparisonGroups = new Set<string>();
   restoring = false;
   pumping = false;
   lastTaskAt = 0;
@@ -153,10 +156,12 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   unconfirmed = true;
   mcpSources: string[] = [];
   bridgeFor?: (actor: Actor) => BridgeConfig;
+  codebunInvocation?: CodebunInvocation;
   maxActors: number;
   maxDepth: number;
   engineEnabled?: (engine: EngineId) => boolean;
   canRememberPrincipalDefaults?: () => boolean;
+  editor?: EditorAccess;
   readonly changes: ChangeIntegration;
   constructor(
     readonly store: S,
@@ -178,19 +183,28 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     const chosenLimits = savedLimits(store);
     this.maxActors = initialLimit("maxActors", maxActors, chosenLimits, "CODEBUN_MAX_AGENTS", 4);
     this.maxDepth = initialLimit("maxDepth", maxDepth, chosenLimits, "CODEBUN_MAX_DEPTH", 2);
-    const saved = resumeId ? store.conversation(resumeId) : undefined;
-    if (resumeId && !saved) throw new Error(t("core.conversationNotFound"));
-    if (saved && saved.workspace.id !== workspace.id)
-      throw new Error(t("core.conversationOtherWorkspace"));
     this.loadPreferences();
-    this.conversation = saved
-      ? { ...saved, workspace }
+    this.conversation = resumeId
+      ? this.claimSavedConversation(resumeId, workspace)
       : this.newConversation(workspace, initial);
-    store.claim(this.conversation.id);
+    if (!resumeId) store.claim(this.conversation.id);
     try {
       this.restoreConversation();
     } catch (error) {
       store.release(this.conversation.id);
+      throw error;
+    }
+  }
+  private claimSavedConversation(conversationId: string, workspace: Workspace): Conversation {
+    this.store.claim(conversationId);
+    try {
+      const saved = this.store.conversation(conversationId);
+      if (!saved) throw new Error(t("core.conversationNotFound"));
+      if (saved.workspace.id !== workspace.id)
+        throw new Error(t("core.conversationOtherWorkspace"));
+      return { ...saved, workspace };
+    } catch (error) {
+      this.store.release(conversationId);
       throw error;
     }
   }
@@ -208,7 +222,10 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     initial?: Pick<Conversation, "engine" | "mode" | "model" | "effort" | "ultracode">,
   ): Conversation {
     const preferred = this.store.preference("engine");
-    const last = preferred && isEngine(preferred) ? preferred : "codex";
+    const last =
+      preferred && isEngine(preferred) && Object.hasOwn(this.adapters, preferred)
+        ? preferred
+        : "codex";
     const offered = workspaceAvailability(this.store, workspace.id).agents;
     const engine = !offered || offered.includes(last) ? last : offered[0]!;
     const mode = this.store.preference("mode");
@@ -310,7 +327,11 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     this.revision++;
     this.emit("change");
   }
-  readOnlyTurn(prompt: string, instructions: string, timeoutMs = 3 * 60_000) {
+  readOnlyTurn(
+    prompt: string,
+    instructions: string,
+    { canReadWorkspace = false }: { canReadWorkspace?: boolean } = {},
+  ) {
     const engine = this.main.engine;
     const route = selectRoute(
       { task: "quick", tier: "fast" },
@@ -322,7 +343,8 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
       model: route?.model,
       effort: route?.effort,
       instructions,
-    }, prompt, timeoutMs);
+      canReadWorkspace,
+    }, prompt, readOnlyTurnTimeoutMs);
   }
   proposeMemory(prompt: string, signal?: AbortSignal) {
     const route = selectRoute(
@@ -417,15 +439,15 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     const model = this.conversation.model;
     return model === this.store.preference(automaticModelKey(this.conversation.id)) ? undefined : model;
   }
-  remember(automatic: boolean) {
-    const { id, engine, mode, model, effort, ultracode } = this.conversation;
+  remember(automatic: boolean, conversation = this.conversation, principalSwitch?: PrincipalSwitchRecord) {
+    const { id, engine, mode, model, effort, ultracode } = conversation;
     const preferences = { [automaticModelKey(id)]: automatic ? model || "" : "" };
     if (this.canRememberPrincipalDefaults?.() !== false) {
       preferences.engine = engine;
       preferences.mode = mode;
       preferences[`engine-model-settings:${engine}`] = JSON.stringify({ model, effort, ultracode, automatic });
     }
-    this.store.saveConversationSettings(this.conversation, preferences);
+    this.store.saveConversationSettings(conversation, preferences, principalSwitch);
   }
   setDelegation(value: Delegation) {
     this.delegation = value;
@@ -474,7 +496,9 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
       : this.delegation;
   }
   private enabledEngines() {
-    return engines.filter((engine) => this.engineEnabled?.(engine) ?? true);
+    return (Object.keys(this.adapters) as EngineId[]).filter(
+      (engine) => this.engineEnabled?.(engine) ?? true,
+    );
   }
   availability(): Availability {
     return (
@@ -500,7 +524,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     this.notify();
   }
   refusal(engine: EngineId) {
-    const name = this.infrastructure.engineProfiles[engine].name;
+    const name = this.infrastructure.engineProfile(engine).name;
     if (!this.enabledEngines().includes(engine)) return t("plugins.notConnected", { name });
     if (!this.availableEngines().includes(engine)) return t("core.agentUnavailable", { name });
   }
@@ -530,7 +554,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
       return {
         engine,
         models: modelProfiles(this.store, engine, models),
-        capabilities: this.infrastructure.engineProfiles[engine].capabilities,
+        capabilities: this.infrastructure.engineProfile(engine).capabilities,
         capacity: this.usageBoard.capacity.get(engine)?.bucket,
         preferred: engine === preferred,
       };
@@ -585,6 +609,21 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
       answers: answer.answers ?? {},
       ...(answer.text ? { text: answer.text } : {}),
     };
+  }
+  async requestSecret(actorId: string, request: { label: string; purpose?: string }) {
+    const actor = this.requireActor(actorId);
+    if (actor === this.main) this.turnHadSignal = true;
+    const answer = await this.requestApproval(actor, {
+      id: randomUUID(),
+      kind: "secret",
+      title: t("mcp.secretRequestTitle"),
+      detail: request.purpose ?? "",
+      questions: [{ question: request.label }],
+    });
+    if (!answer.allow) throw new Error(t("mcp.secretCancelled"));
+    if (typeof answer.secret !== "string" || !answer.secret.trim() || /[\r\n]/.test(answer.secret))
+      throw new Error(t("mcp.secretRequired"));
+    return answer.secret;
   }
   sink(actor: Actor): EventSink {
     return {

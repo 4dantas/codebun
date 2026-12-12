@@ -25,6 +25,11 @@ pub fn split_middle(text: &str) -> (&str, &str) {
 }
 
 pub fn step_label(step: &ToolStep, state: ToolState, locale: &str) -> String {
+    let target = step.target.as_deref().filter(|target| !target.is_empty());
+    if let Some(progress) = &step.progress {
+        let verb = if matches!(state, ToolState::Running | ToolState::Stale) { progress } else { &step.title };
+        return target.map_or_else(|| verb.clone(), |target| format!("{verb} {target}"));
+    }
     let is_portuguese = locale == "pt";
     let verbs = match step.kind {
         Some(ToolKind::Read) => Some(if is_portuguese { ("Lendo", "Leu") } else { ("Reading", "Read") }),
@@ -37,7 +42,6 @@ pub fn step_label(step: &ToolStep, state: ToolState, locale: &str) -> String {
         Some(ToolKind::Delegate) => Some(if is_portuguese { ("Delegando", "Delegou") } else { ("Delegating", "Delegated") }),
         _ => None,
     };
-    let target = step.target.as_deref().filter(|target| !target.is_empty());
     match (verbs, target) {
         (Some((now, done)), _) => {
             let verb = if matches!(state, ToolState::Running | ToolState::Stale) { now } else { done };
@@ -79,6 +83,17 @@ mod tests {
         assert_eq!(step_label(&step, ToolState::Failed, "en"), "Read src/a.ts");
         let other = ToolStep { title: "mcp".into(), target: Some("x".into()), ..ToolStep::default() };
         assert_eq!(step_label(&other, ToolState::Done, "en"), "mcp · x");
+        let codebun = ToolStep {
+            title: "Incorporou as mudanças de".into(),
+            progress: Some("Incorporando as mudanças de".into()),
+            server: Some("codebun".into()),
+            target: Some("Iris".into()),
+            ..ToolStep::default()
+        };
+        assert_eq!(step_label(&codebun, ToolState::Running, "pt"), "Incorporando as mudanças de Iris");
+        assert_eq!(step_label(&codebun, ToolState::Done, "pt"), "Incorporou as mudanças de Iris");
+        let third_party = ToolStep { title: "context7 · Resolve library id".into(), server: Some("context7".into()), ..ToolStep::default() };
+        assert_eq!(step_label(&third_party, ToolState::Done, "en"), "context7 · Resolve library id");
         assert_eq!(duration(12), "12s");
         assert_eq!(duration(185), "3min 5s");
         assert_eq!(duration(3720), "1h 2min");

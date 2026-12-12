@@ -14,6 +14,7 @@ import {
   agentToolCommands,
   registryCommands,
 } from "./host-agent-commands";
+import { agentRegistryCommands } from "./agent-registry-commands";
 import {
   extensionCommands,
   featureAndThemeCommands,
@@ -56,10 +57,12 @@ export function hostCommands<Session extends DesktopSession>(
     ...workspaceCommands(context),
     ...sidebarProjectCommands(context),
     ...context.workspaceFiles.handlers,
-    ...voiceCommands(context, whiteboard),
+    ...voiceCommands(context),
+    ...whiteboard,
     ...projectCommandHandlers(context),
     ...terminalCommands(context),
     ...windowCommands(context),
     ...registryCommands(context),
+    ...agentRegistryCommands(context),
   };
 }

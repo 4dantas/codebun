@@ -1,3 +1,4 @@
+mod agent_registry;
 mod catalog;
 mod catalog_view;
 mod confirmation_dialog;
@@ -8,6 +9,8 @@ mod managed_tool_commands;
 mod managed_tool_state;
 mod mcp_servers;
 mod models;
+mod registry_controls;
+mod mcp_discovered;
 mod registry_forms;
 mod settings;
 pub mod ui;
@@ -165,13 +168,16 @@ struct ExtensionsScreen {
     graph: ManagedToolState,
     language_servers: language_servers::LanguageServers,
     mcp: mcp_servers::McpServers,
+    discovery: mcp_discovered::Discovery,
+    tests: registry_controls::ServerTests,
     polls: [Option<Task<()>>; 2],
+    agent_registry: Option<Entity<agent_registry::AgentRegistry>>,
     agent_busy: bool,
     agent_error: String,
     feature: Option<(String, AnyView)>,
     models: Option<(String, Entity<models::Models>)>,
     list_focus: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl ExtensionsScreen {
@@ -193,7 +199,10 @@ impl ExtensionsScreen {
             graph: ManagedToolState::default(),
             language_servers: Default::default(),
             mcp: Default::default(),
+            discovery: Default::default(),
+            tests: Default::default(),
             polls: [None, None],
+            agent_registry: None,
             agent_busy: false,
             agent_error: String::new(),
             feature: None,
@@ -209,7 +218,7 @@ impl ExtensionsScreen {
 
     fn observe_extension_changes(
         model: &Entity<Model>, search: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>,
-    ) -> [Subscription; 5] {
+    ) -> [Subscription; 6] {
         let search_changes = cx.subscribe(search, |this: &mut Self, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().to_string();
@@ -230,11 +239,18 @@ impl ExtensionsScreen {
             }
         });
         let server_notices = Self::observe_language_servers(model, cx);
-        [search_changes, snapshot_changes, workspace_changes, kind_requests, server_notices]
+        let oauth_return = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() && this.mcp.awaiting_oauth {
+                this.mcp.awaiting_oauth = false;
+                this.reload_mcp_registry(cx);
+            }
+        });
+        [oauth_return, search_changes, snapshot_changes, workspace_changes, kind_requests, server_notices]
     }
 
     fn load_initial_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.graph.select_root(self.index_root());
+        self.reload_discovery(cx);
         self.reload_mcp_registry(cx);
         self.refresh_tool(ManagedToolKind::Browser, false, cx);
         self.refresh_tool(ManagedToolKind::Graph, false, cx);
@@ -253,7 +269,7 @@ impl ExtensionsScreen {
             self.graph.status.as_ref(),
             &self.shown.locale,
         );
-        list.extend(catalog::mcp_extensions(&self.mcp.registry(), &self.shown.locale));
+        list.extend(catalog::mcp_extensions(&self.mcp.registry(&self.discovery.servers)));
         list.extend(catalog::language_extensions(&self.language_servers.listed, &self.shown.locale));
         list
     }

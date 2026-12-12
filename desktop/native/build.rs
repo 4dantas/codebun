@@ -1,9 +1,18 @@
-use std::path::PathBuf;
-
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    for library_directory in ["/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib"] {
-        let library_directory = PathBuf::from(library_directory);
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("HOST") == std::env::var_os("TARGET") {
+        link_versioned_xkbcommon();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn link_versioned_xkbcommon() {
+    use std::path::{Path, PathBuf};
+
+    let multiarch_directory = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+    for library_directory in ["/usr/lib64", &multiarch_directory, "/usr/lib"] {
+        let library_directory = Path::new(library_directory);
         if library_directory.join("libxkbcommon-x11.so").exists() {
             return;
         }

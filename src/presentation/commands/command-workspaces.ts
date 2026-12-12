@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { Coordinator } from "../../application/coordinator";
 import { formatDateTime } from "../../presentation/format";
 import { t } from "../../i18n/core";
@@ -55,45 +55,6 @@ async function openWorkspacePicker(
     await interfaceActions.open(resolve(argumentText));
     return;
   }
-  const showOtherWorkspaces = (): Promise<void> =>
-    loadModal(
-      t("cmd.otherWorkspaceTitle"),
-      t("cmd.searchingWorkspaces"),
-      async () => {
-        const workspace = core.conversation.workspace;
-        const activeFolder = workspace.folders.find(
-          (root) => root.id === workspace.activeRootId,
-        );
-        const directory = workspace.source
-          ? dirname(workspace.source)
-          : activeFolder?.path || process.cwd();
-        const workspacePaths = (await interfaceActions.workspaceDiscovery.findWorkspaces(directory)).filter(
-          (path) => path !== workspace.source,
-        );
-        return {
-          text: workspacePaths.length
-            ? t("cmd.workspacesFound")
-            : t("cmd.noOtherWorkspace"),
-          choices: [
-            {
-              name: t("cmd.backToFolders"),
-              description: workspace.name,
-              value: "workspace:back",
-            },
-            ...workspacePaths.map((path) => ({
-              name: basename(path),
-              description: path,
-              value: path,
-            })),
-          ],
-          choose: async (value: string) => {
-            if (value === "workspace:back") await showCurrentWorkspace();
-            else if (workspacePaths.includes(value)) await interfaceActions.open(value);
-            else throw new Error(t("cmd.workspaceNotListed"));
-          },
-        };
-      },
-    );
   const showCurrentWorkspace = (): Promise<void> =>
     loadModal(
       t("cmd.foldersTitle"),
@@ -110,7 +71,7 @@ async function openWorkspacePicker(
         const unavailable = folders.length - available;
         return {
           text: [
-            `Workspace: ${workspace.name}`,
+            t("cmd.projectName", { name: workspace.name }),
             ...(workspace.source
               ? [t("cmd.workspaceFile", { path: workspace.source })]
               : []),
@@ -137,17 +98,8 @@ async function openWorkspacePicker(
               description: root.path,
               value: `root:${root.id}`,
             })),
-            {
-              name: t("cmd.openOther"),
-              description: t("cmd.openOtherDescription"),
-              value: "workspace:other",
-            },
           ],
           choose: async (value: string) => {
-            if (value === "workspace:other") {
-              await showOtherWorkspaces();
-              return;
-            }
             const root = core.conversation.workspace.folders.find(
               (root) => `root:${root.id}` === value,
             );

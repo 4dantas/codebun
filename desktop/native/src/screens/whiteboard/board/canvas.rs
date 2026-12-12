@@ -4,7 +4,7 @@ use gpui_kit::*;
 
 use super::{Board, Drag, LoadState, StillLayer, Target, Tool, Typing};
 use crate::design::i18n::pick;
-use crate::design::raster::{Pixels as RasterPixels, hex, render, rgba, tree};
+use crate::design::raster::{Pixels as RasterPixels, render, tree};
 use crate::screens::previews::{button, measure};
 use crate::screens::whiteboard::geometry::{self, Frame, Handle, ScenePoint, SELECTION_PADDING};
 use crate::screens::whiteboard::scene::{Area, paint};
@@ -22,7 +22,7 @@ impl Board {
         (self.origin.0 + x / self.zoom, self.origin.1 + y / self.zoom)
     }
 
-    fn to_screen(&self, x: f64, y: f64) -> (f32, f32) {
+    pub(super) fn to_screen(&self, x: f64, y: f64) -> (f32, f32) {
         (((x - self.origin.0) * self.zoom) as f32, ((y - self.origin.1) * self.zoom) as f32)
     }
 
@@ -56,7 +56,10 @@ impl Board {
             self.origin = (0., 0.);
             return;
         };
-        self.zoom = ((width - 96.) / extent.width.max(1.)).min((height - 160.) / extent.height.max(1.)).clamp(0.1, 1.);
+        let horizontal_gutter = (width * 0.08).min(48.);
+        let vertical_gutter = (height * 0.22).min(60.);
+        self.zoom = ((width - 2. * horizontal_gutter) / extent.width.max(1.))
+            .min((height - 2. * vertical_gutter) / extent.height.max(1.)).clamp(0.1, 1.);
         self.origin = (extent.x + extent.width / 2. - width / 2. / self.zoom, extent.y + extent.height / 2. - height / 2. / self.zoom);
     }
 
@@ -89,11 +92,11 @@ impl Board {
         }
         let theme = Theme::global(cx);
         let (background_svg, moving_svg, still_layer) = self.drawing_layers(width, height, theme);
-        let (scale, background_fill) = (self.dpr, rgba(theme.app));
+        let scale = self.dpr;
         self.rendering = true;
         let job = cx.background_spawn(async move {
-            let draw = |svg: Option<String>, fill| svg.map(|svg| render(&tree(&svg)?, scale, fill).map(|(pixels, _)| pixels)).transpose();
-            Ok::<_, String>((draw(background_svg, background_fill)?, draw(moving_svg, [0, 0, 0, 0])?))
+            let rasterize = |svg: Option<String>| svg.map(|svg| render(&tree(&svg)?, scale, [0, 0, 0, 0]).map(|(pixels, _)| pixels)).transpose();
+            Ok::<_, String>((rasterize(background_svg)?, rasterize(moving_svg)?))
         });
         self._render = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -105,7 +108,7 @@ impl Board {
         let dark = theme.mode.is_dark();
         let background = match self.scene.background() {
             Some(color) => paint(color, dark),
-            None => hex(theme.app),
+            None => "none".into(),
         };
         let view = Area { x: self.origin.0, y: self.origin.1, width: f64::from(width) / self.zoom, height: f64::from(height) / self.zoom };
         let edited_text_index = match &self.typing {
@@ -113,7 +116,7 @@ impl Board {
             _ => None,
         };
         let svg = |background: &str, keep: &dyn Fn(usize) -> bool| {
-            self.scene.to_svg_where(view, f64::from(width), f64::from(height), dark, background, |index| Some(index) != edited_text_index && self.revealed_elements.is_none_or(|end| index < end) && keep(index))
+            self.scene.to_svg_where(view, f64::from(width), f64::from(height), dark, background, |index| Some(index) != edited_text_index && self.playback.as_ref().is_none_or(|playback| index < playback.element_index) && keep(index))
         };
         let moving_indexes = self.history.last().filter(|_| self.live).map(|before| indexes_changed_by_drag(before, &self.scene.elements)).filter(|moving_indexes| !moving_indexes.is_empty());
         match moving_indexes {
@@ -324,7 +327,7 @@ impl Render for Board {
         let overlay = (!busy && self.typing.is_none()).then(|| self.overlay(frame, handles, theme.info, theme.surface));
         let marquee = self.marquee_box(&theme);
         let field = self.text_field();
-        let properties = self.properties(if self.bounds.size.width < px(520.) { px(100.) } else { px(56.) }, cx);
+        let properties = self.properties(if self.bounds.size.width < px(390.) { px(94.) } else { px(60.) }, cx);
         let cursor = match self.tool {
             Tool::Hand => CursorStyle::OpenHand,
             Tool::Select => CursorStyle::Arrow,
@@ -333,14 +336,19 @@ impl Render for Board {
         };
         self.interactive_canvas(&theme, cursor, cx)
             .child(measure(entity, Self::resized))
+            .when(self.scene.background().is_none(), |board| board.child(self.dot_grid(&theme)))
             .when_some(self.image.clone(), |this, image| this.child(img(image).absolute().size_full()))
             .when_some(self.top.clone(), |this, image| this.child(img(image).absolute().size_full()))
+            .when(self.ai_activity || self.is_presenting(), |board| board.child(super::paper::activity_wash(&theme, cx.reduce_motion())))
+            .children(self.empty_hint(&theme))
+            .children(self.drawing_cursor(window, &theme, cx))
             .children(overlay)
             .children(marquee)
             .children(field)
             .children(properties)
+            .children(self.drawing_tools(&theme, cx))
+            .child(self.canvas_controls(&theme, cx))
             .children(conflict)
-            .child(div().absolute().top(px(12.)).w_full().px(px(8.)).flex().justify_center().child(self.island(cx)))
             .into_any_element()
     }
 }

@@ -1,5 +1,8 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -7,45 +10,18 @@ use gpui_kit::*;
 use crate::host::bridge::{Bridge, Inbound, read_scenario};
 use crate::host::model::{Model, ModelEvent};
 use crate::root::Root;
+use crate::design::assets::Assets;
 use crate::design::theme::Theme;
 
 fn assets_dir() -> PathBuf {
     std::env::var_os("CODEBUN_UI_ASSETS")
         .map(PathBuf::from)
+        .or_else(|| {
+            let executable = std::env::current_exe().ok()?;
+            let directory = executable.parent()?.join("assets");
+            directory.is_dir().then_some(directory)
+        })
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets")))
-}
-
-struct Assets(PathBuf);
-
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match std::fs::read(self.0.join(path)) {
-            Ok(bytes) => Ok(Some(bytes.into())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                gpui_kit::assets::Assets.load(path)
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut names: Vec<SharedString> = std::fs::read_dir(self.0.join(path))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                format!("{}/{name}", path.trim_end_matches('/')).into()
-            })
-            .collect();
-        names.sort();
-        for bundled in gpui_kit::assets::Assets.list(path).unwrap_or_default() {
-            if !names.contains(&bundled) {
-                names.push(bundled);
-            }
-        }
-        Ok(names)
-    }
 }
 
 fn load_fonts(asset_directory: &std::path::Path, cx: &mut App) {
@@ -115,7 +91,10 @@ fn launch() -> anyhow::Result<LaunchConfiguration> {
     Ok(LaunchConfiguration { bridge, inbound, benchmark_directory })
 }
 
+#[cfg(target_os = "linux")]
 const CLIENT_SHADOW: f32 = 20.;
+#[cfg(not(target_os = "linux"))]
+const CLIENT_SHADOW: f32 = 0.;
 const DEFAULT_CONTENT_WIDTH: f32 = 1440.;
 const DEFAULT_CONTENT_HEIGHT: f32 = 900.;
 const MIN_SAVED_FRAME_WIDTH: f32 = 400.;
@@ -123,7 +102,8 @@ const MIN_SAVED_FRAME_HEIGHT: f32 = 300.;
 const TITLE_BAR_VISIBILITY_HEIGHT: f32 = 40.;
 const MIN_WINDOW_WIDTH: f32 = 900.;
 const MIN_WINDOW_HEIGHT: f32 = 560.;
-const FRAME_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+const FRAME_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+const X11_MAXIMIZATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn window_size() -> Size<Pixels> {
     if let Some(frame) = saved_frame() {
@@ -176,11 +156,36 @@ fn frame_json(bounds: WindowBounds) -> serde_json::Value {
     })
 }
 
-fn connect_window(model: &Entity<Model>, window: &mut Window, cx: &mut Context<Root>) {
+fn confirmed_frame(bounds: WindowBounds, is_awaiting_maximization: &Cell<bool>, has_maximization_timed_out: bool) -> Option<serde_json::Value> {
+    if has_maximization_timed_out {
+        if !is_awaiting_maximization.replace(false) {
+            return None;
+        }
+    } else if is_awaiting_maximization.get() && !matches!(bounds, WindowBounds::Maximized(_)) {
+        return None;
+    }
+    is_awaiting_maximization.set(false);
+    Some(frame_json(bounds))
+}
+
+fn connect_window(model: &Entity<Model>, window: &mut Window, maximize_after_mapping: bool, cx: &mut Context<Root>) {
     let model_for_bounds = model.clone();
     let mut pending_frame_save: Option<Task<()>> = None;
+    let is_awaiting_maximization = Rc::new(Cell::new(maximize_after_mapping));
+    if maximize_after_mapping {
+        let is_awaiting_maximization = is_awaiting_maximization.clone();
+        let model = model.clone();
+        window.spawn(cx, async move |cx| {
+            cx.background_executor().timer(X11_MAXIMIZATION_TIMEOUT).await;
+            let _ = cx.update(|window, cx| {
+                if let Some(frame) = confirmed_frame(window.window_bounds(), &is_awaiting_maximization, true) {
+                    send_window_command(&model, "$saveWindowFrame", frame, cx);
+                }
+            });
+        }).detach();
+    }
     cx.observe_window_bounds(window, move |_, window, cx| {
-        let frame = frame_json(window.window_bounds());
+        let Some(frame) = confirmed_frame(window.window_bounds(), &is_awaiting_maximization, false) else { return };
         let model = model_for_bounds.clone();
         let _ = pending_frame_save.replace(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(FRAME_SAVE_DEBOUNCE).await;
@@ -189,8 +194,13 @@ fn connect_window(model: &Entity<Model>, window: &mut Window, cx: &mut Context<R
     })
     .detach();
     let model_for_focus = model.clone();
+    let mut should_maximize_on_activation = maximize_after_mapping;
     cx.observe_window_activation(window, move |_, window, cx| {
-        send_window_command(&model_for_focus, "$setWindowFocused", serde_json::json!({ "focused": window.is_window_active() }), cx);
+        let is_active = window.is_window_active();
+        if is_active && std::mem::take(&mut should_maximize_on_activation) && !window.is_maximized() {
+            window.zoom_window();
+        }
+        send_window_command(&model_for_focus, "$setWindowFocused", serde_json::json!({ "focused": is_active }), cx);
     })
     .detach();
     cx.subscribe_in(model, window, |_, model, event: &ModelEvent, window, cx| match event {
@@ -237,10 +247,12 @@ pub fn run() {
         }
     };
     let asset_directory = assets_dir();
+    let assets = Assets::from_directory(asset_directory.clone());
     gpui_kit::platform::application()
-        .with_assets(Assets(asset_directory.clone()))
+        .with_assets(assets.clone())
         .run(move |cx| {
             gpui_kit::init(cx);
+            assets.install_icon_resolver(cx);
             smooth_text(cx);
             load_fonts(&asset_directory, cx);
             Theme::load(&asset_directory).install(cx);
@@ -262,9 +274,11 @@ pub fn run() {
 }
 
 fn open_main_window(model: Entity<Model>, benchmark_directory: Option<PathBuf>, cx: &mut App) {
+    let (bounds, maximize_after_mapping) = defer_x11_maximization(initial_bounds(cx), cx.compositor_name());
     let options = WindowOptions {
-        window_bounds: Some(initial_bounds(cx)),
+        window_bounds: Some(bounds),
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+        #[cfg(target_os = "linux")]
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(std::env::var("CODEBUN_UI_APP_ID").unwrap_or_else(|_| "codebun-ui".into())),
         ..TitleBar::window_options()
@@ -281,20 +295,29 @@ fn open_main_window(model: Entity<Model>, benchmark_directory: Option<PathBuf>, 
             crate::bench::run(model.clone(), benchmark_path, window, cx);
         }
         cx.new(|cx| {
+            #[cfg(target_os = "linux")]
             correct_extra_shadow(window, cx);
-            connect_window(&model, window, cx);
+            connect_window(&model, window, maximize_after_mapping, cx);
             Root::new(model, window, cx)
         })
     })
     .expect("failed to open the window");
 }
 
+fn defer_x11_maximization(bounds: WindowBounds, compositor: &str) -> (WindowBounds, bool) {
+    match bounds {
+        WindowBounds::Maximized(geometry) if compositor == "X11" => (WindowBounds::Windowed(geometry), true),
+        _ => (bounds, false),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn correct_extra_shadow(window: &mut Window, cx: &mut Context<Root>) {
     let requested_size = window_size();
     let size_with_extra_shadow = requested_size + size(px(2. * CLIENT_SHADOW), px(2. * CLIENT_SHADOW));
     let mut has_corrected_size = false;
     cx.observe_window_bounds(window, move |_, window, _| {
-        if !has_corrected_size && window.viewport_size() == size_with_extra_shadow {
+        if !has_corrected_size && !window.is_maximized() && window.viewport_size() == size_with_extra_shadow {
             has_corrected_size = true;
             window.resize(requested_size);
         }
@@ -304,8 +327,33 @@ fn correct_extra_shadow(window: &mut Window, cx: &mut Context<Root>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_json, parse_frame, smooth_text};
+    use super::{Cell, confirmed_frame, defer_x11_maximization, frame_json, parse_frame, smooth_text};
     use gpui_kit::{Bounds, WindowBounds, point, px, size};
+
+    #[test]
+    fn x11_saves_the_restored_frame_after_maximization_is_confirmed() {
+        let geometry = Bounds { origin: point(px(0.), px(0.)), size: size(px(1280.), px(800.)) };
+        let maximized = WindowBounds::Maximized(geometry);
+        let normal = WindowBounds::Windowed(geometry);
+        assert!(matches!(defer_x11_maximization(maximized, "Wayland"), (WindowBounds::Maximized(_), false)));
+        let (initial, should_maximize) = defer_x11_maximization(maximized, "X11");
+        let awaiting = Cell::new(should_maximize);
+        assert!(matches!(initial, WindowBounds::Windowed(_)));
+        assert_eq!(confirmed_frame(initial, &awaiting, false), None);
+        assert_eq!(confirmed_frame(maximized, &awaiting, false).unwrap()["maximized"], true);
+        assert!(confirmed_frame(normal, &awaiting, true).is_none());
+        assert_eq!(confirmed_frame(normal, &awaiting, false).unwrap()["maximized"], false);
+    }
+
+    #[test]
+    fn ignored_x11_maximization_stops_blocking_frame_saves_after_the_timeout() {
+        let geometry = Bounds { origin: point(px(0.), px(0.)), size: size(px(1280.), px(800.)) };
+        let normal = WindowBounds::Windowed(geometry);
+        let awaiting = Cell::new(true);
+        assert!(confirmed_frame(normal, &awaiting, false).is_none());
+        assert_eq!(confirmed_frame(normal, &awaiting, true).unwrap()["maximized"], false);
+        assert!(confirmed_frame(normal, &awaiting, false).is_some());
+    }
 
     #[test]
     fn a_saved_frame_round_trips_and_a_bad_one_is_ignored() {

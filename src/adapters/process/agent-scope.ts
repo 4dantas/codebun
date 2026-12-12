@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { join } from "node:path";
+import { trackAgentProcess } from "../../ports/agent-processes";
 
 const AGENT_SLICE = "app-codebun.slice";
 const AGENT_UNIT_PREFIX = "codebun-agent-";
@@ -192,6 +193,7 @@ export function scopeAgentCommand(
 }
 
 export function releaseScopeWhenGone(child: ChildProcess, scoped: ScopedCommand) {
+  trackAgentProcess(child);
   child.once("exit", scoped.release);
   child.on("error", () => {
     if (child.pid === undefined) scoped.release();

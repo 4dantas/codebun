@@ -26,13 +26,14 @@ impl SessionsView {
             VirtualRow::ProjectFolder { project, summary } => {
                 self.render_project_header(&project, summary, window, cx).into_any_element()
             }
-            VirtualRow::ProjectSession(session) => self.render_project_session_row(&session, cx).into_any_element(),
+            VirtualRow::ProjectSession { session, project } => self.render_project_session_row(&session, &project, cx).into_any_element(),
             VirtualRow::ElsewhereSession(session) => self.render_elsewhere_row(&session, cx).into_any_element(),
             VirtualRow::UnlistedWorkspace(first) => self.render_unlisted_workspace(&first, cx).into_any_element(),
             VirtualRow::ArchivedProjectsToggle(count) => {
                 self.render_archived_projects_toggle(count, cx).into_any_element()
             }
             VirtualRow::ArchivedProject(project) => self.render_archived_project(&project, cx).into_any_element(),
+            VirtualRow::Search(row) => self.render_search_row(row, row_index, cx),
         }
     }
 
@@ -44,6 +45,7 @@ impl SessionsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.forget_released_control(window);
         let focus = self.session_row_focus(&row_key, cx);
         let open_focus = focus.open.clone();
         let actions_focus = focus.actions.clone();
@@ -83,7 +85,7 @@ impl SessionsView {
             .row_focus
             .entry(row_key.clone())
             .or_insert_with(|| SessionRowFocus {
-                open: cx.focus_handle(),
+                open: cx.focus_handle().tab_stop(true),
                 actions: cx.focus_handle(),
             })
     }
@@ -103,6 +105,12 @@ impl SessionsView {
         let disabled = self.is_busy() || held;
         let is_current = session.current;
         let open_id = session.id.clone();
+        let rename_id = session.id.clone();
+        let rename_title = session.title.clone();
+        let rename_key = row_key.clone();
+        let rename_input = self.render_rename_input(cx).filter(|_| self.is_renaming(row_key));
+        let is_renaming = rename_input.is_some();
+        let jump_shortcut = self.jump_number(row_key).filter(|_| !held).map(jump_shortcut_label);
         div()
             .id(SharedString::from(format!("row-btn:{row_key}")))
             .when(!disabled, |element| element.track_focus(open_focus).tab_stop(true))
@@ -117,10 +125,12 @@ impl SessionsView {
             .pl(px(8.0))
             .pr(px(4.0))
             .rounded(theme.radius)
-            .tooltip(crate::design::key_badge::plain_tooltip(tip))
-            .when(!disabled, |element| {
-                element.on_click(cx.listener(move |this, _, window, cx| {
-                    if !is_current {
+            .tooltip(crate::design::key_badge::tooltip_with_shortcut(tip.into(), jump_shortcut))
+            .when(!held && !is_renaming, |element| {
+                element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.click_count() >= 2 {
+                        this.start_rename(rename_key.clone(), rename_id.clone(), rename_title.clone(), window, cx);
+                    } else if !is_current && !this.is_busy() {
                         this.run_act(
                             "sessionOpen",
                             json!({ "id": open_id }),
@@ -131,8 +141,9 @@ impl SessionsView {
                 }))
             })
             .child(render_engine_mark(&session.engine, theme.icon.sm, held, theme))
-            .child(
-                div()
+            .child(match rename_input {
+                Some(input) => input,
+                None => div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
@@ -151,7 +162,7 @@ impl SessionsView {
                         theme.fg
                     })
                     .child(name),
-            )
+            })
             .child(self.render_session_accessories(row_key, session, rel_time, theme))
     }
 
@@ -161,11 +172,14 @@ impl SessionsView {
         let locale = &self.sidebar_snapshot.locale;
         let held_label = held_elsewhere_label(locale);
         let held = session.is_held_locked();
-        div()
+        let number_badge = if held { None } else { self.jump_number_badge(row_key, theme) };
+        let are_numbers_covering = number_badge.is_some();
+        let status_and_time = div()
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(4.0))
+            .when(are_numbers_covering, |element| element.opacity(0.0))
             .when_some(
                 render_session_status_compact(
                     session,
@@ -175,6 +189,7 @@ impl SessionsView {
                 ),
                 |element, status| element.child(status),
             )
+            .children(self.pressure_row_alert(&session.id, theme))
             .when(held, |element| {
                 element.child(
                     div()
@@ -202,7 +217,8 @@ impl SessionsView {
                             .child(rel_time),
                     )
                 },
-            )
+            );
+        div().relative().h_full().flex_shrink_0().flex().items_center().child(status_and_time).when_some(number_badge, |element, badge| element.child(badge))
     }
 
     fn render_session_actions(
@@ -217,14 +233,7 @@ impl SessionsView {
         let locale = &self.sidebar_snapshot.locale;
         let star_label = session_star_label(session.starred, locale);
         let actions_label = pick(locale, "Ações da sessão", "Session actions");
-        let menu_target = SessionMenuTarget {
-            view: cx.entity().downgrade(),
-            id: session.id.clone(),
-            title: session.title.clone(),
-            locale: locale.clone(),
-            is_starred: session.starred,
-            is_archived: session.archived,
-        };
+        let menu_target = SessionMenuTarget::current(&self.model, session, &self.sidebar_snapshot.workspace_id, cx);
         let is_starred = session.starred;
         let star_id = session.id.clone();
         let open_key = row_key.clone();
@@ -285,7 +294,7 @@ impl SessionsView {
                 )
                 .dropdown_menu_with_anchor(
                     Anchor::BottomRight,
-                    move |menu, _, cx| session_actions_menu(menu, &menu_target, Theme::global(cx)),
+                    move |menu, window, cx| session_actions_menu(menu, &menu_target, window, cx),
                 )
                 .on_open_change(
                     move |open, _, cx| {
@@ -479,6 +488,9 @@ fn current_session_marker(theme: &Theme) -> Div {
 pub(super) fn session_status_tooltip(session: &ResolvedSession, locale: &str, now_ms: i64) -> Option<String> {
     match session.state {
         SessionState::Idle => None,
+        SessionState::Waiting if session.needs_you => {
+            Some(pick(locale, "Precisa de você", "Needs you").to_owned())
+        }
         SessionState::Waiting => {
             Some(pick(locale, "aguardando você", "waiting for you").to_owned())
         }
@@ -492,6 +504,7 @@ pub(super) fn session_status_tooltip(session: &ResolvedSession, locale: &str, no
                 Some(format!("Working · {time}"))
             }
         }
+        SessionState::Failed => Some(pick(locale, "falhou", "failed").to_owned()),
         SessionState::Finished => Some(
             if session.unseen {
                 pick(locale, "Concluída · nova", "Done · new")

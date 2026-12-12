@@ -58,12 +58,23 @@ Rules: a feature imports only `desktop/src/features/api` and its own folder, and
 
 An agent engine is a coding agent CodeBun can run as a principal or as a delegate. The user connects or disconnects each engine; a disconnected engine gets no session and no turn, and only the version and sign-in probes run its executable.
 
-1. Add the id to `engines` in `src/domain/types.ts`. `EngineId` derives from it, and every table keyed by `Record<EngineId, …>` stops compiling until it has the new entry, which is how the compiler lists the places to visit.
+1. Add the id to `engines` in `src/domain/types.ts`. `BuiltinEngineId` derives from it, and every table keyed by `Record<BuiltinEngineId, …>` stops compiling until it has the new entry, which is how the compiler lists the places to visit. Code that holds any `EngineId` reads per-agent data through `agentManifest(engine)`, never by indexing `agentManifests`.
 2. Add the `AgentManifest` to `agentManifests` in `src/adapters/engines/manifest.ts`. The manifest is the only place that holds per-agent data: executable and login arguments, config directory, instruction and MCP config files, capabilities, and the `display` block (description, brand colours, icon file) the interface draws from.
 3. Put the icon named in `display.icon` in `desktop/native/assets/providers` for the native interface and the same file in `assets/providers` for the phone page. Both draw the agent from the manifest alone, and `tests/agent-manifest.test.ts` fails when the two files differ.
 4. Implement `EngineAdapter` from `src/domain/types.ts` in `src/adapters/engines` and add it to `nativeAdapters` in `src/adapters/engines/index.ts`.
 
 Rules: authentication and session behaviour that belong to the agent stay in its adapter. Tests drive adapters with simulated processes and never run the real agent binary, because a real login or logout changes the developer's account.
+
+### Agents from the ACP registry
+
+Besides the built-in engines, the user can install any agent listed in the official ACP registry (`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`) from Extensions → Agents → "Add from the ACP registry". No code change is needed per agent.
+
+- An installed agent is the engine `acp:<registry id>`. `EngineId` is `BuiltinEngineId | acp:<id>`; the id is checked by `isRegistryEngine` (`registryEnginePattern`), and SQLite, preferences and `spawn_agent` store and accept it like any other engine id. A conversation or preference that names an agent that is no longer installed opens as "not connected" instead of failing.
+- `src/adapters/engines/registry/catalog.ts` reads the registry, drops entries with unsafe ids, non-HTTPS archives or `npx`/`uvx` packages without an exact version, and picks the distribution for this system: a `binary` build for `<os>-<arch>` first, then `npx`, then `uvx`.
+- `src/adapters/engines/registry/installation.ts` installs into `<state>/agents/<id>/` (`~/.local/state/codebun/agents` by default, next to the other managed tools). A binary archive is downloaded through `downloadVerified` (`src/adapters/process/verified-download.ts`), which checks the SHA-256 whenever the registry gives one, is unpacked with `tar` or `unzip` into a staging folder, and becomes `<id>/<version>/`; `<id>/install.json` records the command, arguments and environment. `npx` and `uvx` agents record the pinned package and start through the runner. A failed or cancelled install keeps the version already installed; removing deletes `<id>/`.
+- `RegistryAgents` (`src/adapters/engines/registry/registry-agents.ts`) lists the registry with the installed version, an available update and install errors, and gives one `RegistryAgentAdapter` per installed agent. The adapter opens the agent through the shared ACP session in `src/adapters/engines/acp.ts`; its probe only checks that the command exists and reports the installed version, so it never runs the agent.
+- `registryAgentManifest` builds the manifest of an installed agent from the registry entry, with the generic `acp.svg` icon. `AgentConnections` adds and drops these adapters when the installed list changes, so connect, disconnect, the engine picker and delegation treat them like the built-in engines. Task routing never picks them, because they have no model profiles: they run when chosen as principal or named in `spawn_agent` with `engine: "acp:<id>"`.
+- The host commands are `agentRegistryList`, `agentRegistryInstall`, `agentRegistryCancel` and `agentRegistryRemove`; the dialog lives in `desktop/native/src/screens/extensions/agent_registry.rs`. A search filters the registry already read; only opening the dialog reads it again.
 
 ## Managed tool
 
@@ -94,6 +105,10 @@ An MCP tool is what an agent calls to talk to CodeBun: delegate a task, read the
 2. Handle the tool name in `src/adapters/mcp/control-operations.ts`, which runs inside the host with access to the coordinator.
 
 Rules: validate the input with the schema, decide in `isToolShownTo` in `src/adapters/mcp/bridge.ts` which session roles see the tool, and never rename a tool agents already use in prompts.
+
+Exposure per engine: Claude Code defers tools by itself, so it sees every tool directly. For `codex`, `cursor` and `antigravity` (`enginesWithProgressiveTools` in `src/domain/types.ts`) a main or delegate session lists only the tools in `DIRECT_TOOL_NAMES` (`src/adapters/mcp/tool-exposure.ts`) plus `tool_search` (finds tools by name or description, up to 10 results within 8 KB, with their input schema) and `tool_call` (validates the arguments against the schema and forwards them like a direct call). A new tool is deferred unless its name is added to `DIRECT_TOOL_NAMES`; add it there only when prompts name it and the main flow depends on it. The bridge learns the engine from `CODEBUN_CONTROL_ENGINE`, set in `ControlServer.bridgeFor`.
+
+Delegation never widens permission: `spawn_agent` with `editing` is refused in Plan mode, by the call attendant, by side questions and by a delegate that is itself read-only, and a delegate session opens in `code` mode only when it is editing, otherwise in `plan`.
 
 ## Theme
 

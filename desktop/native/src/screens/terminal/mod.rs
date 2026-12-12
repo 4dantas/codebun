@@ -116,6 +116,8 @@ pub struct TerminalPanel {
     model: Entity<Model>,
     state: PanelState,
     selected: Option<String>,
+    tabs_scroll: ScrollHandle,
+    revealed_tab: Option<String>,
     is_opening_shell: bool,
     error: Option<String>,
     is_focus_requested: bool,
@@ -268,6 +270,8 @@ impl TerminalPanel {
             state: PanelState::default(),
             model,
             selected: None,
+            tabs_scroll: ScrollHandle::new(),
+            revealed_tab: None,
             is_opening_shell: false,
             error: None,
             is_focus_requested: false,
@@ -285,6 +289,9 @@ impl TerminalPanel {
     }
 
     fn apply_state_change(&mut self, before: &PanelState, cx: &mut Context<Self>) {
+        if self.state.panel != before.panel || self.state.workspace != before.workspace {
+            self.revealed_tab = None;
+        }
         let visible: Vec<TerminalInfo> = tab_terminals(&self.state.terminals, self.selected.as_deref()).into_iter().cloned().collect();
         self.follow_login_terminals(&visible, cx);
         if self.state.workspace != before.workspace {
@@ -345,6 +352,7 @@ impl TerminalPanel {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.was_open_at_window_start = false;
+        self.revealed_tab = None;
         self.selected = Some(id);
         self.is_focus_requested = true;
         self.model.update(cx, |m, cx| {
@@ -478,6 +486,7 @@ impl Render for TerminalPanel {
 
         let shows_fixed_tab = fixed_tab.is_some();
         let shown_terminal_id = active_terminal_info.as_ref().filter(|_| !shows_fixed_tab).map(|terminal| terminal.id.clone());
+        self.reveal_terminal_tab(shown_terminal_id.as_deref());
         let header = self.header(shows_fixed_tab, shown_terminal_id.as_deref(), &theme, cx);
         let notice = active_terminal_info.as_ref().filter(|terminal| terminal.kind == "login").map(|terminal| login_notice(terminal, is_portuguese, &theme));
         let new_label = if is_portuguese { "Novo terminal" } else { "New terminal" };

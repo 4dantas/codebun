@@ -86,7 +86,8 @@ public/assets/  icon-licenses.txt
 They run with the rest (`bun run test` in `desktop/`):
 
 - beside the code: `design/*.test.ts`, `host/bridge.test.ts`, `conversation/rich.test.ts`,
-  `screens/usage/format.test.ts`;
+  `screens/usage/format.test.ts`, `screens/sessions/session-filter.test.ts` (which sessions the list shows and in
+  what order, the rule of the native sidebar);
 - `tests/remote-page-host.test.ts` boots a host with fake agents behind the remote server and drives the
   page store and screens through the real link;
 - `tests/remote-page-dictionary-use.test.ts`, `tests/i18n-lazy.test.ts`, `tests/store.test.ts`;

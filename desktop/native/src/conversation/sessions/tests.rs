@@ -29,6 +29,9 @@ fn summary(id: &str) -> SessionSummary {
         unseen: None,
         starred: None,
         archived: None,
+        snoozed: None,
+        snoozed_until: None,
+        needs_you: None,
     }
 }
 
@@ -67,6 +70,7 @@ fn project(name: &str, archived: bool) -> super::ProjectSummary {
         workspace_id: format!("id-{name}"),
         name: name.to_owned(),
         archived,
+        missing: false,
         current: false,
     }
 }
@@ -232,6 +236,9 @@ fn sidebar_sections_partition_starred_and_keep_waiting_first() {
             unseen: false,
             starred: session.starred.unwrap_or(false),
             archived: session.archived.unwrap_or(false),
+            snoozed: session.snoozed.unwrap_or(false),
+            snoozed_until: None,
+            needs_you: session.needs_you.unwrap_or(false),
         })
         .collect();
 
@@ -410,6 +417,35 @@ fn archived_sessions_show_only_under_their_filter() {
 }
 
 #[test]
+fn snoozed_sessions_leave_the_main_list_and_show_under_their_filter() {
+    let mut snoozed = summary("later");
+    snoozed.snoozed = Some(true);
+    let resolved = merge_background_sessions(&[Arc::new(snoozed), Arc::new(summary("now"))], &[], None, None).here;
+    let shown = |filter| resolved.iter().filter(|session| matches_session(session, "", filter, "Loja", &Agents::default())).map(|session| session.id.as_str()).collect::<Vec<_>>();
+    assert_eq!(shown(SessionFilter::All), vec!["now"]);
+    assert_eq!(shown(SessionFilter::Snoozed), vec!["later"]);
+    assert_eq!(shown(SessionFilter::Archived), Vec::<&str>::new());
+}
+
+#[test]
+fn a_session_that_needs_you_shows_as_waiting_without_counting_as_working() {
+    let mut question = summary("question");
+    question.needs_you = Some(true);
+    let mut busy = summary("busy");
+    busy.running = Some(true);
+    busy.state = Some("running".to_owned());
+    busy.needs_you = Some(true);
+    let resolved = merge_background_sessions(&[Arc::new(question), Arc::new(busy)], &[behind("busy", false)], None, None).here;
+    let agents = Agents::default();
+    assert_eq!(resolved[0].state, SessionState::Waiting);
+    assert!(!resolved[0].running);
+    assert!(matches_session(&resolved[0], "", SessionFilter::Waiting, "Loja", &agents));
+    assert!(!matches_session(&resolved[0], "", SessionFilter::Working, "Loja", &agents));
+    assert_eq!(resolved[1].state, SessionState::Running);
+    assert!(!resolved[1].needs_you);
+}
+
+#[test]
 fn search_and_filters_match_title_agent_project_and_live_state() {
     let mut session = summary("id");
     session.title = "Corrigir checkout".to_owned();
@@ -504,18 +540,88 @@ fn sidebar_snapshot_ignores_tool_activity_and_usage_churn() {
 fn finished_elsewhere_sessions_stay_until_opened_or_live_again() {
     let mut finished = Vec::new();
     let previous = [behind("a", true), behind("b", false)];
-    super::keep_finished_elsewhere(&mut finished, &previous, &[behind("b", false)], None);
+    super::keep_finished_elsewhere(&mut finished, &previous, &[behind("b", false)], &Default::default(), None);
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].id, "a");
-    assert!(!finished[0].waiting && super::is_background_finished(&finished[0]));
+    assert!(!finished[0].waiting && super::background_state(&finished[0]) == SessionState::Finished);
 
-    super::keep_finished_elsewhere(&mut finished, &[behind("b", false)], &[], Some("b"));
+    super::keep_finished_elsewhere(&mut finished, &[behind("b", false)], &[], &Default::default(), Some("b"));
     assert_eq!(finished.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["a"]);
 
-    super::keep_finished_elsewhere(&mut finished, &[], &[behind("a", false)], None);
+    super::keep_finished_elsewhere(&mut finished, &[], &[behind("a", false)], &Default::default(), None);
     assert!(finished.is_empty());
 
-    super::keep_finished_elsewhere(&mut finished, &[behind("a", false)], &[], None);
-    super::keep_finished_elsewhere(&mut finished, &[], &[], Some("a"));
+    super::keep_finished_elsewhere(&mut finished, &[behind("a", false)], &[], &Default::default(), None);
+    super::keep_finished_elsewhere(&mut finished, &[], &[], &Default::default(), Some("a"));
     assert!(finished.is_empty());
+}
+
+#[test]
+fn recorded_sessions_and_projects_accept_missing_fields_and_keep_snooze_deadlines() {
+    let project: super::ProjectSummary = serde_json::from_value(json!({
+        "path": "/project", "workspaceId": "project", "name": "Project"
+    })).unwrap();
+    assert!(!project.missing);
+
+    let original = json!({
+        "id": "session", "title": "Review", "engine": "codex", "createdAt": "2026-01-01T00:00:00Z",
+        "current": false, "heldElsewhere": false, "snoozed": true
+    });
+    let indefinite: SessionSummary = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(indefinite.snoozed_until, None);
+
+    let deadline = "2026-01-02T12:00:00Z";
+    let mut timed = original;
+    timed["snoozedUntil"] = json!(deadline);
+    let timed: SessionSummary = serde_json::from_value(timed).unwrap();
+    let merged = merge_background_sessions(&[Arc::new(timed)], &[], None, None);
+    assert_eq!(merged.here[0].snoozed_until.as_deref(), Some(deadline));
+}
+
+#[test]
+fn recorded_failure_wins_over_a_finished_mark_and_a_follow_up() {
+    let mut current = summary("current");
+    current.current = true;
+    current.state = Some("failed".to_owned());
+    let mut inactive = summary("inactive");
+    inactive.state = Some("failed".to_owned());
+    inactive.finished_at = Some("2026-11-19T12:05:00Z".to_owned());
+    inactive.unseen = Some(true);
+    inactive.needs_you = Some(true);
+    assert_eq!(session_state(&inactive), SessionState::Failed);
+    let sessions = [Arc::new(current), Arc::new(inactive)];
+    let resolved = merge_background_sessions(&sessions, &[], None, None).here;
+    assert_eq!(resolved[0].state, SessionState::Failed);
+    assert_eq!(resolved[1].state, SessionState::Failed);
+    assert!(resolved[1].unseen);
+    assert!(!matches_session(&resolved[1], "", SessionFilter::Finished, "", &Agents::default()));
+}
+
+#[test]
+fn working_session_in_another_window_keeps_its_activity_and_lock() {
+    let mut foreign = summary("foreign");
+    foreign.held_elsewhere = true;
+    foreign.state = Some("waiting".to_owned());
+    foreign.started_at = Some("2026-11-19T12:05:00Z".to_owned());
+    let resolved = merge_background_sessions(&[Arc::new(foreign)], &[], None, None).here;
+    assert_eq!(resolved[0].state, SessionState::Waiting);
+    assert_eq!(resolved[0].started_at.as_deref(), Some("2026-11-19T12:05:00Z"));
+    assert!(resolved[0].is_held_locked());
+    assert!(!resolved[0].unseen);
+}
+
+#[test]
+fn parked_failure_in_another_workspace_retains_its_error_mark() {
+    let mut finished = Vec::new();
+    super::keep_finished_elsewhere(&mut finished, &[behind("failed", false)], &[], &["failed".to_owned()].into(), None);
+    assert_eq!(super::background_state(&finished[0]), SessionState::Failed);
+}
+
+#[test]
+fn status_filters_limit_content_search_and_use_sentence_case() {
+    for filter in SessionFilter::ALL {
+        assert_eq!(filter.permits_content_search(), filter == SessionFilter::All);
+    }
+    assert_eq!(SessionFilter::Waiting.label("pt"), "Aguardando você");
+    assert_eq!(SessionFilter::Waiting.label("en"), "Waiting for you");
 }

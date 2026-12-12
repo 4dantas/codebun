@@ -12,22 +12,29 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::design::i18n::pick;
+use crate::design::kit::focus_ring;
 use crate::host::model::{Model, ModelEvent};
 use crate::design::kit;
 use crate::design::theme::Theme;
 
 use self::modal::{Menu, ModalView};
-use self::questions::{QuestionDialog, Request};
+use self::questions::{QuestionDialog, QuestionDraft, Request};
 
 #[derive(Default)]
 struct Windows(HashMap<WindowId, WeakEntity<Dialogs>>);
 impl Global for Windows {}
 
+struct DeferredQuestion {
+    conversation: Option<String>,
+    draft: Option<QuestionDraft>,
+}
+
 pub(crate) struct Dialogs {
     model: Entity<Model>,
     locale: String,
     pending: Vec<Request>,
-    later: HashSet<String>,
+    later: HashMap<String, DeferredQuestion>,
+    conversation: Option<String>,
     sending: HashSet<String>,
     question: Option<QuestionDialog>,
     modal: Option<Menu>,
@@ -65,7 +72,8 @@ impl Dialogs {
             model,
             locale: String::new(),
             pending: Vec::new(),
-            later: HashSet::new(),
+            later: HashMap::new(),
+            conversation: None,
             sending: HashSet::new(),
             question: None,
             modal: None,
@@ -85,11 +93,25 @@ impl Dialogs {
         let store = &self.model.read(cx).store;
         let pending = questions::pending(&store.snapshot, &store.agents);
         let locale = store.locale().to_owned();
-        if self.pending == pending && self.locale == locale {
+        let conversation = store.conversation_id().map(str::to_owned);
+        if self.pending == pending && self.locale == locale && self.conversation == conversation {
             return;
         }
         self.locale = locale;
+        self.conversation = conversation;
         self.pending = pending;
+        self.later.retain(|id, deferred| {
+            if deferred.conversation != self.conversation {
+                return true;
+            }
+            let Some(request) = self.pending.iter().find(|request| request.id == *id) else {
+                return false;
+            };
+            if request.is_secret() {
+                deferred.draft = None;
+            }
+            deferred.draft.as_ref().is_none_or(|draft| draft.matches(request))
+        });
         if let Some(question) = &mut self.question {
             match self
                 .pending
@@ -144,7 +166,7 @@ impl Dialogs {
             let next = self
                 .pending
                 .iter()
-                .find(|request| !self.later.contains(&request.id));
+                .find(|request| !self.is_deferred(request) && !self.sending.contains(&request.id));
             if let Some(request) = next {
                 if !self.open && window.has_active_dialog(cx) {
                     if self.waiting_for_dialog.is_none() {
@@ -213,22 +235,24 @@ impl Dialogs {
         let Some(request) = self.pending.iter().find(|request| request.id == id) else {
             return;
         };
-        self.later.remove(id);
+        let deferred = self.later.remove(id);
         if self
             .question
             .as_ref()
             .is_none_or(|question| question.request.id != id)
         {
-            self.question = Some(QuestionDialog::new(
-                request.clone(),
-                false,
-                &self.locale,
-                window,
-                cx,
-            ));
+            let mut question = QuestionDialog::new(request.clone(), false, &self.locale, window, cx);
+            if let Some(draft) = deferred.and_then(|deferred| deferred.draft) {
+                question.restore_draft(draft, window, cx);
+            }
+            self.question = Some(question);
         }
         self.present(window, cx);
         self.focus(window, cx);
+    }
+
+    fn is_deferred(&self, request: &Request) -> bool {
+        self.later.contains_key(&request.id)
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -257,13 +281,33 @@ impl Dialogs {
         if self.modal.take().is_none()
             && let Some(question) = self.question.take()
         {
-            self.later.insert(question.request.id);
+            if question.request.is_secret() {
+                let id = question.request.id;
+                let input = json!({"id": id, "answer": {"allow": false}});
+                self.send_answer(id, input, window, cx);
+            } else {
+                self.keep_question_for_later(question);
+            }
         }
         if native_closed {
             self.open = false;
         }
         self.present(window, cx);
         self.restore_focus(window, cx);
+    }
+
+    fn keep_question_for_later(&mut self, question: QuestionDialog) {
+        let request_id = question.request.id.clone();
+        let draft = (!question.request.is_secret()).then(|| question.into_draft());
+        self.later.insert(request_id, DeferredQuestion { conversation: self.conversation.clone(), draft });
+    }
+
+    fn defer_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(question) = self.question.take() {
+            self.keep_question_for_later(question);
+            self.present(window, cx);
+            self.restore_focus(window, cx);
+        }
     }
 
     fn choose(&mut self, id: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +339,10 @@ impl Dialogs {
         let Some(input) = question.answer() else {
             return;
         };
+        self.send_answer(id, input, window, cx);
+    }
+
+    fn send_answer(&mut self, id: String, input: Value, window: &mut Window, cx: &mut Context<Self>) {
         if !self.sending.insert(id.clone()) {
             return;
         }
@@ -306,6 +354,7 @@ impl Dialogs {
                 this.sending.remove(&id);
                 if let Err(error) = result {
                     window.push_notification(Notification::error(error), cx);
+                    this.present(window, cx);
                 }
                 window.refresh();
             });
@@ -389,7 +438,7 @@ impl Dialogs {
             let queued = self
                 .pending
                 .iter()
-                .filter(|request| !self.later.contains(&request.id))
+                .filter(|request| !self.is_deferred(request))
                 .count()
                 .saturating_sub(1);
             return dialog
@@ -418,13 +467,6 @@ fn badge(label: impl Into<SharedString>, accented: bool, theme: &Theme) -> Div {
         .font_family(theme.mono.clone())
         .line_height(theme.text_xs.line)
         .child(label.into())
-}
-
-fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(0.), theme.overlay).spread_radius(px(1.)),
-        BoxShadow::new(px(0.), px(0.), theme.accent).spread_radius(px(3.)),
-    ]
 }
 
 fn busy_indicator(label: &'static str, theme: &Theme) -> impl IntoElement + use<> {
@@ -563,14 +605,38 @@ mod tests {
     }
 
     #[test]
+    fn deferred_secret_survives_snapshot_updates_until_its_id_disappears() {
+        with_dialogs(|dialogs, window, cx| {
+            let mut original = question_snapshot(json!([{"question":"Token"}]));
+            original["permissions"][0]["kind"] = json!("secret");
+            snapshot(dialogs, original.clone(), window, cx);
+            dialogs.update(cx, |dialogs, cx| dialogs.defer_question(window, cx));
+            original["permissions"][0]["questions"][0]["question"] = json!("Token updated");
+            snapshot(dialogs, original.clone(), window, cx);
+            assert!(dialogs.read(cx).later["req"].draft.is_none());
+            assert!(dialogs.read(cx).question.is_none());
+            assert!(!dialogs.read(cx).sending.contains("req"));
+
+            super::questions::reopen("req", window, cx);
+            assert!(dialogs.read(cx).question.as_ref().unwrap().answer().is_none());
+            dialogs.update(cx, |dialogs, cx| dialogs.defer_question(window, cx));
+            snapshot(dialogs, json!({"permissions":[]}), window, cx);
+            assert!(!dialogs.read(cx).later.contains_key("req"));
+            snapshot(dialogs, original, window, cx);
+            assert!(dialogs.read(cx).question.is_some());
+        });
+    }
+
+    #[test]
     fn deferred_question_stays_closed_when_its_conversation_returns() {
         with_dialogs(|dialogs, window, cx| {
-            let original = question_snapshot(json!([{"question":"Pick", "options":["a"]}]));
+            let mut original = question_snapshot(json!([{"question":"Pick", "options":["a"]}]));
+            original["conversation"] = json!({"id":"first"});
             snapshot(dialogs, original.clone(), window, cx);
             assert!(dialogs.read(cx).question.is_some());
             dialogs.update(cx, |dialogs, cx| dialogs.dismiss(false, window, cx));
 
-            snapshot(dialogs, json!({"permissions": []}), window, cx);
+            snapshot(dialogs, json!({"conversation":{"id":"second"}, "permissions": []}), window, cx);
             snapshot(dialogs, original, window, cx);
             assert!(dialogs.read(cx).question.is_none());
 

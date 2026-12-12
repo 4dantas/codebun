@@ -1,3 +1,4 @@
+use crate::design::glyph::Glyph;
 use gpui_kit::*;
 use crate::design::kit;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
@@ -9,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 const PILL_PADDING_X: f32 = 12.;
 const PILL_ICON_GAP: f32 = 6.;
 
-pub(super) fn status_mark(id: &'static str, mark: Svg, label: &'static str) -> Stateful<Div> {
+pub(super) fn status_mark(id: &'static str, mark: Glyph, label: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -48,10 +49,11 @@ pub(super) fn approval(mark: &str, title: impl Into<SharedString>, detail: &str,
                         .size(theme.icon.sm)
                         .flex_shrink_0()
                         .text_color(theme.fg)
+                        .into_any_element()
                 } else {
-                    kit::icon(mark, theme.icon.sm, theme.warning)
+                    kit::icon(mark, theme.icon.sm, theme.warning).into_any_element()
                 })
-                .child(title.into()),
+                .child(div().flex_1().min_w_0().child(title.into())),
         )
         .when(!detail.is_empty(), |el| {
             el.child(
@@ -84,7 +86,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, i
 pub(super) fn button_icon(name: &str, theme: &Theme) -> Icon {
     Icon::default().path(kit::icon_path(name)).with_size(theme.icon.sm)
 }
-pub(super) fn chevron(open: bool, theme: &Theme) -> Svg {
+pub(super) fn chevron(open: bool, theme: &Theme) -> Glyph {
     kit::icon("ChevronDown", theme.icon.xs, theme.subtle).when(open, |el| {
         el.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
     })

@@ -258,6 +258,48 @@
     overflow-wrap: anywhere;
     white-space: pre-wrap;
   }
+  .remote-rich h3,
+  .remote-rich h4,
+  .remote-rich h5,
+  .remote-rich h6 {
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .remote-rich ul,
+  .remote-rich ol {
+    padding-left: calc(var(--spacing) * 5);
+    overflow-wrap: anywhere;
+  }
+  .remote-rich ul {
+    list-style: disc;
+  }
+  .remote-rich ol {
+    list-style: decimal;
+  }
+  .remote-rich blockquote {
+    padding-left: calc(var(--spacing) * 3);
+    border-left: 3px solid var(--color-line-subtle);
+    color: var(--color-muted);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .remote-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .remote-rich table {
+    border-collapse: collapse;
+  }
+  .remote-rich th,
+  .remote-rich td {
+    padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2.5);
+    border: 1px solid var(--color-line-subtle);
+    text-align: left;
+  }
+  .remote-rich th {
+    background: var(--color-raised);
+    font-weight: 600;
+  }
   .remote-rich code {
     padding: 1px 5px;
     border-radius: var(--radius-md);
@@ -502,9 +544,8 @@
   .remote-client .remote-session {
     display: flex;
     align-items: center;
-    gap: calc(var(--spacing) * 3);
-    min-height: 68px;
-    padding: calc(var(--spacing) * 3) calc(var(--spacing) * 4) calc(var(--spacing) * 3) calc(var(--spacing) * 3);
+    gap: calc(var(--spacing) * 1);
+    padding-right: calc(var(--spacing) * 1);
     border: 1px solid var(--color-line-subtle);
     border-radius: var(--radius-2xl);
     background: var(--color-surface);
@@ -514,11 +555,34 @@
     border-color: var(--color-chrome-line);
     background: var(--color-chrome);
   }
-  .remote-client .remote-session[data-pressed="true"] {
+  .remote-client .remote-session-open {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: calc(var(--spacing) * 3);
+    min-width: 0;
+    min-height: 68px;
+    padding: calc(var(--spacing) * 3) calc(var(--spacing) * 2) calc(var(--spacing) * 3) calc(var(--spacing) * 3);
+    border-radius: var(--radius-2xl);
+    text-align: left;
+  }
+  .remote-client .remote-session-open:active:not(:disabled) {
     background: var(--color-hover);
   }
-  .remote-client .remote-session[data-disabled="true"] {
+  .remote-client .remote-session-open:focus-visible {
+    outline-offset: -2px;
+  }
+  .remote-client .remote-session-open:disabled {
     opacity: 0.5;
+  }
+  .remote-session-marks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(var(--spacing) * 1);
+    margin-top: calc(var(--spacing) * 1);
+  }
+  .remote-client .remote-project-missing .remote-project-trigger {
+    opacity: 0.6;
   }
 
   .remote-folders {

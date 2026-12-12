@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { deferred } from "../../src/adapters/engines/rpc";
@@ -17,7 +17,10 @@ import type { ExtensionId } from "../src/contracts/extensions";
 import type { SnapshotDelta } from "../src/contracts/protocol";
 import type { ThemeId } from "../src/contracts/themes";
 
-async function setup(emit: HostOptions["emit"] = () => {}) {
+async function setup(
+  emit: HostOptions["emit"] = () => {},
+  registryUrl?: string,
+) {
   const harness = await fixture();
   const native = fakeAdapters();
   const options: HostOptions = {
@@ -39,6 +42,10 @@ async function setup(emit: HostOptions["emit"] = () => {}) {
       executable: null,
       dir: join(harness.directory, "codegraph"),
       home: join(harness.directory, "home"),
+    },
+    registryAgents: {
+      directory: join(harness.directory, "registry-agents"),
+      registryUrl: registryUrl ?? "http://127.0.0.1:9/registry.json",
     },
     plugins: [
       { manifest: { id: "example", name: { en: "Example", pt: "Exemplo" } } },
@@ -854,6 +861,44 @@ test("unknown ids and unsupported verbs fail clearly", async () => {
         }),
       );
   } finally {
+    await testHost.done();
+  }
+});
+
+test("the ACP registry commands install an agent, and uninstalling its extension removes it", async () => {
+  const registry = {
+    agents: [
+      {
+        id: "runner-agent",
+        name: "Runner Agent",
+        version: "2.0.0",
+        description: "Started through npx",
+        authors: ["CodeBun tests"],
+        distribution: { npx: { package: "runner-agent@2.0.0", args: ["acp"] } },
+      },
+    ],
+  };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(registry) });
+  const testHost = await setup(() => {}, `http://127.0.0.1:${server.port}/registry.json`);
+  try {
+    const handlers = testHost.host.handlers;
+    await handlers.pluginConnect({ id: "codex" });
+    for (const name of ["agentRegistryList", "agentRegistryInstall", "agentRegistryCancel", "agentRegistryRemove"] as const)
+      expect(typeof handlers[name]).toBe("function");
+    const listed = await handlers.agentRegistryList({ query: "runner" });
+    expect(listed.agents.map((agent) => agent.engine)).toEqual(["acp:runner-agent"]);
+    const installed = await handlers.agentRegistryInstall({ id: "runner-agent" });
+    expect(installed).toMatchObject({ installedVersion: "2.0.0", distribution: "npx" });
+    expect(testHost.host.plugins.ids()).toContain("acp:runner-agent");
+    expect(testHost.host.plugins.connected("acp:runner-agent")).toBe(true);
+
+    await handlers.extensionUninstall({ id: "agent:acp:runner-agent" as ExtensionId });
+    expect(testHost.host.plugins.ids()).not.toContain("acp:runner-agent");
+    expect(testHost.host.plugins.connected("acp:runner-agent")).toBe(false);
+    expect((await handlers.agentRegistryList({ query: "runner" })).agents[0]?.installedVersion).toBeUndefined();
+    expect(existsSync(join(testHost.directory, "registry-agents", "runner-agent"))).toBe(false);
+  } finally {
+    server.stop(true);
     await testHost.done();
   }
 });

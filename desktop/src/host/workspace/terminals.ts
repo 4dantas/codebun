@@ -18,6 +18,11 @@ interface RunningTerminal {
 
 const scrollbackCharacters = 200_000;
 
+export function selectTerminalShell() {
+  if (process.platform === "win32") return process.env.ComSpec || "cmd.exe";
+  return process.env.SHELL || "/bin/sh";
+}
+
 export class Terminals implements TerminalPort {
   private running = new Map<string, RunningTerminal>();
   private outputFlushTimer?: ReturnType<typeof setTimeout>;
@@ -107,7 +112,7 @@ export class Terminals implements TerminalPort {
     const { id, cwd } = terminal.summary;
     if (!cwd) return;
     try {
-      const shell = this.spawnProcess(id, [Bun.env.SHELL || "/bin/sh"], cwd, terminal.size);
+      const shell = this.spawnProcess(id, [selectTerminalShell()], cwd, terminal.size);
       terminal.process.terminal?.close();
       terminal.process = shell;
       delete terminal.summary.exitCode;

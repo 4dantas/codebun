@@ -1,8 +1,8 @@
 import type { ConnectionManifest, AgentConnectionStatus } from "../domain/agent-connections";
 import { t } from "../i18n/core";
+import { runAsActor } from "../ports/agent-processes";
 import type { Preferences } from "../ports/persistence";
 import {
-  engines,
   errorMessage,
   type EngineAdapter,
   type EngineId,
@@ -11,28 +11,51 @@ import {
 
 export class AgentConnections {
   readonly adapters: Record<EngineId, EngineAdapter>;
+  private readonly native: Record<EngineId, EngineAdapter>;
   constructor(
     private preferences: Preferences,
-    private native: Record<EngineId, EngineAdapter>,
-    private manifests: Record<EngineId, ConnectionManifest>,
+    private builtin: Record<EngineId, EngineAdapter>,
+    private manifest: (id: EngineId) => ConnectionManifest,
+    private registryAdapters: () => EngineAdapter[] = () => [],
   ) {
+    this.native = { ...builtin };
     this.adapters = Object.fromEntries(
-      engines.map((id) => [id, this.gate(native[id])]),
+      Object.values(builtin).map((adapter) => [adapter.id, this.gate(adapter)]),
     ) as Record<EngineId, EngineAdapter>;
+    this.syncRegistryAdapters();
+  }
+  ids(): EngineId[] {
+    return Object.keys(this.adapters) as EngineId[];
   }
   connected = (id: EngineId) => this.preferences.preference(`engine-connected:${id}`) === "1";
   setConnected(id: EngineId, connected: boolean) {
     this.preferences.setPreference(`engine-connected:${id}`, connected ? "1" : "0");
   }
+  syncRegistryAdapters() {
+    const installed = new Map(this.registryAdapters().map((adapter) => [adapter.id, adapter]));
+    for (const id of this.ids())
+      if (!Object.hasOwn(this.builtin, id) && !installed.has(id)) {
+        delete this.adapters[id];
+        delete this.native[id];
+      }
+    for (const [id, adapter] of installed) {
+      this.native[id] = adapter;
+      this.adapters[id] = this.gate(adapter);
+    }
+  }
   probe(id: EngineId): Promise<Probe> {
-    return this.native[id].probe();
+    const adapter = this.native[id];
+    return adapter
+      ? adapter.probe()
+      : Promise.resolve({ engine: id, available: false, auth: "", error: this.refusal(id).message });
   }
   status(): Promise<AgentConnectionStatus[]> {
+    this.syncRegistryAdapters();
     return Promise.all(
-      engines.map(async (id) => ({
-        ...this.manifests[id],
+      this.ids().map(async (id) => ({
+        ...this.manifest(id),
         connected: this.connected(id),
-        probe: await this.native[id].probe().catch((error): Probe => ({
+        probe: await this.native[id]!.probe().catch((error): Probe => ({
           engine: id,
           available: false,
           auth: "",
@@ -41,10 +64,12 @@ export class AgentConnections {
       })),
     );
   }
+  private refusal(id: EngineId) {
+    return new Error(t("plugins.notConnected", { name: this.manifest(id).name }));
+  }
   private gate(adapter: EngineAdapter): EngineAdapter {
     const id = adapter.id;
-    const refusal = () =>
-      new Error(t("plugins.notConnected", { name: this.manifests[id].name }));
+    const refusal = () => this.refusal(id);
     const whenConnected = <Args extends unknown[], Result>(
       call: ((...args: Args) => Promise<Result>) | undefined,
     ) =>
@@ -67,12 +92,13 @@ export class AgentConnections {
       seedModels: whenConnected(adapter.seedModels?.bind(adapter)),
       open: async (options, sink) => {
         if (!this.connected(id)) throw refusal();
-        const session = await adapter.open(options, sink);
+        const session = await runAsActor(options.actorId, () => adapter.open(options, sink));
         if (!this.connected(id)) {
           await session.close().catch(() => {});
           throw refusal();
         }
-        session.turn = whenConnected(session.turn.bind(session))!;
+        const connectedTurn = whenConnected(session.turn.bind(session))!;
+        session.turn = (prompt) => runAsActor(options.actorId, () => connectedTurn(prompt));
         const listModels = whenConnected(session.listModels?.bind(session));
         if (listModels) session.listModels = listModels;
         const readUsage = whenConnected(session.readUsage?.bind(session));

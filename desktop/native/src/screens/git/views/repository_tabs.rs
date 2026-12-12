@@ -170,8 +170,10 @@ impl GitView {
 
     fn commit_row(&self, index: usize, commit: &Commit, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut input = json!({"hash": commit.hash});
-        if !self.repository.history_path.is_empty() {
-            input["path"] = Value::from(self.repository.history_path.clone());
+        if let Some(path) = commit.path.as_deref().or_else(|| {
+            (!self.repository.history_path.is_empty()).then_some(self.repository.history_path.as_str())
+        }) {
+            input["path"] = Value::from(path);
         }
         let title = commit.subject.clone();
         let click = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {

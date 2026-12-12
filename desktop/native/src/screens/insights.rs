@@ -1,3 +1,4 @@
+use crate::design::glyph::Glyph;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,7 +32,7 @@ fn phase_color(phase: &str, theme: &Theme) -> Hsla {
     }
 }
 
-fn figure(id: impl Into<ElementId>, label: &str, value: String, icon: Svg) -> Stateful<Div> {
+fn figure(id: impl Into<ElementId>, label: &str, value: String, icon: Glyph) -> Stateful<Div> {
     div()
         .id(id.into())
         .flex()
@@ -165,7 +166,7 @@ impl Insights {
                 "↑{} ↓{} · {}",
                 compact(number_of(row, "inputTokens"), locale),
                 compact(number_of(row, "outputTokens"), locale),
-                usd(number_of(row, "costUsd"), locale, 4)
+                reported_cost(row, locale)
             ), theme))
     }
 
@@ -184,7 +185,7 @@ impl Insights {
             .child(ui::engine(&engine_of(task), theme.icon.sm.into(), theme))
             .child(div().font_weight(FontWeight::MEDIUM).child(name))
             .child(state_mark)
-            .child(ui::mono(format!("{time}{} · {}", compact(number_of(task, "tokens"), locale), usd(number_of(task, "costUsd"), locale, 4)), theme))
+            .child(ui::mono(format!("{time}{} · {}", compact(number_of(task, "tokens"), locale), reported_cost(task, locale)), theme))
             .children(task["outcome"].as_str().map(|outcome| div().w_full().truncate().child(ui::note(outcome.to_owned(), theme))))
     }
 
@@ -205,7 +206,7 @@ impl Insights {
                 "{} · {} · {}",
                 duration(&row["durationMs"]),
                 compact(number_of(row, "tokens"), locale),
-                usd(number_of(row, "costUsd"), locale, 4)
+                reported_cost(row, locale)
             ), theme))
     }
 
@@ -239,6 +240,14 @@ impl Insights {
 
 fn number_of(row: &Value, key: &str) -> f64 {
     row[key].as_f64().unwrap_or(0.)
+}
+
+fn reported_cost(row: &Value, locale: &str) -> String {
+    let Some(cost) = row["costUsd"].as_f64() else {
+        return "—".into();
+    };
+    let prefix = if row["costPartial"] == true { "≥ " } else { "" };
+    format!("{prefix}{}", usd(cost, locale, 4))
 }
 
 fn engine_of(row: &Value) -> String {
@@ -400,5 +409,18 @@ mod tests {
         assert_eq!(phase_totals(&timeline), [(0, 5.), (2, 20.)]);
         let problem = json!({"kind": "repeated-error", "subject": "{count}", "count": 3});
         assert_eq!(problem_text(&problem, "en"), "{count} failed 3 times");
+    }
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::reported_cost;
+    use serde_json::json;
+
+    #[test]
+    fn analysis_displays_missing_zero_and_partial_cost_from_saved_reports() {
+        assert_eq!(reported_cost(&json!({}), "en"), "—");
+        assert_eq!(reported_cost(&json!({"costUsd": 0}), "en"), "$0.00");
+        assert_eq!(reported_cost(&json!({"costUsd": 2, "costPartial": true}), "en"), "≥ $2.00");
     }
 }

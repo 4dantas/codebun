@@ -142,25 +142,36 @@ function recordToolActivity(
   if (actor === coordinator.main) coordinator.turnHadSignal = true;
   const key = `${actor.id}:${event.id}`;
   const previous = coordinator.tools.get(key);
+  const { targetIsAgent, ...toolEvent } = event;
+  const target = targetIsAgent ? resolveAgentName(coordinator, event.target) : event.target;
   const step: ToolStep = {
     title: event.title || previous?.title || t("tool.generic"),
     state: event.state,
     kind: event.kind ?? previous?.kind,
-    target: event.target ?? previous?.target,
+    target: target ?? previous?.target,
     detail: event.detail ?? previous?.detail,
+    server: event.server ?? previous?.server,
+    progress: event.progress ?? previous?.progress,
   };
   coordinator.tools.delete(key);
   coordinator.tools.set(key, step);
   while (coordinator.tools.size > 200)
     coordinator.tools.delete(coordinator.tools.keys().next().value!);
   coordinator.store.event(coordinator.conversation.id, actor.id, "tool", {
-    ...event,
+    ...toolEvent,
     ...step,
     engine: actor.engine,
     projectId: actor.metrics?.projectId,
   });
   updateToolActivityRow(coordinator, actor, event.id, step);
   coordinator.notify();
+}
+
+function resolveAgentName(
+  coordinator: ActorEventsContext,
+  target: string | undefined,
+): string | undefined {
+  return (target && coordinator.actors.get(target)?.name) || target;
 }
 
 function updateToolActivityRow(

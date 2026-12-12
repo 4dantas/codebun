@@ -20,9 +20,10 @@ pub(super) struct ComposerSnapshot {
     pub(super) is_principal_connected: bool,
     pub(super) busy: bool,
     pub(super) working: bool,
+    pub(super) first_queued_id: Option<String>,
     pub(super) cancelling: bool,
     pub(super) switching: bool,
-    pub(super) dictation: bool,
+    pub(super) dictation: Option<String>,
     pub(super) calling: bool,
     pub(super) voice: (bool, bool),
     pub(super) has_pending_card: bool,
@@ -66,6 +67,8 @@ pub(super) fn list<'a>(value: &'a Value, pointer: &str) -> &'a [Value] {
 pub(super) fn read_snapshot(store: &Store, fetched: Option<&(String, Vec<Value>)>) -> ComposerSnapshot {
     let snapshot = &store.snapshot;
     let conversation = &snapshot["conversation"];
+    let voice = &snapshot["voice"];
+    let can_dictate = voice["canDictate"].as_bool().unwrap_or_else(|| flag(voice, "/installed"));
     let switching = flag(snapshot, "/switching");
     let target = snapshot
         .get("switchTarget")
@@ -88,11 +91,12 @@ pub(super) fn read_snapshot(store: &Store, fetched: Option<&(String, Vec<Value>)
             .any(|agent| Some(&agent.id) == conversation_engine.as_ref() && agent.connected),
         busy: store.busy(),
         working: store.busy() || crate::shell::active_tasks(store) > 0,
+        first_queued_id: list(snapshot, "/queue").first().and_then(|queued| text(queued, "id")),
         cancelling: snapshot.pointer("/principal/state").and_then(Value::as_str) == Some("cancelling"),
         switching,
-        dictation: snapshot.pointer("/voice/dictation").is_some_and(|dictation| !dictation.is_null()),
+        dictation: text(voice, "dictation"),
         calling: snapshot.pointer("/voice/call").is_some_and(Value::is_object),
-        voice: (flag(snapshot, "/voice/supported"), flag(snapshot, "/voice/installed")),
+        voice: (flag(voice, "/supported"), can_dictate),
         has_pending_card: !list(snapshot, "/loginRequests").is_empty()
             || list(snapshot, "/permissions")
                 .iter()

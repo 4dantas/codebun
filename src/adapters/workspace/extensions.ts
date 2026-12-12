@@ -9,6 +9,7 @@ export interface Extension {
   path: string;
   origin: string;
   status: string;
+  description?: string;
 }
 export async function inventory(
   workspace: Workspace,
@@ -32,6 +33,7 @@ export async function inventory(
       path: skill.path,
       origin: "codebun",
       status: skill.enabled ? t("ext.managed") : t("codex.skillDisabled"),
+      description: skill.description,
     });
   }
   return result;

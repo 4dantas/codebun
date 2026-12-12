@@ -2,6 +2,7 @@ import type { PipedSubprocess } from "bun";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import {
+  didCommandSucceed,
   killProcessGroup,
   run,
   spawnPipedProcess,
@@ -28,7 +29,7 @@ interface ProcessContext {
 
 export function createProcessOperations(
   context: ProcessContext,
-): Pick<HostContext, "exec" | "spawn" | "which"> {
+): Pick<HostContext, "exec" | "spawn" | "which" | "didCommandSucceed"> {
   const { slot, maxOutputLength } = context;
   return {
     async exec(command, options = {}) {
@@ -71,6 +72,10 @@ export function createProcessOperations(
       });
       slot.children.add(child);
       return createChildHandle(context, child);
+    },
+    didCommandSucceed(command) {
+      context.assertEnabled();
+      return didCommandSucceed(command);
     },
     which(name) {
       context.assertEnabled();

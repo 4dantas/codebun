@@ -79,12 +79,7 @@ test("Coordinator runs turns and incorporates only the reviewed revision through
     },
     adapters,
     {
-      engineProfiles: {
-        codex: { name: "Codex", capabilities: { edits: true } },
-        claude: { name: "Claude Code", capabilities: { edits: true } },
-        antigravity: { name: "Antigravity", capabilities: { edits: true } },
-        cursor: { name: "Cursor", capabilities: { edits: true } },
-      },
+      engineProfile: (engine) => ({ name: engine, capabilities: { edits: true } }),
       sessionReaders: {
         activeManagedMcps: async () => ({}),
         activeManagedSkills: async () => [],

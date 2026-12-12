@@ -1,5 +1,5 @@
 import type { ChangeIntegration } from "../ports/change-integration";
-import type { EngineProfiles } from "../ports/engine-profiles";
+import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { ReadReviewGuide } from "../ports/review-guide";
 import type { ProposeMemory, SessionContextReaders } from "../ports/session-context";
 import type { SessionTools } from "../ports/session-tools";
@@ -16,7 +16,7 @@ import type * as workspaceIntegration from "./workspace-integration";
 export interface CoordinatorInfrastructure {
   readonly changes: ChangeIntegration;
   readonly sessionTools: SessionTools;
-  readonly engineProfiles: EngineProfiles;
+  readonly engineProfile: EngineProfileLookup;
   readonly sessionReaders: SessionContextReaders;
   readonly readReviewGuide: ReadReviewGuide;
   readonly proposeMemory: ProposeMemory;
@@ -127,8 +127,8 @@ export function goalTurnsContext(
       owner.rememberSessionInstructions(...args),
     said: (...args) => owner.said(...args),
     requestLogin: (...args) => owner.requestLogin(...args),
-    get engineProfiles() {
-      return owner.infrastructure.engineProfiles;
+    get engineProfile() {
+      return owner.infrastructure.engineProfile;
     },
     get activity() {
       return owner.activity;
@@ -197,8 +197,8 @@ export function principalSwitchingContext(
     get store() {
       return owner.store;
     },
-    get engineProfiles() {
-      return owner.infrastructure.engineProfiles;
+    get engineProfile() {
+      return owner.infrastructure.engineProfile;
     },
     get tasks() {
       return owner.tasks;
@@ -228,7 +228,7 @@ export function principalSwitchingContext(
     closePrincipalSession: (actor) => owner.closePrincipalSession(actor),
     open: (...args) => owner.open(...args),
     requestLogin: (...args) => owner.requestLogin(...args),
-    remember: (automatic) => owner.remember(automatic),
+    remember: (...args) => owner.remember(...args),
   };
 }
 
@@ -300,8 +300,8 @@ export function delegationContext(
       return owner.store;
     },
     requestLogin: (...args) => owner.requestLogin(...args),
-    get engineProfiles() {
-      return owner.infrastructure.engineProfiles;
+    get engineProfile() {
+      return owner.infrastructure.engineProfile;
     },
     get activity() {
       return owner.activity;
@@ -411,8 +411,8 @@ export function voiceHandoffsContext(
     },
     open: (...args) => owner.open(...args),
     requestLogin: (...args) => owner.requestLogin(...args),
-    get engineProfiles() {
-      return owner.infrastructure.engineProfiles;
+    get engineProfile() {
+      return owner.infrastructure.engineProfile;
     },
     resetTurn: (...args) => owner.resetTurn(...args),
     log: (...args) => owner.log(...args),
@@ -462,6 +462,9 @@ export function workspaceIntegrationContext(
     },
     get applying() {
       return owner.applying;
+    },
+    get choosingComparisonGroups() {
+      return owner.choosingComparisonGroups;
     },
     saveTask: (...args) => owner.saveTask(...args),
     interruptTask: (...args) => owner.interruptTask(...args),
@@ -587,8 +590,8 @@ export function sessionOpeningContext(
     get readers() {
       return owner.infrastructure.sessionReaders;
     },
-    get engineProfiles() {
-      return owner.infrastructure.engineProfiles;
+    get engineProfile() {
+      return owner.infrastructure.engineProfile;
     },
     get store() {
       return owner.store;
@@ -611,6 +614,9 @@ export function sessionOpeningContext(
     orchestration: (...args) => owner.orchestration(...args),
     get bridgeFor() {
       return owner.bridgeFor;
+    },
+    get codebunInvocation() {
+      return owner.codebunInvocation;
     },
     get mcpSources() {
       return owner.mcpSources;

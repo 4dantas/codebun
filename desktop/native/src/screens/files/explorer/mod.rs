@@ -11,7 +11,6 @@ use super::model::{
 use super::operations::top_level_paths;
 use super::search::{Replaced, Search};
 use super::storage::Storage;
-use super::ui::fill;
 use super::{ExplorerPreferences, text};
 use crate::host::model::{Model, ModelEvent};
 use crate::design::theme::Theme;
@@ -231,9 +230,7 @@ impl Explorer {
         self.welcome = welcome;
         self.git = git;
         let is_portuguese = self.is_portuguese(cx);
-        let root_name = self.active_root().map(|root| root.name.clone()).unwrap_or_default();
-        let placeholder = fill(text::filter_placeholder(is_portuguese), &[("root", &root_name)]);
-        self.query.update(cx, |query, cx| query.set_placeholder(placeholder, window, cx));
+        self.query.update(cx, |query, cx| query.set_placeholder(text::filter_placeholder(is_portuguese), window, cx));
         if is_new_workspace {
             self.children.clear();
             self.directories.clear();

@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import {
   chmod,
   symlink,
@@ -22,6 +22,7 @@ import {
   restoreCheckpoint,
 } from "../src/adapters/workspace/changes";
 import { Store } from "../src/adapters/storage/store";
+import { t } from "../src/i18n/core";
 test("dirty and untracked baseline is visible to delegate; incorporation preserves original index and unrelated concurrent edits", async () => {
   const sandbox = await fixture();
   const store = new Store(join(sandbox.directory, "state/db"));
@@ -190,6 +191,42 @@ test("a repository's .codebun/worktree-setup runs inside the new worktree; a fai
       createChangeSet(root, join(sandbox.directory, "trees")),
     ).rejects.toThrow(/broken/);
   } finally {
+    await sandbox.cleanup();
+  }
+});
+
+test("failed setup keeps its original error and prunes even when Git cannot remove the worktree", async () => {
+  const sandbox = await fixture();
+  const spawn = spyOn(Bun, "spawn");
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await mkdir(join(sandbox.repo, ".codebun"));
+    const script = join(sandbox.repo, ".codebun/worktree-setup");
+    await writeFile(script, [
+      "#!/bin/sh",
+      'git -C "$CODEBUN_ORIGIN_ROOT" worktree lock "$CODEBUN_WORKTREE" || exit 1',
+      "echo setup failed >&2",
+      "exit 3",
+    ].join("\n"), { mode: 0o755 });
+    const root = (await loadWorkspace(sandbox.repo)).folders[0]!;
+    const failure = await createChangeSet(root, join(sandbox.directory, "trees")).catch((error: unknown) => error);
+    expect(spawn.mock.calls.some(([command]) =>
+      Array.isArray(command) && command.join(" ") === `git -C ${sandbox.repo} worktree prune`,
+    )).toBe(true);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toMatchObject({
+      message: t("changes.setupFailed", {
+        step: ".codebun/worktree-setup",
+        code: 3,
+        output: "$ .codebun/worktree-setup\nsetup failed",
+      }),
+    });
+    expect(log.mock.calls).toEqual([
+      [expect.stringContaining("remove"), expect.any(Error)],
+    ]);
+  } finally {
+    log.mockRestore();
+    spawn.mockRestore();
     await sandbox.cleanup();
   }
 });

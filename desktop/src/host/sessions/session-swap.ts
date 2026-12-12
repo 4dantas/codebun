@@ -203,11 +203,6 @@ function applyWorkspaceDefaults<Session extends DesktopSession>(
   id: string | undefined,
   plugins: AgentConnections,
 ) {
-  for (const folder of workspace.folders.filter((root) => root.available))
-    store.setPreference(
-      `workspace:${folder.path}`,
-      workspace.source || workspace.folders[0]!.path,
-    );
   const connected = startableEngines(
     store,
     workspace.id,

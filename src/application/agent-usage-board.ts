@@ -4,6 +4,9 @@ import { requiresAuthentication } from "./authentication";
 import type { AgentUsage, EngineAdapter, EngineId } from "../domain/types";
 import { engines, errorMessage } from "../domain/types";
 
+const builtinEngineOrder = (engine: EngineId) =>
+  (engines as readonly EngineId[]).indexOf(engine);
+
 const usageReadTimeoutMs = 30_000;
 const highUsePercent = 80;
 const exhaustedPercent = 100;
@@ -62,7 +65,7 @@ export class AgentUsageBoard {
     this.reports = [
       ...this.reports.filter((other) => other.engine !== report.engine),
       report,
-    ].sort((a, b) => engines.indexOf(a.engine) - engines.indexOf(b.engine));
+    ].sort((a, b) => builtinEngineOrder(a.engine) - builtinEngineOrder(b.engine));
     this.host.notify();
   }
 

@@ -1,3 +1,5 @@
+mod annotate;
+pub(crate) use annotate::AttachmentAnnotationEvent;
 mod attachments;
 mod dictation;
 mod drafts;
@@ -23,6 +25,7 @@ pub(super) struct Pending {
 }
 
 enum Preview {
+    Image,
     Loading,
     Text(SharedString, bool),
     Binary,
@@ -46,6 +49,7 @@ pub(super) struct Extras {
     pub(super) pending: Vec<Pending>,
     next: u64,
     items_for_closed_conversations: HashMap<String, Vec<Value>>,
+    saved_annotations: HashMap<String, Vec<(String, Value)>>,
     inline: HashSet<String>,
     pub(super) mention: Option<Mention>,
     dismissed_list_text: Option<String>,
@@ -56,7 +60,6 @@ pub(super) struct Extras {
     search: Option<Task<()>>,
     open_preview: Option<(String, Preview)>,
     pub(super) deriving: bool,
-    pub(super) has_dictated_piece: bool,
 }
 
 impl Extras {
@@ -66,6 +69,7 @@ impl Extras {
             pending: Vec::new(),
             next: 0,
             items_for_closed_conversations: HashMap::new(),
+            saved_annotations: HashMap::new(),
             inline: HashSet::new(),
             mention: None,
             dismissed_list_text: None,
@@ -76,7 +80,6 @@ impl Extras {
             search: None,
             open_preview: None,
             deriving: false,
-            has_dictated_piece: false,
         }
     }
 }
@@ -85,6 +88,9 @@ impl Composer {
     pub(super) fn adopt_draft(&mut self, conversation: &str, written: &str) {
         if let Some(late) = self.extras.items_for_closed_conversations.remove(conversation) {
             merge_attachments(&mut self.attachments, late);
+        }
+        for (attachment_id, replacement) in self.extras.saved_annotations.remove(conversation).unwrap_or_default() {
+            annotate::replace_image(&mut self.attachments, &attachment_id, replacement);
         }
         self.reindex(written);
         self.extras.pending.clear();
@@ -130,6 +136,65 @@ mod tests {
     use gpui_kit::{AppContext as _, WindowOptions, platform};
     use serde_json::{Value, json};
     use std::time::Duration;
+
+    #[test]
+    fn restored_session_draft_places_the_caret_after_unicode_text() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (handle, composer) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx|
+                cx.new(|cx| Composer::new(model.clone(), window, cx))).unwrap();
+            handle.update(cx, |_, window, cx| {
+                model.update(cx, |model, _| {
+                    model.store.ready(json!({"snapshot": {
+                        "version": "1",
+                        "conversation": {"id": "restored"},
+                        "draft": {"text": "Ação 😀", "attachments": []}
+                    }})).unwrap();
+                });
+                composer.update(cx, |composer, cx| {
+                    composer.refresh(window, cx);
+                    let input = composer.input.read(cx);
+                    assert_eq!(input.value().as_ref(), "Ação 😀");
+                    assert_eq!(input.selected_range(), "Ação 😀".len().."Ação 😀".len());
+                });
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn resource_requests_append_and_late_whiteboards_belong_to_the_original_draft() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (handle, composer) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx|
+                cx.new(|cx| Composer::new(model, window, cx))).unwrap();
+            handle.update(cx, |_, window, cx| composer.update(cx, |composer, cx| {
+                let existing = json!({"id":"reference","kind":"file","path":"/notes.pdf"});
+                let drawing = json!({"id":"drawing","kind":"file","path":"/board.png"});
+                composer.view.conversation = "active".into();
+                composer.attachments = vec![existing.clone()];
+                composer.fill("Report".into(), window, cx);
+                composer.prepare(&json!({"conversationId":"active","kind":"append","draft":{"text":"Create a chart"}}), window, cx);
+                composer.receive("previous", vec![drawing.clone()], window, cx);
+                assert_eq!(composer.input.read(cx).value().as_ref(), "Report\n\nCreate a chart");
+                let end = composer.input.read(cx).value().len();
+                assert_eq!(composer.input.read(cx).selected_range(), end..end);
+                assert_eq!(composer.attachments, [existing]);
+                composer.attachments.clear();
+                composer.adopt_draft("previous", "");
+                assert_eq!(composer.attachments, [drawing]);
+            })).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 
     #[test]
     fn stale_mentions_cannot_insert_and_attachment_highlights_follow_the_draft() {

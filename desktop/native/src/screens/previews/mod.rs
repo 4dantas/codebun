@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::design::kit;
 use crate::host::model::Model;
 use crate::shell::{ghost_button, icon, icon_colors};
 use crate::design::theme::Theme;
+
+pub(crate) const DISABLED_TOOL_OPACITY: f32 = 0.4;
 
 pub mod html;
 pub mod mermaid;
@@ -81,8 +84,16 @@ pub(crate) fn bar(theme: &Theme) -> Div {
 pub(crate) fn tool(id: &'static str, name: &str, label: &'static str, is_active: bool, is_enabled: bool, theme: &Theme) -> Stateful<Div> {
     let (color, hover) = icon_colors(is_active, theme);
     ghost_button(id, f32::from(theme.control.xs), is_active, label, theme)
+        .role(Role::Button)
+        .aria_label(label)
         .child(icon(name, is_active, f32::from(theme.icon.sm), color, hover))
-        .when(!is_enabled, |this| this.opacity(0.4))
+        .map(|button| match is_enabled {
+            true => button.tab_index(0).cursor_pointer().focus_visible(|style| {
+                let style = if is_active { style } else { style.bg(theme.raised) };
+                style.shadow(kit::focus_ring(theme))
+            }),
+            false => button.opacity(DISABLED_TOOL_OPACITY),
+        })
 }
 
 pub(crate) fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {

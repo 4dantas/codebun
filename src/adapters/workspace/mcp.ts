@@ -3,18 +3,19 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parse, type ParseError } from "jsonc-parser";
 import type { Workspace, PortableMcp } from "../../domain/types";
+import type { McpWarning } from "../../domain/mcp-registry";
+import { expandMcpReferences } from "../mcp/environment-references";
+import { missingMcpVariablesWarning } from "../mcp/registry-resolution";
 export async function loadMcpSources(
   paths: string[],
   workspace: Workspace,
   executionRoot: string,
   originRoot = executionRoot,
+  onWarning?: (warning: McpWarning) => void,
 ): Promise<Record<string, PortableMcp>> {
-  const servers: Record<string, PortableMcp> = {};
-  const expand = workspaceVariableExpander(
-    workspace,
-    executionRoot,
-    originRoot,
-  );
+  const servers = new Map<string, PortableMcp>();
+  const names = new Set<string>();
+  const expandOther = (variable: string) => expandWorkspaceVariable(variable, workspace, executionRoot, originRoot);
   for (const source of paths) {
     const errors: ParseError[] = [];
     const sourceConfig = parse(await readFile(source, "utf8"), errors, {
@@ -28,44 +29,45 @@ export async function loadMcpSources(
       string,
       any,
     ][]) {
-      if (name === "codebun" || servers[name])
+      if (name === "codebun" || names.has(name))
         throw new Error(t("mcp.reservedName", { name }));
       if (!/^[A-Za-z0-9_-]+$/.test(name))
         throw new Error(t("mcp.unsupportedName", { name }));
-      servers[name] = parseMcpServer(name, serverConfig, executionRoot, expand);
+      names.add(name);
+      const missingVariables = new Set<string>();
+      const expand: ExpandVariable = (template, validate) => {
+        const missingFromTemplate = new Set<string>();
+        const expanded = expandMcpReferences(template, {
+          workspaceFolder: executionRoot,
+          missingVariables: missingFromTemplate,
+          expandOther,
+        });
+        for (const variable of missingFromTemplate) missingVariables.add(variable);
+        if (!missingFromTemplate.size) validate?.(expanded);
+        return expanded;
+      };
+      const config = parseMcpServer(name, serverConfig, executionRoot, expand);
+      if (missingVariables.size) onWarning?.(missingMcpVariablesWarning(name, [...missingVariables]));
+      else servers.set(name, config);
     }
   }
-  return servers;
+  return Object.fromEntries(servers);
 }
 
-type ExpandVariable = (input: string) => string;
+type ExpandVariable = (input: string, validate?: (expanded: string) => void) => string;
 
-function workspaceVariableExpander(
+function expandWorkspaceVariable(
+  variable: string,
   workspace: Workspace,
   executionRoot: string,
   originRoot: string,
-): ExpandVariable {
-  return (input: string) => {
-    return input.replace(/\$\{([^}]+)\}/g, (_, variable: string) => {
-      if (variable === "workspaceFolder") return executionRoot;
-      if (variable.startsWith("workspaceFolder:")) {
-        const roots = workspace.folders.filter(
-          (folder) => folder.name === variable.slice(16),
-        );
-        if (roots.length !== 1)
-          throw new Error(t("mcp.folderAmbiguous", { variable }));
-        return roots[0]!.path === originRoot ? executionRoot : roots[0]!.path;
-      }
-      if (variable.startsWith("env:")) {
-        const name = variable.slice(4);
-        const environmentValue = process.env[name];
-        if (environmentValue === undefined)
-          throw new Error(t("mcp.envMissing", { name }));
-        return environmentValue;
-      }
-      throw new Error(t("mcp.ideVariable", { variable }));
-    });
-  };
+): string {
+  const folderPrefix = "workspaceFolder:";
+  if (!variable.startsWith(folderPrefix)) throw new Error(t("mcp.ideVariable", { variable }));
+  const folders = workspace.folders.filter((folder) => folder.name === variable.slice(folderPrefix.length));
+  if (folders.length !== 1) throw new Error(t("mcp.folderAmbiguous", { variable }));
+  const path = folders[0]!.path;
+  return path === originRoot ? executionRoot : path;
 }
 
 function expandStringMap(
@@ -92,11 +94,11 @@ function parseMcpServer(
 ): PortableMcp {
   if (!serverConfig || typeof serverConfig !== "object")
     throw new Error(t("mcp.invalidServer", { name }));
-  if (
-    serverConfig.cwd &&
-    resolve(executionRoot, expand(serverConfig.cwd)) !== executionRoot
-  )
-    throw new Error(t("mcp.otherCwd", { name }));
+  if (serverConfig.cwd) {
+    expand(serverConfig.cwd, (cwd) => {
+      if (resolve(executionRoot, cwd) !== executionRoot) throw new Error(t("mcp.otherCwd", { name }));
+    });
+  }
   if (typeof serverConfig.command === "string") {
     if (serverConfig.args && !Array.isArray(serverConfig.args))
       throw new Error(t("mcp.invalidArgs", { name }));
@@ -117,9 +119,10 @@ function parseMcpServer(
     typeof serverConfig.url === "string" &&
     [undefined, "http", "streamable-http"].includes(serverConfig.type)
   ) {
-    const url = expand(serverConfig.url);
-    if (!["http:", "https:"].includes(new URL(url).protocol))
-      throw new Error(t("mcp.urlProtocol"));
+    const url = expand(serverConfig.url, (expandedUrl) => {
+      if (!["http:", "https:"].includes(new URL(expandedUrl).protocol))
+        throw new Error(t("mcp.urlProtocol"));
+    });
     return {
       type: "http",
       url,

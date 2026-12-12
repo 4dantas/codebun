@@ -93,6 +93,23 @@ for (const engine of ["codex", "claude", "antigravity"] as const)
     } finally { await session?.close(); await harness.cleanup(); }
   });
 
+test("claude offers only reading tools to a read-only session that may read the workspace", async () => {
+  const harness = await fixture("permission");
+  let session: NativeSession | undefined;
+  try {
+    session = await harness.adapters.claude.open(
+      options(harness.dir, { mode: "plan", readOnly: true, canReadWorkspace: true }),
+      sink,
+    );
+    await session.turn("Read-only question about the workspace");
+    const records = await harness.records();
+    const args = records.find((row) => row.args?.some((arg: string) => arg.startsWith("--permission-mode")))!.args as string[];
+    expect(args).toContain("--permission-mode=plan");
+    expect(args).toContain("--tools=Read,Glob,Grep");
+    expect(args).not.toContain("--allow-dangerously-skip-permissions");
+  } finally { await session?.close(); await harness.cleanup(); }
+});
+
 test("a read-only Codex session cannot expand its sandbox permissions", async () => {
   const harness = await fixture("permissions-extra");
   let session: NativeSession | undefined;

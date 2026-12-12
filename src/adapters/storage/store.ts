@@ -1,6 +1,7 @@
+import { endsWithQuestion } from "../../domain/follow-up";
 import type { StoredSession } from "../../ports/persistence";
 export type { StoredSession } from "../../ports/persistence";
-import type { ConversationStore, Preferences, TaskStore } from "../../ports/persistence";
+import type { ConversationStore, Preferences, PrincipalSwitchRecord, TaskStore } from "../../ports/persistence";
 import { isProcessAlive } from "../process/process-liveness";
 import { usageBaseline } from "./usage";
 import { trimToolDetail } from "./tool-detail";
@@ -19,6 +20,8 @@ import type {
   EngineId,
   EventData,
   EventKind,
+  SavedWorkspaceFolder,
+  Workspace,
 } from "../../domain/types";
 import { settledStates } from "../../domain/types";
 import { agentName, normalizeAgentName } from "../../domain/agent-identity";
@@ -41,11 +44,72 @@ const messageColumns =
 const transcriptActor = "actor_id NOT LIKE 'call:%' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=messages.actor_id AND conversation_id=messages.conversation_id)";
 const messageMatches = "role NOT IN ('reasoning','activity') AND instr(lower(text), lower(?2))>0";
 const MESSAGE_TOUCH_CAPACITY = 4096;
+const FOLLOW_UP_TAIL_CHARACTERS = 4000;
 type MessageRow = Omit<Message, "sender"> & { sender: string | null };
 function readMessage<T extends { sender: string | null }>(row: T) {
   const { sender, ...message } = row;
   return sender ? { ...message, sender: JSON.parse(sender) as NonNullable<Message["sender"]> } : message;
 }
+type SessionRow = Omit<StoredSession, "holderPid" | "starred" | "archived" | "snoozed" | "snoozedUntil" | "needsFollowUp"> & {
+  starred: number;
+  archived: number;
+  snoozed: number;
+  snoozedUntil: string | null;
+  lease: string | null;
+  folder: string | null;
+  rootId: string | null;
+  lastMessageId: number | null;
+  lastRole: string | null;
+  lastText: string | null;
+  acknowledgedMessageId: string | null;
+};
+const sessionRowsSql = `SELECT c.id,
+  json_extract(c.conversation_json,'$.title') AS title,
+  json_extract(c.conversation_json,'$.engine') AS engine,
+  json_extract(c.conversation_json,'$.createdAt') AS createdAt,
+  json_extract(c.conversation_json,'$.workspace.activeRootId') AS rootId,
+  f.id AS folder, s.conversation_id IS NOT NULL AS starred, a.conversation_id IS NOT NULL AS archived,
+  z.conversation_id IS NOT NULL AS snoozed, z.wake_at AS snoozedUntil, p.value AS lease,
+  lm.id AS lastMessageId, lm.role AS lastRole, substr(lm.text,-${FOLLOW_UP_TAIL_CHARACTERS}) AS lastText,
+  ack.value AS acknowledgedMessageId
+  FROM conversations c
+  LEFT JOIN session_folder_items i ON i.conversation_id=c.id
+  LEFT JOIN session_folders f ON f.id=i.folder_id AND f.workspace_id=c.workspace_id
+  LEFT JOIN session_stars s ON s.conversation_id=c.id
+  LEFT JOIN session_archive a ON a.conversation_id=c.id
+  LEFT JOIN session_snooze z ON z.conversation_id=c.id AND (z.wake_at IS NULL OR z.wake_at > ?1)
+  LEFT JOIN messages lm ON lm.id=(SELECT id FROM messages WHERE conversation_id=c.id AND role IN ('user','assistant') AND ${transcriptActor} ORDER BY id DESC LIMIT 1)
+  LEFT JOIN preferences ack ON ack.key='followUpSeen:'||c.id
+  LEFT JOIN preferences p ON p.key='lease:'||c.id
+  LEFT JOIN session_activity u ON u.conversation_id=c.id
+  LEFT JOIN preferences k ON k.key='sessionKeptAt:'||c.id`;
+
+function readSessionRows(rows: SessionRow[]): StoredSession[] {
+  const holderLiveness = new Map<number, boolean>();
+  return rows.map(({
+    lease, starred, archived, snoozed, snoozedUntil, folder, rootId,
+    lastMessageId, lastRole, lastText, acknowledgedMessageId, ...session
+  }) => {
+    const pid = Number(lease);
+    if (pid && pid !== process.pid && !holderLiveness.has(pid))
+      holderLiveness.set(pid, isProcessAlive(pid));
+    const needsFollowUp = lastRole === "assistant" &&
+      String(lastMessageId) !== acknowledgedMessageId &&
+      endsWithQuestion(lastText ?? "");
+    return {
+      ...session,
+      folder: folder ?? undefined,
+      rootId: rootId ?? undefined,
+      starred: !!starred,
+      archived: !!archived,
+      snoozed: !!snoozed,
+      snoozedUntil: snoozedUntil ?? undefined,
+      needsFollowUp,
+      holderPid: holderLiveness.get(pid) ? pid : undefined,
+    };
+  });
+}
+
 export class Store implements ConversationStore, TaskStore, Preferences {
   readonly db: Database;
   constructor(readonly path = join(stateDirectory(), "codebun.db")) {
@@ -69,10 +133,16 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       .run(conversation.id, conversation.workspace.id, JSON.stringify(conversation));
     sessionsChanged();
   }
-  saveConversationSettings(conversation: Conversation, preferences: Readonly<Record<string, string>>) {
+  saveConversationSettings(
+    conversation: Conversation,
+    preferences: Readonly<Record<string, string>>,
+    principalSwitch?: PrincipalSwitchRecord,
+  ) {
     this.db.transaction(() => {
       this.saveConversation(conversation);
       for (const [key, value] of Object.entries(preferences)) this.setPreference(key, value);
+      if (principalSwitch)
+        this.event(conversation.id, principalSwitch.actorId, "switch", principalSwitch.event);
     })();
   }
 
@@ -93,29 +163,42 @@ export class Store implements ConversationStore, TaskStore, Preferences {
         .all(workspaceId) as { conversation_json: string }[]
     ).map(({ conversation_json: serialized }) => JSON.parse(serialized));
   }
-  sessionRows(workspaceId: string): StoredSession[] {
-    const rows = this.db
-      .query(
-        `SELECT c.id, json_extract(c.conversation_json,'$.title') AS title, json_extract(c.conversation_json,'$.engine') AS engine,
-          json_extract(c.conversation_json,'$.createdAt') AS createdAt, json_extract(c.conversation_json,'$.workspace.activeRootId') AS rootId,
-          f.id AS folder, s.conversation_id IS NOT NULL AS starred, a.conversation_id IS NOT NULL AS archived, p.value AS lease
-        FROM conversations c
-        LEFT JOIN session_folder_items i ON i.conversation_id=c.id
-        LEFT JOIN session_folders f ON f.id=i.folder_id AND f.workspace_id=?1
-        LEFT JOIN session_stars s ON s.conversation_id=c.id
-        LEFT JOIN session_archive a ON a.conversation_id=c.id
-        LEFT JOIN preferences p ON p.key='lease:'||c.id
-        LEFT JOIN session_activity u ON u.conversation_id=c.id
-        WHERE c.workspace_id=?1 ORDER BY COALESCE(u.last_user_message_at, json_extract(c.conversation_json,'$.createdAt')) DESC, c.rowid DESC`,
-      )
-      .all(workspaceId) as (Omit<StoredSession, "holderPid" | "starred" | "archived"> & { starred: number; archived: number; lease: string | null; folder: string | null; rootId: string | null })[];
-    const holderLiveness = new Map<number, boolean>();
-    return rows.map(({ lease, starred, archived, folder, rootId, ...row }) => {
-      const pid = Number(lease);
-      if (pid && pid !== process.pid && !holderLiveness.has(pid)) holderLiveness.set(pid, isProcessAlive(pid));
-      return { ...row, folder: folder ?? undefined, rootId: rootId ?? undefined, starred: !!starred, archived: !!archived, holderPid: holderLiveness.get(pid) ? pid : undefined };
+  sessionRows(workspaceId: string, now = new Date()): StoredSession[] {
+    return readSessionRows(this.db.query(`${sessionRowsSql}
+      WHERE c.workspace_id=?2
+      ORDER BY COALESCE(u.last_user_message_at, json_extract(c.conversation_json,'$.createdAt')) DESC, c.rowid DESC
+    `).all(now.toISOString(), workspaceId) as SessionRow[]);
+  }
+
+  inactiveSessionRows(cutoff: string, now: string): StoredSession[] {
+    return readSessionRows(this.db.query(`${sessionRowsSql}
+      WHERE s.conversation_id IS NULL AND a.conversation_id IS NULL AND z.conversation_id IS NULL
+      AND json_extract(c.conversation_json,'$.createdAt') <= ?2
+      AND (u.last_user_message_at IS NULL OR u.last_user_message_at <= ?2)
+      AND (k.value IS NULL OR k.value <= ?2)
+      AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id=c.id AND recorded_at > ?2)
+    `).all(now, cutoff) as SessionRow[]);
+  }
+
+  expireSessionSnoozes(now: string) {
+    const { changes } = this.db.query("DELETE FROM session_snooze WHERE wake_at <= ?").run(now);
+    if (changes) sessionsChanged();
+    return changes > 0;
+  }
+
+  writeSessionChanges<Change>(write: () => Change): Change {
+    return this.db.transaction(write).immediate();
+  }
+
+  moveConversationToWorkspace(conversation: Conversation, workspace: Workspace) {
+    this.writeSessionChanges(() => {
+      this.moveSession(conversation.id, null);
+      this.db.query("DELETE FROM native_sessions WHERE conversation_id=?").run(conversation.id);
+      this.db.query("UPDATE conversations SET workspace_id=?, conversation_json=? WHERE id=?")
+        .run(workspace.id, JSON.stringify({ ...conversation, workspace }), conversation.id);
     });
   }
+
   sessionsVersion(workspaceId: string): number {
     const row = this.db.query("SELECT revision FROM session_revisions WHERE workspace_id=?").get(workspaceId) as { revision: number } | null;
     return row?.revision ?? 0;
@@ -163,12 +246,30 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     else this.db.query("DELETE FROM session_stars WHERE conversation_id=?").run(conversationId);
     sessionsChanged();
   }
-  setSessionArchived(conversationId: string, archived: boolean) {
+  setSessionArchived(conversationId: string, archived: boolean, now = new Date().toISOString()) {
     if (archived)
       this.db
         .query("INSERT OR REPLACE INTO session_archive VALUES(?,?)")
-        .run(conversationId, new Date().toISOString());
-    else this.db.query("DELETE FROM session_archive WHERE conversation_id=?").run(conversationId);
+        .run(conversationId, now);
+    else {
+      this.db.query("DELETE FROM session_archive WHERE conversation_id=?").run(conversationId);
+      this.setPreference(`sessionKeptAt:${conversationId}`, now);
+    }
+    sessionsChanged();
+  }
+  setSessionSnoozed(conversationId: string, snoozed: boolean, wakeAt?: string) {
+    if (snoozed)
+      this.db
+        .query("INSERT OR REPLACE INTO session_snooze(conversation_id,created_at,wake_at) VALUES(?,?,?)")
+        .run(conversationId, new Date().toISOString(), wakeAt ?? null);
+    else this.db.query("DELETE FROM session_snooze WHERE conversation_id=?").run(conversationId);
+    sessionsChanged();
+  }
+  acknowledgeFollowUp(conversationId: string) {
+    const last = this.db
+      .query(`SELECT id FROM messages WHERE conversation_id=? AND role IN ('user','assistant') AND ${transcriptActor} ORDER BY id DESC LIMIT 1`)
+      .get(conversationId) as { id: number } | null;
+    if (last) this.setPreference(`followUpSeen:${conversationId}`, String(last.id));
     sessionsChanged();
   }
   isSessionArchived(conversationId: string) {
@@ -176,7 +277,7 @@ export class Store implements ConversationStore, TaskStore, Preferences {
   }
   deleteConversation(id: string) {
     this.db.transaction(() => {
-      for (const table of ["messages", "tasks", "native_sessions", "events", "pending_permissions", "session_stars", "session_folder_items", "session_archive", "session_activity"])
+      for (const table of ["messages", "tasks", "native_sessions", "events", "pending_permissions", "session_stars", "session_folder_items", "session_archive", "session_snooze", "session_activity"])
         this.db.query(`DELETE FROM ${table} WHERE conversation_id=?`).run(id);
       this.db.query("DELETE FROM operations WHERE id=?").run(`principal:${id}`);
       this.db.query("DELETE FROM preferences WHERE key LIKE '%:' || ?").run(id);
@@ -375,6 +476,14 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     });
   }
 
+  workspaceFolderPaths(): string[] {
+    return this.db.query<{ path: string }, []>(`
+      SELECT DISTINCT json_extract(folder.value,'$.path') AS path
+      FROM conversations, json_each(json_extract(conversation_json,'$.workspace.folders')) AS folder
+      WHERE json_extract(folder.value,'$.path') IS NOT NULL
+    `).all().map((row) => row.path);
+  }
+
   worktreeTasks(ids: string[]) {
     return this.db.query<{
       id: string;
@@ -546,14 +655,40 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       .query("INSERT OR REPLACE INTO operations VALUES(?,?)")
       .run(id, JSON.stringify(operation));
   }
-  additionalWorkspaceFolders(workspaceId: string): string[] {
-    return JSON.parse(this.preference(`workspace-folders:${workspaceId}`) ?? "[]");
+  savedWorkspaceFolders(workspaceId: string): SavedWorkspaceFolder[] {
+    const saved: (string | SavedWorkspaceFolder)[] = JSON.parse(this.preference(`workspace-folders:${workspaceId}`) ?? "[]");
+    return saved.map((folder) => (typeof folder === "string" ? { path: folder } : folder));
+  }
+  private saveWorkspaceFolders(workspaceId: string, folders: SavedWorkspaceFolder[]) {
+    this.setPreference(
+      `workspace-folders:${workspaceId}`,
+      JSON.stringify(folders.map((folder) => (folder.name ? folder : folder.path))),
+    );
   }
   addWorkspaceFolder(workspaceId: string, path: string) {
     this.db.transaction(() => {
-      const paths = this.additionalWorkspaceFolders(workspaceId);
-      if (!paths.includes(path))
-        this.setPreference(`workspace-folders:${workspaceId}`, JSON.stringify([...paths, path]));
+      const folders = this.savedWorkspaceFolders(workspaceId);
+      if (!folders.some((folder) => folder.path === path))
+        this.saveWorkspaceFolders(workspaceId, [...folders, { path }]);
+    }).immediate();
+  }
+  removeWorkspaceFolders(workspaceId: string, paths: string[]) {
+    this.db.transaction(() => {
+      this.saveWorkspaceFolders(
+        workspaceId,
+        this.savedWorkspaceFolders(workspaceId).filter((folder) => !paths.includes(folder.path)),
+      );
+    }).immediate();
+  }
+  hasImportedWorkspaceFile(workspaceId: string) {
+    return this.preference(`workspace-folders:${workspaceId}:imported`) !== undefined;
+  }
+  importWorkspaceFile(workspaceId: string, declaredFolders: SavedWorkspaceFolder[]) {
+    this.db.transaction(() => {
+      const declaredPaths = declaredFolders.map((folder) => folder.path);
+      const addedBefore = this.savedWorkspaceFolders(workspaceId).filter((folder) => !declaredPaths.includes(folder.path));
+      this.saveWorkspaceFolders(workspaceId, [...declaredFolders, ...addedBefore]);
+      this.setPreference(`workspace-folders:${workspaceId}:imported`, "1");
     }).immediate();
   }
   preference(key: string) {

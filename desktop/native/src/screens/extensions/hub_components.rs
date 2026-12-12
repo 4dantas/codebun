@@ -1,9 +1,7 @@
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::design::theme::Theme;
 
 pub(super) fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
@@ -14,23 +12,6 @@ pub(super) fn items(value: Value) -> Vec<Value> {
         Value::Array(items) => items,
         _ => Vec::new(),
     }
-}
-
-pub(super) fn list(rows: Vec<AnyElement>, theme: &Theme) -> Div {
-    let line = theme.line_subtle;
-    div()
-        .flex()
-        .flex_col()
-        .rounded(theme.radius_xl)
-        .border_1()
-        .border_color(line)
-        .bg(theme.surface)
-        .overflow_hidden()
-        .children(rows.into_iter().enumerate().map(move |(row_index, row)| div().when(row_index > 0, |row_container| row_container.border_t_1().border_color(line)).child(row)))
-}
-
-pub(super) fn row() -> Div {
-    div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(12.))
 }
 
 pub(super) fn form_input<T: 'static>(

@@ -135,13 +135,17 @@ impl TerminalScreen {
 
     fn copy_selection(&self, cx: &mut App) -> bool {
         let Some(text) = self.emulator.selected_text() else { return false };
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        cx.write_to_primary(ClipboardItem::new_string(text));
+        let clipboard = ClipboardItem::new_string(text);
+        #[cfg(target_os = "linux")]
+        let primary = clipboard.clone();
+        cx.write_to_clipboard(clipboard);
+        #[cfg(target_os = "linux")]
+        cx.write_to_primary(primary);
         true
     }
 
-    fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+    fn paste_clipboard(&mut self, clipboard: Option<ClipboardItem>, cx: &mut Context<Self>) {
+        let Some(text) = clipboard.and_then(|item| item.text()) else { return };
         let bracketed = self.emulator.mode().contains(TermMode::BRACKETED_PASTE);
         self.send_user_input(keys::paste_sequence(&text, bracketed), cx);
     }
@@ -164,8 +168,7 @@ impl TerminalScreen {
             (true, true, "c") => {
                 self.copy_selection(cx);
             }
-            (true, true, "v") => self.paste(cx),
-            (false, true, "insert") => self.paste(cx),
+            (true, true, "v") | (false, true, "insert") => self.paste_clipboard(cx.read_from_clipboard(), cx),
             (false, true, "pageup" | "pagedown") if !self.emulator.mode().contains(TermMode::ALT_SCREEN) => {
                 let page = self.emulator.size().rows.saturating_sub(1).max(1) as i32;
                 self.emulator.scroll(if key == "pageup" { page } else { -page });
@@ -227,10 +230,8 @@ impl TerminalScreen {
         match event.button {
             MouseButton::Left => {}
             MouseButton::Middle => {
-                if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
-                    let bracketed = self.emulator.mode().contains(TermMode::BRACKETED_PASTE);
-                    self.send_user_input(keys::paste_sequence(&text, bracketed), cx);
-                }
+                #[cfg(target_os = "linux")]
+                self.paste_clipboard(cx.read_from_primary(), cx);
                 return;
             }
             _ => return,

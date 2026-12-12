@@ -168,7 +168,7 @@ impl Render for Thumbnail {
                         signal(
                             &this.model,
                             "file",
-                            json!({ "path": path, "preview": true }),
+                            json!({ "path": path }),
                             cx,
                         );
                     }))

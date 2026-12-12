@@ -43,17 +43,23 @@ pub struct Tokens {
     pub input: f64,
     pub output: f64,
     pub total: f64,
-    pub cost: f64,
+    pub cost: Option<f64>,
+    pub is_cost_partial: bool,
     pub approximate: bool,
 }
 
 impl Tokens {
-    fn add(&mut self, input_including_cache: f64, output: f64, cost: f64, approximate: bool) {
-        self.input += input_including_cache;
+    fn add_bucket(&mut self, bucket: &UsageBucket) {
+        let input = bucket.input_tokens.unwrap_or_default();
+        let output = bucket.output_tokens.unwrap_or_default();
+        self.input += input;
         self.output += output;
-        self.total += input_including_cache + output;
-        self.cost += cost;
-        self.approximate |= approximate;
+        self.total += input + output;
+        if let Some(cost) = bucket.cost_usd {
+            self.cost = Some(self.cost.unwrap_or_default() + cost);
+        }
+        self.is_cost_partial |= bucket.cost_partial || bucket.cost_usd.is_none();
+        self.approximate |= bucket.approximate;
     }
 }
 
@@ -62,7 +68,7 @@ pub struct DayUsage {
     pub tokens: Tokens,
     pub by_engine: Vec<f64>,
     pub token_ratio: f64,
-    pub cost_ratio: f64,
+    pub cost_ratio: Option<f64>,
 }
 
 pub struct UsageRow {
@@ -300,28 +306,27 @@ fn build_usage(snapshot: &DashboardData, engines: &[SharedString]) -> (Usage, Ha
     for bucket in usage_buckets {
         let input = bucket.input_tokens.unwrap_or(0.);
         let output = bucket.output_tokens.unwrap_or(0.);
-        let cost = bucket.cost_usd.unwrap_or(0.);
-        usage.has_cost |= cost > 0.;
         usage.cache_read += bucket.cache_read_tokens.unwrap_or(0.);
         usage.cache_creation += bucket.cache_creation_tokens.unwrap_or(0.);
-        usage.totals.add(input, output, cost, bucket.approximate);
+        usage.totals.add_bucket(bucket);
 
         let engine_rank = engine_rank(&bucket.engine, engines);
         let daily_totals = usage_by_date.entry(&bucket.day).or_insert_with(|| DailyTokenTotals {
             tokens: Tokens::default(),
             tokens_by_engine: vec![0.; engines.len()],
         });
-        daily_totals.tokens.add(input, output, cost, bucket.approximate);
+        daily_totals.tokens.add_bucket(bucket);
         if let Some(engine_tokens) = daily_totals.tokens_by_engine.get_mut(engine_rank) {
             *engine_tokens += input + output;
         }
         usage_by_engine
             .entry((engine_rank, bucket.engine.clone()))
             .or_default()
-            .add(input, output, cost, bucket.approximate);
-        model_token_totals(&mut usage_by_model, bucket).add(input, output, cost, bucket.approximate);
+            .add_bucket(bucket);
+        model_token_totals(&mut usage_by_model, bucket).add_bucket(bucket);
         *tokens_by_model_and_effort.entry(model_key(&bucket.engine, &bucket.model, &bucket.effort)).or_default() += input + output;
     }
+    usage.has_cost = usage.totals.cost.is_some();
     usage.daily = daily_usage(&snapshot.dates, &usage_by_date);
     let engine_totals = usage_by_engine
         .into_iter()
@@ -346,7 +351,7 @@ fn model_token_totals<'a>(model_totals: &'a mut Vec<(String, String, Tokens)>, b
 
 fn daily_usage(dates: &[String], usage_by_date: &HashMap<&str, DailyTokenTotals>) -> Vec<DayUsage> {
     let max_daily_tokens = max_of(usage_by_date.values().map(|daily| daily.tokens.total));
-    let max_daily_cost = max_of(usage_by_date.values().map(|daily| daily.tokens.cost));
+    let max_daily_cost = max_of(usage_by_date.values().filter_map(|daily| daily.tokens.cost));
     dates
         .iter()
         .map(|date| {
@@ -355,7 +360,7 @@ fn daily_usage(dates: &[String], usage_by_date: &HashMap<&str, DailyTokenTotals>
             DayUsage {
                 day: date.clone(),
                 token_ratio: safe_ratio(tokens.total, max_daily_tokens),
-                cost_ratio: safe_ratio(tokens.cost, max_daily_cost),
+                cost_ratio: tokens.cost.map(|cost| safe_ratio(cost, max_daily_cost)),
                 tokens,
                 by_engine: daily_totals.map(|daily| daily.tokens_by_engine.clone()).unwrap_or_default(),
             }
@@ -376,7 +381,7 @@ fn ranked_usage_rows(totals_by_name: Vec<(String, String, Tokens)>, grand_total:
         })
         .collect();
     rows.sort_by(|left, right| {
-        right.tokens.total.total_cmp(&left.tokens.total).then(right.tokens.cost.total_cmp(&left.tokens.cost))
+        right.tokens.total.total_cmp(&left.tokens.total).then(right.tokens.cost.partial_cmp(&left.tokens.cost).unwrap_or(std::cmp::Ordering::Equal))
     });
     rows
 }

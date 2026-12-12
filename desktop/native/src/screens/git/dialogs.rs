@@ -59,7 +59,7 @@ impl GitView {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(this.diff_layout_toggle("compare", &view, Theme::global(cx)))
+                .children(this.diff_layout_toggle(Some(diff), "compare", &view, Theme::global(cx)))
                 .child(div().h(height).w_full().child(this.diff_body(diff, None, cx)));
             dialog.title(title.clone()).w(width).margin_top(px(48.)).child(body)
         });

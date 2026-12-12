@@ -54,7 +54,7 @@ export async function openCall(
     await actor.session?.close().catch(() => {});
     coordinator.actors.delete(actor.id);
     if (coordinator.attendant === actor) coordinator.attendant = undefined;
-    const loginError = authenticationError(error, agent.engine, coordinator.engineProfiles[agent.engine].name);
+    const loginError = authenticationError(error, agent.engine, coordinator.engineProfile(agent.engine).name);
     if (loginError) coordinator.requestLogin(agent.engine);
     throw loginError || error;
   }

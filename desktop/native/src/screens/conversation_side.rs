@@ -1,3 +1,7 @@
+mod annotation;
+mod file_recovery;
+mod resources;
+
 use crate::design::kit;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -7,6 +11,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::conversation::chat::PreviewState;
+use crate::conversation::composer::{AttachmentAnnotationEvent, Composer};
 use crate::conversation::chat::browser::BrowserView;
 use crate::conversation::chat::changes::{ChangesEvent, SessionChanges};
 use crate::conversation::chat::links::FileLink;
@@ -39,6 +44,7 @@ struct Item {
 }
 
 const MIN_CHAT_WIDTH: Pixels = px(360.);
+const STACKED_PANEL_HEIGHT_FRACTION: f32 = 0.44;
 
 fn has_source_view(path: &str) -> bool {
     is_markdown(path)
@@ -82,10 +88,12 @@ fn fenced(path: &str, text: &str) -> String {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
+    Resources,
     Changes,
     Browser,
     Preview,
     Whiteboard,
+    Annotation(EntityId),
 }
 
 pub struct ChatSide {
@@ -94,6 +102,9 @@ pub struct ChatSide {
     changes: Entity<SessionChanges>,
     browser: Entity<BrowserView>,
     section: Option<Section>,
+    resources: resources::ResourceLibrary,
+    composer: Entity<Composer>,
+    annotations: Vec<annotation::ImageAnnotation>,
     has_changes_tab: bool,
     has_browser_tab: bool,
     items: Vec<Item>,
@@ -106,18 +117,29 @@ pub struct ChatSide {
 }
 
 impl ChatSide {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, composer: Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe_in(&model, window, |this, model, event: &ModelEvent, window, cx| match event {
             ModelEvent::Changed(changed) => {
                 let conversation = model.read(cx).store.conversation_id().unwrap_or_default();
                 if changed.snapshot && conversation != this.conversation {
                     this.conversation = conversation.to_owned();
-                    whiteboard::discard_pending_speech(&this.model, cx);
+                    whiteboard::discard_pending_drawings(&this.model, cx);
+                    this.resources = resources::ResourceLibrary::default();
+                    this.section = Some(Section::Resources);
                     this.items.clear();
+                    this.annotations.clear();
                     this.has_changes_tab = false;
                     this.has_browser_tab = false;
                     this.browser.update(cx, |browser, cx| browser.reset(window, cx));
                     this.changed(cx);
+                }
+                if this.open && this.section == Some(Section::Resources) {
+                    if changed.transcript {
+                        this.refresh_resources(cx);
+                    }
+                    if changed.snapshot {
+                        cx.notify();
+                    }
                 }
                 if this.open && model.read(cx).store.ui.inspector {
                     this.open = false;
@@ -126,7 +148,7 @@ impl ChatSide {
                 this.sync_panel_visibility(cx);
             }
             ModelEvent::Other(name, payload) if name == "agent:file" => this.follow(payload, false, window, cx),
-            ModelEvent::Other(name, payload) if name == "whiteboardSpeech" => whiteboard::accept_speech(&this.model, payload, cx),
+            ModelEvent::Other(name, payload) if name == "whiteboardRequest" => whiteboard::accept_drawing_request(&this.model, payload, cx),
             ModelEvent::Other(name, payload) if name == "panelShow" => this.show_for_agent(payload, window, cx),
             ModelEvent::Other(name, payload) if name == "agent:whiteboard" => this.toggle_whiteboard(payload["open"] == true, cx),
             ModelEvent::Other(name, payload) if name == "agent:browse" => this.browse(payload["url"].as_str(), window, cx),
@@ -138,7 +160,7 @@ impl ChatSide {
                 } else if let Some(section) = this.section {
                     this.activate(section, cx);
                 } else {
-                    this.show_changes(cx);
+                    this.activate(Section::Resources, cx);
                 }
             }
             _ => {}
@@ -148,6 +170,11 @@ impl ChatSide {
         let previews = cx.subscribe_in(&changes, window, |this, _, event: &ChangesEvent, window, cx| match event {
             ChangesEvent::Preview(path) => this.show(path.clone(), None, window, cx),
         });
+        let annotation_requests = cx.subscribe_in(&composer, window, |side, _, event, window, cx| match event {
+            AttachmentAnnotationEvent::Open(attachment_id) => side.open_annotation(attachment_id, window, cx),
+            AttachmentAnnotationEvent::Saved { attachment_id, path } => side.show_saved_annotation(attachment_id, path, window, cx),
+        });
+        let attachment_changes = cx.observe(&composer, |side, _, cx| side.sync_annotations(cx));
         cx.set_global(PreviewState::default());
         if let Ok(paths) = std::env::var("CODEBUN_UI_PREVIEW") {
             cx.defer_in(window, move |this: &mut Self, window, cx| {
@@ -162,6 +189,9 @@ impl ChatSide {
             changes,
             browser,
             section: None,
+            resources: resources::ResourceLibrary::default(),
+            composer,
+            annotations: Vec::new(),
             has_changes_tab: false,
             has_browser_tab: false,
             items: Vec::new(),
@@ -170,7 +200,7 @@ impl ChatSide {
             maximized: false,
             width: 520.,
             copied: false,
-            _subscriptions: vec![events, previews],
+            _subscriptions: vec![events, previews, annotation_requests, attachment_changes],
         }
     }
 
@@ -216,10 +246,6 @@ impl ChatSide {
     fn sync_panel_visibility(&mut self, cx: &mut Context<Self>) {
         let store = &self.model.read(cx).store;
         let is_chat_shown = store.ui.view == "agent";
-        let is_board_visible = store.ui.view == "excalidraw" || (is_chat_shown && self.open && self.section == Some(Section::Whiteboard));
-        if !is_board_visible && store.snapshot.pointer("/voice/whiteboardRecording").and_then(Value::as_str).is_some() {
-            self.model.read(cx).call("whiteboardCancel", Value::Null, cx).detach();
-        }
         let is_shown = self.open && self.section == Some(Section::Browser) && is_chat_shown;
         let keeps_page = self.open && self.has_browser_tab;
         self.browser.update(cx, |browser, cx| browser.set_shown(is_shown, keeps_page, cx));
@@ -232,15 +258,23 @@ impl ChatSide {
             (Section::Whiteboard, whiteboard::docked(&self.model, cx).is_some()),
             (Section::Changes, self.has_changes_tab),
             (Section::Browser, self.has_browser_tab),
+            (Section::Resources, true),
         ];
-        self.section = select_section(self.section, &available);
+        let active_annotation = self.section.is_some_and(|section| self.annotations.iter().any(|annotation| annotation.section() == section));
+        if !active_annotation {
+            self.section = select_section(self.section, &available);
+        }
         if self.section.is_none() {
             self.open = false;
+        }
+        self.maximized &= self.open;
+        if self.open && self.section == Some(Section::Resources) {
+            self.refresh_resources(cx);
         }
         let are_changes_visible = self.open && self.section == Some(Section::Changes);
         self.changes.update(cx, |changes, cx| changes.set_visible(are_changes_visible, cx));
         self.sync_panel_visibility(cx);
-        cx.set_global(PreviewState { open: self.open });
+        cx.set_global(PreviewState { open: self.open, maximized: self.maximized });
         cx.notify();
     }
 
@@ -249,7 +283,6 @@ impl ChatSide {
             path: field(payload, "path").to_owned(),
             line: payload["line"].as_u64().map(|line| line as u32),
         };
-        let preview = is_from_agent || payload["preview"] == true;
         let chat = self.model.read(cx).store.ui.view == "agent";
         let store = &self.model.read(cx).store;
         let mut input = json!({ "path": link.path });
@@ -264,13 +297,14 @@ impl ChatSide {
                 if this.conversation != origin {
                     return;
                 }
-                let locale = this.model.read(cx).store.locale().to_owned();
                 let found = match answer {
                     Ok(found) if found.is_object() => found,
-                    Ok(_) => {
-                        let note = pick(&locale, "Não deu para achar esse arquivo no projeto", "Couldn't find that file in the project");
-                        return crate::conversation::agent::toast(note, window, cx);
+                    Ok(_) if is_from_agent => {
+                        let locale = this.model.read(cx).store.locale();
+                        let title = pick(locale, "Prévia indisponível", "Preview unavailable");
+                        return crate::conversation::agent::toast(format!("{title} · {}", link.path), window, cx);
                     }
+                    Ok(_) => return this.offer_to_locate_file(link, window, cx),
                     Err(error) => return crate::conversation::agent::toast(error, window, cx),
                 };
                 let path = field(&found, "path").to_owned();
@@ -278,7 +312,7 @@ impl ChatSide {
                 if is_from_agent && folder {
                     return;
                 }
-                if !is_from_agent && (folder || !chat || !(preview || previewable(&path))) {
+                if !is_from_agent && (folder || !chat) {
                     let document = DocumentRef { path, line: link.line, reveal: folder };
                     return open_document(document, &this.model, cx);
                 }
@@ -416,28 +450,37 @@ impl ChatSide {
         });
     }
 
+    pub(crate) fn panel_width(&self, window: &Window, cx: &App) -> Pixels {
+        let sidebar = if self.model.read(cx).store.ui.sidebar { Theme::global(cx).sidebar_width } else { px(0.) };
+        let room = window.viewport_size().width - window.client_inset().unwrap_or_default() * 2. - sidebar - MIN_CHAT_WIDTH;
+        px(self.width).min(room).max(px(320.))
+    }
+
     fn panel(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let locale = self.model.read(cx).store.locale().to_owned();
         let locale = locale.as_str();
         let tabs = self.panel_tabs(locale, theme, cx);
         let section = match (self.section, self.items.get(self.active)) {
+            (Some(Section::Resources), _) => self.resource_home(locale, theme, cx).into_any_element(),
             (Some(Section::Preview), Some(item)) => self.preview(item, locale, theme, cx).into_any_element(),
             (Some(Section::Browser), _) => self.browser.clone().into_any_element(),
             (Some(Section::Whiteboard), _) => whiteboard::docked(&self.model, cx).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element),
+            (Some(Section::Annotation(board_id)), _) => self.annotation_panel(board_id, locale, theme, cx).into_any_element(),
             (Some(Section::Changes), _) => self.changes.clone().into_any_element(),
             _ => Empty.into_any_element(),
         };
         let wide = BtwPanel::wide(window, theme);
-        let room = window.viewport_size().width - window.client_inset().unwrap_or_default() * 2. - theme.sidebar_width - MIN_CHAT_WIDTH;
-        let width = if self.maximized { room } else { px(self.width).min(room) }.max(px(320.));
+        let height = px(self.width).min(window.viewport_size().height * STACKED_PANEL_HEIGHT_FRACTION);
+        let width = self.panel_width(window, cx);
         div()
             .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(theme.surface)
-            .map(|panel| match wide {
-                true => panel.h_full().w(width),
-                false => panel.w_full().h(px(self.width.min(480.))).border_b_1().border_color(theme.line_subtle),
+            .map(|panel| match (self.maximized, wide) {
+                (true, _) => panel.size_full(),
+                (false, true) => panel.h_full().w(width),
+                (false, false) => panel.w_full().h(height).border_b_1().border_color(theme.line_subtle),
             })
             .child(tabs)
             .child(div().mx(px(10.)).h(px(1.)).flex_shrink_0().bg(theme.line_subtle))
@@ -509,6 +552,13 @@ impl ChatSide {
                 move |code, _, cx| view.update(cx, |this, cx| this.set_code(code, cx)),
             )
         });
+        let attachment_path = item.path.clone();
+        let attach = button("preview-attach", "Paperclip", pick(locale, "Anexar ao rascunho", "Attach to draft"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                crate::conversation::agent::signal(&this.model, "attachFile", json!({
+                    "conversationId": this.conversation, "path": attachment_path,
+                }), cx);
+            }));
         let copy = (!matches!(item.body, Body::Image | Body::Note(_)) && !is_pdf(&item.path)).then(|| {
             let (glyph, label) =
                 if self.copied { ("Check", pick(locale, "Copiado", "Copied")) } else { ("Copy", pick(locale, "Copiar conteúdo", "Copy contents")) };
@@ -524,7 +574,7 @@ impl ChatSide {
             .pr(px(8.))
             .child(title)
             .children(switch)
-            .child(div().flex().flex_shrink_0().items_center().gap(px(2.)).children(copy)
+            .child(div().flex().flex_shrink_0().items_center().gap(px(2.)).child(attach).children(copy)
                 .child(button("preview-open", "ExternalLink", pick(locale, "Abrir em Arquivos", "Open in Files")).on_click(
                     cx.listener(move |this, _, _, cx| {
                         let document = DocumentRef { path: path.clone(), line, reveal: false };
@@ -552,6 +602,15 @@ impl ChatSide {
             .gap(px(4.))
             .py(px(8.))
             .pr(px(8.))
+            .pl(px(8.))
+            .child(kit::focusable_choice(
+                panel_tab("panel-resources".into(), self.section == Some(Section::Resources), theme)
+                    .px(px(8.))
+                    .child(kit::icon("LayoutGrid", theme.icon.sm, theme.accent))
+                    .when(self.section == Some(Section::Resources), |tab| tab.child(pick(locale, "Recursos", "Resources"))),
+                pick(locale, "Recursos da conversa", "Conversation resources"), self.section == Some(Section::Resources), theme,
+            ).tooltip(crate::design::key_badge::plain_tooltip(pick(locale, "Recursos da conversa", "Conversation resources")))
+                .on_click(cx.listener(|this, _, _, cx| this.activate(Section::Resources, cx))))
             .child(
                 div()
                     .id("preview-tabs")
@@ -564,28 +623,31 @@ impl ChatSide {
                     .children(changes)
                     .children(browser)
                     .children(board)
+                    .children(self.annotations.iter().map(|annotation| self.section_tab(annotation.section(), "PenTool", annotation.name.clone(), theme, cx)))
                     .children(files),
             )
             .child(self.panel_controls(locale, theme, cx))
     }
 
-    fn section_tab(&self, section: Section, glyph: &str, label: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let id = match section {
-            Section::Changes => "panel-changes",
-            Section::Browser => "panel-browser",
-            Section::Preview => "panel-preview",
-            Section::Whiteboard => "panel-whiteboard",
+    fn section_tab(&self, section: Section, glyph: &str, label: impl Into<SharedString>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id: SharedString = match section {
+            Section::Resources => "panel-resources".into(),
+            Section::Changes => "panel-changes".into(),
+            Section::Browser => "panel-browser".into(),
+            Section::Preview => "panel-preview".into(),
+            Section::Whiteboard => "panel-whiteboard".into(),
+            Section::Annotation(board_id) => format!("panel-annotation-{board_id}").into(),
         };
         let locale = self.model.read(cx).store.locale();
         let close_label = match section {
             Section::Whiteboard => pick(locale, "Fechar quadro", "Close whiteboard"),
             _ => pick(locale, "Fechar aba", "Close tab"),
         };
-        panel_tab(id.into(), self.section == Some(section), theme)
+        panel_tab(id.clone().into(), self.section == Some(section), theme)
             .pl(px(8.))
             .pr(px(2.))
             .child(kit::icon(glyph, theme.icon.sm, theme.muted))
-            .child(label)
+            .child(label.into())
             .on_click(cx.listener(move |this, _, _, cx| this.activate(section, cx)))
             .child(kit::icon_button(SharedString::from(format!("{id}-close")), "X", close_label, theme).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -602,8 +664,9 @@ impl ChatSide {
                 self.has_browser_tab = false;
                 self.browser.update(cx, |browser, cx| browser.reset(window, cx));
             }
+            Section::Annotation(_) => self.annotations.retain(|annotation| annotation.section() != section),
             Section::Whiteboard => whiteboard::close_dock(&self.model, cx),
-            Section::Preview => return,
+            Section::Resources | Section::Preview => return,
         }
         self.changed(cx);
     }
@@ -639,7 +702,7 @@ impl ChatSide {
             .gap(px(2.))
             .child(kit::icon_button("preview-max", maximize_glyph, maximize_label, theme).on_click(cx.listener(|this, _, _, cx| {
                 this.maximized = !this.maximized;
-                cx.notify();
+                this.changed(cx);
             })))
             .child(kit::icon_button("preview-hide", "X", pick(locale, "Fechar painel", "Close panel"), theme).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -712,6 +775,7 @@ impl Render for ChatSide {
             .flex()
             .flex_shrink_0()
             .map(|side| if wide { side.h_full() } else { side.w_full().flex_col() })
+            .when(self.open && self.maximized, |side| side.flex_1())
             .children(preview)
     }
 }

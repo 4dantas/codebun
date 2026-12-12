@@ -1,3 +1,4 @@
+use crate::design::glyph::Glyph;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -215,7 +216,7 @@ impl ProjectsTab {
     }
 }
 
-fn state_icon(id: SharedString, glyph: Svg, hint: String) -> Stateful<Div> {
+fn state_icon(id: SharedString, glyph: Glyph, hint: String) -> Stateful<Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -415,8 +416,8 @@ impl ProjectsTab {
             )));
         } else if rows.is_empty() {
             body = body.child(div().text_color(theme.muted).child(localized(
-                "Nenhum container das pastas deste workspace.",
-                "No containers from this workspace's folders.",
+                "Nenhum container das pastas deste projeto.",
+                "No containers from this project's folders.",
             )));
         }
         for container in rows {

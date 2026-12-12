@@ -45,7 +45,7 @@ fn phase(state: &str, muted: bool, locale: &str) -> (&'static str, &'static str)
         "connecting" => pick(locale, "Preparando a conversa de voz.", "Getting your voice conversation ready."),
         "listening" if muted => pick(locale, "Abra o microfone quando quiser falar.", "Unmute whenever you want to speak."),
         "listening" => pick(locale, "Fale naturalmente. Estou ouvindo.", "Speak naturally. I'm listening."),
-        _ => pick(locale, "Clique na orbe para interromper.", "Click the orb to interrupt."),
+        _ => pick(locale, "Use Interromper para cortar a resposta.", "Use Interrupt to cut the answer short."),
     };
     (title, hint)
 }
@@ -291,13 +291,13 @@ impl CallPanel {
         };
         div()
             .flex()
-            .flex_shrink_0()
+            .min_w_0()
             .items_center()
             .gap(px(6.))
             .text_size(theme.text_sm.size)
             .font_weight(FontWeight::SEMIBOLD)
             .child(mark)
-            .child(name)
+            .child(div().min_w_0().truncate().child(name))
     }
 
     fn status_chip(&self, locale: &str, theme: &Theme) -> Div {
@@ -324,36 +324,47 @@ impl CallPanel {
     fn header(&self, is_attendant: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let answered = self.call["answeredAt"].as_i64();
         let timer = answered.map(|at| clock(((chrono::Utc::now().timestamp_millis() - at).max(0) / 1000) as u64));
+        let status = div()
+            .flex()
+            .flex_wrap()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .child(self.speaker(is_attendant, locale, theme))
+            .when_some(timer, |status, timer| {
+                status.child(div().whitespace_nowrap().font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.subtle).child(timer))
+            })
+            .child(self.status_chip(locale, theme));
         div()
             .flex()
+            .flex_col()
             .flex_shrink_0()
-            .items_center()
-            .gap(px(8.))
-            .h(px(44.))
+            .gap(px(4.))
             .pl(px(16.))
             .pr(px(8.))
-            .child(self.speaker(is_attendant, locale, theme))
-            .when_some(timer, |header, timer| {
-                header.child(div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.subtle).child(timer))
-            })
-            .child(self.status_chip(locale, theme))
-            .when_some(self.call["task"]["name"].as_str().map(str::to_owned), |header, task| {
-                let id = field(&self.call["task"], "id").to_owned();
-                header.child(
-                    div()
-                        .id("call-task")
-                        .min_w_0()
-                        .truncate()
-                        .cursor_pointer()
-                        .text_size(theme.text_xs.size)
-                        .text_color(theme.muted)
-                        .hover(|style| style.text_color(theme.fg))
-                        .child(task)
-                        .on_click(cx.listener(move |this, _, _, cx| crate::shell::open_agent(&this.model, Some(id.clone()), cx))),
-                )
-            })
-            .child(div().flex_1())
-            .child(self.actions(locale, theme, cx))
+            .py(px(6.))
+            .child(
+                div().flex().flex_wrap().justify_between().items_center().gap(px(6.))
+                    .child(status)
+                    .child(self.actions(locale, theme, cx)),
+            )
+            .children(self.task_link(theme, cx))
+    }
+
+    fn task_link(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let task = self.call["task"]["name"].as_str()?.to_owned();
+        let task_id = field(&self.call["task"], "id").to_owned();
+        Some(div()
+            .id("call-task")
+            .min_w_0()
+            .truncate()
+            .cursor_pointer()
+            .text_size(theme.text_xs.size)
+            .text_color(theme.muted)
+            .hover(|style| style.text_color(theme.fg))
+            .tooltip(crate::design::key_badge::plain_tooltip(task.clone()))
+            .child(task)
+            .on_click(cx.listener(move |this, _, _, cx| crate::shell::open_agent(&this.model, Some(task_id.clone()), cx))))
     }
 
     fn actions(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -395,6 +406,10 @@ impl CallPanel {
         );
         div()
             .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .max_w_full()
+            .justify_end()
             .items_center()
             .gap(px(6.))
             .child(mute)
@@ -501,7 +516,7 @@ impl CallPanel {
 
 fn end_button(locale: &str, theme: &Theme) -> Stateful<Div> {
     let label = pick(locale, "Encerrar", "End");
-    let (pressed, focus) = (theme.error.opacity(0.85), theme.fg);
+    let (foreground, focus) = (theme.on_accent, theme.fg);
     div()
         .id("call-end")
         .role(Role::Button)
@@ -517,13 +532,13 @@ fn end_button(locale: &str, theme: &Theme) -> Stateful<Div> {
         .border_1()
         .border_color(transparent_black())
         .bg(theme.error)
-        .text_color(white())
+        .text_color(foreground)
         .text_size(theme.text_sm.size)
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(move |style| style.bg(pressed))
+        .hover(move |style| style.border_color(foreground))
         .focus_visible(move |style| style.border_color(focus))
-        .child(kit::icon("X", theme.icon.sm, white()))
+        .child(kit::icon("X", theme.icon.sm, foreground))
         .child(label)
 }
 
@@ -661,7 +676,7 @@ mod tests {
         apply_rows(&mut rows, &json!({"reset": true, "rows": []}));
         assert!(rows.is_empty());
         assert_eq!(phase("listening", true, "en").0, "Microphone closed");
-        assert_eq!(phase("speaking", false, "pt").1, "Clique na orbe para interromper.");
+        assert_eq!(phase("speaking", false, "pt").1, "Use Interromper para cortar a resposta.");
         assert!(is_waiting("thinking") && is_waiting("transcribing") && !is_waiting("speaking") && !is_waiting("listening"));
         assert_eq!(choice(None, None, &Value::Null), json!({}));
         assert_eq!(

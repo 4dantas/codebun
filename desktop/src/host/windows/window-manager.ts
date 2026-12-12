@@ -2,6 +2,7 @@ import { WindowClosingError, type WindowIntent } from "./window";
 
 export interface ManagedWindow {
   id: number;
+  blocksAppUpdate(): boolean;
   requestClose(): void;
   dispose(): Promise<void>;
 }
@@ -55,6 +56,13 @@ export class WindowManager<Window extends ManagedWindow> {
     this.disposing.add(cleanup);
     void cleanup.then(() => this.disposing.delete(cleanup));
     this.exitWhenEmpty();
+  }
+
+  hasAppUpdateBlocker() {
+    return (
+      this.pending > 0 ||
+      [...this.windows.values()].some((window) => window.blocksAppUpdate())
+    );
   }
 
   requestQuit() {

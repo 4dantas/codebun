@@ -31,6 +31,10 @@ export function killProcessGroup(pid: number) {
   }
 }
 
+export function didCommandSucceed(argv: string[]) {
+  return Bun.spawnSync(argv, { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+}
+
 export function spawnPipedProcess(
   argv: string[],
   options: Pick<RunOptions, "cwd" | "env">,
@@ -43,6 +47,18 @@ export function spawnPipedProcess(
     stderr: "pipe",
     env: { ...process.env, ...options.env },
   });
+}
+
+export function spawnDetachedProcess(
+  argv: string[],
+  options: Pick<RunOptions, "cwd" | "env"> = {},
+) {
+  Bun.spawn(argv, {
+    stdio: ["ignore", "ignore", "ignore"],
+    detached: true,
+    cwd: options.cwd,
+    env: { ...process.env, ...options.env },
+  }).unref();
 }
 
 export async function run(argv: string[], options: RunOptions = {}): Promise<RunResult> {

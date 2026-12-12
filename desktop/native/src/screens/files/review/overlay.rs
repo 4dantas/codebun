@@ -27,6 +27,7 @@ struct Layout {
 pub(in crate::screens::files) fn overlay(tab: &FileTab, cx: &mut Context<FileTab>) -> Option<AnyElement> {
     let editor = tab.editor.clone()?;
     let hunks = tab.review.hunks.clone();
+    let lens_rows: Vec<_> = tab.code_lens_rows().collect();
     if hunks.is_empty() {
         return None;
     }
@@ -36,7 +37,7 @@ pub(in crate::screens::files) fn overlay(tab: &FileTab, cx: &mut Context<FileTab
     let labels = [(pick(locale_code, "Manter", "Keep"), "Alt+Y"), (pick(locale_code, "Desfazer", "Undo"), "Alt+U")];
     let (prepaint_theme, paint_theme) = (theme.clone(), theme);
     let element = canvas(
-        move |_, window, cx| lay_out_blocks(&editor, &hunks, labels, &prepaint_theme, window, cx),
+        move |_, window, cx| lay_out_blocks(&editor, (&hunks, &lens_rows), labels, &prepaint_theme, window, cx),
         move |_, layout, window, cx| paint_blocks(layout, &paint_theme, &weak_tab, window, cx),
     )
     .absolute()
@@ -44,7 +45,7 @@ pub(in crate::screens::files) fn overlay(tab: &FileTab, cx: &mut Context<FileTab
     Some(element.into_any_element())
 }
 
-fn lay_out_blocks(editor: &Entity<EditorState>, hunks: &[Hunk], labels: [(&str, &str); 2], theme: &Theme, window: &mut Window, cx: &App) -> Layout {
+fn lay_out_blocks(editor: &Entity<EditorState>, (hunks, lens_rows): (&[Hunk], &[usize]), labels: [(&str, &str); 2], theme: &Theme, window: &mut Window, cx: &App) -> Layout {
     let font = gpui_kit::font(theme.mono.clone());
     let state = editor.read(cx);
     let (Some(line), Some(frame), Some(origin)) = (state.line_height(), state.text_bounds(), state.text_origin_offset()) else {
@@ -56,7 +57,8 @@ fn lay_out_blocks(editor: &Entity<EditorState>, hunks: &[Hunk], labels: [(&str, 
     let mut blocks = Vec::new();
     for (index, hunk) in hunks.iter().enumerate() {
         let spacer = hunk_spacer(hunk, rows);
-        let Some(top) = block_top(state, &spacer, line) else { continue };
+        let has_lens = lens_rows.binary_search(&spacer.line()).is_ok();
+        let Some(top) = block_top(state, &spacer, line, has_lens) else { continue };
         if top > frame.bottom() || top + line * spacer.rows() as f32 <= frame.top() {
             continue;
         }
@@ -92,7 +94,10 @@ fn text_run(font: &Font, length: usize, color: Hsla, struck_color: Option<Hsla>)
     }
 }
 
-fn block_top(state: &EditorState, spacer: &Spacer, line: Pixels) -> Option<Pixels> {
+fn block_top(state: &EditorState, spacer: &Spacer, line: Pixels, has_lens: bool) -> Option<Pixels> {
+    if spacer.is_above() && has_lens {
+        return state.row_bounds(spacer.line()).map(|row| row.top() - line * (spacer.rows() + 1) as f32);
+    }
     if spacer.is_above() {
         spacer
             .line()

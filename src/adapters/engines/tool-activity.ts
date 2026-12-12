@@ -1,13 +1,20 @@
 import { t } from "../../i18n/core";
 import type { ToolKind } from "../../domain/types";
+import { describeMcpTool, parseMcpToolName } from "../../domain/mcp-tool-presentation";
+import { CURATED_MCPS } from "../mcp/curated-mcps";
 
 export interface ToolActivity {
   kind: ToolKind;
   title: string;
   target?: string;
+  targetIsAgent?: boolean;
   path?: string;
   line?: number;
+  progress?: string;
+  server?: string;
 }
+
+const curatedMcpNames = CURATED_MCPS.map((server) => server.name);
 
 const firstLine = (value: unknown) =>
   typeof value === "string" ? value.trim().split("\n")[0]!.slice(0, 160) : "";
@@ -46,27 +53,9 @@ const delegateActivity = (prompt: unknown): ToolActivity => ({
   target: firstLine(prompt) || undefined,
 });
 
-function codebunTool(tool: string, input: any): ToolActivity | undefined {
-  if (tool === "spawn_agent")
-    return {
-      ...delegateActivity(input?.prompt),
-      target: `${input?.engine ? `${input.engine}: ` : ""}${firstLine(input?.prompt)}`,
-    };
-  if (tool === "wait_agent") return { kind: "other", title: t("tool.waited") };
-  if (tool === "send_message")
-    return { kind: "other", title: t("tool.message") };
-  return undefined;
-}
-
 export function describeClaudeTool(name: string, input: any): ToolActivity {
-  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
-  if (mcp)
-    return (
-      (mcp[1] === "codebun" && codebunTool(mcp[2]!, input)) || {
-        kind: "other",
-        title: `${mcp[1]}: ${mcp[2]}`,
-      }
-    );
+  const mcpTool = parseMcpToolName(name, curatedMcpNames);
+  if (mcpTool) return describeMcpTool(mcpTool, input);
   const path = input?.file_path || input?.notebook_path || input?.path;
   switch (name) {
     case "Read":
@@ -154,12 +143,9 @@ export function describeCodexItem(item: any): ToolActivity | undefined {
         ),
       };
     case "mcpToolCall":
-      return (
-        (item.server === "codebun" &&
-          codebunTool(item.tool, item.arguments)) || {
-          kind: "other",
-          title: `${item.server}: ${item.tool}`,
-        }
+      return describeMcpTool(
+        { server: String(item.server), tool: String(item.tool) },
+        item.arguments,
       );
     case "webSearch":
       return { kind: "web", title: t("tool.webSearch"), target: item.query };
@@ -186,11 +172,28 @@ const acpKinds: Record<string, ToolKind> = {
   fetch: "web",
 };
 
-export function describeAcpTool(update: any): ToolActivity {
+export function describeAcpTool(
+  update: any,
+  sessionMcpNames: readonly string[] = [],
+): ToolActivity {
+  const mcpTool = parseMcpToolName(String(update?.title ?? ""), [
+    ...curatedMcpNames,
+    ...sessionMcpNames,
+  ]);
   const kind = acpKinds[update?.kind] ?? "other";
   const title = update?.title || update?.toolCallId || t("tool.generic");
   const location = update?.locations?.[0];
   const path = location?.path;
+  if (mcpTool) {
+    const presentation = describeMcpTool(mcpTool, update?.rawInput);
+    const nativeLocation = fileLocation(path, location?.line);
+    return {
+      ...presentation,
+      kind: update?.kind == null ? presentation.kind : kind,
+      ...nativeLocation,
+      ...(nativeLocation.path ? { target: nativeLocation.path, targetIsAgent: undefined } : {}),
+    };
+  }
   if (kind !== "other" && path)
     return {
       kind,

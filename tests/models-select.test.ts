@@ -3,7 +3,7 @@ import { selectRoute, type RouteCandidate } from "../src/domain/models/select";
 import { modelFamily } from "../src/domain/models/family";
 import { modelProfiles } from "../src/application/model-profiles";
 import { profiles } from "../src/domain/models/catalog";
-import { agentManifests } from "../src/adapters/engines/manifest";
+import { agentManifest } from "../src/adapters/engines/manifest";
 import type { EngineId } from "../src/domain/types";
 import {
   statsKey,
@@ -293,7 +293,7 @@ test("newest family version across engines wins before quota and preference; tie
 function realCandidate(engine: EngineId, modelIds: string[]): RouteCandidate {
   return {
     engine,
-    capabilities: agentManifests[engine].capabilities,
+    capabilities: agentManifest(engine).capabilities,
     models: modelProfiles(
       { preference: () => undefined },
       engine,

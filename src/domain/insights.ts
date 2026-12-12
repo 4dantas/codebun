@@ -9,15 +9,19 @@ export interface Segment {
   durationMs: number;
 }
 
-export interface EngineNumbers {
+export interface ReportedCost {
+  costUsd?: number;
+  costPartial?: boolean;
+}
+
+export interface EngineNumbers extends ReportedCost {
   engine: EngineId;
   model?: string;
   inputTokens: number;
   outputTokens: number;
-  costUsd: number;
 }
 
-export interface DelegateNumbers {
+export interface DelegateNumbers extends ReportedCost {
   id: string;
   name?: string;
   engine: EngineId;
@@ -25,19 +29,17 @@ export interface DelegateNumbers {
   state: TaskState;
   durationMs?: number;
   editing: boolean;
-  costUsd: number;
   tokens: number;
   outcome?: string;
 }
 
-export interface Comparison {
+export interface Comparison extends ReportedCost {
   engine: EngineId;
   tasks: number;
   completed: number;
   failed: number;
   durationMs: number;
   tokens: number;
-  costUsd: number;
 }
 
 export interface Numbers {

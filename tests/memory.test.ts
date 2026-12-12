@@ -181,9 +181,11 @@ test("MCP bridge exposes remember, recall, forget and host validates their argum
   const client = new Client({ name: "memory-test", version: "1" });
   try {
     await server.start();
+    const bridge = harness.core.bridgeFor!(harness.core.main);
     await client.connect(
       new StdioClientTransport({
-        ...harness.core.bridgeFor!(harness.core.main),
+        ...bridge,
+        env: { ...bridge.env, CODEBUN_CONTROL_ENGINE: "claude" },
         stderr: "pipe",
       }),
     );

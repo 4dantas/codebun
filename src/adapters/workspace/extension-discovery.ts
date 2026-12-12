@@ -5,8 +5,9 @@ import { homedir } from "node:os";
 import { parse as jsonc } from "jsonc-parser";
 import * as toml from "@iarna/toml";
 import type { EngineId, RootFolder, Workspace } from "../../domain/types";
-import { agentManifests } from "../engines/manifest";
+import { agentManifests, agentManifest } from "../engines/manifest";
 import type { Extension } from "./extensions";
+import { parseFrontmatter } from "../mcp/skills";
 
 type ExtensionSource = Pick<Extension, "path" | "origin">;
 
@@ -31,7 +32,7 @@ function extensionSources(
   engine: EngineId,
   home: string,
 ) {
-  const { configDirectory, extraUserDirectories = [] } = agentManifests[engine];
+  const { configDirectory, extraUserDirectories = [] } = agentManifest(engine);
   return [
     { path: join(home, ".agents"), origin: "user shared" },
     {
@@ -89,9 +90,17 @@ async function scanExtensionDirectories(
           path,
           origin: source.origin,
           status: t("ext.discovered"),
+          ...(kind === "skill" && {
+            description: await readSkillDescription(path),
+          }),
         });
     }
   }
+}
+
+async function readSkillDescription(skillDirectory: string) {
+  const markdown = await readFile(join(skillDirectory, "SKILL.md"), "utf8").catch(() => "");
+  return parseFrontmatter(markdown).description;
 }
 
 async function scanNativeMcpConfigs(
@@ -102,7 +111,7 @@ async function scanNativeMcpConfigs(
   const files = new Set([
     "config.toml",
     "settings.json",
-    ...agentManifests[engine].mcpConfig.configDirectoryFiles.filter(
+    ...agentManifest(engine).mcpConfig.configDirectoryFiles.filter(
       (file) => !file.includes("/"),
     ),
   ]);

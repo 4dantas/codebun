@@ -1044,7 +1044,9 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "tempfile",
  "tree-sitter",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

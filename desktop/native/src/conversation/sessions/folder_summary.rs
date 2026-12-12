@@ -25,21 +25,13 @@ impl FolderSummary {
         let count = cached.map(|sessions| {
             sessions
                 .iter()
-                .filter(|session| session.archived != Some(true))
+                .filter(|session| session.archived != Some(true) && session.snoozed != Some(true))
                 .map(|session| &session.id)
                 .chain(background.iter().map(|session| &session.id))
                 .collect::<HashSet<_>>()
                 .len()
         });
-        let states = background.iter().map(|session| {
-            if is_background_finished(session) {
-                SessionState::Finished
-            } else if is_background_waiting(session) {
-                SessionState::Waiting
-            } else {
-                SessionState::Running
-            }
-        });
+        let states = background.iter().map(|session| background_state(session));
         Self {
             count,
             activity: highest_priority_activity(states),
@@ -50,6 +42,7 @@ impl FolderSummary {
         match self.activity? {
             SessionState::Waiting => Some(pick(locale, "aguardando você", "waiting for you")),
             SessionState::Running => Some(pick(locale, "em execução", "running")),
+            SessionState::Failed => Some(pick(locale, "falhou", "failed")),
             SessionState::Finished => Some(pick(locale, "concluída", "finished")),
             SessionState::Idle => None,
         }
@@ -76,6 +69,7 @@ impl FolderSummary {
         let color = self.activity.map(|state| match state {
             SessionState::Waiting => theme.warning,
             SessionState::Finished => theme.success,
+            SessionState::Failed => theme.error,
             _ => theme.info,
         });
         Some(
@@ -103,8 +97,9 @@ fn highest_priority_activity(states: impl Iterator<Item = SessionState>) -> Opti
     states
         .filter(|state| *state != SessionState::Idle)
         .max_by_key(|state| match state {
-            SessionState::Waiting => 3,
-            SessionState::Running => 2,
+            SessionState::Waiting => 4,
+            SessionState::Running => 3,
+            SessionState::Failed => 2,
             SessionState::Finished => 1,
             SessionState::Idle => 0,
         })

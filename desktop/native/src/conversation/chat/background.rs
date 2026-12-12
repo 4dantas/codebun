@@ -88,8 +88,9 @@ fn agent_badge(theme: &Theme) -> Div {
 
 fn orchestrator_action(label: &'static str, theme: &Theme) -> Div {
     let hover_tint = theme.accent.opacity(ACTION_HOVER_TINT);
+    let minimum_action_width = theme.icon.sm + px(20.);
     div()
-        .flex_shrink_0()
+        .min_w(minimum_action_width)
         .flex()
         .items_center()
         .gap(px(4.))
@@ -101,7 +102,7 @@ fn orchestrator_action(label: &'static str, theme: &Theme) -> Div {
         .text_color(theme.accent)
         .font_weight(FontWeight::MEDIUM)
         .group_hover(ROW_GROUP, move |style| style.bg(hover_tint))
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
         .child(kit::icon("ChevronRight", theme.icon.sm, theme.accent))
 }
 
@@ -140,7 +141,7 @@ impl Render for BackgroundWork {
                 .hover(|style| style.bg(theme.hover).border_color(theme.line_strong))
                 .active(|style| style.bg(theme.active))
                 .child(agent_badge(theme))
-                .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme.fg).child(heading))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme.fg).child(heading))
                 .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(titles))
                 .child(orchestrator_action(action, theme))
                 .on_click(move |_, _, cx| open_orchestrator(&model, cx)),

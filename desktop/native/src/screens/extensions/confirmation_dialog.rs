@@ -26,7 +26,7 @@ impl ExtensionsScreen {
         let title: SharedString = match verb {
             Verb::Disable => pick(&locale, "Desconectar", "Disconnect").into(),
             Verb::Install => format!("{} {name}?", pick(&locale, "Instalar", "Install")).into(),
-            _ => format!("{} {name}?", pick(&locale, "Desinstalar", "Uninstall")).into(),
+            _ => format!("{} {name}?", catalog::verb_label(item.kind, verb, &locale)).into(),
         };
         let confirm = ConfirmationDialog { screen: cx.weak_entity(), item: item.clone(), verb, locale: locale, command, purge: false };
         dialog(title, 420., cx.new(|_| confirm).into(), window, cx);
@@ -51,6 +51,11 @@ impl ConfirmationDialog {
                 "pt" => format!("Desconectar {name}? A CLI e a conta serão mantidas."),
                 _ => format!("Disconnect {name}? The CLI and account will be kept."),
             }),
+            Verb::Uninstall if self.item.kind == Kind::Mcp => div().text_color(theme.muted).child(pick(
+                &self.locale,
+                "Remove a configuração, os segredos guardados e a conexão OAuth deste servidor.",
+                "Removes this server's configuration, stored secrets, and OAuth connection.",
+            )),
             _ => self.purge_option(theme, cx),
         }
     }

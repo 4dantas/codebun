@@ -1,8 +1,12 @@
+import { realpathSync } from "node:fs";
 import type { Locale } from "../../../../src/i18n";
 import { setCoreLocale } from "../../../../src/i18n/core";
 import { Maintenance } from "../services/maintenance";
-import { working } from "./session-activity";
+import { resolveSessionWorkState, working } from "./session-activity";
 import type { DesktopSession } from "../ports/session-port";
+import { sweepInactiveSessions } from "./session-maintenance";
+
+const SESSION_SWEEP_INTERVAL_MS = 60_000;
 
 type Reservation = { core?: DesktopSession };
 type Observer = {
@@ -17,11 +21,21 @@ export class SessionOwnership {
   private observers = new Set<Observer>();
   private pollTimer?: ReturnType<typeof setInterval>;
   private maintenance?: Maintenance;
+  private nextSessionSweepAt = 0;
+  private lastPolledActivity = "";
+
+  sweepSessions(store: DesktopSession["store"], now = new Date()) {
+    if (now.getTime() < this.nextSessionSweepAt) return;
+    this.nextSessionSweepAt = now.getTime() + SESSION_SWEEP_INTERVAL_MS;
+    if (sweepInactiveSessions(store, (sessionId) => this.has(sessionId), now))
+      this.changed();
+  }
 
   subscribe(observer: Observer) {
     this.observers.add(observer);
     if (!this.pollTimer) {
       this.pollTimer = setInterval(() => {
+        this.publishActivityChanges();
         for (const observer of this.observers) observer.poll();
       }, 1_000);
       this.pollTimer.unref?.();
@@ -72,6 +86,23 @@ export class SessionOwnership {
     );
   }
 
+  private publishActivityChanges() {
+    const activity = [...this.liveSessions()]
+      .filter((core) => !core.closing)
+      .map((core) => {
+        const { store, conversation } = core;
+        return `${conversation.id}:${resolveSessionWorkState(store, conversation.id, core)}`;
+      })
+      .join("|");
+    if (this.lastPolledActivity === activity) return;
+    this.lastPolledActivity = activity;
+    this.changed();
+  }
+
+  findLiveSession(conversationId: string) {
+    return this.sessions.get(conversationId)?.core;
+  }
+
   *liveSessions() {
     for (const { core } of this.sessions.values()) if (core) yield core;
   }
@@ -103,16 +134,25 @@ export class SessionOwnership {
 
 const registries = new Map<string, SessionOwnership>();
 
+export function findSessionOwnership(store: DesktopSession["store"]) {
+  try {
+    return registries.get(realpathSync(store.path));
+  } catch {
+    return undefined;
+  }
+}
+
 export function observeSessions(path: string, observer: Observer) {
-  let ownership = registries.get(path);
-  if (!ownership) registries.set(path, (ownership = new SessionOwnership()));
+  const ownershipPath = realpathSync(path);
+  let ownership = registries.get(ownershipPath);
+  if (!ownership) registries.set(ownershipPath, (ownership = new SessionOwnership()));
   const unsubscribe = ownership.subscribe(observer);
   return {
     ownership,
     stop: async () => {
       unsubscribe();
       if (ownership.empty) {
-        registries.delete(path);
+        registries.delete(ownershipPath);
         await ownership.stop();
       }
     },

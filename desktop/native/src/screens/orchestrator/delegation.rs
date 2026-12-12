@@ -147,5 +147,5 @@ fn delegation_setting(title: &'static str, text: &'static str, control: AnyEleme
         .flex_wrap()
         .gap_y(px(8.))
         .child(about(title, text, theme).min_w(px(SETTING_LABEL_MIN_WIDTH)))
-        .child(div().ml_auto().child(control))
+        .child(div().ml_auto().flex_shrink_0().child(control))
 }

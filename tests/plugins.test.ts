@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fixture, fakeAdapters, until } from "./helpers";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { Store } from "../src/adapters/storage/store";
-import { connectionManifests } from "../src/adapters/engines/manifest";
+import { connectionManifest } from "../src/adapters/engines/manifest";
 import { AgentConnections } from "../src/application/agent-connections";
 import type { AgentUsage } from "../src/domain/types";
 import { t } from "../src/i18n/core";
@@ -19,7 +19,7 @@ async function gated() {
   const path = join(sandbox.directory, "state/db");
   const store = new Store(path);
   const native = fakeAdapters();
-  const plugins = new AgentConnections(store, native, connectionManifests);
+  const plugins = new AgentConnections(store, native, connectionManifest);
   const core = createCoordinator(
     store,
     await loadWorkspace(sandbox.repo),
@@ -38,7 +38,7 @@ test("a plugin runs only after the user connects it, and delegation leaves the o
   const sandbox = await fixture();
   const store = new Store(join(sandbox.directory, "state/db"));
   const native = fakeAdapters();
-  const plugins = new AgentConnections(store, native, connectionManifests);
+  const plugins = new AgentConnections(store, native, connectionManifest);
   const core = createCoordinator(
     store,
     await loadWorkspace(sandbox.repo),
@@ -105,7 +105,7 @@ test("the gate asks again on every turn and usage read of a session that is alre
   const sandbox = await fixture();
   const store = new Store(join(sandbox.directory, "state/db"));
   const native = fakeAdapters();
-  const plugins = new AgentConnections(store, native, connectionManifests);
+  const plugins = new AgentConnections(store, native, connectionManifest);
   const usage = { engine: "codex" } as AgentUsage;
   let closed = 0;
   const open = native.codex.open.bind(native.codex);
@@ -290,7 +290,7 @@ test("what the user connected survives a restart; anything else in the preferenc
     core.store.setPreference("engine-connected:codex", "{broken");
     await core.shutdown();
     const store = new Store(path);
-    const again = new AgentConnections(store, fakeAdapters(), connectionManifests);
+    const again = new AgentConnections(store, fakeAdapters(), connectionManifest);
     expect(
       (["codex", "claude", "antigravity", "cursor"] as const).map(again.connected),
     ).toEqual([false, true, false, false]);

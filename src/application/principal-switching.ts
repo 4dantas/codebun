@@ -11,8 +11,8 @@ import {
   type Task,
 } from "../domain/types";
 import { t } from "../i18n/core";
-import type { EngineProfiles } from "../ports/engine-profiles";
-import type { CoordinatorStore } from "../ports/persistence";
+import type { EngineProfileLookup } from "../ports/engine-profiles";
+import type { CoordinatorStore, PrincipalSwitchRecord } from "../ports/persistence";
 import type { Actor } from "./actor";
 import { requiresAuthentication, type LoginConnection } from "./authentication";
 import type { SessionSettings } from "./session-opening";
@@ -48,8 +48,8 @@ export interface PrincipalSwitchingContext {
   switchTarget?: Pick<LoginConnection, "engine" | "mode" | "model" | "effort" | "ultracode">;
   unclosedCandidate?: Actor;
   planProposal?: PlanProposal;
-  readonly store: Pick<CoordinatorStore, "saveConversation" | "native" | "event">;
-  readonly engineProfiles: EngineProfiles;
+  readonly store: Pick<CoordinatorStore, "saveConversation" | "native">;
+  readonly engineProfile: EngineProfileLookup;
   readonly tasks: Task[];
   readonly actors: Map<string, Actor>;
   readonly reviews: Map<string, string>;
@@ -75,7 +75,7 @@ export interface PrincipalSwitchingContext {
     settings: SessionSettings,
   ) => Promise<SessionOptions>;
   requestLogin: (engine: EngineId, connection: LoginConnection) => void;
-  remember: (automatic: boolean) => void;
+  remember: (automatic: boolean, conversation: Conversation, principalSwitch: PrincipalSwitchRecord) => void;
 }
 
 export async function stopMain(
@@ -146,7 +146,7 @@ function prepareSwitch(
     coordinator.listEnabledEngines().includes(engine) &&
     !coordinator.availableEngines().includes(engine)
   )
-    throw new Error(t("core.agentUnavailable", { name: coordinator.engineProfiles[engine].name }));
+    throw new Error(t("core.agentUnavailable", { name: coordinator.engineProfile(engine).name }));
   coordinator.switching = true;
   coordinator.switchTarget = {
     engine,
@@ -233,10 +233,7 @@ function promoteCandidate(
 ) {
   const previous = coordinator.main;
   const { engine } = candidate;
-  candidate.inbox.push(...previous.inbox);
-  coordinator.actors.delete(previous.id);
-  coordinator.main = candidate;
-  coordinator.conversation = {
+  const conversation: Conversation = {
     ...coordinator.conversation,
     engine,
     mode,
@@ -251,12 +248,14 @@ function promoteCandidate(
     generation: candidate.generation,
     workspace: { ...coordinator.conversation.workspace, activeRootId: rootId },
   };
-  coordinator.remember(!model || used.model !== model);
-  coordinator.store.event(coordinator.conversation.id, candidate.id, "switch", {
-    from: previous.engine,
-    to: engine,
-    generation: candidate.generation,
+  coordinator.remember(!model || used.model !== model, conversation, {
+    actorId: candidate.id,
+    event: { from: previous.engine, to: engine, generation: candidate.generation },
   });
+  candidate.inbox.push(...previous.inbox);
+  coordinator.actors.delete(previous.id);
+  coordinator.main = candidate;
+  coordinator.conversation = conversation;
   coordinator.notice =
     connection === "eager"
       ? t("core.engineReady", { engine })

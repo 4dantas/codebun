@@ -1,4 +1,5 @@
 import {
+  errorMessage,
   isEngine,
   type EngineId,
   type NativeResource,
@@ -11,9 +12,7 @@ import {
   listExternalTargets,
 } from "../../../../src/adapters/mcp/external-config";
 import {
-  CURATED_MCPS,
   installManagedSkill,
-  listManagedMcps,
   listManagedSkills,
   removeManagedMcp,
   removeManagedSkill,
@@ -21,12 +20,17 @@ import {
   toggleManagedSkill,
   upsertManagedMcp,
 } from "../../../../src/adapters/mcp/registry";
+import {
+  signOutMcpOAuth,
+  startMcpOAuthSignIn,
+} from "../../../../src/adapters/mcp/oauth/sign-in";
+import { discoverAgentMcps } from "../../../../src/adapters/mcp/agent-mcp-discovery";
+import { describeMcpRegistry, testManagedMcp } from "../../../../src/adapters/mcp/registry-inspection";
 import { learningModes } from "../../../../src/domain/models/types";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import type { DesktopSession } from "../ports/session-port";
 import {
   buildAgentResources,
-  staticCapabilities,
 } from "../../../../src/adapters/workspace/agent-profile";
 import { inventory } from "../../../../src/adapters/workspace/extensions";
 import type { Handlers } from "../ports/host-ports";
@@ -106,7 +110,7 @@ export function engineCommands<Session extends DesktopSession>(
       requireEngine(id);
       const core = context.core;
       if (isEngineWorking(context, id))
-        throw new Error(t("host.pluginWorking", { name: agentManifests[id].name }));
+        throw new Error(t("host.pluginWorking", { name: agentManifest(id).name }));
       context.plugins.setConnected(id, false);
       const next = core.availableEngines()[0];
       if (core.main.engine === id && next)
@@ -119,14 +123,15 @@ export function engineCommands<Session extends DesktopSession>(
     agentUpdate: async ({ engine } = {}) => {
       const updates = context.options.updates;
       if (!updates) throw new Error(t("updates.unavailable"));
-      if (context.isUpdatingAgents) throw new Error(t("updates.running"));
+      if (context.isUpdatingAgents || context.options.appUpdates?.isInstalling())
+        throw new Error(t("updates.running"));
       if (engine !== undefined && !isEngine(engine))
         throw new Error(t("cmd.chooseEngine"));
       const enginesToUpdate = context
         .connectedEngines()
         .filter((id) => !engine || id === engine);
       const busy = enginesToUpdate.find((id) => context.engineBusy(id));
-      if (busy) throw new Error(t("updates.busy", { name: agentManifests[busy].name }));
+      if (busy) throw new Error(t("updates.busy", { name: agentManifest(busy).name }));
       context.isUpdatingAgents = true;
       let installMessageCount = 0;
       try {
@@ -141,6 +146,26 @@ export function engineCommands<Session extends DesktopSession>(
       await context.checkUpdates();
       if (context.isInstallationStateRequested)
         context.guarded("refresh plugins", () => context.refreshAgentConnections());
+    },
+    appUpdate: async (input) => {
+      const appUpdates = context.options.appUpdates;
+      if (!appUpdates) throw new Error(t("appUpdate.unavailable"));
+      if (context.isUpdatingAgents) throw new Error(t("updates.running"));
+      const update = context.appUpdate;
+      if (!update || update.latest !== input?.version)
+        throw new Error(t("updates.none"));
+      const workspace = context.isWelcomeScreen
+        ? undefined
+        : context.core.conversation.workspace;
+      try {
+        await appUpdates.install(
+          update.latest,
+          (text) => context.toast("info", text),
+          workspace?.source || workspace?.folders[0]?.path,
+        );
+      } catch (error) {
+        context.toast("error", errorMessage(error));
+      }
     },
     login: ({ engine }) => context.login(engine),
     loginDismiss: ({ engine }) => context.core.dismissLogin(engine),
@@ -191,7 +216,7 @@ export function agentToolCommands<Session extends DesktopSession>(
       const { terminal, exited } = context.terminals.open({
         command: await context.managedTools.rtk.getTool().initCommand(engine),
         cwd: context.activeRootPath(),
-        title: `RTK · ${agentManifests[engine].name}`,
+        title: `RTK · ${agentManifest(engine).name}`,
         kind: "setup",
         engine,
       });
@@ -206,14 +231,32 @@ export function agentToolCommands<Session extends DesktopSession>(
 export function registryCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
+  const activeProjectPath = () => {
+    const workspace = context.core.conversation.workspace;
+    return workspace.folders.find((folder) => folder.id === workspace.activeRootId)?.path;
+  };
   return {
-    mcpRegistryList: async () => ({
-      servers: await listManagedMcps(),
-      curated: CURATED_MCPS,
-    }),
+    mcpRegistryList: () => describeMcpRegistry(activeProjectPath()),
     mcpRegistrySave: (input) => upsertManagedMcp(input),
-    mcpRegistryToggle: ({ name, enabled }) => toggleManagedMcp(name, enabled),
+    mcpRegistryToggle: ({ name, enabled, projectPath }) => toggleManagedMcp(name, enabled, projectPath),
+    mcpRegistryTest: ({ name, projectPath }) =>
+      testManagedMcp(name, projectPath ?? activeProjectPath()),
+    mcpRegistryDiscover: async () => ({
+      servers: await discoverAgentMcps({
+        projectPaths: context.core.conversation.workspace.folders
+          .filter((folder) => folder.available)
+          .map((folder) => folder.path),
+      }),
+    }),
     mcpRegistryRemove: ({ name }) => removeManagedMcp(name),
+    mcpOAuthStart: async ({ name }) => {
+      const { authorizationUrl } = await startMcpOAuthSignIn(name);
+      if (!/^https?:$/.test(new URL(authorizationUrl).protocol))
+        throw new Error(t("mcp.oauthInsecureUrl"));
+      context.options.openExternal(authorizationUrl);
+      return { authorizationUrl };
+    },
+    mcpOAuthSignOut: ({ name }) => signOutMcpOAuth(name),
     mcpProxyTargets: async () => ({
       targets: await listExternalTargets(),
       snippet: buildProxySnippet(context.options.invocation),
@@ -223,8 +266,8 @@ export function registryCommands<Session extends DesktopSession>(
     mcpProxyDisconnect: ({ target }) => disconnectExternalTarget(target),
     skillRegistryList: () => listManagedSkills(),
     skillRegistryInstall: (input) => installManagedSkill(input),
-    skillRegistryToggle: ({ name, enabled }) =>
-      toggleManagedSkill(name, enabled),
+    skillRegistryToggle: ({ name, enabled, projectPath }) =>
+      toggleManagedSkill(name, enabled, projectPath),
     skillRegistryRemove: ({ name }) => removeManagedSkill(name),
   } satisfies Partial<Handlers>;
 }
@@ -266,7 +309,7 @@ async function describeAgentResources(
   );
   return buildAgentResources({
     engine,
-    capabilities: session?.capabilities ?? staticCapabilities[engine],
+    capabilities: session?.capabilities ?? agentManifest(engine).staticCapabilities,
     inventory: discovered,
     native: { skill, command, mcp, agent },
   });

@@ -9,7 +9,7 @@ import { authenticationError } from "./authentication";
 import type { LoginConnection, LoginRequest } from "../domain/authentication";
 import { normalizeGroup } from "./best-of-n";
 import type { ChangeIntegration } from "../ports/change-integration";
-import type { EngineProfiles } from "../ports/engine-profiles";
+import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { ReadReviewGuide } from "../ports/review-guide";
 import { evaluateTaskOutcome, hasReplacementTask, selectTaskRoute } from "./delegation-routing";
 import type { CoordinatorStore } from "../ports/persistence";
@@ -42,7 +42,7 @@ export { outcomeSummary } from "./delegation-routing";
 const strongTasks: TaskKind[] = ["debug", "architecture", "image"];
 
 export interface DelegationContext {
-  readonly engineProfiles: EngineProfiles;
+  readonly engineProfile: EngineProfileLookup;
   readonly readReviewGuide: ReadReviewGuide;
   readonly actors: Map<string, Actor>;
   readonly main: Actor;
@@ -528,7 +528,7 @@ function recordDelegateFailure(
   const loginError = authenticationError(
     error,
     task.engine,
-    coordinator.engineProfiles[task.engine].name,
+    coordinator.engineProfile(task.engine).name,
   );
   task.error = errorMessage(loginError || error);
   task.awaitingAuthentication = !!loginError && !task.dispatched;
@@ -659,7 +659,7 @@ function report(coordinator: DelegationContext, task: Task): void {
   coordinator.closeSegment(coordinator.main);
   coordinator.log(
     coordinator.main,
-    task.result || task.error || t(`state.${task.state}`),
+    task.error ? describeTaskOutcome(task) : task.result || t(`state.${task.state}`),
     "assistant",
     task.engine,
     coordinator.taskIdentity(task),
@@ -800,7 +800,11 @@ export function message(
   if (origin === "user" && sender !== coordinator.main)
     throw new Error(t("core.userMessageOnlyPrincipal"));
   const target = targetId === "principal" ? coordinator.main : coordinator.actors.get(targetId);
+  if (!target && coordinator.tasks.some((task) => task.id === targetId && task.state === "queued"))
+    throw new Error(`${t("state.queued")}. ${t("core.waitTaskStart")}`);
   if (!target) throw new Error(t("core.agentNotFound"));
+  if (target.task?.state === "cancelling")
+    throw new Error(t("state.cancelling"));
   if (target.task && terminalStates.includes(target.task.state))
     throw new Error(t("core.taskClosed"));
   if (origin === "user") {
@@ -817,12 +821,16 @@ export function message(
   return { queued: true };
 }
 
+function describeTaskOutcome(task: Task): string {
+  return [t(`state.${task.state}`), task.error, task.result].filter(Boolean).join("\n");
+}
+
 function taskOutcome(coordinator: DelegationContext, task: Task): string {
   const next =
     task.escalatedTo && coordinator.tasks.find((candidate) => candidate.id === task.escalatedTo);
   return coordinator.inboxMessage(
     coordinator.taskIdentity(task),
-    `${t(`state.${task.state}`)}\n${task.result || task.error || ""}${next ? `\n${t("core.escalated", { name: agentLabel(next), id: next.id, tier: next.tier ?? "" })}` : ""}`.trim(),
+    `${describeTaskOutcome(task)}${next ? `\n${t("core.escalated", { name: agentLabel(next), id: next.id, tier: next.tier ?? "" })}` : ""}`.trim(),
   );
 }
 

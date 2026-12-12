@@ -1,8 +1,9 @@
 import type { loginCommand } from "../../../../src/adapters/auth/native";
 import type { LightpandaOptions } from "../../../../src/adapters/browser/lightpanda";
 import type { CodegraphOptions } from "../../../../src/adapters/codegraph";
+import type { RegistryAgentsOptions } from "../../../../src/adapters/engines/registry/registry-agents";
 import type { EngineAdapter, EngineId } from "../../../../src/domain/types";
-import type { AgentUpdate } from "../../../../src/domain/updates";
+import type { AgentUpdate, AppUpdate } from "../../../../src/domain/updates";
 import type { RtkOptions } from "../../../../src/adapters/rtk";
 import type { HostFeature } from "../../features/registry.host";
 import type {
@@ -73,6 +74,11 @@ export interface HostOptions {
     available(engines: EngineId[]): Promise<AgentUpdate[]>;
     install(engines: EngineId[], say: (text: string) => void): Promise<void>;
   };
+  appUpdates?: {
+    isInstalling(): boolean;
+    available(): Promise<AppUpdate | undefined>;
+    install(version: string, say: (text: string) => void, workspace?: string): Promise<void>;
+  };
   statePath?: string;
   native?: Record<EngineId, EngineAdapter>;
   workspace?: string;
@@ -83,6 +89,7 @@ export interface HostOptions {
   rtk?: RtkOptions;
   browser?: LightpandaOptions;
   codegraph?: CodegraphOptions;
+  registryAgents?: RegistryAgentsOptions;
   voice?: Partial<VoiceEngine>;
   plugins?: HostFeature[];
   trash?: (path: string) => Promise<void>;

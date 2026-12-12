@@ -4,14 +4,10 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as toml from "@iarna/toml";
 import { parse as parseJsonc } from "jsonc-parser";
-import { engines, type EngineId } from "../../domain/types";
+import { engines, isBuiltinEngine, type EngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
-import {
-  listUserMcpConfigPaths,
-  agentManifests,
-  type McpConfigFormat,
-} from "../engines/manifest";
-import { writeAtomic } from "./write-atomic";
+import { listUserMcpConfigPaths, type McpConfigFormat, agentManifest } from "../engines/manifest";
+import { DEFAULT_FILE_MODE, writeAtomic } from "./write-atomic";
 
 export interface ProxyInvocation {
   command: string;
@@ -51,7 +47,7 @@ export async function resolveAgentMcpConfigPaths(
   roots: readonly string[],
   customHome?: string,
 ): Promise<{ format: McpConfigFormat; paths: string[] }> {
-  const { mcpConfig } = agentManifests[engine];
+  const { mcpConfig } = agentManifest(engine);
   const userPaths = listUserMcpConfigPaths(engine, customHome);
   const searchRoots = mcpConfig.hasAncestorProjectConfigs
     ? [
@@ -73,7 +69,7 @@ async function resolveTargetConfig(
   id: ExternalTargetId,
   home: string,
 ): Promise<{ path: string; format: McpConfigFormat; detected: boolean }> {
-  const manifest = agentManifests[id];
+  const manifest = isBuiltinEngine(id) ? agentManifest(id) : undefined;
   if (!manifest)
     throw new Error(t("proxy.targetUnknown", { target: String(id) }));
   const { configDirectory, mcpConfig } = manifest;
@@ -159,7 +155,7 @@ export async function inspectExternalTarget(
   }
   return {
     id,
-    name: agentManifests[id].cliName,
+    name: agentManifest(id).cliName,
     configPath: target.path,
     detected: target.detected,
     connected,
@@ -206,7 +202,7 @@ export async function connectExternalTarget(
       args: [...invocation.args, "mcp-proxy"],
     },
   };
-  await writeAtomic(target.path, serializeConfig(config, target.format));
+  await writeAtomic(target.path, serializeConfig(config, target.format), DEFAULT_FILE_MODE);
   return inspectExternalTarget(id, homeDir);
 }
 
@@ -220,7 +216,7 @@ export async function disconnectExternalTarget(
     const table = config[serverTableKey(target.format)];
     if (table && typeof table === "object") {
       delete (table as Record<string, unknown>)[PROXY_KEY];
-      await writeAtomic(target.path, serializeConfig(config, target.format));
+      await writeAtomic(target.path, serializeConfig(config, target.format), DEFAULT_FILE_MODE);
     }
   }
   return inspectExternalTarget(id, homeDir);

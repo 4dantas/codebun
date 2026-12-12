@@ -91,6 +91,7 @@ impl DashboardPainter<'_> {
 
     fn rtk_chart(&self, rtk: &Rtk) -> AnyElement {
         let (theme, locale) = (self.theme, self.locale);
+        const RTK_CHART_HEIGHT: f32 = 96.;
         if rtk.daily.iter().any(|day| day.saved > 0.) {
             let days = rtk
                 .daily
@@ -110,8 +111,8 @@ impl DashboardPainter<'_> {
                 .flex_col()
                 .items_center()
                 .gap(px(4.))
-                .child(self.day_column_chart("rtk-day", 96., days, None))
-                .child(self.day_axis(rtk.daily.iter().map(|day| day.day.as_str())))
+                .child(self.day_column_chart("rtk-day", RTK_CHART_HEIGHT, days, None))
+                .child(self.day_axis(RTK_CHART_HEIGHT, rtk.daily.iter().map(|day| day.day.as_str())))
                 .into_any_element()
         } else if rtk.saved > 0. {
             let share = (rtk.percent.clamp(0., 100.) / 100.).max(6. / 640.);

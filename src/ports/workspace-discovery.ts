@@ -8,5 +8,4 @@ export interface WorkspaceDiscovery {
     origin: string;
     status: string;
   }[]>;
-  findWorkspaces(directory: string): Promise<string[]>;
 }

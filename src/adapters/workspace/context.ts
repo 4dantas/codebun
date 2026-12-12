@@ -2,7 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import * as toml from "@iarna/toml";
 import type { EngineId } from "../../domain/types";
-import { agentManifests } from "../engines/manifest";
+import { agentManifests, agentManifest } from "../engines/manifest";
 
 export async function inheritedInstructions(
   engine: EngineId,
@@ -10,7 +10,7 @@ export async function inheritedInstructions(
   execution: string,
 ): Promise<string> {
   if (origin === execution) return "";
-  const { inheritedInstructionFiles, rulesDirectory } = agentManifests[engine];
+  const { inheritedInstructionFiles, rulesDirectory } = agentManifest(engine);
   const ancestors: string[] = [];
   for (let path = origin; ; path = dirname(path)) {
     ancestors.unshift(path);

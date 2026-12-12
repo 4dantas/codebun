@@ -3,7 +3,7 @@ import { t } from "../../i18n/core";
 import { migrateStoredContracts, renameStoredColumns } from "./contract-migration";
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const incrementWorkspaceRevisionSql = (workspaceIdExpression: string) =>
   `INSERT INTO session_revisions(workspace_id,revision) VALUES(${workspaceIdExpression},1) ON CONFLICT(workspace_id) DO UPDATE SET revision=revision+1;`;
@@ -34,12 +34,19 @@ const sessionRevisionSchema = [
     incrementWorkspaceRevisionSql("NEW.workspace_id"),
   ),
   revisionTriggerSql(
+    "session_rev_conversation_move",
+    "UPDATE OF workspace_id",
+    "conversations",
+    incrementWorkspaceRevisionSql("OLD.workspace_id"),
+    "OLD.workspace_id <> NEW.workspace_id",
+  ),
+  revisionTriggerSql(
     "session_rev_conversation_delete",
     "DELETE",
     "conversations",
     incrementWorkspaceRevisionSql("OLD.workspace_id"),
   ),
-  ...["session_stars", "session_folder_items", "session_archive"].flatMap(
+  ...["session_stars", "session_folder_items", "session_archive", "session_snooze"].flatMap(
     (table) => [
       revisionTriggerSql(
         `session_rev_${table}_insert`,
@@ -91,6 +98,7 @@ const additiveSessionSchema = `CREATE TABLE IF NOT EXISTS session_folders(id TEX
       CREATE TABLE IF NOT EXISTS session_folder_items(conversation_id TEXT PRIMARY KEY, folder_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS session_stars(conversation_id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS session_archive(conversation_id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS session_snooze(conversation_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, wake_at TEXT);
       ${sessionRevisionSchema}`;
 
 export function enableWriteAheadLog(database: Database) {
@@ -129,11 +137,17 @@ export function isCurrentSchema(database: Database) {
     (
       database
         .query(
-          "SELECT count(*) AS presentObjects FROM sqlite_schema WHERE (type='trigger' AND name IN ('session_rev_lease_delete','session_rev_session_archive_delete','session_rev_user_message')) OR (type='index' AND name='tasks_verified')",
+          "SELECT count(*) AS presentObjects FROM sqlite_schema WHERE (type='trigger' AND name IN ('session_rev_lease_delete','session_rev_session_archive_delete','session_rev_session_snooze_delete','session_rev_user_message','session_rev_conversation_move')) OR (type='index' AND name='tasks_verified')",
         )
         .get() as { presentObjects: number }
-    ).presentObjects === 4
+    ).presentObjects === 6
   );
+}
+
+function ensureStoredColumn(database: Database, table: string, column: string) {
+  const columns = database.query(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some(({ name }) => name === column))
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT;`);
 }
 
 export function installSchema(database: Database) {
@@ -155,12 +169,9 @@ export function installSchema(database: Database) {
       CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, operation_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       ${additiveSessionSchema}`);
-      const messageColumns = database
-        .query("PRAGMA table_info(messages)")
-        .all() as { name: string }[];
-      if (!messageColumns.some((column) => column.name === "sender"))
-        database.exec("ALTER TABLE messages ADD COLUMN sender TEXT;");
+      ensureStoredColumn(database, "messages", "sender");
       if (previousVersion < 3) migrateStoredContracts(database);
+      ensureStoredColumn(database, "session_snooze", "wake_at");
       database.exec(`PRAGMA user_version=${SCHEMA_VERSION};
         CREATE INDEX IF NOT EXISTS tasks_verified ON tasks(id)
         WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure');`);

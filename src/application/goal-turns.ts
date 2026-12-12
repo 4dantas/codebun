@@ -11,7 +11,7 @@ import {
   setGoalSteps,
   startGoal,
 } from "../domain/goal";
-import type { EngineProfiles } from "../ports/engine-profiles";
+import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { CoordinatorStore } from "../ports/persistence";
 import { send } from "./principal-turns";
 import type { SessionInstructions, SessionSettings } from "./session-opening";
@@ -108,7 +108,7 @@ export interface GoalTurnsContext {
     context: SessionInstructions,
   ) => void;
   said: (actor: Actor, after: number) => string[];
-  readonly engineProfiles: EngineProfiles;
+  readonly engineProfile: EngineProfileLookup;
   requestLogin: (engine: EngineId, connection?: LoginConnection) => void;
   readonly activity: Map<string, ToolStep & { at: number }>;
   endNativeAgents: (actor: Actor, all?: boolean) => void;

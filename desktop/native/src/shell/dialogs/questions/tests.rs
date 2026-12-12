@@ -1,5 +1,5 @@
 use super::super::tests::{press, question_snapshot, snapshot, with_dialogs};
-use super::{QuestionAnswer, Request, answer, pending};
+use super::{Field, QuestionAnswer, Request, answer, pending};
 use serde_json::{Value, json};
 
 fn request(questions: Value) -> Request {
@@ -66,6 +66,37 @@ fn includes_legacy_text_only_for_a_single_typed_answer() {
             "id":"req","answer":{"allow":true,"answers":{"Why?":"default"}}
         }))
     );
+}
+
+#[test]
+fn sends_the_secret_only_in_the_private_answer_field() {
+    let request: Request = serde_json::from_value(json!({
+        "id": "req", "actorId": "actor", "title": "Secret", "kind": "secret",
+        "questions": [{"question": "Token"}]
+    }))
+    .unwrap();
+    let secret = QuestionAnswer { text: "  private value  ".into(), ..Default::default() };
+    assert_eq!(answer(&request, &[secret]), Some(json!({
+        "id": "req", "answer": {"allow": true, "secret": "  private value  "}
+    })));
+}
+
+#[test]
+fn uses_a_password_field_and_cancels_on_escape() {
+    with_dialogs(|dialogs, window, cx| {
+        let mut pending = question_snapshot(json!([{"question": "Token"}]));
+        pending["permissions"][0]["kind"] = json!("secret");
+        snapshot(dialogs, pending, window, cx);
+        window.draw(cx).clear(cx);
+        let question = dialogs.read(cx).question.as_ref().unwrap();
+        let Field::Secret(input) = &question.controls[0].field else {
+            panic!("Secret request must use the masked input");
+        };
+        assert!(input.read(cx).context_menu_capabilities().is_masked());
+        press("escape", window, cx);
+        assert!(dialogs.read(cx).question.is_none());
+        assert!(dialogs.read(cx).sending.contains("req"));
+    });
 }
 
 #[test]
@@ -244,5 +275,46 @@ fn ctrl_enter_submits_a_typed_answer_and_shift_enter_does_not() {
             press("ctrl-enter", window, cx);
             cx.defer(move |cx| assert!(dialogs.read(cx).sending.contains("req")));
         });
+    });
+}
+
+#[test]
+fn deferred_question_restores_choices_and_text_after_switching_sessions() {
+    with_dialogs(|dialogs, window, cx| {
+        let mut original = question_snapshot(json!([
+            {"question":"Pick", "options":["a","b"], "multiple":true},
+            {"question":"Explain"}
+        ]));
+        original["conversation"] = json!({"id":"one"});
+        snapshot(dialogs, original.clone(), window, cx);
+        dialogs.update(cx, |dialogs, cx| {
+            let question = dialogs.question.as_mut().unwrap();
+            question.select(1, window, cx);
+            question.go(1, window, cx);
+            let Field::Free(input) = &question.controls[1].field else {
+                panic!("Expected the free answer field");
+            };
+            input.update(cx, |input, cx| input.set_value("Some text", window, cx));
+            question.answers[1].text = "Some text".into();
+            dialogs.dismiss(false, window, cx);
+        });
+
+        snapshot(dialogs, json!({"conversation":{"id":"two"},"permissions":[]}), window, cx);
+        snapshot(dialogs, original.clone(), window, cx);
+        assert!(dialogs.read(cx).question.is_none());
+        super::reopen("req", window, cx);
+
+        let question = dialogs.read(cx).question.as_ref().unwrap();
+        assert_eq!(question.step, 1);
+        assert_eq!(question.answer().unwrap()["answer"]["answers"], json!({"Pick":"b","Explain":"Some text"}));
+        let Field::Free(input) = &question.controls[1].field else {
+            panic!("Expected the restored free answer field");
+        };
+        assert_eq!(input.read(cx).value().as_str(), "Some text");
+
+        dialogs.update(cx, |dialogs, cx| dialogs.dismiss(false, window, cx));
+        snapshot(dialogs, json!({"conversation":{"id":"one"},"permissions":[]}), window, cx);
+        snapshot(dialogs, original, window, cx);
+        assert!(dialogs.read(cx).question.as_ref().unwrap().answer().is_none());
     });
 }

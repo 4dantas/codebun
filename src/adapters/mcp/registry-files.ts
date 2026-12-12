@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { writeAtomic } from "./write-atomic";
+import { writePrivateFile } from "./secret-store";
 
 export function registryRoot(): string {
   const custom = process.env.CODEBUN_REGISTRY_DIR?.trim() || process.env.CODEBUN_HOME?.trim();
@@ -24,5 +24,21 @@ export async function readJsonArray<T>(file: string): Promise<T[]> {
 }
 
 export async function writeJson(file: string, content: unknown) {
-  await writeAtomic(file, JSON.stringify(content, null, 2) + "\n");
+  await writePrivateFile(file, JSON.stringify(content, null, 2) + "\n");
+}
+
+const pendingWrites = new Map<string, Promise<void>>();
+
+export async function withRegistryFile<Outcome>(
+  file: string,
+  operation: () => Promise<Outcome>,
+): Promise<Outcome> {
+  const pending = (pendingWrites.get(file) ?? Promise.resolve()).then(operation);
+  const write = pending.then(() => {}, () => {});
+  pendingWrites.set(file, write);
+  try {
+    return await pending;
+  } finally {
+    if (pendingWrites.get(file) === write) pendingWrites.delete(file);
+  }
 }

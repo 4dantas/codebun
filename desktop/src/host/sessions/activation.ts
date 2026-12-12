@@ -28,25 +28,22 @@ export function activationAddress(
   channel: string,
   env: NodeJS.ProcessEnv,
   uid: number,
+  platform = process.platform,
 ) {
   mkdirSync(state, { recursive: true, mode: 0o700 });
+  const runtime = platform === "linux" ? env.XDG_RUNTIME_DIR : undefined;
   const display =
-    env.DISPLAY?.replace(/\.\d+$/, "") ||
-    env.WAYLAND_DISPLAY ||
-    env.XDG_SESSION_ID ||
-    "";
-  const scope = [
-    uid,
-    env.XDG_RUNTIME_DIR,
-    display,
-    channel,
-    realpathSync(state),
-  ];
+    platform === "linux"
+      ? env.DISPLAY?.replace(/\.\d+$/, "") ||
+        env.WAYLAND_DISPLAY ||
+        env.XDG_SESSION_ID ||
+        ""
+      : "";
+  const scope = [uid, runtime, display, channel, realpathSync(state)];
   const key = createHash("sha256")
     .update(JSON.stringify(scope))
     .digest("hex")
     .slice(0, 32);
-  const runtime = env.XDG_RUNTIME_DIR;
   const local =
     runtime &&
     isAbsolute(runtime) &&
@@ -69,6 +66,22 @@ export function replacedOnDisk(
   }
   const now = statSync(path, { throwIfNoEntry: false });
   return !now || now.ino !== self.ino || now.dev !== self.dev;
+}
+
+export function watchExecutableReplacement(
+  path = process.execPath,
+  platform = process.platform,
+) {
+  if (platform === "linux") return () => replacedOnDisk("/proc/self/exe", path);
+  const initial = statSync(path, { throwIfNoEntry: false });
+  return () => {
+    if (!initial) return false;
+    const current = statSync(path, { throwIfNoEntry: false });
+    return (
+      !current || current.ino !== initial.ino || current.dev !== initial.dev ||
+      current.size !== initial.size || current.mtimeMs !== initial.mtimeMs
+    );
+  };
 }
 
 function isPrivate(path: string, uid: number) {
@@ -255,7 +268,7 @@ export async function activate(
   intent: WindowIntent,
   open: (intent: WindowIntent) => Promise<unknown>,
   requestId = randomUUID(),
-  replaced = replacedOnDisk,
+  replaced = watchExecutableReplacement(),
 ): Promise<Activation> {
   privateDirectory(dirname(address), uid);
   const socket = `${address}.sock`;

@@ -113,7 +113,11 @@ impl SettingsView {
             let id = id.to_owned();
             div()
                 .id(("settings-tab", index))
+                .role(Role::Tab)
+                .aria_label(label.to_owned())
+                .aria_selected(selected)
                 .tab_index(0)
+                .focus_visible(|style| style.bg(if selected { theme.chrome } else { theme.raised }).shadow(kit::focus_ring(theme)))
                 .h(theme.control.md)
                 .px(px(8.))
                 .flex()

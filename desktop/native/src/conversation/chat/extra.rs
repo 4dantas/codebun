@@ -1,3 +1,4 @@
+use crate::design::glyph::Glyph;
 use crate::design::kit;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -168,7 +169,7 @@ impl ChatView {
                     .tooltip(crate::design::key_badge::plain_tooltip(hint))
                     .child(kit::icon(glyph, theme.icon.xs, color))
             })
-            .on_click(move |_, _, cx| signal(&model, "file", json!({ "path": path, "preview": true }), cx))
+            .on_click(move |_, _, cx| signal(&model, "file", json!({ "path": path }), cx))
     }
 
     pub(super) fn pinned(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
@@ -248,7 +249,7 @@ impl ChatView {
     }
 }
 
-fn render_change_count(key: &'static str, mark: Svg, count: usize, color: Hsla, singular: &str, plural: &str) -> Stateful<Div> {
+fn render_change_count(key: &'static str, mark: Glyph, count: usize, color: Hsla, singular: &str, plural: &str) -> Stateful<Div> {
     let hint = SharedString::from(format!("{count} {}", if count == 1 { singular } else { plural }));
     div()
         .id(key)

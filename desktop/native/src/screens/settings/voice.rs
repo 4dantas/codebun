@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::design::format::bytes;
 use super::ui;
-use crate::design::i18n::pick;
+use crate::design::i18n::{effort_label, pick};
 use crate::design::kit;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
@@ -156,7 +156,7 @@ impl Voice {
         let mut rows = div().flex().flex_col().child(ui::row(pick(locale_code, "Quem atende", "Who answers"), None, &theme).child(picker));
         if !efforts.is_empty() {
             let mut options = vec![option("", pick(locale_code, "Automático", "Automatic"))];
-            options.extend(efforts.iter().map(|effort| option(effort.clone(), effort.clone())));
+            options.extend(efforts.iter().map(|effort| option(effort.clone(), effort_label(effort, locale_code).to_owned())));
             let on_pick = ui::pick_handler(move |this: &mut Self, value: SharedString, window, cx| {
                 this.set_agent(engine.as_deref(), model.as_deref(), (!value.is_empty()).then_some(value.as_ref()), window, cx);
             });
@@ -223,14 +223,14 @@ impl Voice {
         );
         let speaker = self.speaker_picker(settings, is_voice_ready, locale, cx);
         let speed = ui::stepper(
-            "voice-speed", settings["speed"].as_f64().unwrap_or(1.), (0.5, 2., 0.05), Self::change_number_setting("speed", 1.), cx,
+            "voice-speed", settings["speed"].as_f64().unwrap_or(1.), (0.5, 2., 0.05), locale, Self::change_number_setting("speed", 1.), cx,
         );
         let language = self.spoken_language_picker(settings, locale, cx);
-        let tones = self.tone_controls(settings, &theme, cx);
+        let tones = self.tone_controls(settings, locale, &theme, cx);
         let sensitivity = self.sensitivity_picker(settings, locale, cx);
         let silence_seconds = settings["silenceMs"].as_f64().unwrap_or(800.) / 1000.;
         let pause = div().flex().items_center().gap(px(8.))
-            .child(ui::stepper("voice-silence", silence_seconds, (0.3, 5., 0.1), Self::change_number_setting("silenceMs", 1000.), cx))
+            .child(ui::stepper("voice-silence", silence_seconds, (0.3, 5., 0.1), locale, Self::change_number_setting("silenceMs", 1000.), cx))
             .child(div().text_color(theme.subtle).child("s"));
 
         div().flex().flex_col()
@@ -293,13 +293,13 @@ impl Voice {
         ui::select("voice-language", languages, settings["language"].as_str().unwrap_or("auto"), false, Self::choose_text_setting("language"), cx)
     }
 
-    fn tone_controls(&self, settings: &Value, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn tone_controls(&self, settings: &Value, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let are_tones_enabled = settings["tones"] == true;
         let volume_percent = (settings["toneLevel"].as_f64().unwrap_or(0.) * 100.).round();
         div().flex().items_center().gap(px(12.))
             .when(are_tones_enabled, |controls| controls.child(
                 div().flex().items_center().gap(px(8.))
-                    .child(ui::stepper("voice-tone", volume_percent, (1., 100., 1.), Self::change_number_setting("toneLevel", 0.01), cx))
+                    .child(ui::stepper("voice-tone", volume_percent, (1., 100., 1.), locale, Self::change_number_setting("toneLevel", 0.01), cx))
                     .child(div().text_color(theme.subtle).child("%")),
             ))
             .child(Switch::new("voice-tones").checked(are_tones_enabled)

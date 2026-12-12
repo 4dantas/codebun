@@ -1,4 +1,6 @@
 mod spoken_drawing;
+mod playback;
+mod paper;
 mod canvas;
 mod gestures;
 mod persistence;
@@ -169,7 +171,9 @@ pub struct Board {
     load: LoadState,
     mtime: f64,
     revision: u64,
-    revealed_elements: Option<usize>,
+    playback: Option<playback::DrawingPlayback>,
+    pub(super) ai_activity: bool,
+    pub(super) style_collapsed: bool,
     dirty: bool,
     saving: bool,
     read_only: bool,
@@ -209,7 +213,9 @@ impl Board {
             load: LoadState::Ready,
             mtime: 0.,
             revision: 0,
-            revealed_elements: None,
+            playback: None,
+            ai_activity: false,
+            style_collapsed: false,
             dirty: false,
             saving: false,
             read_only: false,
@@ -260,23 +266,21 @@ impl Board {
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
-        self.changed_with_reveal(self.scene.elements.len(), cx);
+        self.playback = None;
+        self.record_scene_change(cx);
     }
 
-    fn changed_with_reveal(&mut self, first_added: usize, cx: &mut Context<Self>) {
+    fn record_scene_change(&mut self, cx: &mut Context<Self>) {
         self.undone.clear();
         self.dirty = true;
         self.revision += 1;
-        let first_frame = first_added + 1;
-        self.revealed_elements = (first_frame < self.scene.elements.len()).then_some(first_frame);
-        self.reveal_spoken_elements(cx);
         self.saved = None;
         cx.emit(BoardEvent::Changed);
         self.draw(cx);
         cx.notify();
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn undo(&mut self, cx: &mut Context<Self>) {
         self.step_history(false, cx);
     }
 

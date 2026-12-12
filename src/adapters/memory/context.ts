@@ -20,7 +20,10 @@ export function memoryStore(
     (root) => root.id === rootId && root.available,
   );
   if (!root) throw new Error(memoryT("unavailable"));
-  return new MemoryStore(join(root.path, ".codebun", "memory"));
+  return new MemoryStore(projectMemoryDirectory(root.path));
+}
+export function projectMemoryDirectory(rootPath: string) {
+  return join(rootPath, ".codebun", "memory");
 }
 export function memoryContext(core: MemoryContext, rootId: string) {
   const blocks = (["user", "project"] as const)

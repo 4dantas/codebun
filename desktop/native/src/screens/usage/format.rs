@@ -1,35 +1,19 @@
 use serde_json::Value;
 
+pub use crate::design::format::date_time;
 use crate::design::format::number;
-
-pub fn date_time(iso: &str, locale: &str) -> String {
-    match chrono::DateTime::parse_from_rfc3339(iso) {
-        Ok(date) => date_time_in(&date.with_timezone(&chrono::Local).naive_local(), locale),
-        Err(_) => String::new(),
-    }
-}
-
-fn date_time_in(date: &chrono::NaiveDateTime, locale: &str) -> String {
-    use chrono::{Datelike as _, Timelike as _};
-    let (year, month, day) = (date.year(), date.month0() as usize, date.day());
-    let (hour, minute) = (date.hour(), date.minute());
-    if locale == "pt" {
-        let name = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"][month];
-        format!("{day} de {name}. de {year}, {hour:02}:{minute:02}")
-    } else {
-        let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][month];
-        let meridiem = if hour < 12 { "AM" } else { "PM" };
-        format!("{name} {day}, {year}, {}:{minute:02} {meridiem}", (hour + 11) % 12 + 1)
-    }
-}
 
 fn finite(value: &Value) -> Option<f64> {
     value.as_f64().filter(|value| value.is_finite())
 }
 
+pub(super) fn reported_used_percent(window: &Value) -> Option<f64> {
+    finite(&window["usedPercent"]).filter(|used| (0. ..=MAX_REPORTED_USAGE_PERCENT).contains(used))
+}
+
 pub fn used_percent(window: &Value) -> Option<f64> {
-    if let Some(used) = finite(&window["usedPercent"]) {
-        return (0. ..=FULL_PERCENT).contains(&used).then_some(used);
+    if window["usedPercent"].is_number() {
+        return reported_used_percent(window);
     }
     let (remaining, limit) = (finite(&window["remaining"])?, finite(&window["limit"])?);
     (limit > 0. && remaining >= 0. && remaining <= limit).then(|| FULL_PERCENT - remaining / limit * FULL_PERCENT)
@@ -42,6 +26,7 @@ pub enum Pressure {
     Error,
 }
 
+const MAX_REPORTED_USAGE_PERCENT: f64 = 1000.;
 const WARNING_USAGE_PERCENT: f64 = 70.;
 const CRITICAL_USAGE_PERCENT: f64 = 90.;
 const MIN_DISPLAYED_PERCENT: f64 = 0.1;
@@ -93,7 +78,8 @@ pub fn sum_usage(rows: &[UsageRow], key: &str) -> (Option<f64>, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Pressure, UsageRow, date_time_in, percent, pressure, sum_usage, used_percent};
+    use super::{Pressure, UsageRow, percent, pressure, sum_usage, used_percent};
+    use crate::design::format::date_time_in;
     use serde_json::json;
 
     #[test]
@@ -106,13 +92,23 @@ mod tests {
     #[test]
     fn windows_stay_unknown_rather_than_invented() {
         assert_eq!(used_percent(&json!({"usedPercent": 38})), Some(38.));
-        assert_eq!(used_percent(&json!({"usedPercent": 130})), None);
+        assert_eq!(used_percent(&json!({"usedPercent": 130})), Some(130.));
         assert_eq!(used_percent(&json!({"remaining": 25, "limit": 100})), Some(75.));
         assert_eq!(used_percent(&json!({"remaining": 25})), None);
         assert_eq!(percent(0.04, "en"), "<0.1");
         assert_eq!(percent(99.95, "pt"), ">99,9");
         assert_eq!(percent(61., "en"), "61");
         assert_eq!((pressure(69.), pressure(70.), pressure(90.)), (Pressure::Ok, Pressure::Warning, Pressure::Error));
+    }
+
+    #[test]
+    fn reported_usage_allows_overages_up_to_a_sanity_limit() {
+        assert_eq!(used_percent(&json!({"usedPercent": 1e9})), None);
+        assert_eq!(used_percent(&json!({"usedPercent": 1001})), None);
+        assert_eq!(used_percent(&json!({"usedPercent": 1000})), Some(1000.));
+        let overage = used_percent(&json!({"usedPercent": 130.5})).unwrap();
+        assert_eq!(percent(overage, "pt"), "130,5");
+        assert_eq!(pressure(overage), Pressure::Error);
     }
 
     #[test]

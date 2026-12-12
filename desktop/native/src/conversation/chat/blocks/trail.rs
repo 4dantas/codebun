@@ -87,6 +87,7 @@ pub fn trail_items(
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrailPart {
     pub text: String,
+    pub compact: String,
     pub kind: Option<ItemKind>,
     pub failed: bool,
 }
@@ -109,6 +110,7 @@ pub fn trail_summary(items: &[TrailItem], locale: &str) -> Vec<TrailPart> {
         };
         parts.push(TrailPart {
             text,
+            compact: (seconds > 0).then(|| duration(seconds)).unwrap_or_default(),
             kind: None,
             failed: false,
         });
@@ -143,6 +145,7 @@ pub fn trail_summary(items: &[TrailItem], locale: &str) -> Vec<TrailPart> {
             let word = plural(locale, count, portuguese, english);
             parts.push(TrailPart {
                 text: format!("{count} {word}"),
+                compact: count.to_string(),
                 kind: Some(kind),
                 failed: false,
             });
@@ -157,6 +160,7 @@ pub fn trail_summary(items: &[TrailItem], locale: &str) -> Vec<TrailPart> {
         let word = plural(locale, failed, ("falhou", "falharam"), ("failed", "failed"));
         parts.push(TrailPart {
             text: format!("{failed} {word}"),
+            compact: failed.to_string(),
             kind: None,
             failed: true,
         });

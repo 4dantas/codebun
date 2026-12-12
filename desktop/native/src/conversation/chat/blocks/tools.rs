@@ -32,6 +32,8 @@ pub struct ToolStep {
     pub kind: Option<ToolKind>,
     pub target: Option<String>,
     pub detail: Option<String>,
+    pub server: Option<String>,
+    pub progress: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub fn parse_step(text: &str) -> ToolStep {
             kind,
             target: step["target"].as_str().map(str::to_owned),
             detail: step["detail"].as_str().map(str::to_owned),
+            server: step["server"].as_str().map(str::to_owned),
+            progress: step["progress"].as_str().map(str::to_owned),
         };
     }
     ToolStep {

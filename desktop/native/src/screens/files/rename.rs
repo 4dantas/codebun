@@ -119,6 +119,7 @@ impl Files {
         let reply = client.request("rename", json!({ "path": path, "line": line, "character": character, "newName": new_name }), cx);
         let open_texts = self.open_tab_texts(cx);
         let model = self.model.clone();
+        let locale = model.read(cx).store.locale().to_owned();
         Some(cx.spawn(async move |_, cx| {
             let edits_by_path = reply.await?;
             let mut changes = Vec::new();
@@ -129,10 +130,7 @@ impl Files {
                     None => {
                         let read = cx.update(|cx| model.read(cx).call("fileRead", json!({ "path": path }), cx));
                         let disk = read.await?;
-                        if disk["truncated"] == true || disk["binary"] == true {
-                            return Err(format!("{path}: grande demais ou binário / too large or binary"));
-                        }
-                        (disk["text"].as_str().unwrap_or_default().to_owned(), disk["mtimeMs"].as_f64())
+                        read_rename_target(path, &disk, &locale)?
                     }
                 };
                 changes.push(FileRename { path: path.clone(), edits, original_text, disk_mtime });
@@ -183,6 +181,14 @@ impl Files {
         })
         .detach();
     }
+}
+
+fn read_rename_target(path: &str, disk: &Value, locale: &str) -> Result<(String, Option<f64>), String> {
+    if disk["truncated"] == true || disk["binary"] == true {
+        let reason = pick(locale, "grande demais ou binário", "too large or binary");
+        return Err(format!("{path}: {reason}"));
+    }
+    Ok((disk["text"].as_str().unwrap_or_default().to_owned(), disk["mtimeMs"].as_f64()))
 }
 
 impl Rename {
@@ -372,10 +378,18 @@ mod tests {
     use serde_json::json;
 
     use super::super::Files;
-    use super::{RenameStage, word_at};
+    use super::{RenameStage, read_rename_target, word_at};
     use crate::host::bridge::Bridge;
     use crate::host::model::Model;
     use crate::design::theme::Theme;
+
+    #[test]
+    fn rename_target_errors_use_only_the_current_locale() {
+        for disk in [json!({"binary": true}), json!({"truncated": true})] {
+            assert_eq!(read_rename_target("file.ts", &disk, "pt").unwrap_err(), "file.ts: grande demais ou binário");
+            assert_eq!(read_rename_target("file.ts", &disk, "en").unwrap_err(), "file.ts: too large or binary");
+        }
+    }
 
     #[test]
     fn a_rename_over_two_files_is_reviewed_then_applied() {

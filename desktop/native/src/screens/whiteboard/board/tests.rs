@@ -140,9 +140,57 @@ fn spoken_drawings_apply_atomically_and_undo_as_a_single_edit() {
             let invalid = json!([{"kind":"ellipse","width":100,"height":50},{"kind":"unknown"}]);
             assert!(board.apply_spoken_drawing(invalid, board.revision, cx).is_err());
             assert_eq!(board.scene.live().count(), 3);
+            assert!(board.apply_spoken_drawing(json!([]), board.revision, cx).is_err(), "an empty plan tells the user nothing was drawn");
+            assert_eq!(board.scene.live().count(), 3);
             board.undo(cx);
             assert_eq!(board.scene.live().count(), 0);
-            assert!(board.revealed_elements.is_none());
+            assert!(!board.is_presenting());
+        });
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn drawing_playback_advances_in_order_with_existing_elements_visible() {
+    platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(false);
+        let board = cx.new(|cx| Board::new(Scene::empty(), None, "pt".into(), cx));
+        board.update(cx, |board, cx| {
+            board.scene.add_text(0., 0., "Antes", "#000");
+            let drawing = json!([{"kind":"rectangle","width":120,"height":70,"label":"Início"},{"kind":"arrow","width":50}]);
+            board.apply_spoken_drawing(drawing, board.revision, cx).unwrap();
+            assert_eq!(board.scene.live().count(), 4);
+            for element_index in 1..5 {
+                assert_eq!(board.playback.as_ref().unwrap().element_index, element_index);
+                assert_eq!(board.advance_playback(cx), element_index < 4, "the cursor fades for one more step after the last shape");
+            }
+            assert!(!board.is_presenting());
+            board.undo(cx);
+            assert_eq!(board.scene.live().count(), 1);
+            let long_drawing: Vec<_> = (0..100).map(|column| json!({"kind":"rectangle","x":column * 40,"width":30,"height":30})).collect();
+            board.apply_spoken_drawing(json!(long_drawing), board.revision, cx).unwrap();
+            let mut step_count = 0;
+            while board.advance_playback(cx) {
+                step_count += 1;
+            }
+            assert!(step_count <= 41, "a long drawing reveals several shapes per step to stay within the time budget");
+        });
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn reduced_motion_applies_the_whole_drawing_immediately() {
+    platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        let board = cx.new(|cx| Board::new(Scene::empty(), None, "pt".into(), cx));
+        board.update(cx, |board, cx| {
+            let drawing = json!([{"kind":"rectangle","width":120,"height":70,"label":"Início"}]);
+            board.apply_spoken_drawing(drawing, board.revision, cx).unwrap();
+            assert_eq!(board.scene.live().count(), 2);
+            assert!(!board.is_presenting());
         });
         cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
     });

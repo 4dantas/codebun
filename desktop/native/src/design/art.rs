@@ -16,6 +16,7 @@ pub enum Art {
     Error,
     Usage,
     Delegates,
+    Whiteboard,
 }
 
 impl Art {
@@ -28,6 +29,7 @@ impl Art {
             Art::Error => include_str!("../../assets/art/error.svg"),
             Art::Usage => include_str!("../../assets/art/usage.svg"),
             Art::Delegates => include_str!("../../assets/art/delegates.svg"),
+            Art::Whiteboard => include_str!("../../assets/art/whiteboard.svg"),
         }
     }
 }
@@ -126,7 +128,7 @@ mod tests {
     #[test]
     fn every_drawing_is_painted_with_theme_colours_and_parses() {
         let theme = Theme::default();
-        for art in [Art::OpenFolder, Art::ConnectAgents, Art::Conversation, Art::Sessions, Art::Error, Art::Usage, Art::Delegates] {
+        for art in [Art::OpenFolder, Art::ConnectAgents, Art::Conversation, Art::Sessions, Art::Error, Art::Usage, Art::Delegates, Art::Whiteboard] {
             let painted_svg = paint_svg_tokens(art.svg_source(), &theme);
             assert!(!painted_svg.contains("var("), "{art:?} kept a token");
             assert!(painted_svg.contains("rgba("), "{art:?} has no colour");
@@ -137,8 +139,7 @@ mod tests {
 
 pub(crate) fn engine_mark(engine: &str, size: f32, theme: &Theme) -> AnyElement {
     let Some(icon) = theme.agents.icon(engine) else {
-        return svg().path(SharedString::new_static("icons/Bot.svg")).size(px(size))
-            .flex_shrink_0().text_color(theme.muted).into_any_element();
+        return super::kit::icon("Bot", px(size), theme.muted).into_any_element();
     };
     if icon.preserves_colors {
         return img(ImageSource::Resource(Resource::Embedded(icon.path.clone())))

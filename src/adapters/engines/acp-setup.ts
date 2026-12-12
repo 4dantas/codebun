@@ -11,6 +11,7 @@ import {
 } from "./acp-models";
 import type { AcpSessionState } from "./acp-state";
 import type { AcpAgent } from "./acp";
+import { acpMessageKey } from "./acp-messages";
 
 const nameValuePairs = (record: Record<string, string> | undefined) =>
   Object.entries(record || {}).map(([name, value]) => ({ name, value }));
@@ -40,7 +41,7 @@ export function acpMcpServers(
       });
     else {
       if (!init.agentCapabilities?.mcpCapabilities?.http)
-        throw new Error(t(`${engine}.noMcpHttp`));
+        throw new Error(t(acpMessageKey(engine, "noMcpHttp")));
       servers.push({
         type: "http",
         name,
@@ -107,7 +108,7 @@ export async function selectMode(
   if (target)
     await rpc.request("session/set_mode", { sessionId, modeId: target.id });
   else if (options.mode === "plan")
-    throw new Error(t(`${agent.engine}.noPlanMode`));
+    throw new Error(t(acpMessageKey(agent.engine, "noPlanMode")));
 }
 
 export function configSetter(rpc: RpcProcess, acpState: AcpSessionState) {
@@ -142,7 +143,7 @@ export async function selectModel(
       modelId: requested,
     });
   } else if (!agent.modelFromCli)
-    throw new Error(t(`${agent.engine}.modelNotAnnounced`));
+    throw new Error(t(acpMessageKey(agent.engine, "modelNotAnnounced")));
 }
 
 export async function applyEffort(
@@ -157,7 +158,7 @@ export async function applyEffort(
     const cursor = engine === "cursor";
     const config = cursor ? cursorEffortConfig : thoughtConfig;
     const thought = config(acpState.configOptions);
-    if (!thought) throw new Error(t(`${engine}.noEffortConfig`));
+    if (!thought) throw new Error(t(acpMessageKey(engine, "noEffortConfig")));
     const value = cursor
       ? configChoices(thought).find(
           (choice) => cursorEffort(choice.value) === settings.effort,
@@ -166,7 +167,7 @@ export async function applyEffort(
     if (!value) throw new Error(t("settings.effortNotAnnounced"));
     await configSetter(rpc, acpState)(thought.id, value);
     if (config(acpState.configOptions)?.currentValue !== value)
-      throw new Error(t(`${engine}.effortUnconfirmed`));
+      throw new Error(t(acpMessageKey(engine, "effortUnconfirmed")));
   }
   return settings;
 }

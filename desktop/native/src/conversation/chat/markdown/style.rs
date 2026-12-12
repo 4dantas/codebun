@@ -12,6 +12,7 @@ pub(super) const BLOCK_GAP: f32 = 8.;
 
 const LIST_INDENT: f32 = 20.;
 const BULLET_SIZE: f32 = 21.;
+const TABLE_CELL_MIN_DIGITS: f32 = 12.;
 
 pub(super) fn code_body(theme: &Theme, rem_size: Pixels) -> TextViewStyle {
     let mut code = code(theme);
@@ -20,7 +21,7 @@ pub(super) fn code_body(theme: &Theme, rem_size: Pixels) -> TextViewStyle {
 }
 
 pub(super) fn table_body(theme: &Theme, window: &Window) -> (TextViewStyle, Pixels) {
-    let mut font = font(theme.sans.clone());
+    let mut font = theme.prose_font();
     font.features = TABULAR_NUMERALS.clone();
     let zero = window.text_system().layout_width(
         window.text_system().resolve_font(&font),
@@ -28,7 +29,7 @@ pub(super) fn table_body(theme: &Theme, window: &Window) -> (TextViewStyle, Pixe
         '0',
     );
 
-    let min_cell_width = zero * 7.;
+    let min_cell_width = zero * TABLE_CELL_MIN_DIGITS;
     let mut container = table(theme).font(font).border_0().rounded(px(0.));
     container.overflow.x = Some(Overflow::Hidden);
     let style = prose(theme, window.rem_size(), true)

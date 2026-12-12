@@ -14,15 +14,19 @@ use crate::host::store::Ui;
 use crate::host::store::Store;
 use crate::design::theme::Theme;
 use super::popup_menu::Popup;
+use super::project_editor::ProjectTarget;
 use super::recent::Recent;
 use super::commands::{list, navigate, new_session, reload, run_command, run_then, text_at, toggle_inspector, toggle_panel, toggle_sidebar};
 use crate::design::key_badge::{keys, tooltip, tooltip_with_shortcut};
-use super::popup_menu::{entry_with_icon_size, icon_or_check_mark, menu_at, toggle_menu, with_menu_width};
+use super::popup_menu::{is_menu_open, entry_with_icon_size, icon_or_check_mark, menu_at, toggle_menu, with_menu_width};
 use super::recent::{open_paths, recent_entries};
 use super::views::{ViewItem, gear_items, menu_views, tab_items};
-use super::widgets::{ghost_button, icon, icon_colors, square_button};
+use super::widgets::{focus_control, icon, icon_colors, menu_trigger, square_button};
+use super::workspace_menu::project_menu_actions;
 
 const TITLE_TAB_PADDING: Pixels = px(2.);
+const TRAFFIC_LIGHT_SPACE: Pixels = px(80.);
+const MAX_WORKSPACE_NAME_WIDTH: Pixels = px(200.);
 
 pub(super) const BUN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168.2 100"><g transform="translate(14 0) skewX(-14)" fill="none" stroke="black"><rect x="12" y="12" width="141.1" height="76" rx="38" stroke-width="24"/><path d="M73.5 31.6 63.5 68.4M103.9 31.6 93.9 68.4" stroke-width="10.9" stroke-linecap="round"/></g></svg>"#;
 
@@ -31,6 +35,7 @@ pub(super) struct TitleState {
     is_portuguese: bool,
     welcome: bool,
     workspace_id: SharedString,
+    workspace_name: SharedString,
     view: String,
     panel: bool,
     remote: bool,
@@ -66,6 +71,7 @@ fn read_title_state(store: &Store, views: Rc<TitleViews>) -> TitleState {
         is_portuguese: locale == "pt",
         welcome: store.snapshot.get("welcome").and_then(Value::as_bool).unwrap_or(false),
         workspace_id: text_at(store, "/conversation/workspace/id"),
+        workspace_name: text_at(store, "/conversation/workspace/name"),
         view: store.ui.view.clone(),
         panel: store.ui.panel,
         remote: store.ui.remote,
@@ -126,7 +132,7 @@ impl TitleBarCallbacks {
             .item(entry_with_icon_size(icon_size, pick(locale, "Abrir…", "Open…"), "Ctrl+O", Some("FileText"), move |window, cx| {
                 (self.pick_file)(&file_model, window, cx)
             }))
-            .item(entry_with_icon_size(icon_size, pick(locale, "Abrir workspace…", "Open workspace…"), "Ctrl+Shift+O", Some("FolderOpen"), move |window, cx| {
+            .item(entry_with_icon_size(icon_size, pick(locale, "Abrir projeto…", "Open project…"), "Ctrl+Shift+O", Some("FolderOpen"), move |window, cx| {
                 run_command(&workspace_model, "workspacePick", Value::Null, window, cx)
             }))
     }
@@ -373,6 +379,9 @@ impl TitleBarView {
             if !recent.is_empty() {
                 menu = callbacks.open_recent_submenu(menu, &model, recent, locale, window, cx);
             }
+            if let Some(project) = ProjectTarget::current(&model.read(cx).store.snapshot) {
+                menu = project_menu_actions(menu, &model, Some(project), cx);
+            }
             menu = callbacks.search_entries(menu.separator(), &model, locale, icon_size).separator();
             menu = view_submenu(menu, &model, view_menu, locale, window, cx).separator();
             let (extensions_model, settings_model) = (model.clone(), model.clone());
@@ -416,9 +425,11 @@ impl TitleBarView {
 }
 
 fn control(id: &'static str, name: &str, label: &'static str, hover_bg: Hsla, hover_fg: Hsla, theme: &Theme) -> Stateful<Div> {
-    div()
+    let button = div()
         .id(id)
         .group("button")
+        .role(Role::Button)
+        .aria_label(label)
         .w(px(40.))
         .h_full()
         .flex()
@@ -427,7 +438,8 @@ fn control(id: &'static str, name: &str, label: &'static str, hover_bg: Hsla, ho
         .hover(move |style| style.bg(hover_bg))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .tooltip(tooltip(label))
-        .child(icon(name, false, theme.icon.sm, theme.muted, hover_fg))
+        .child(icon(name, false, theme.icon.sm, theme.muted, hover_fg));
+    focus_control(button, theme)
 }
 
 impl TitleBarView {
@@ -435,13 +447,28 @@ impl TitleBarView {
         if self.state.is_portuguese { "pt" } else { "en" }
     }
 
-    fn left_side(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn left_side(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let shows_tabs = !self.bare && !self.state.welcome;
         title_side()
             .gap(px(6.))
+            .when(cfg!(target_os = "macos") && !window.is_fullscreen(), |side| side.pl(TRAFFIC_LIGHT_SPACE))
             .child(svg().data(BUN).w(px(23.5)).h(px(14.)).ml(px(12.)).mr(px(6.)).flex_shrink_0().text_color(theme.accent))
+            .when(shows_tabs && !self.state.workspace_name.is_empty(), |this| this.child(self.workspace_name(theme)))
             .when(shows_tabs, |this| this.child(self.view_tabs(theme)))
             .when(!self.bare, |this| this.child(self.app_menu_button(theme, cx)))
+            .children(window_drag_space("left-window-drag-space"))
+    }
+
+    fn workspace_name(&self, theme: &Theme) -> Div {
+        div()
+            .min_w_0()
+            .max_w(MAX_WORKSPACE_NAME_WIDTH)
+            .mr(px(6.))
+            .truncate()
+            .text_size(theme.text_sm.size)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg)
+            .child(self.state.workspace_name.clone())
     }
 
     fn view_tabs(&self, theme: &Theme) -> Div {
@@ -465,7 +492,7 @@ impl TitleBarView {
         let (thumb, on_thumb, pressed) = (theme.fg, theme.app, theme.active);
         let current = id == self.state.view;
         let model = self.model.clone();
-        div()
+        let tab = div()
             .id(("tab", index))
             .group("button")
             .role(Role::Tab)
@@ -482,33 +509,30 @@ impl TitleBarView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .tooltip(tooltip_with_shortcut(label.clone(), shortcut.clone()))
             .on_click(move |_, _, cx| navigate(&model, &id, cx))
-            .child(icon(glyph, current, theme.icon.sm, if current { on_thumb } else { muted }, if current { on_thumb } else { fg }))
+            .child(icon(glyph, current, theme.icon.sm, if current { on_thumb } else { muted }, if current { on_thumb } else { fg }));
+        focus_control(tab, theme)
     }
 
     fn app_menu_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (muted, fg) = icon_colors(false, theme);
-        div()
-            .relative()
-            .child(
-                ghost_button("app-menu", title_control_height(theme), false, pick(self.locale(), "Menu do aplicativo", "Application menu"), theme)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            this.toggle_app_menu(window, cx);
-                        }),
-                    )
-                    .child(icon("HamburgerMenu", false, theme.icon.sm, muted, fg)),
-            )
-            .children(menu_at(&self.open, "app", Anchor::TopLeft))
+        let control = focus_control(square_button("app-menu", title_control_height(theme), false, theme), theme)
+            .child(icon("HamburgerMenu", false, theme.icon.sm, muted, fg));
+        let label = pick(self.locale(), "Menu do aplicativo", "Application menu");
+        let title_bar = cx.entity();
+        let trigger = menu_trigger(control, is_menu_open(&self.open, "app"), label, move |window, cx| {
+            title_bar.update(cx, |bar, cx| bar.toggle_app_menu(window, cx));
+        });
+        div().relative().child(trigger).children(menu_at(&self.open, "app", Anchor::TopLeft))
     }
 
     fn search_field(&self, width: f32, theme: &Theme) -> Stateful<Div> {
         let (muted, pressed) = (theme.muted, theme.active);
         let model = self.model.clone();
-        div()
+        let label = pick(self.locale(), "Buscar", "Search");
+        let search = div()
             .id("search")
+            .role(Role::Button)
+            .aria_label(label)
             .on_click(move |_, _, cx| model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.palette = true)))
             .w(px(width))
             .h(title_control_height(theme))
@@ -524,8 +548,9 @@ impl TitleBarView {
             .hover(move |style| style.bg(pressed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(kit::icon("Search", theme.icon.sm, theme.subtle))
-            .child(div().flex_1().min_w_0().truncate().child(pick(self.locale(), "Buscar", "Search")))
-            .child(keys("Ctrl K", theme).h((theme.control.xs - px(6.)).min(theme.title_bar_height)))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(keys("Ctrl K", theme).h((theme.control.xs - px(6.)).min(theme.title_bar_height)));
+        focus_control(search, theme)
     }
 
     fn terminal_button(&self, theme: &Theme) -> Stateful<Div> {
@@ -533,7 +558,8 @@ impl TitleBarView {
         let (color, hover) = icon_colors(panel, theme);
         let model = self.model.clone();
         let label = pick(self.locale(), "Mostrar ou ocultar o terminal", "Show or hide the terminal");
-        square_button("terminal", title_control_height(theme), panel, theme)
+        focus_control(square_button("terminal", title_control_height(theme), panel, theme), theme)
+            .aria_label(label)
             .tooltip(tooltip_with_shortcut(label.into(), Some("Ctrl `".into())))
             .on_click(move |_, _, cx| toggle_panel(&model, cx))
             .child(icon("PanelBottom", false, theme.icon.sm, color, hover))
@@ -544,22 +570,14 @@ impl TitleBarView {
         let gear_on = self.state.views.gear.iter().any(|view| view.id == self.state.view);
         let names = self.state.views.gear.iter().map(|view| view.label.as_str()).collect::<Vec<_>>().join(" · ");
         let label = attention_label(&names, self.state.attention, self.locale());
-        div()
-            .relative()
-            .child(
-                ghost_button("settings", title_control_height(theme), false, label, theme)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            this.toggle_gear(window, cx);
-                        }),
-                    )
-                    .child(icon("Settings", gear_on, theme.icon.sm, if gear_on { fg } else { muted }, fg))
-                    .when(self.state.attention.is_some(), |this| this.child(alert(theme))),
-            )
-            .children(menu_at(&self.open, "gear", Anchor::TopRight))
+        let control = focus_control(square_button("settings", title_control_height(theme), false, theme), theme)
+            .child(icon("Settings", gear_on, theme.icon.sm, if gear_on { fg } else { muted }, fg))
+            .when(self.state.attention.is_some(), |this| this.child(alert(theme)));
+        let title_bar = cx.entity();
+        let trigger = menu_trigger(control, is_menu_open(&self.open, "gear"), label, move |window, cx| {
+            title_bar.update(cx, |bar, cx| bar.toggle_gear(window, cx));
+        });
+        div().relative().child(trigger).children(menu_at(&self.open, "gear", Anchor::TopRight))
     }
 
     fn window_controls(&self, theme: &Theme) -> Div {
@@ -586,12 +604,13 @@ impl TitleBarView {
         title_side()
             .justify_end()
             .gap(px(2.))
+            .children(window_drag_space("right-window-drag-space"))
             .when(!self.bare, |this| {
                 this.child(self.terminal_button(theme))
                     .child(self.gear_button(theme, cx))
-                    .child(div().mx(px(6.)).w(px(1.)).h(px(16.)).bg(theme.line))
+                    .when(!cfg!(target_os = "macos"), |row| row.child(div().mx(px(6.)).w(px(1.)).h(px(16.)).bg(theme.line)))
             })
-            .child(self.window_controls(theme))
+            .when(!cfg!(target_os = "macos"), |row| row.child(self.window_controls(theme)))
     }
 }
 
@@ -608,12 +627,16 @@ fn title_side() -> Div {
     div().flex_1().flex_basis(px(0.)).min_w_0().h_full().flex().items_center()
 }
 
+fn window_drag_space(id: &'static str) -> Option<Stateful<Div>> {
+    cfg!(windows).then(|| div().id(id).flex_1().h_full().window_control_area(WindowControlArea::Drag))
+}
+
 impl Render for TitleBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let width = window.viewport_size().width;
         let search_width = if width <= px(760.) { 160. } else if width <= px(900.) { 224. } else { 320. };
-        let left = self.left_side(&theme, cx);
+        let left = self.left_side(&theme, window, cx);
         let search = self.search_field(search_width, &theme);
         let right = self.right_side(&theme, cx);
 
@@ -631,7 +654,11 @@ impl Render for TitleBarView {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _| {
                     if event.click_count == 2 {
-                        window.zoom_window();
+                        if cfg!(target_os = "macos") {
+                            window.titlebar_double_click();
+                        } else if !cfg!(windows) {
+                            window.zoom_window();
+                        }
                     } else {
                         this.pressed = true;
                     }

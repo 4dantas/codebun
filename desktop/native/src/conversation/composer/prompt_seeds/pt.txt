@@ -1,0 +1,160 @@
+por que este teste falha só no CI e passa na minha máquina?
+explique esta função de ordenação
+corrija o bug que faz o login deslogar o usuário depois de cinco minutos
+se o build passar, abra um PR com um resumo das mudanças
+revise o diff da branch atual e aponte riscos de regressão
+refatore o serviço de pagamentos para separar a validação da cobrança
+o que causa esse erro de timeout ao conectar no banco?
+rode o linter e corrija os avisos que forem simples
+adicione paginação na listagem de pedidos e atualize os testes
+escreva testes para o caso em que o carrinho está vazio
+compare usar fila ou cron para enviar os e-mails de cobrança
+investigue por que a memória cresce sem parar depois de algumas horas
+crie uma migração que adicione a coluna de status na tabela de usuários
+resuma o que mudou desde a última tag
+onde essa configuração é lida em tempo de execução?
+atualize as dependências com vulnerabilidade conhecida e veja se algo quebra
+faça o botão de salvar ficar desabilitado enquanto a requisição está em andamento
+escreva a mensagem de commit para as mudanças que estão em stage
+documente os parâmetros da rota de login no README
+por que essa query está lenta com muitos registros?
+primeiro reproduza o bug com um teste, depois corrija
+mostre onde o token de sessão é validado
+planeje como migrar o módulo de relatórios para a nova API sem downtime
+o pipeline de CI está quebrando no passo de lint, descubra o motivo
+renomeie esse hook para deixar claro que ele carrega os dados do perfil
+quais arquivos precisam mudar para suportar o modo escuro?
+remova o código morto deste módulo, mas confirme antes que ninguém usa
+explique a diferença entre essas duas implementações de cache
+se os testes unitários passarem, rode também os de integração
+faça um rebase interativo para juntar os commits de ajuste
+descubra por que o formulário limpa os campos ao dar erro de validação
+adicione um índice que acelere a busca por e-mail
+liste os endpoints que ainda não têm testes
+traduza as mensagens de erro da tela de cadastro para inglês
+como funciona o fluxo de renovação do token neste projeto?
+corrija o layout quebrado da tabela em telas pequenas
+desfaça o último commit mas mantenha as alterações no working tree
+meça quanto tempo leva a inicialização do app e proponha melhorias
+esse warning de depreciação vem de qual pacote?
+extraia a lógica de formatação de datas para um utilitário compartilhado
+por que o webhook está sendo chamado duas vezes?
+revise só os arquivos de teste desse diff
+crie um script que popule o banco local com dados de exemplo
+quero entender como os eventos chegam até o componente da lista
+troque a chamada síncrona por assíncrona na leitura do arquivo de configuração
+procure no código tudo que depende da variável de ambiente de produção
+a pipeline de deploy falhou, leia o log e diga o que aconteceu
+adicione tratamento de erro quando a API externa retornar 500
+simplifique este componente, ele tem estado demais
+gere o changelog a partir dos commits desde a versão anterior
+tem algum vazamento de recurso nesse loop de leitura?
+mova a validação de CPF para uma função pura com testes
+quais são os trade-offs de guardar a sessão em cookie ou em banco?
+corrija o teste instável que falha uma vez a cada dez execuções
+mostre o histórico dessa função para entender por que ela mudou
+abra uma branch nova para a correção do relatório mensal
+analise o tamanho do bundle e diga o que dá para cortar
+implemente o botão de exportar para CSV na tela de relatórios
+o que esse trecho de regex está tentando capturar?
+confira se a migração é reversível
+descubra qual commit introduziu essa regressão no filtro de busca
+escreva um teste de contrato para a integração com o gateway de pagamento
+use cache para evitar chamar a mesma consulta várias vezes por requisição
+tem alguma variável sem uso nesse arquivo?
+pesquise a melhor forma de lidar com fuso horário nesse projeto
+dê uma olhada nos logs de erro de hoje e agrupe por causa
+adicione um estado de carregamento na tela de detalhes do pedido
+deixe o README com instruções claras para subir o ambiente local
+por que o hot reload parou de funcionar depois da atualização?
+faça um squash dos três últimos commits com uma mensagem melhor
+valide se todos os campos obrigatórios estão sendo checados no backend
+divida esta função de 200 linhas em partes menores
+precisamos de um endpoint para listar as notificações não lidas
+confira se o teste de snapshot ainda faz sentido ou só gera ruído
+configure o CI para rodar os testes em paralelo
+explique como o roteamento decide qual tela mostrar
+crie um componente de modal acessível com foco preso e fechamento por Esc
+o deploy de ontem alterou o comportamento do carrinho, ache a causa
+reduza as consultas repetidas na tela inicial
+liste os TODOs antigos que já foram resolvidos
+ajuste o contraste dos botões para passar na checagem de acessibilidade
+por que o cache não é invalidado quando o produto é editado?
+cherry-pick o commit da correção para a branch de release
+faça um diagnóstico do que está deixando o build tão lento
+adicione validação de tamanho máximo no upload de imagens
+quais testes cobrem a regra de desconto para clientes antigos?
+migre esses testes de callbacks para async await
+verifique se a mudança de esquema quebra algum consumidor da API
+escreva um guia curto de como contribuir com o projeto
+corrija a ordenação da lista, ela está considerando maiúsculas e minúsculas
+como posso testar esse job agendado sem esperar o horário real?
+revise as permissões da rota de administração
+isso é um bug ou o comportamento esperado do componente?
+se houver conflito no merge, resolva mantendo a versão da main
+atualize a versão do Node usada no CI e no Dockerfile
+mostre os arquivos que mais mudaram nos últimos três meses
+reescreva a query com join para evitar o N+1
+quero um exemplo de como usar este hook em outra tela
+o que acontece se o usuário perder a conexão no meio do envio?
+extraia as strings fixas da interface para o arquivo de traduções
+verifique a cobertura de testes do módulo de autenticação
+adicione logs estruturados na rotina de importação
+faça o scroll voltar ao topo ao trocar de página
+por que o container sobe mas a aplicação não responde na porta esperada?
+substitua essa biblioteca de datas por uma solução nativa
+dê uma segunda opinião sobre esta abordagem antes de eu implementar
+confira se o arquivo de lock está consistente com o manifesto de dependências
+crie um teste que reproduza a corrida entre duas requisições simultâneas
+documente as variáveis de ambiente necessárias para rodar o serviço
+descreva em poucas linhas o que esta branch faz
+inclua a nova rota no menu lateral e proteja com permissão
+faça a busca ignorar acentos
+qual é o caminho mais curto entre a requisição e o banco nesse fluxo?
+reverta a mudança de ontem no serviço de estoque, ela causou lentidão
+revise os nomes das funções deste arquivo e proponha melhores
+o teste de integração passa sozinho, mas falha na suíte inteira, investigue
+configure o prettier para respeitar o estilo que já existe no projeto
+gere dados falsos para testar a tela com mil itens
+tire o comentário desatualizado e deixe o nome da função explicar
+verifique se a senha está sendo gravada com hash seguro
+implemente retry com espera exponencial nas chamadas de rede
+mostre um resumo dos erros do último build
+faça a tela de configurações salvar sozinha ao sair de cada campo
+como eu reproduzo esse bug de forma determinística?
+junte as duas funções parecidas em uma só
+adicione um arquivo de exemplo com as variáveis de ambiente
+veja se o Dockerfile pode ficar menor usando build em múltiplos estágios
+quais partes do código ainda usam a API antiga de autenticação?
+corrija o vazamento de memória no listener que nunca é removido
+escreva a descrição do PR com contexto, motivação e como testar
+teste manualmente o fluxo de recuperação de senha e me conte o que viu
+confirme que o rollback da migração restaura os dados
+por que o contador de notificações fica negativo?
+adicione um atalho de teclado para abrir a busca
+limpe os imports não utilizados em todo o projeto
+verifique se o serviço aguenta mil requisições por segundo
+prepare a release: atualize a versão, o changelog e crie a tag
+troque o spinner por um esqueleto de carregamento na lista
+me explique esse stack trace passo a passo
+procure funções com complexidade alta e sugira por onde começar
+faça o checkout da branch do colega e rode o projeto para eu ver
+a data aparece um dia antes na tela, é problema de fuso?
+adicione uma flag para desligar o recurso novo sem precisar de deploy
+ache todos os lugares onde o status do pedido é comparado como texto
+veja se o erro 403 vem da API ou do proxy
+implemente a exclusão lógica de usuários em vez de apagar do banco
+revise a acessibilidade do formulário de checkout
+quero um plano em etapas para trocar o banco de dados sem parar o sistema
+rode só os testes que mudaram desde a última execução
+dê nomes melhores às variáveis dessa rotina de cálculo de frete
+confira se a documentação da API ainda bate com o comportamento real
+o que mudou entre a versão instalada e a mais nova dessa biblioteca?
+corrija o alinhamento dos ícones na barra de ferramentas
+escreva um script de backup do banco que rode toda madrugada
+avalie se vale a pena trocar essa dependência por uma implementação própria
+por que o modal fecha sozinho quando clico dentro dele?
+inclua no teste o caso de e-mail com letras maiúsculas
+veja se o cálculo de juros arredonda do jeito certo
+mostre quem chama a rotina de limpeza de sessões antigas
+agrupe as constantes soltas do arquivo em um objeto de configuração

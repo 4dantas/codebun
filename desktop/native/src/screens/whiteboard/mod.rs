@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::prelude::FluentBuilder as _;
 use base64::Engine as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -10,16 +10,17 @@ use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::{Model, ModelEvent};
 use crate::design::raster::hex;
-use crate::screens::previews::tool;
+use crate::screens::previews::{DISABLED_TOOL_OPACITY, tool};
 use crate::design::theme::Theme;
 
+pub mod annotation;
 pub mod board;
 pub mod geometry;
 mod ops;
 mod panel;
 mod rough;
 mod speech;
-pub use speech::accept_speech;
+pub use speech::accept_drawing_request;
 pub mod scene;
 
 use board::Board;
@@ -35,14 +36,24 @@ fn board(model: &Entity<Model>, cx: &mut App) -> Entity<Whiteboard> {
         return entity.clone();
     }
     let locale = model.read(cx).store.locale().to_owned();
+    let conversation = model.read(cx).store.conversation_id().unwrap_or_default().to_owned();
     let board = cx.new(|cx| Board::new(scene::Scene::empty(), None, locale.clone(), cx));
     let model = model.clone();
     let entity = cx.new(|cx| {
-        cx.observe(&board, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&model, |_, _, event: &ModelEvent, cx| {
-            if matches!(event, ModelEvent::Changed(changed) if changed.snapshot) { cx.notify(); }
+        let board_changes = cx.observe(&board, Whiteboard::drawing_updated);
+        cx.subscribe(&model, |this: &mut Whiteboard, model, event: &ModelEvent, cx| {
+            if matches!(event, ModelEvent::Changed(changed) if changed.snapshot) {
+                let store = &model.read(cx).store;
+                let (locale, conversation) = (store.locale().to_owned(), store.conversation_id().unwrap_or_default().to_owned());
+                if this.locale != locale {
+                    this.locale = locale.clone();
+                    this.board.update(cx, |board, cx| { board.locale = locale; cx.notify(); });
+                }
+                this.select_conversation(conversation, cx);
+                cx.notify();
+            }
         }).detach();
-        Whiteboard { model, board, locale, status: None, attaching: false, drawings: speech::DrawingQueue::default() }
+        Whiteboard { model, board, board_changes, conversation, scenes: HashMap::new(), locale, status: None, attaching: false, drawings: speech::DrawingQueue::default() }
     });
     cx.default_global::<Boards>().0.insert(key, (entity.clone(), false));
     entity
@@ -70,26 +81,32 @@ pub fn docked(model: &Entity<Model>, cx: &App) -> Option<AnyView> {
     docked.then(|| entity.clone().into())
 }
 
-pub fn discard_pending_speech(model: &Entity<Model>, cx: &mut App) {
+pub fn discard_pending_drawings(model: &Entity<Model>, cx: &mut App) {
     if let Some((whiteboard, _)) = cx.try_global::<Boards>().and_then(|boards| boards.0.get(&model.entity_id())).cloned() {
-        whiteboard.update(cx, |whiteboard, cx| whiteboard.end_drawing_session(cx));
+        whiteboard.update(cx, |whiteboard, cx| whiteboard.discard_drawings(cx));
     }
 }
 
 pub fn close_dock(model: &Entity<Model>, cx: &mut App) {
-    discard_pending_speech(model, cx);
+    discard_pending_drawings(model, cx);
     set_docked(model, false, cx);
 }
 
-pub fn attach(model: &Entity<Model>, png: Vec<u8>, cx: &mut App) -> Task<Result<(), String>> {
+fn attach_to_draft(model: &Entity<Model>, conversation: String, png: Vec<u8>, drawing: String, cx: &mut App) -> Task<Result<(), String>> {
     let prefix = pick(model.read(cx).store.locale(), "quadro", "whiteboard");
-    let name = format!("{prefix}-{}.png", chrono::Local::now().format("%Y-%m-%dT%H-%M-%S"));
-    let encoded_png = base64::engine::general_purpose::STANDARD.encode(png);
-    let answer = model.read(cx).call("attachBytes", json!({ "name": name, "base64": encoded_png }), cx);
+    let name = format!("{prefix}-{}", chrono::Local::now().format("%Y-%m-%dT%H-%M-%S-%3f"));
+    let attach_copy = |extension: &str, bytes: &[u8]| {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        model.read(cx).call("attachBytes", json!({ "name": format!("{name}.{extension}"), "base64": encoded }), cx)
+    };
+    let image = attach_copy("png", &png);
+    let editable = attach_copy("excalidraw", drawing.as_bytes());
     let model = model.clone();
     cx.spawn(async move |cx| {
-        let attachment = answer.await?;
-        model.update(cx, |_, cx| cx.emit(ModelEvent::Other("restoreDraft".into(), json!({ "text": "", "attachments": [attachment] }))));
+        let (image, drawing) = futures::try_join!(image, editable)?;
+        model.update(cx, |_, cx| cx.emit(ModelEvent::Other("agent:attachments".into(), json!({
+            "conversationId": conversation, "attachments": [image, drawing],
+        }))));
         Ok(())
     })
 }
@@ -115,6 +132,32 @@ mod tests {
     use super::write_atomic;
 
     #[test]
+    fn switching_conversations_restores_only_their_own_drawing() {
+        use super::*;
+        use crate::host::bridge::Bridge;
+        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), std::time::Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            model.update(cx, |model, _| model.store.snapshot = json!({"conversation":{"id":"first"}}));
+            let whiteboard = board(&model, cx);
+            whiteboard.update(cx, |whiteboard, cx| {
+                whiteboard.board.update(cx, |drawing, _| { drawing.scene.add("rectangle", 0., 0., "#000"); });
+                whiteboard.select_conversation("second".into(), cx);
+                assert!(whiteboard.board.read(cx).scene().elements.is_empty());
+                whiteboard.board.update(cx, |drawing, _| { drawing.scene.add("ellipse", 0., 0., "#000"); });
+                whiteboard.select_conversation("first".into(), cx);
+                assert_eq!(whiteboard.board.read(cx).scene().elements[0]["type"], "rectangle");
+                whiteboard.select_conversation("second".into(), cx);
+                assert_eq!(whiteboard.board.read(cx).scene().elements[0]["type"], "ellipse");
+            });
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
     fn saving_replaces_the_drawing_only_when_the_write_succeeds() {
         let dir = std::env::temp_dir().join(format!("codebun-wb-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("taken.excalidraw")).unwrap();
@@ -131,6 +174,9 @@ mod tests {
 pub struct Whiteboard {
     model: Entity<Model>,
     board: Entity<Board>,
+    board_changes: Subscription,
+    conversation: String,
+    scenes: HashMap<String, scene::Scene>,
     locale: String,
     status: Option<String>,
     attaching: bool,
@@ -138,6 +184,24 @@ pub struct Whiteboard {
 }
 
 impl Whiteboard {
+    fn select_conversation(&mut self, conversation: String, cx: &mut Context<Self>) {
+        if conversation == self.conversation {
+            return;
+        }
+        self.board.update(cx, |board, cx| board.commit_text(cx));
+        let previous = self.board.read(cx).scene();
+        if !previous.elements.is_empty() {
+            self.scenes.insert(self.conversation.clone(), previous.clone());
+        }
+        let scene = self.scenes.remove(&conversation).unwrap_or_else(scene::Scene::empty);
+        self.board = cx.new(|cx| Board::new(scene, None, self.locale.clone(), cx));
+        self.board_changes = cx.observe(&self.board, Whiteboard::drawing_updated);
+        self.conversation = conversation;
+        self.status = None;
+        self.attaching = false;
+        self.drawings = speech::DrawingQueue::default();
+    }
+
     fn folder(&self, cx: &App) -> PathBuf {
         let snapshot = &self.model.read(cx).store.snapshot;
         let workspace = snapshot.pointer("/conversation/workspace");
@@ -158,11 +222,13 @@ impl Whiteboard {
         let prefix = pick(&self.locale, "quadro", "whiteboard");
         let path = cx.prompt_for_new_path(&self.folder(cx), Some(&format!("{prefix}-{stamp}.excalidraw")));
         let locale = self.locale.clone();
+        let board_id = self.board.entity_id();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
             let target = path.clone();
             let written = cx.background_spawn(async move { write_atomic(&target, &json) }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.board.entity_id() != board_id { return; }
                 this.status = Some(match written {
                     Ok(()) => format!("{} {}.", pick(&locale, "Salvo em", "Saved to"), path.display()),
                     Err(error) => error.to_string(),
@@ -186,13 +252,19 @@ impl Whiteboard {
         };
         self.attaching = true;
         self.status = None;
-        let sent = attach(&self.model, png, cx);
+        let board_id = self.board.entity_id();
+        let drawing = self.board.read(cx).scene().visible_drawing_json();
+        let sent = attach_to_draft(&self.model, self.conversation.clone(), png, drawing, cx);
         cx.spawn(async move |this, cx| {
             let sent = sent.await;
             let _ = this.update(cx, |this, cx| {
+                if this.board.entity_id() != board_id { return; }
                 this.attaching = false;
                 match sent {
-                    Ok(()) => this.close(cx),
+                    Ok(()) => {
+                        this.status = Some(pick(&this.locale, "Quadro anexado ao rascunho", "Whiteboard attached to draft").into());
+                        if this.maximized(cx) { open_dock(&this.model, cx); }
+                    }
                     Err(error) => this.status = Some(error),
                 }
                 cx.notify();
@@ -207,7 +279,7 @@ impl Whiteboard {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.end_drawing_session(cx);
+        self.discard_drawings(cx);
         set_docked(&self.model, false, cx);
         if self.maximized(cx) {
             self.model.update(cx, |model, cx| model.navigate("agent", cx));
@@ -224,29 +296,38 @@ impl Whiteboard {
     }
 }
 
+const SEPARATOR_HEIGHT: Pixels = px(16.);
+
 pub(super) fn separator(theme: &Theme) -> Div {
-    div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(theme.line_subtle)
+    div().w(px(1.)).h(SEPARATOR_HEIGHT).mx(px(4.)).bg(theme.line_subtle)
+}
+
+pub(super) fn island(theme: &Theme) -> Div {
+    div()
+        .bg(theme.surface).border_1().border_color(theme.line_subtle).rounded(theme.radius_xl).shadow_lg()
+        .occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 impl Whiteboard {
-    fn floating_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn screen_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = &self.locale;
-        let maximized = self.maximized(cx);
-        let can_insert = !self.attaching && self.board.read(cx).scene().extent().is_some();
-        let screen_controls = maximized.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .child(separator(theme))
-                .child(
-                    tool("wb-maximize", "PanelRight", pick(locale, "Voltar ao painel lateral", "Restore to side panel"), false, true, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_maximized(cx))),
-                )
-                .child(tool("wb-close", "X", pick(locale, "Fechar", "Close"), false, true, theme).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
-        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(separator(theme))
+            .child(
+                tool("wb-maximize", "PanelRight", pick(locale, "Voltar ao painel lateral", "Restore to side panel"), false, true, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_maximized(cx))),
+            )
+            .child(tool("wb-close", "X", pick(locale, "Fechar", "Close"), false, true, theme).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+    }
+
+    fn attach_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let locale = &self.locale;
+        let can_attach = !self.conversation.is_empty() && !self.attaching && self.board.read(cx).scene().extent().is_some();
         let hover = theme.hover;
-        let insert = div()
+        div()
             .id("wb-insert-context")
             .flex()
             .items_center()
@@ -258,59 +339,52 @@ impl Whiteboard {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg)
             .child(kit::icon("MessageSquarePlus", theme.icon.sm, theme.accent))
-            .child(pick(locale, "Inserir no contexto", "Insert into context"))
-            .map(|button| match can_insert {
-                true => button.cursor_pointer().hover(move |button| button.bg(hover)).on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
-                false => button.opacity(0.4),
-            });
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .p(px(4.))
-            .rounded(theme.radius_xl)
-            .border_1()
-            .border_color(theme.line_subtle)
-            .bg(theme.surface)
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.recording_controls(theme, cx))
-            .child(separator(theme))
-            .child(insert)
-            .children(screen_controls);
-        div()
-            .absolute()
-            .bottom(px(12.))
-            .right(px(12.))
-            .max_w(px(360.))
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(6.))
-            .when_some(self.status.clone(), |column, text| {
-                column.child(
-                    div()
-                        .max_w_full()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_full()
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.line_subtle)
-                        .truncate()
-                        .text_size(theme.text_xs.size)
-                        .text_color(theme.muted)
-                        .child(text),
-                )
+            .role(Role::Button)
+            .aria_label(pick(locale, "Anexar imagem e desenho editável ao rascunho", "Attach image and editable drawing to draft"))
+            .tooltip(crate::design::key_badge::plain_tooltip(pick(locale, "Anexar PNG e desenho editável (.excalidraw)", "Attach PNG and editable drawing (.excalidraw)")))
+            .child(if self.attaching { pick(locale, "Anexando…", "Attaching…") } else { pick(locale, "Anexar ao chat", "Attach to chat") })
+            .map(|button| match can_attach {
+                true => button
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |button| button.bg(hover))
+                    .focus_visible(|button| button.bg(hover).shadow(kit::focus_ring(theme)))
+                    .on_click(cx.listener(|this, _, _, cx| this.attach(cx))),
+                false => button.opacity(DISABLED_TOOL_OPACITY),
             })
-            .child(actions)
+    }
+
+    fn board_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let locale = &self.locale;
+        let actions = div().flex().items_center().gap(px(4.))
+            .child(tool("wb-save-as", "Save", pick(locale, "Salvar desenho como arquivo", "Save drawing as file"), false, true, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))))
+            .child(self.attach_button(theme, cx))
+            .when(self.maximized(cx), |actions| actions.child(self.screen_controls(theme, cx)));
+        let activity = self.activity_label(cx);
+        div().flex_shrink_0().flex().flex_col().gap(px(6.))
+            .border_t_1().border_color(theme.line_subtle).bg(theme.surface).px(px(10.)).py(px(7.))
+            .when_some(self.status.clone(), |column, message| column.child(
+                div().text_size(theme.text_xs.size).text_color(theme.fg).child(message)))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(4.))
+                .child(div().flex().items_center().gap(px(6.)).when_some(activity, |row, label| row
+                    .child(kit::icon("Sparkles", theme.icon.sm, theme.info))
+                    .child(div().text_size(theme.text_xs.size).text_color(theme.info).child(label))))
+                .child(actions))
     }
 }
 
 impl Render for Whiteboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let actions = self.floating_actions(&theme, cx);
+        let has_activity = self.activity_label(cx).is_some();
+        if self.board.read(cx).ai_activity != has_activity {
+            self.board.update(cx, |board, cx| {
+                board.ai_activity = has_activity;
+                cx.notify();
+            });
+        }
+        let actions = self.board_footer(&theme, cx);
         div()
             .relative()
             .size_full()

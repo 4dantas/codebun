@@ -6,11 +6,19 @@ export interface ReadOnlySession {
   model?: string;
   effort?: string;
   instructions: string;
+  canReadWorkspace?: boolean;
 }
 
 export async function readOnlyTurn(
   adapter: EngineAdapter,
-  { actorId, rootPath, model, effort, instructions }: ReadOnlySession,
+  {
+    actorId,
+    rootPath,
+    model,
+    effort,
+    instructions,
+    canReadWorkspace,
+  }: ReadOnlySession,
   prompt: string,
   timeoutMs: number,
 ) {
@@ -22,6 +30,7 @@ export async function readOnlyTurn(
       roots: [rootPath],
       mode: "plan",
       readOnly: true,
+      canReadWorkspace,
       model,
       effort,
       instructions,

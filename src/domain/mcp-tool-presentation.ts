@@ -1,0 +1,172 @@
+import { t, type CoreKey } from "../i18n/core";
+import type { ToolKind } from "./types";
+
+export const CODEBUN_SERVER = "codebun";
+const MAX_TARGET_LENGTH = 160;
+
+type ToolArguments = Record<string, unknown> | undefined;
+
+const targetArguments: Record<string, readonly string[]> = {
+  spawn_agent: ["name", "prompt"],
+  wait_agent: ["task_id"],
+  interrupt_agent: ["task_id"],
+  review_changes: ["task_id"],
+  apply_changes: ["task_id"],
+  send_message: ["target"],
+  remember: ["summary"],
+  recall: ["query"],
+  forget: ["id"],
+  search_history: ["query"],
+  show_in_panel: ["url", "path"],
+  draw_on_whiteboard: ["request"],
+  read_skill: ["name"],
+  ask_principal: ["message"],
+  ask_delegate: ["message"],
+  ask_user: ["title"],
+  request_secret: ["label"],
+  update_mcp_server: ["name"],
+  propose_model_profile: ["family"],
+  update_goal: ["status"],
+  tool_search: ["query"],
+};
+
+const agentTargetTools: ReadonlySet<string> = new Set([
+  "wait_agent",
+  "interrupt_agent",
+  "review_changes",
+  "apply_changes",
+  "send_message",
+]);
+
+const dispatchTool = "tool_call";
+
+export const codebunToolNames = [
+  "spawn_agent",
+  "wait_agent",
+  "send_message",
+  "review_changes",
+  "apply_changes",
+  "list_agents",
+  "interrupt_agent",
+  "get_goal",
+  "update_goal",
+  "update_goal_steps",
+  "remember",
+  "recall",
+  "forget",
+  "search_history",
+  "get_context",
+  "show_in_panel",
+  "draw_on_whiteboard",
+  "get_diagnostics",
+  "get_editor_state",
+  "list_skills",
+  "read_skill",
+  "propose_model_profile",
+  "exit_plan_mode",
+  "ask_principal",
+  "ask_delegate",
+  "ask_user",
+  "request_secret",
+  "update_mcp_server",
+  "tool_search",
+] as const;
+
+export interface McpToolName {
+  server: string;
+  tool: string;
+}
+
+export interface McpToolPresentation {
+  kind: ToolKind;
+  title: string;
+  progress?: string;
+  target?: string;
+  targetIsAgent?: boolean;
+  server: string;
+}
+
+const providerPrefix = /^(?:mcp__|mcp[_:.]|functions[.:/])/i;
+const singleUnderscorePrefix = /^mcp_(?!_)/i;
+const separator = /^(.+?)(?:__|[.:/])(.+)$/;
+const codebunPrefixed = new RegExp(
+  `^${CODEBUN_SERVER}[-_.:/]+(${[...codebunToolNames, dispatchTool].join("|")})$`,
+  "i",
+);
+
+export function parseMcpToolName(
+  rawName: string,
+  knownServers: readonly string[] = [],
+): McpToolName | undefined {
+  const name = rawName.trim();
+  const withoutNamespace = name.replace(/^functions\./i, "");
+  const qualifiedName = providerPrefix.test(withoutNamespace) ? withoutNamespace : name;
+  const unprefixed = qualifiedName.replace(providerPrefix, "");
+  const codebun = codebunPrefixed.exec(unprefixed);
+  if (codebun) return { server: CODEBUN_SERVER, tool: codebun[1]!.toLowerCase() };
+  if (singleUnderscorePrefix.test(qualifiedName))
+    return parseSingleUnderscoreName(unprefixed, knownServers);
+  if (unprefixed === qualifiedName) return undefined;
+  const parts = separator.exec(unprefixed);
+  return parts ? { server: parts[1]!, tool: parts[2]! } : undefined;
+}
+
+function parseSingleUnderscoreName(
+  name: string,
+  knownServers: readonly string[],
+): McpToolName | undefined {
+  let server = "";
+  for (const knownServer of [CODEBUN_SERVER, ...knownServers])
+    if (knownServer.length > server.length && name.startsWith(`${knownServer}_`))
+      server = knownServer;
+  if (!server) {
+    const explicitParts = separator.exec(name);
+    if (explicitParts) return { server: explicitParts[1]!, tool: explicitParts[2]! };
+  }
+  server ||= name.split("_", 1)[0] ?? "";
+  const tool = name.slice(server.length + 1).replace(/^_/, "");
+  return server && tool ? { server, tool } : undefined;
+}
+
+export function humanizeToolName(tool: string): string {
+  const words = tool.replace(/[_\-.]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function readTarget(tool: string, args: ToolArguments): string | undefined {
+  for (const key of targetArguments[tool] ?? []) {
+    const value = args?.[key];
+    if (typeof value !== "string") continue;
+    const firstLine = value.trim().split("\n")[0]!.slice(0, MAX_TARGET_LENGTH);
+    if (firstLine) return firstLine;
+  }
+  return undefined;
+}
+
+export function describeMcpTool(
+  { server, tool }: McpToolName,
+  args: ToolArguments,
+): McpToolPresentation {
+  if (server === CODEBUN_SERVER && tool === dispatchTool) {
+    const innerTool = typeof args?.name === "string" ? args.name.trim() : "";
+    const innerArguments = args?.arguments;
+    if (innerTool && innerTool !== dispatchTool)
+      return describeMcpTool({ server, tool: innerTool }, readToolArguments(innerArguments));
+  }
+  if (server === CODEBUN_SERVER && (codebunToolNames as readonly string[]).includes(tool))
+    return {
+      kind: tool === "spawn_agent" ? "delegate" : "other",
+      title: t(`mcp.${tool}.done` as CoreKey),
+      progress: t(`mcp.${tool}.now` as CoreKey),
+      target: readTarget(tool, args),
+      ...(agentTargetTools.has(tool) ? { targetIsAgent: true } : {}),
+      server,
+    };
+  return { kind: "other", title: `${server} · ${humanizeToolName(tool)}`, server };
+}
+
+function readToolArguments(args: unknown): ToolArguments {
+  return args && typeof args === "object" && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : undefined;
+}

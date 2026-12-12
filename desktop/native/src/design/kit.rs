@@ -5,8 +5,28 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::design::glyph::Glyph;
 use crate::design::key_badge::tooltip;
 use crate::design::theme::Theme;
+
+pub(crate) fn focus_ring(theme: &Theme) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.), px(0.), theme.overlay).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(0.), theme.accent).spread_radius(px(3.)),
+    ]
+}
+
+pub(crate) fn focusable_choice(button: Stateful<Div>, label: impl Into<SharedString>, is_selected: bool, theme: &Theme) -> Stateful<Div> {
+    button
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_toggled(is_selected.into())
+        .tab_index(0)
+        .focus_visible(|style| {
+            let style = if is_selected { style } else { style.bg(theme.raised) };
+            style.shadow(focus_ring(theme))
+        })
+}
 
 pub(crate) const READABLE_PAGE_WIDTH: Pixels = px(896.);
 pub(crate) const WIDE_PAGE_WIDTH: Pixels = px(1024.);
@@ -20,8 +40,8 @@ pub(crate) fn icon_path(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
 }
 
-pub(crate) fn icon(name: &str, size: Pixels, color: Hsla) -> Svg {
-    svg().path(icon_path(name)).size(size).flex_shrink_0().text_color(color)
+pub(crate) fn icon(name: &str, size: Pixels, color: Hsla) -> Glyph {
+    Glyph::new(icon_path(name)).size(size).flex_shrink_0().text_color(color)
 }
 
 pub(crate) fn icon_button(id: impl Into<ElementId>, name: &str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
@@ -223,8 +243,8 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
         let is_selected = selected == Some(option);
         let on_pick = on_pick.clone();
         let hover = theme.fg;
-        div().text_size(theme.text_sm.size).line_height(theme.text_sm.line)
-            .id((id, index))
+        focusable_choice(div().id((id, index)), label, is_selected, theme)
+            .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .h(SEGMENT_HEIGHT)
             .px(SEGMENT_HORIZONTAL_PADDING)
             .flex()
@@ -241,7 +261,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     segmented_track(theme.hover).children(items)
 }
 
-pub(crate) fn file_icon(file_name: &str, icon_size: impl Into<Pixels>, theme: &Theme) -> Svg {
+pub(crate) fn file_icon(file_name: &str, icon_size: impl Into<Pixels>, theme: &Theme) -> Glyph {
     let extension = file_name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase()).unwrap_or_default();
     let (icon_name, color) = match extension.as_str() {
         "ts" | "tsx" | "mts" | "cts" => ("FileCode", theme.info),
@@ -267,6 +287,20 @@ pub(crate) fn file_icon(file_name: &str, icon_size: impl Into<Pixels>, theme: &T
 #[cfg(test)]
 mod shared_widget_tests {
     use super::{Styled, Theme, badge_pill, div, panel, panel_header, px, segmented_track};
+
+    #[test]
+    fn choices_expose_their_label_and_pressed_state() {
+        use super::{AccessibleAction, Element, InteractiveElement, Role, accesskit, focusable_choice};
+        for is_selected in [true, false] {
+            let choice = focusable_choice(div().id("scope"), "Global", is_selected, &Theme::default());
+            assert_eq!(choice.a11y_role(), Some(Role::Button));
+            let mut node = accesskit::Node::new(Role::Button);
+            choice.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Global"));
+            assert_eq!(node.toggled(), Some(is_selected.into()));
+            assert!(node.supports_action(AccessibleAction::Focus));
+        }
+    }
 
     #[test]
     fn badge_keeps_padding_corners_and_ink() {
@@ -295,7 +329,7 @@ mod shared_widget_tests {
         let mut expected_header = div().min_h(theme.control.lg).px(px(12.)).py(px(4.)).flex()
             .items_center().gap(px(8.)).border_b_1().border_color(theme.line_subtle);
         for count in [None, Some(2)] {
-            assert_eq!(panel_header("Workspace", count, &theme).style(), expected_header.style());
+            assert_eq!(panel_header("Project", count, &theme).style(), expected_header.style());
         }
     }
 }

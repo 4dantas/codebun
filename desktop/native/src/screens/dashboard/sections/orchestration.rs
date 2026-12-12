@@ -31,8 +31,8 @@ impl DashboardPainter<'_> {
         let heading = SectionHeading {
             title: self.translate("Subagentes", "Subagents"),
             description: self.translate(
-                "Tarefas delegadas a outros agentes, por motor, e como cada uma terminou.",
-                "Tasks delegated to other agents, by engine, and how each one ended.",
+                "Tarefas delegadas a outros agentes, por agente, e como cada uma terminou.",
+                "Tasks delegated to other agents, by agent, and how each one ended.",
             ),
         };
         self.section(heading, orchestration.approximate, body)

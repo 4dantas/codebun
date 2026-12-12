@@ -1,10 +1,17 @@
 export const windowClass = "CodeBun";
 
-export function linuxEntry(appDirectory: string) {
-  if (/["`$\\\n]/.test(appDirectory))
+export function linuxEntry(appDirectory?: string) {
+  if (appDirectory !== undefined && /["`$\\\n]/.test(appDirectory))
     throw new Error(`Caminho inválido para a entrada: ${appDirectory}`);
+  const locatePackage = appDirectory === undefined
+    ? 'launcher_path=$(realpath -- "$0") || exit 1\ninstall_dir=$(dirname -- "$launcher_path") || exit 1\n'
+    : "";
+  const locateInstall = appDirectory === undefined
+    ? ""
+    : '  install_dir=$(dirname -- "$(realpath -- "$0")")\n';
+  const packageDirectory = appDirectory ?? "$install_dir";
   return `#!/bin/sh
-unset CODEBUN_LAUNCH_DIR
+${locatePackage}unset CODEBUN_LAUNCH_DIR
 if [ "$#" -gt 0 ] && [ "\${1#-}" = "$1" ]; then
   case "$1" in
     /*) CODEBUN_WORKSPACE=$1 ;;
@@ -13,15 +20,14 @@ if [ "$#" -gt 0 ] && [ "\${1#-}" = "$1" ]; then
   export CODEBUN_WORKSPACE
   unset CODEBUN_WELCOME
 elif [ "$#" -eq 0 ] && [ -z "$CODEBUN_WELCOME" ] && [ -z "$CODEBUN_WORKSPACE" ]; then
-  install_dir=$(dirname -- "$(realpath -- "$0")")
-  case "$(pwd -P)" in
+${locateInstall}  case "$(pwd -P)" in
     "$install_dir"|"$install_dir"/*|"$HOME"|"$HOME"/bin|"$HOME"/.local/bin|/) ;;
     *) CODEBUN_LAUNCH_DIR=$(pwd -L); export CODEBUN_LAUNCH_DIR ;;
   esac
 fi
 CODEBUN_UI_APP_ID=\${CODEBUN_UI_APP_ID:-${windowClass}}
 export CODEBUN_UI_APP_ID
-exec "${appDirectory}/bin/bun" "${appDirectory}/Resources/app/bun/native.js" "$@"
+exec "${packageDirectory}/bin/bun" "${packageDirectory}/Resources/app/bun/native.js" "$@"
 `;
 }
 

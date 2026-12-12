@@ -1,73 +1,48 @@
-import type { Conversation, HostContext } from "../api/host";
-import { drawingInstructions, parseDrawingReply, readCallDrawingRequest } from "./speech";
+import type { Conversation } from "../api/host";
+import { drawingInstructions, parseDrawingReply, readDrawingRequest } from "./speech";
 
-interface WhiteboardSpeech {
+interface WhiteboardRequest {
   conversationId: string;
-  speech: string;
-  fromCall: boolean;
+  request: string;
 }
 
-interface DrawingRequest {
-  conversationId: string;
-  speech: string;
+interface DrawingPlanInput extends WhiteboardRequest {
   scene: unknown[];
 }
 
 export interface WhiteboardHost {
   isDisabled(): boolean;
-  featureOffMessage(): string;
   invalidDrawingMessage(): string;
   session(): {
     conversation: Pick<Conversation, "id">;
-    readOnlyTurn: HostContext["readOnlyTurn"];
+    readOnlyTurn(
+      prompt: string,
+      instructions: string,
+      options: { canReadWorkspace: boolean },
+    ): Promise<string>;
   };
-  recording: {
-    start(): Promise<void>;
-    stop(): Promise<unknown>;
-    cancel(): void;
-  };
-  emitSpeech(payload: WhiteboardSpeech): void;
-  toast: HostContext["toast"];
+  sessionContext(): string;
+  emitRequest(payload: WhiteboardRequest): void;
 }
 
 export function createWhiteboardService(host: WhiteboardHost) {
-  function emitDrawingSpeech(speech: string, fromCall: boolean) {
-    if (host.isDisabled()) {
-      host.toast("error", host.featureOffMessage());
-      return;
-    }
-    host.emitSpeech({
-      conversationId: host.session().conversation.id,
-      speech,
-      fromCall,
-    });
-  }
-
   return {
     commands: {
-      whiteboardRecord: () => {
-        if (host.isDisabled()) throw new Error(host.featureOffMessage());
-        return host.recording.start();
-      },
-      whiteboardStop: async () => {
-        await host.recording.stop();
-      },
-      whiteboardCancel: () => host.recording.cancel(),
-      planWhiteboardDrawing: async ({ speech, scene, conversationId }: DrawingRequest) => {
+      planWhiteboardDrawing: async ({ request, scene, conversationId }: DrawingPlanInput) => {
         const session = host.session();
         if (session.conversation.id !== conversationId || host.isDisabled()) return [];
         const reply = await session.readOnlyTurn(
-          JSON.stringify({ speech, scene }),
+          JSON.stringify({ request, scene, session: host.sessionContext() }),
           drawingInstructions,
+          { canReadWorkspace: true },
         );
         return parseDrawingReply(reply, host.invalidDrawingMessage);
       },
     },
-    receiveDictation: (speech: string) => emitDrawingSpeech(speech, false),
-    interceptCallSpeech: (utterance: string) => {
-      const drawing = readCallDrawingRequest(utterance);
-      if (!drawing) return false;
-      emitDrawingSpeech(drawing, true);
+    interceptDrawingCommand: (message: string) => {
+      const request = host.isDisabled() ? undefined : readDrawingRequest(message);
+      if (!request) return false;
+      host.emitRequest({ conversationId: host.session().conversation.id, request });
       return true;
     },
   };

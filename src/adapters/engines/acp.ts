@@ -9,7 +9,7 @@ import {
 } from "./cursor-models";
 import { t } from "../../i18n/core";
 import { nativeAuthenticationError } from "./native-authentication";
-import { agentManifests } from "./manifest";
+import { agentManifest } from "./manifest";
 import { withTimeout } from "./model-settings";
 import { RpcProcess, OutcomeUnknownError } from "./rpc";
 import { buildModelCatalog, modelConfig, thoughtConfig } from "./acp-models";
@@ -32,12 +32,14 @@ import type {
   TurnResult,
   ModelOption,
   AgentUsage,
+  EngineId,
 } from "../../domain/types";
 
 export interface AcpAgent {
-  engine: "antigravity" | "cursor";
+  engine: EngineId;
   executable: string;
   args: string[];
+  env?: Record<string, string>;
   authenticate?: string;
   defaultMode?: string;
   modelFromCli?: boolean;
@@ -167,7 +169,7 @@ async function startAcpSession(
   options: SessionOptions,
   acpState: AcpSessionState,
 ): Promise<NativeSession> {
-  const name = agentManifests[agent.engine].name;
+  const name = agentManifest(agent.engine).name;
   const init = await rpc.request("initialize", {
     protocolVersion: 1,
     clientInfo: { name: "codebun", version: CODEBUN_VERSION },
@@ -308,8 +310,11 @@ export async function openAcpSession(
   options: SessionOptions,
   sink: EventSink,
 ): Promise<NativeSession> {
-  const name = agentManifests[agent.engine].name;
-  const rpc = new RpcProcess(agent.executable, agent.args, options.cwd);
+  const name = agentManifest(agent.engine).name;
+  const rpc = new RpcProcess(agent.executable, agent.args, options.cwd, {
+    ...process.env,
+    ...agent.env,
+  });
   const acpState = new AcpSessionState();
   rpc.handler = acpRequestHandler(agent.engine, name, options, sink, acpState);
   rpc.on("notification", acpUpdateListener(name, sink, acpState));

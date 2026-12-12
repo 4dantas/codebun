@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import type { Message } from "../src/domain/types";
+import { join } from "node:path";
+import type { EngineEvent, Message } from "../src/domain/types";
+import { parseStep } from "../src/domain/tool-step";
+import { AcpSessionState } from "../src/adapters/engines/acp-state";
+import { acpUpdateListener } from "../src/adapters/engines/acp-updates";
 import {
   describeAcpTool,
   describeClaudeTool,
@@ -12,6 +16,11 @@ import {
   searchFiles,
   splitReferences,
 } from "../src/adapters/workspace/composer-content";
+import { loadWorkspace } from "../src/adapters/workspace/load";
+import { Store } from "../src/adapters/storage/store";
+import { createCoordinator } from "../src/composition/local-coordinator";
+import { ConversationResources } from "../desktop/src/host/sessions/conversation-resources";
+import { fakeAdapters, fixture, until } from "./helpers";
 
 test("native tool calls become verb + target steps on every engine", () => {
   expect(shellCommand("bun test\ntrue")).toBe("bun test …");
@@ -33,10 +42,11 @@ test("native tool calls become verb + target steps on every engine", () => {
       engine: "codex",
       prompt: "Rodar testes\ncom detalhes",
     }),
-  ).toMatchObject({ kind: "delegate", target: "codex: Rodar testes" });
+  ).toMatchObject({ kind: "delegate", target: "Rodar testes" });
   expect(describeClaudeTool("mcp__github__list_prs", {})).toEqual({
     kind: "other",
-    title: "github: list_prs",
+    title: "github · List prs",
+    server: "github",
   });
   expect(
     describeCodexItem({
@@ -69,6 +79,99 @@ test("step labels switch tense when the step ends and status reflects the engine
   expect(stepLabel({ title: "github: list_prs", state: "completed" })).toBe(
     "github: list_prs",
   );
+});
+
+test("ACP MCP activity preserves the native edit and location", async () => {
+  const acpState = new AcpSessionState();
+  acpState.mcpServers = [{ name: "team_filesystem" }];
+  const events: EngineEvent[] = [];
+  const receive = acpUpdateListener("Cursor", {
+    emit: (event) => events.push(event),
+    ask: async () => ({ allow: false }),
+  }, acpState);
+  const update = {
+    sessionUpdate: "tool_call",
+    toolCallId: "edit-helper",
+    title: "mcp_team_filesystem_edit_file",
+    kind: "edit",
+    locations: [{ path: "src/a.ts", line: 8 }],
+  };
+  receive("session/update", { update });
+  expect(events[0]).toMatchObject({
+    kind: "edit",
+    title: "team_filesystem · Edit file",
+    target: "src/a.ts",
+    path: "src/a.ts",
+    line: 8,
+    server: "team_filesystem",
+  });
+  expect(describeAcpTool({ ...update, title: "mcp__filesystem__edit_file" })).toMatchObject({
+    kind: "edit",
+    target: "src/a.ts",
+    path: "src/a.ts",
+    line: 8,
+    server: "filesystem",
+  });
+  expect(describeAcpTool({ title: "mcp__codebun__spawn_agent", kind: "other" }).kind).toBe("other");
+
+  const sandbox = await fixture();
+  const store = new Store(join(sandbox.directory, "state/db"));
+  const adapters = fakeAdapters();
+  const core = createCoordinator(store, await loadWorkspace(sandbox.repo), adapters);
+  adapters.codex.hold = true;
+  try {
+    const sending = core.send("Edit a.ts");
+    await until(() => !!adapters.codex.sessions[0]?.wait);
+    const session = adapters.codex.sessions[0]!;
+    const receiveSessionUpdate = acpUpdateListener("Cursor", session.sink, acpState);
+    receiveSessionUpdate("session/update", { update });
+    receiveSessionUpdate("session/update", {
+      update: { sessionUpdate: "tool_call_update", toolCallId: update.toolCallId, status: "completed" },
+    });
+    session.wait!.resolve({ text: "Done", status: "completed" });
+    await sending;
+
+    const resources = new ConversationResources().read(core, core.conversation.id);
+    expect(resources.outputs).toContainEqual({ kind: "file", target: "src/a.ts" });
+  } finally {
+    await core.shutdown();
+    await sandbox.cleanup();
+  }
+});
+
+test("chat resolves agent references and stores search queries verbatim", async () => {
+  const sandbox = await fixture();
+  const store = new Store(join(sandbox.directory, "state/db"));
+  const adapters = fakeAdapters();
+  const core = createCoordinator(store, await loadWorkspace(sandbox.repo), adapters);
+  adapters.codex.hold = true;
+  try {
+    const sending = core.send("Trace the MCP calls");
+    await until(() => !!adapters.codex.sessions[0]?.wait);
+    const session = adapters.codex.sessions[0]!;
+    const actorId = core.main.id;
+    session.sink.emit({
+      type: "tool", id: "message", state: "running",
+      ...describeClaudeTool("mcp__codebun__send_message", { target: actorId, message: "Continue" }),
+    });
+    session.sink.emit({ type: "tool", id: "message", title: "", state: "completed" });
+    session.sink.emit({
+      type: "tool", id: "history", state: "completed",
+      ...describeClaudeTool("mcp__codebun__tool_call", { name: "search_history", arguments: { query: actorId } }),
+    });
+    session.wait!.resolve({ text: "Done", status: "completed" });
+    await sending;
+
+    const steps = core.messages().filter((message) => message.role === "activity").map((message) => parseStep(message.text));
+    expect(steps.map((step) => step.target)).toEqual([core.main.name, actorId]);
+    expect(steps.map((step) => step.state)).toEqual(["completed", "completed"]);
+    const events = store.toolEvents(core.conversation.id, actorId);
+    expect(events).toHaveLength(3);
+    for (const entry of [...steps, ...events]) expect(entry).not.toHaveProperty("targetIsAgent");
+  } finally {
+    await core.shutdown();
+    await sandbox.cleanup();
+  }
 });
 
 test("the status line names the newest activity of the current turn", () => {

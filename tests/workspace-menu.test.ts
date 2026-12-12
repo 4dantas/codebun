@@ -68,13 +68,13 @@ async function openWorkspaceMenuFixture() {
   };
 }
 
-test("workspace menu separates current folders from other workspaces and exposes paths, availability and active root", async () => {
+test("workspace menu lists only the current folders and exposes paths, availability and active root", async () => {
   const harness = await openWorkspaceMenuFixture();
   try {
     const originalConversation = structuredClone(harness.core.conversation);
     const session = harness.core.main.session;
     const currentModal = await harness.open();
-    expect(currentModal.text).toContain("Workspace: team");
+    expect(currentModal.text).toContain("Projeto: team");
     expect(currentModal.text).toContain(harness.source);
     expect(currentModal.text).toContain("3 pastas · 2 disponíveis · 1 indisponível");
     expect(currentModal.selectedValue).toBe(
@@ -95,7 +95,7 @@ test("workspace menu separates current folders from other workspaces and exposes
     expect(currentModal.choices!.some((choice) => choice.value === harness.neighbor)).toBe(
       false,
     );
-    expect(currentModal.choices!.at(-1)!.name).toBe("Abrir outro workspace…");
+    expect(currentModal.choices).toHaveLength(3);
     await currentModal.choose!(currentModal.selectedValue!);
     expect(harness.core.main.session).toBe(session);
     expect(harness.core.conversation).toEqual(originalConversation);
@@ -154,36 +154,11 @@ test("workspace folder availability is refreshed and a disappeared folder never 
   }
 });
 
-test("other-workspace discovery stays separate, supports back navigation and keeps asynchronous modal identity", async () => {
+test("the sessions menu selects the open conversation", async () => {
   const harness = await openWorkspaceMenuFixture();
   try {
-    const first = await harness.open();
-    expect(first.replaceId).toBe(harness.updates[0]!.id);
-    const count = harness.updates.length;
-    await first.choose!("workspace:other");
-    const loading = harness.updates[count]!;
-    const other = harness.menu();
-    expect(other.id).not.toBe(first.id);
-    expect(other.replaceId).toBe(loading.id);
-    expect(
-      other.choices!.some((choice) => choice.value.startsWith("root:")),
-    ).toBe(false);
-    expect(other.choices!.some((choice) => choice.value === harness.source)).toBe(
-      false,
-    );
-    expect(
-      other.choices!.find((choice) => choice.value === harness.neighbor)?.description,
-    ).toBe(harness.neighbor);
-    await other.choose!("workspace:back");
-    expect(harness.menu().selectedValue).toBe(first.selectedValue);
-    expect(
-      harness.menu().choices!.filter((choice) => choice.value.startsWith("root:")),
-    ).toHaveLength(3);
-    await harness.menu().choose!("workspace:other");
-    await harness.menu().choose!(harness.neighbor);
-    expect(harness.opened).toEqual([harness.neighbor]);
     const sessions = await harness.open("/sessions");
-    expect(sessions.title).toBe("Sessões do workspace");
+    expect(sessions.title).toBe("Sessões do projeto");
     expect(sessions.selectedValue).toBe(harness.core.conversation.id);
   } finally {
     await harness.cleanup();

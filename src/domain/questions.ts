@@ -1,7 +1,7 @@
 import { t } from "../i18n/core";
 import type { Question } from "./types";
 
-const maxQuestions = 8;
+export const maxQuestions = 8;
 
 export function normalizeQuestions(
   requested: Question[] | undefined,

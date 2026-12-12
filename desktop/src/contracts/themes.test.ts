@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import {
   builtinThemes,
@@ -98,4 +99,46 @@ test("each editor theme distinguishes functions, variables and classes", () => {
     for (const color of colors) expect(color).toMatch(/^#[0-9a-f]{6}$/i);
     expect(new Set(colors).size).toBe(colors.length);
   }
+});
+
+const SUBTLE_TEXT_BACKGROUNDS = ["app", "surface", "raised", "overlay", "chrome"] as const;
+
+test("helper text stays legible on reading surfaces and selected suggestions", () => {
+  for (const theme of themes) {
+    for (const background of SUBTLE_TEXT_BACKGROUNDS) {
+      expect(
+        contrastRatio(theme.colors.subtle, theme.colors[background]),
+        `${theme.id} subtle on ${background}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const background of ["raised", "hover"] as const) {
+      expect(
+        contrastRatio(theme.colors.muted, theme.colors[background]),
+        `${theme.id} muted on ${background}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrastRatio(theme.colors.subtle, theme.colors.surface)).toBeLessThan(
+      contrastRatio(theme.colors.muted, theme.colors.surface),
+    );
+  }
+});
+
+test("default theme subtle color matches the native and remote page defaults", () => {
+  const defaultTheme = themeById(defaultThemeId);
+  const nativeThemes = JSON.parse(
+    readFileSync(new URL("../../native/assets/themes/codebun.json", import.meta.url), "utf8"),
+  );
+  const remotePageCss = readFileSync(
+    new URL("../remote-page/design/index.css", import.meta.url),
+    "utf8",
+  );
+  const nativeThemeSource = readFileSync(
+    new URL("../../native/src/design/theme.rs", import.meta.url),
+    "utf8",
+  );
+  const subtleHex = defaultTheme.colors.subtle;
+  expect(nativeThemes[defaultTheme.scheme].subtle).toBe(subtleHex);
+  expect(nativeThemes.light.subtle).toBe(themeById("codebun-light").colors.subtle);
+  expect(remotePageCss).toContain(`--color-subtle: ${subtleHex};`);
+  expect(nativeThemeSource).toContain(`subtle: color(0x${subtleHex.slice(1)})`);
 });

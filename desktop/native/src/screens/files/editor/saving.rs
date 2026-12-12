@@ -7,6 +7,10 @@ use super::*;
 use crate::screens::files::model::apply_tidy_rules;
 use crate::screens::files::ui::{Tone, button, fill, frame};
 
+fn is_missing_file_error(error: &str) -> bool {
+    error.starts_with("ENOENT:")
+}
+
 impl FileTab {
     fn save_board(&mut self, board: Entity<Board>, cx: &mut Context<Self>) -> Task<bool> {
         let save = board.update(cx, |board, cx| board.save(cx));
@@ -26,8 +30,7 @@ impl FileTab {
             return Task::ready(false);
         }
         if self.missing {
-            self.save_as(window, cx);
-            return Task::ready(false);
+            return self.recheck_original_before_saving(overwrite, window, cx);
         }
         if self.conflict.is_some() && overwrite.is_none() {
             return Task::ready(false);
@@ -52,6 +55,39 @@ impl FileTab {
         self.write(overwrite, window, cx)
     }
 
+    fn recheck_original_before_saving(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        self.saving = true;
+        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let disk = read.await.and_then(parse::<Disk>);
+            let Ok(save) = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                cx.notify();
+                match disk {
+                    Ok(disk) => {
+                        this.missing = false;
+                        if disk.binary || disk.truncated || disk.text != this.base.text {
+                            this.conflict = Some(disk);
+                            return Task::ready(false);
+                        }
+                        this.base.mtime_ms = disk.mtime_ms;
+                        this.conflict = None;
+                        this.save(overwrite.map(|_| disk.mtime_ms), window, cx)
+                    }
+                    Err(error) => {
+                        if is_missing_file_error(&error) {
+                            this.save_as(window, cx);
+                        } else {
+                            window.push_notification(Notification::error(error), cx);
+                        }
+                        Task::ready(false)
+                    }
+                }
+            }) else { return false };
+            save.await
+        })
+    }
+
     fn write(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         let is_portuguese = self.is_portuguese(cx);
         let Some(editor) = self.editor.clone() else { return Task::ready(false) };
@@ -73,13 +109,8 @@ impl FileTab {
                 }
                 Err(error) => error,
             };
-            let disk = cx
-                .update(|_, cx| model.read(cx).call("fileRead", json!({ "path": path }), cx))
-                .ok();
-            let disk = match disk {
-                Some(task) => task.await.and_then(parse::<Disk>).ok(),
-                None => None,
-            };
+            let Ok(read) = cx.update(|_, cx| model.read(cx).call("fileRead", json!({ "path": path }), cx)) else { return false };
+            let disk = read.await.and_then(parse::<Disk>);
             this.update_in(cx, |this, window, cx| this.report_save_failure(disk, failure, is_portuguese, window, cx)).ok();
             false
         })
@@ -100,15 +131,13 @@ impl FileTab {
         !dirty
     }
 
-    fn report_save_failure(&mut self, disk: Option<Disk>, failure: String, is_portuguese: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn report_save_failure(&mut self, disk: Result<Disk, String>, failure: String, is_portuguese: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.saving = false;
         match disk {
-            Some(disk) if disk.mtime_ms != self.base.mtime_ms => self.conflict = Some(disk),
+            Ok(disk) if disk.mtime_ms != self.base.mtime_ms => self.conflict = Some(disk),
             disk => {
-                if disk.is_none() {
-                    self.missing = true;
-                }
-                let message = if self.is_outside_workspace && disk.is_none() {
+                self.missing = disk.as_ref().is_err_and(|error| is_missing_file_error(error));
+                let message = if self.is_outside_workspace && disk.is_err() {
                     fill(text::outside_save(is_portuguese), &[("name", basename(&self.path))])
                 } else {
                     failure
@@ -204,5 +233,59 @@ impl FileTab {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::platform;
+    use core::prelude::rust_2024::test;
+
+    #[test]
+    fn returned_file_with_unchanged_text_uses_its_new_mtime() {
+        use crate::host::bridge::Bridge;
+        let (done, finished) = std::sync::mpsc::channel();
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let state = json!({"answers":{"fileRead":{"size":4,"mtimeMs":2,"binary":false,"truncated":false,"text":"word"},"fileSave":3}});
+            let (bridge, _) = Bridge::replay(state, Vec::new(), std::time::Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (window, tab) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| FileTab::new(model, "/nowhere/returned.txt".into(), false, window, cx))
+            }).unwrap();
+            cx.spawn(async move |cx| {
+                let save = cx.update(|cx| {
+                    window.update(cx, |_, window, cx| {
+                        tab.update(cx, |tab, cx| {
+                            let editor = tab.editor.clone().unwrap();
+                            replace_keeping_view(&editor, "edited".into(), window, cx);
+                            tab.text_dirty = true;
+                            tab.base.mtime_ms = 1.;
+                            tab.missing = true;
+                            tab.save(None, window, cx)
+                        })
+                    }).unwrap()
+                });
+                let saved = save.await;
+                cx.update(|cx| {
+                    let tab = tab.read(cx);
+                    done.send((saved, tab.base.mtime_ms, tab.base.text.clone(), tab.conflict.is_some())).unwrap();
+                    cx.quit();
+                });
+            }).detach();
+        });
+        assert_eq!(finished.try_recv().unwrap(), (true, 3., "edited".to_owned(), false));
+    }
+
+
+
+    #[test]
+    fn a_failed_read_marks_the_original_missing_only_for_enoent() {
+        assert!(is_missing_file_error("ENOENT: no such file or directory, open '/project/file.txt'"));
+        assert!(!is_missing_file_error("EACCES: permission denied, open '/project/file.txt'"));
+        assert!(!is_missing_file_error("invalid file response"));
     }
 }

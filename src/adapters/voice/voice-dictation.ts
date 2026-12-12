@@ -107,7 +107,6 @@ export interface DictationOptions {
   onLevel?: (level: number) => void;
   onSpeech?: () => void;
   untilSilence?: boolean;
-  transcribeAtPauses?: boolean;
   onRecorded?: () => void;
   hold?: boolean;
   onPiece?: (text: string) => void;
@@ -358,9 +357,9 @@ class DictationRecording {
     let hasReachedSilence = false;
     let pieceEndOffset: number | undefined;
     const canTranscribePieces =
-      this.options.transcribeAtPauses ||
-      ((!this.options.untilSilence || !!this.options.onPiece) &&
-        !!this.workers.recognizer && managedRecognition());
+      (!this.options.untilSilence || !!this.options.onPiece) &&
+      !!this.workers.recognizer &&
+      managedRecognition();
     for (
       let offset = 0;
       offset < completeFrameBytes;

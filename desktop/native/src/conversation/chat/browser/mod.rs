@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::design::i18n::pick;
 use crate::design::kit;
-use crate::host::model::Model;
+use crate::host::model::{Model, ModelEvent};
 use crate::design::theme::Theme;
 use input::{PageKey, address_url, modifier_flags, page_key};
 use page::{Page, PageChange, Viewport};
@@ -33,6 +33,11 @@ pub struct BrowserView {
     error: Option<SharedString>,
     _page_events: Option<Task<()>>,
     _address_events: Subscription,
+    _locale_events: Subscription,
+}
+
+fn address_placeholder(locale: &str) -> &'static str {
+    pick(locale, "Endereço ou busca", "Address or search")
 }
 
 fn mouse_button_name(button: MouseButton) -> Option<&'static str> {
@@ -47,12 +52,17 @@ fn mouse_button_name(button: MouseButton) -> Option<&'static str> {
 impl BrowserView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = model.read(cx).store.locale().to_owned();
-        let placeholder = pick(&locale, "Endereço ou busca", "Address or search");
+        let placeholder = address_placeholder(&locale);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let _address_events = cx.subscribe_in(&address, window, |this, address, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 let typed = address.read(cx).value().to_string();
                 this.open(&typed, window, cx);
+            }
+        });
+        let _locale_events = cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| {
+            if matches!(event, ModelEvent::Changed(changed) if changed.snapshot) {
+                this.update_address_placeholder(window, cx);
             }
         });
         Self {
@@ -69,11 +79,19 @@ impl BrowserView {
             error: None,
             _page_events: None,
             _address_events,
+            _locale_events,
         }
     }
 
     fn locale(&self, cx: &App) -> String {
         self.model.read(cx).store.locale().to_owned()
+    }
+
+    fn update_address_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = address_placeholder(&self.locale(cx));
+        if self.address.read(cx).presentation().placeholder().as_ref() != placeholder {
+            self.address.update(cx, |address, cx| address.set_placeholder(placeholder, window, cx));
+        }
     }
 
     pub fn open(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -347,5 +365,39 @@ impl Render for BrowserView {
             .into_any_element(),
         };
         div().size_full().flex().flex_col().child(self.toolbar(locale, &theme, cx)).child(body)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::BrowserView;
+    use crate::design::theme::Theme;
+    use crate::host::{bridge::Bridge, model::{Model, ModelEvent}};
+    use gpui_kit::{AppContext as _, WindowOptions, platform};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    #[test]
+    fn a_browser_created_before_ready_adopts_the_snapshot_locale() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (_, browser) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx|
+                cx.new(|cx| BrowserView::new(model.clone(), window, cx))).unwrap();
+            let placeholder_before_ready = if model.read(cx).store.locale() == "pt" { "Endereço ou busca" } else { "Address or search" };
+            assert_eq!(browser.read(cx).address.read(cx).presentation().placeholder().as_ref(), placeholder_before_ready);
+            model.update(cx, |model, cx| {
+                let changed = model.store.ready(json!({"snapshot": {"version": "1", "locale": "pt"}})).unwrap();
+                cx.emit(ModelEvent::Changed(changed));
+            });
+            cx.spawn(async move |cx| cx.update(|cx| {
+                cx.quit();
+                assert_eq!(browser.read(cx).address.read(cx).presentation().placeholder().as_ref(), "Endereço ou busca");
+            })).detach();
+        });
     }
 }

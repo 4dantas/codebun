@@ -31,10 +31,17 @@ pub(super) struct Request {
     detail: String,
     #[serde(default)]
     pub questions: Vec<Question>,
+    kind: Option<String>,
     #[serde(skip)]
     engine: String,
     #[serde(skip)]
     task_name: Option<String>,
+}
+
+impl Request {
+    pub fn is_secret(&self) -> bool {
+        self.kind.as_deref() == Some("secret")
+    }
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -136,6 +143,12 @@ fn render_answer_value(question: &Question, answer: &QuestionAnswer) -> Option<S
 }
 
 fn answer(request: &Request, answers: &[QuestionAnswer]) -> Option<Value> {
+    if request.is_secret() {
+        let [answer] = answers else { return None };
+        return has_secret(answer).then(|| {
+            json!({"id": request.id, "answer": {"allow": true, "secret": answer.text}})
+        });
+    }
     if answers.is_empty() || request.questions.len() != answers.len() {
         return None;
     }
@@ -159,9 +172,14 @@ fn answer(request: &Request, answers: &[QuestionAnswer]) -> Option<Value> {
     Some(payload)
 }
 
+fn has_secret(answer: &QuestionAnswer) -> bool {
+    !answer.text.trim().is_empty() && !answer.text.contains(['\r', '\n'])
+}
+
 enum Field {
     None,
     Other(Entity<InputState>),
+    Secret(Entity<InputState>),
     Free(Entity<TextareaState>),
 }
 
@@ -169,7 +187,7 @@ impl Field {
     fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
         match self {
             Self::None => None,
-            Self::Other(input) => Some(input.focus_handle(cx)),
+            Self::Other(input) | Self::Secret(input) => Some(input.focus_handle(cx)),
             Self::Free(input) => Some(input.focus_handle(cx)),
         }
     }
@@ -179,6 +197,18 @@ struct StepControls {
     chip: FocusHandle,
     options: Vec<FocusHandle>,
     field: Field,
+}
+
+pub(super) struct QuestionDraft {
+    questions: Vec<Question>,
+    answers: Vec<QuestionAnswer>,
+    step: usize,
+}
+
+impl QuestionDraft {
+    pub(super) fn matches(&self, request: &Request) -> bool {
+        !request.is_secret() && self.questions == request.questions
+    }
 }
 
 pub(super) struct QuestionDialog {
@@ -208,7 +238,21 @@ impl QuestionDialog {
             .iter()
             .enumerate()
             .map(|(index, question)| {
-                let field = if question.options.is_empty() {
+                let field = if request.is_secret() {
+                    let input = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .masked(true)
+                            .placeholder(pick(locale, "Digite o segredo…", "Enter the secret…"))
+                    });
+                    subscriptions.push(cx.subscribe_in(
+                        &input,
+                        window,
+                        move |this, input, event: &InputEvent, window, cx| {
+                            update_input(this, index, event, input.read(cx).value(), window, cx);
+                        },
+                    ));
+                    Field::Secret(input)
+                } else if question.options.is_empty() {
                     let input = cx.new(|cx| {
                         TextareaState::new(window, cx)
                             .placeholder(pick(locale, "Sua resposta…", "Your answer…"))
@@ -263,6 +307,25 @@ impl QuestionDialog {
         }
     }
 
+    pub(super) fn into_draft(self) -> QuestionDraft {
+        QuestionDraft { questions: self.request.questions, answers: self.answers, step: self.step }
+    }
+
+    pub(super) fn restore_draft(&mut self, draft: QuestionDraft, window: &mut Window, cx: &mut App) {
+        if !draft.matches(&self.request) {
+            return;
+        }
+        self.step = draft.step;
+        self.answers = draft.answers;
+        for (controls, answer) in self.controls.iter().zip(&self.answers) {
+            match &controls.field {
+                Field::Other(input) => input.update(cx, |input, cx| input.set_value(answer.text.clone(), window, cx)),
+                Field::Free(input) => input.update(cx, |input, cx| input.set_value(answer.text.clone(), window, cx)),
+                Field::None | Field::Secret(_) => {}
+            }
+        }
+    }
+
     pub fn initial_focus(&self, cx: &App) -> FocusHandle {
         let step = &self.controls[self.step];
         if self.quiet {
@@ -283,6 +346,9 @@ impl QuestionDialog {
     }
 
     fn answered(&self, index: usize) -> bool {
+        if self.request.is_secret() {
+            return has_secret(&self.answers[index]);
+        }
         render_answer_value(&self.request.questions[index], &self.answers[index]).is_some()
     }
 

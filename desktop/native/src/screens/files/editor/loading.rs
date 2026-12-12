@@ -7,6 +7,7 @@ use crate::screens::files::review;
 impl FileTab {
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_generation += 1;
+        self.clear_annotations(cx);
         self.load = Load::Loading;
         self.drop_document(cx);
         self.missing = false;

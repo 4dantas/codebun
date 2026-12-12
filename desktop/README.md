@@ -40,17 +40,33 @@ bun test && bun run typecheck
 - `CODEBUN_UI_BIN=<binary>` runs another `codebun-ui` than the one `native.ts` finds (installed, then
   `native/.out/codebun-ui-release`, then the debug build).
 
-Opening a folder (Ctrl+Shift+O) discovers a matching `.code-workspace` from the selected project
-directory. A launch from inside a Git project on Linux also discovers its workspace or opens
-the repository root. You can open a specific workspace file with Ctrl+O, drag it onto the window,
-or return to it from Recent. The explorer shows all its named folders. Quick Open, text search
-in the command palette and chat file mentions span the available roots. F2 selects the working
-directory for operations such as Git and new terminals. In the same menu, **Add folder to workspace…**
-includes another local folder in the current workspace. CodeBun remembers these additional folders on this machine.
+Opening a folder (Ctrl+Shift+O) opens that folder as a project. A launch from inside a Git project
+on Linux opens the repository root. A `.code-workspace` file opened with Ctrl+O, dragged onto the
+window or passed to `cbun` is imported once: its folders become the folders of a project, and later
+edits to the file do not change that project. The explorer shows all the folders of the project.
+Quick Open, text search in the command palette and chat file mentions span the available folders.
+F2 selects the working directory for operations such as Git and new terminals. **Edit project…**
+lists the folders of a project, adds a local folder and removes one; the main folder of a project
+opened from a folder and the last folder of any project stay. A folder that contains or is inside
+another folder of the project is refused. CodeBun keeps the folder list on this machine.
+
+A project keeps its identity when its main folder is moved or renamed: the Sessions sidebar marks
+it as not found, and **Locate folder…** points it at the folder's new place with its sessions,
+groups and extra folders. A new project opened at the old path is a different project.
+
+The session menu is the same in the Sessions sidebar and on the Sessions page: rename, star, move
+to a group, move to another project, snooze (one hour, until tomorrow, one week or with no end),
+archive and delete. It also works on sessions of projects that are not open. A session that sits
+inactive for the time chosen in **Settings → Appearance → Archive inactive sessions** (30 days by default)
+is archived by itself; starred, snoozed and running sessions, and those waiting for an answer,
+stay. Opening an archived session brings it back.
 
 ## Building and installing
 
-From the repository root (`bun run build`, `install:local` and `package:rpm` here in `desktop/`):
+See the [download table](../docs/reference.md#desktop-app) for the archive and launcher on each system.
+`bun run desktop:build` packages the current OS and architecture. With a prebuilt release UI, pass
+`--ui=<executable>` and `--out=<package-directory>` to `bun desktop/scripts/bundle.ts`; use a
+directory ending in `.app` on macOS. The following commands build and install on Linux from the repository root:
 
 ```sh
 bun run desktop:build           # interface in release, host bundles and phone page → desktop/build/CodeBun
@@ -87,9 +103,11 @@ script gives the native window (`CODEBUN_UI_APP_ID`). It registers `.code-worksp
 The `codebun` entry script runs `bin/bun Resources/app/bun/native.js` and passes a file or folder
 argument as `CODEBUN_WORKSPACE`. Uninstalling never touches the state directory.
 
-Launches in the same graphical session, release channel and state directory hand off their
-workspace to the running app through a private Unix socket and exit once the window exists. The
-in-app New window action uses the same host directly. Each window is its own `codebun-ui` process
+On Linux and macOS, launches in the same session, release channel and state directory hand off their
+workspace to the running app through a private Unix socket and exit once the window exists.
+Windows starts a separate host per launch. Its MCP clients connect through a randomly named Windows
+pipe and authenticate with the token issued to each agent. The in-app New window action uses the same
+host directly. Each window is its own `codebun-ui` process
 with its own Host, sessions and terminals; closing a window releases them, and the host exits after
 the last one. Native agents and their tools are child processes (`codebun-mcp` is the coordination
 bridge), so a monitor showing only `codebun-host` does not show the memory of the whole tree.
@@ -236,7 +254,7 @@ session refuses is reported when it is applied.
 
 The file commands reach the workspace folders and below. `filePick` (the native file dialog) adds
 single files to that: what the person chose there stays readable and writable, across sessions and
-restarts (the last 200, in the preference `desktop:files`). Its neighbours do not.
+restarts (the last 200, in the preference `desktop:granted-files`). Its neighbours do not.
 
 ## RTK
 

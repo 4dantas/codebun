@@ -19,6 +19,9 @@ impl ExtensionsScreen {
         let plugin = extension.engine.as_ref().and_then(|engine| self.plugin(engine));
         let facts = extension_facts(extension, plugin.as_ref(), &locale, theme);
         let mut body = div().flex().flex_col().gap(px(16.)).child(facts);
+        if let Some(server) = extension.mcp_server.as_ref().filter(|_| extension.installed()) {
+            body = body.child(self.mcp_controls(server, theme, cx));
+        }
         if let Some((_, colors)) = &extension.theme {
             body = body.child(theme_palette(colors, &locale, theme));
         }

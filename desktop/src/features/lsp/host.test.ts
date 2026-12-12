@@ -23,11 +23,11 @@ class FakeChild implements Child {
   onData(listener: (chunk: Uint8Array) => void) { this.data = listener; }
   onExit(listener: (code: number | null, stderr: string) => void) { this.exit = listener; }
   kill() { this.killed++; this.exit(null, ""); }
-  initialized(error?: string) {
+  initialized(error?: string, capabilities: { callHierarchyProvider?: boolean | object } = {}) {
     const id = this.sent.find((message) => message.method === "initialize")!.id;
     const body = JSON.stringify({
       jsonrpc: "2.0", id,
-      ...(error ? { error: { code: -32603, message: error } } : { result: { capabilities: { textDocumentSync: 1 } } }),
+      ...(error ? { error: { code: -32603, message: error } } : { result: { capabilities: { textDocumentSync: 1, ...capabilities } } }),
     });
     this.data(encoder.encode(`Content-Length: ${encoder.encode(body).length}\r\n\r\n${body}`));
   }
@@ -83,7 +83,7 @@ beforeAll(() => { process.env.HOME = "/synthetic/home"; });
 afterAll(() => { process.env.HOME = realHome; });
 
 async function setup(
-  options: Partial<Pick<HostContext, "locale" | "which" | "exec" | "root">> = {},
+  options: Partial<Pick<HostContext, "locale" | "which" | "exec" | "readFile" | "root">> = {},
   savedServers: string | undefined = JSON.stringify([{ id: "typescript", enabled: true }]),
 ) {
   const time = clock();
@@ -114,6 +114,141 @@ async function setup(
     async done() { try { await service.dispose?.(); } finally { time.restore(); } },
   };
 }
+
+const sampleDiagnostic: Diagnostic = {
+  severity: 2,
+  message: "Example",
+  range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+};
+
+test("diagnose reads the editor's open document from the board", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "unsaved" });
+    const child = fixture.children[0]!;
+    child.initialized();
+    await opening;
+    child.diagnostics(`file://${path}`, [sampleDiagnostic]);
+    const expected = {
+      diagnostics: { [path]: [sampleDiagnostic] },
+      checkedPaths: [path],
+      unsupportedPaths: [],
+    };
+    expect(await fixture.handlers.diagnose({})).toEqual(expected);
+    expect(await fixture.handlers.diagnose({ paths: [path] })).toEqual(expected);
+    expect(child.messages("textDocument/didClose")).toEqual([]);
+    fixture.handlers.change({ path, text: "still open" });
+    expect(child.messages("textDocument/didOpen")).toHaveLength(1);
+    expect(child.messages("textDocument/didChange")).toHaveLength(1);
+  } finally { await fixture.done(); }
+});
+
+test("diagnose opens a disk file, waits for publication, and closes it", async () => {
+  const fixture = await setup({ readFile: async () => "on disk" });
+  try {
+    const diskPath = "/synthetic/file #1.ts";
+    const uri = "file:///synthetic/file%20%231.ts";
+    const pending = fixture.handlers.diagnose({ paths: [diskPath] });
+    await flush();
+    const child = fixture.children[0]!;
+    child.initialized();
+    await flush();
+    expect(child.messages("textDocument/didOpen")[0]?.params.textDocument).toMatchObject({ uri, text: "on disk" });
+    expect(fixture.time.count(4000)).toBe(1);
+    expect(child.messages("textDocument/didClose")).toEqual([]);
+    child.diagnostics(uri, [sampleDiagnostic]);
+    expect(fixture.time.count(4000)).toBe(1);
+    fixture.time.run(600);
+    expect(await pending).toEqual({
+      diagnostics: { [diskPath]: [sampleDiagnostic] },
+      checkedPaths: [diskPath],
+      unsupportedPaths: [],
+    });
+    expect(child.messages("textDocument/didClose")[0]?.params.textDocument).toEqual({ uri });
+    expect(fixture.handlers.problems(undefined)).toEqual({});
+    expect(fixture.time.count(4000)).toBe(0);
+    expect(fixture.held()).toBe(0);
+  } finally { await fixture.done(); }
+});
+
+test("diagnose waits for a later publication that follows a partial one", async () => {
+  const fixture = await setup({ readFile: async () => "on disk" });
+  try {
+    const pending = fixture.handlers.diagnose({ paths: [path] });
+    await flush();
+    const child = fixture.children[0]!;
+    child.initialized();
+    await flush();
+    child.diagnostics(`file://${path}`, []);
+    child.diagnostics(`file://${path}`, [sampleDiagnostic]);
+    fixture.time.run(600);
+    expect(await pending).toMatchObject({ diagnostics: { [path]: [sampleDiagnostic] } });
+  } finally { await fixture.done(); }
+});
+
+test("diagnose reports an unreadable file as not checked", async () => {
+  const fixture = await setup({ readFile: async () => undefined });
+  try {
+    expect(await fixture.handlers.diagnose({ paths: [path] })).toEqual({
+      diagnostics: {},
+      checkedPaths: [],
+      unsupportedPaths: [path],
+    });
+  } finally { await fixture.done(); }
+});
+
+test("diagnose lists paths with no enabled language server", async () => {
+  const fixture = await setup();
+  try {
+    const requested = ["/synthetic/a.txt", "/synthetic/a.py"];
+    expect(await fixture.handlers.diagnose({ paths: requested })).toEqual({
+      diagnostics: {},
+      checkedPaths: [],
+      unsupportedPaths: requested,
+    });
+    expect(fixture.children).toEqual([]);
+  } finally { await fixture.done(); }
+});
+
+test("diagnose keeps a temporary file open for overlapping readers with different deadlines", async () => {
+  const fixture = await setup({ readFile: async () => "on disk" });
+  try {
+    const quick = fixture.handlers.diagnose({ paths: [path], timeoutMs: 10 });
+    const patient = fixture.handlers.diagnose({ paths: [path], timeoutMs: 20 });
+    await flush();
+    const child = fixture.children[0]!;
+    child.initialized();
+    await flush();
+    fixture.time.run(10);
+    expect(await quick).toMatchObject({ diagnostics: { [path]: [] } });
+    expect(child.messages("textDocument/didClose")).toEqual([]);
+    child.diagnostics(`file://${path}`, []);
+    fixture.time.run(600);
+    expect(await patient).toMatchObject({ diagnostics: { [path]: [] } });
+    expect(fixture.time.count(20)).toBe(0);
+    expect(child.messages("textDocument/didOpen")).toHaveLength(1);
+    expect(child.messages("textDocument/didClose")).toHaveLength(1);
+  } finally { await fixture.done(); }
+});
+
+test("diagnose leaves a temporary document open when the editor takes ownership", async () => {
+  const fixture = await setup({ readFile: async () => "on disk" });
+  try {
+    const pending = fixture.handlers.diagnose({ paths: [path], timeoutMs: 20 });
+    await flush();
+    const child = fixture.children[0]!;
+    child.initialized();
+    await flush();
+    expect(child.messages("textDocument/didOpen")).toHaveLength(1);
+    await fixture.handlers.open({ path, text: "unsaved" });
+    expect(child.messages("textDocument/didChange")[0]?.params.contentChanges).toEqual([{ text: "unsaved" }]);
+    fixture.time.run(20);
+    await pending;
+    expect(child.messages("textDocument/didClose")).toEqual([]);
+    fixture.handlers.close({ path });
+    expect(child.messages("textDocument/didClose")).toHaveLength(1);
+  } finally { await fixture.done(); }
+});
 
 test("LSP uses the current host locale for missing tools and unopened files", async () => {
   let locale: ReturnType<HostContext["locale"]> = "pt";
@@ -528,4 +663,65 @@ test.each([
     child.reply("textDocument/signatureHelp", { signatures: [] });
     expect(await empty).toBeUndefined();
   } finally { await f.done(); }
+});
+
+test("prepare skips servers without call hierarchy", async () => {
+  const fixture = await setup();
+  try {
+    const position = { path, line: 0, character: 0 };
+    expect(await fixture.handlers.prepareCallHierarchy(position)).toEqual({ supported: false });
+    const opening = fixture.handlers.open({ path, text: "fn()" });
+    const child = fixture.children[0]!;
+    child.initialized();
+    await opening;
+    expect(await fixture.handlers.prepareCallHierarchy(position)).toEqual({ supported: false });
+    expect(child.messages("textDocument/prepareCallHierarchy")).toEqual([]);
+  } finally { await fixture.done(); }
+});
+
+test("call hierarchy preserves server items and locates calls in the calling file", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "fn()" });
+    const child = fixture.children[0]!;
+    child.initialized(undefined, { callHierarchyProvider: {} });
+    await opening;
+    const range = { start: { line: 3, character: 1 }, end: { line: 3, character: 5 } };
+    const source = { name: "source", kind: 12, uri: `file://${path}`, range, selectionRange: range, data: { symbol: "opaque" } };
+    const other = { ...source, name: "other", uri: "file:///synthetic/other%20file.ts", data: null };
+    const otherPath = "/synthetic/other file.ts";
+    const position = { path, line: 3, character: 1 };
+    const preparing = fixture.handlers.prepareCallHierarchy(position);
+    expect(child.messages("initialize")[0]!.params.capabilities.textDocument).toHaveProperty("callHierarchy");
+    expect(child.messages("textDocument/prepareCallHierarchy")[0]!.params).toEqual({
+      textDocument: { uri: source.uri },
+      position: range.start,
+    });
+    child.reply("textDocument/prepareCallHierarchy", [source, { ...other, uri: "untitled:other" }]);
+    const prepared = await preparing;
+    expect(prepared).toEqual({ supported: true, items: [{ ...source, path }] });
+    if (!prepared.supported) throw new Error("Expected call hierarchy");
+    const incoming = fixture.handlers["callHierarchy/incomingCalls"]({ path, item: prepared.items[0]! });
+    expect(child.messages("callHierarchy/incomingCalls")[0]!.params).toEqual({ item: source });
+    child.reply("callHierarchy/incomingCalls", [{ from: other, fromRanges: [range] }]);
+    const callers = await incoming;
+    expect(callers).toEqual([{ item: { ...other, path: otherPath }, sites: [{ path: otherPath, range }] }]);
+    const outgoing = fixture.handlers["callHierarchy/outgoingCalls"]({ path, item: callers[0]!.item });
+    expect(child.messages("callHierarchy/outgoingCalls")[0]!.params).toEqual({ item: other });
+    child.reply("callHierarchy/outgoingCalls", [{ to: source, fromRanges: [range] }]);
+    expect(await outgoing).toEqual([{ item: { ...source, path }, sites: [{ path: otherPath, range }] }]);
+  } finally { await fixture.done(); }
+});
+
+test("call hierarchy treats null as an empty result on a supporting server", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "no symbol" });
+    const child = fixture.children[0]!;
+    child.initialized(undefined, { callHierarchyProvider: true });
+    await opening;
+    const preparing = fixture.handlers.prepareCallHierarchy({ path, line: 0, character: 0 });
+    child.reply("textDocument/prepareCallHierarchy", null);
+    expect(await preparing).toEqual({ supported: true, items: [] });
+  } finally { await fixture.done(); }
 });

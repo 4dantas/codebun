@@ -10,7 +10,7 @@ pub use dialog::open;
 pub(super) use dialog::open_here;
 pub(super) use overlay::overlay;
 pub(super) use round::watch;
-pub(super) use tab::{TabReview, attach, band, changed, keep_action, next_action, previous_action, register, undo_action};
+pub(super) use tab::{TabReview, attach, band, changed, keep_action, next_action, previous_action, refresh_spacers, register, undo_action};
 
 actions!(files, [KeepHunk, UndoHunk, NextHunk, PreviousHunk, RoundChanges]);
 

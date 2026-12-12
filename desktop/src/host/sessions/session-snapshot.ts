@@ -1,14 +1,16 @@
+import type { AppUpdate } from "../../../../src/domain/updates";
 import { patchStats } from "../../../../src/application/best-of-n";
 import { limitRange } from "../../../../src/application/limits";
-import { engines, type Task } from "../../../../src/domain/types";
-import { connectionManifests } from "../../../../src/adapters/engines/manifest";
+import type { Attachment, Task } from "../../../../src/domain/types";
+import { connectionManifest } from "../../../../src/adapters/engines/manifest";
 import { iconPackSnapshot, solarExtensionId } from "../../contracts/extensions";
 import type { CommandInput, Snapshot } from "../../contracts/protocol";
 import { projectSummaries } from "./host-projects";
-import type { Parked } from "./session-activity";
+import { readPrincipalFailure, resolveSessionWorkState, working, type Parked } from "./session-activity";
 import type { DesktopSession } from "../ports/session-port";
 import type { SessionProjectionContext } from "./session-projection";
 import { themeSnapshot } from "./theme-snapshot";
+import { readSessionAutoArchiveDays } from "./session-maintenance";
 
 export function buildSessionSnapshot<Session extends DesktopSession>(
   context: SessionProjectionContext<Session>,
@@ -31,6 +33,7 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     revision: core.revision,
     version: context.options.version,
     locale: context.locale,
+    notificationsEnabled: context.notifications,
     welcome: context.isWelcomeScreen,
     projects: projectSummaries(
       store,
@@ -38,6 +41,10 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     ),
     conversation: core.conversation,
     principal: snapshotPrincipal(core, principalIdentity),
+    sessionState: resolveSessionWorkState(store, conversationId, core),
+    failedBackgroundSessions: [...context.parked.values()]
+      .filter(({ core }) => !working(core) && readPrincipalFailure(core.store, core.conversation.id))
+      .map(({ core }) => core.conversation.id),
     model: core.selectedModel(),
     modelCatalogue: {
       engine: modelEngine,
@@ -48,12 +55,12 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     get tasks() {
       return (taskSummaries ??= summarizeTasks());
     },
-    ...snapshotSessionActivity(core, context.updates),
+    ...snapshotSessionActivity(core, context.updates, context.appUpdate),
     switching: core.switching || !!requestedSettings,
     switchTarget: pendingSwitchTarget(core, previousTarget, requestedSettings),
-    background: [...context.parked.values()].map((parked) =>
-      backgroundSummary(context, parked),
-    ),
+    background: [...context.parked.values()]
+      .filter(({ core }) => working(core))
+      .map((parked) => backgroundSummary(context, parked)),
     get usage() {
       return (usageByActor ??= Object.fromEntries(core.usage));
     },
@@ -63,12 +70,27 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     get draft() {
       return (draft ??= {
         text: store.preference(`draft:${conversationId}`) || "",
-        attachments: JSON.parse(
-          store.preference(`attachments:${conversationId}`) || "[]",
-        ),
+        attachments: readDraftAttachments(store.preference(`attachments:${conversationId}`)),
       });
     },
   };
+}
+
+function isDraftAttachment(attachment: Partial<Attachment> | null): attachment is Attachment {
+  return !!attachment && typeof attachment.id === "string" &&
+    typeof attachment.name === "string" &&
+    ((attachment.kind === "text" && typeof attachment.text === "string") ||
+      (attachment.kind === "file" && typeof attachment.path === "string"));
+}
+
+function readDraftAttachments(preference: string | undefined): Attachment[] {
+  if (!preference) return [];
+  try {
+    const attachments: unknown = JSON.parse(preference);
+    return Array.isArray(attachments) ? attachments.filter(isDraftAttachment) : [];
+  } catch {
+    return [];
+  }
 }
 
 function snapshotConfiguration<Session extends DesktopSession>(
@@ -108,6 +130,7 @@ function snapshotPrincipal(
 function snapshotSessionActivity(
   core: DesktopSession,
   updates: Snapshot["updates"],
+  appUpdate: AppUpdate | undefined,
 ) {
   return {
     nativeAgents: core.nativeAgents,
@@ -122,7 +145,9 @@ function snapshotSessionActivity(
     routingLearning: core.routingLearning,
     autoEscalate: core.autoEscalate,
     reviewDeliveries: core.reviewDeliveries,
+    sessionAutoArchiveDays: readSessionAutoArchiveDays(core.store),
     updates,
+    appUpdate: appUpdate ?? null,
     availability: {
       workspace: core.workspaceAvailability(),
       session: core.conversation.availability,
@@ -139,8 +164,8 @@ function snapshotDesktopServices<Session extends DesktopSession>(
   store: Session["store"],
 ) {
   return {
-    plugins: engines.map((engine) => ({
-      ...connectionManifests[engine],
+    plugins: context.plugins.ids().map((engine) => ({
+      ...connectionManifest(engine),
       connected: context.plugins.connected(engine),
       probe: context.probes.find((plugin) => plugin.id === engine)?.probe,
     })),

@@ -1,4 +1,6 @@
+import type { McpWarning } from "../domain/mcp-registry";
 import type {
+  CodebunInvocation,
   Conversation,
   EngineAdapter,
   EngineId,
@@ -8,14 +10,20 @@ import type {
 } from "../domain/types";
 
 export interface SessionContextReaders {
-  activeManagedMcps(cwd: string): Promise<Record<string, PortableMcp>>;
-  activeManagedSkills(): Promise<readonly { name: string; description?: string }[]>;
+  activeManagedMcps(
+    cwd: string,
+    onWarning?: (warning: McpWarning) => void,
+    projectPath?: string,
+    codebun?: CodebunInvocation,
+  ): Promise<Record<string, PortableMcp>>;
+  activeManagedSkills(projectPath?: string): Promise<readonly { name: string; description?: string }[]>;
   inheritedInstructions(engine: EngineId, origin: string, cwd: string): Promise<string>;
   loadMcpSources(
     paths: string[],
     workspace: Workspace,
     executionRoot: string,
     originRoot?: string,
+    onWarning?: (warning: McpWarning) => void,
   ): Promise<Record<string, PortableMcp>>;
   memoryContext(
     context: { store: { path: string }; conversation: Conversation },

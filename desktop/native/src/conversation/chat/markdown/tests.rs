@@ -9,6 +9,7 @@ use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Subscription, platform};
 use super::caret::mark;
 use super::frames::{fenced, to_csv, to_markdown};
 use super::scan::{Change, Scan};
+use super::file_reach::{leads_nowhere, reachable_sources, record_unreachable};
 use super::{MarkdownView, Reparsed, allowed, external_url};
 
 const SECTION: &str = "\
@@ -432,4 +433,23 @@ fn only_the_web_and_local_files_are_links() {
     for url in ["javascript:alert(1)", "vscode://open", "smb://host/share", "file://host/share", "mailto:a@b.c", "//host/x"] {
         assert!(!allowed(url), "{url}");
     }
+}
+
+#[test]
+fn a_file_the_host_cannot_resolve_is_no_longer_a_link() {
+    run_headless(async |cx| {
+        cx.update(|cx| {
+            let reply = "See `/tmp/cb/followups.md` and [the catalog](src/catalog.ts:4).";
+            assert!(!leads_nowhere("/tmp/cb/followups.md", cx));
+            assert_eq!(reachable_sources(reply, cx).len(), 2);
+            record_unreachable(vec!["/tmp/cb/followups.md".to_owned()], cx);
+            assert!(leads_nowhere("/tmp/cb/followups.md", cx));
+            assert!(leads_nowhere("file:///tmp/cb/followups.md#L3", cx));
+            assert!(!leads_nowhere("src/catalog.ts:4", cx));
+            assert!(!leads_nowhere("https://example.com/tmp/cb/followups.md", cx));
+            let labels: Vec<String> = reachable_sources(reply, cx).into_iter().map(|source| source.label).collect();
+            assert_eq!(labels, ["catalog.ts"]);
+        });
+        Ok(())
+    });
 }

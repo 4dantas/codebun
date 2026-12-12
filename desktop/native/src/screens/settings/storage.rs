@@ -136,7 +136,7 @@ impl Storage {
             "Roda em segundo plano quando não houver turnos ativos e aplica os prazos de cada categoria. A primeira vez pode levar alguns minutos.",
             "Runs in the background when no turns are active and applies each category's retention. The first run may take a few minutes.");
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             let buttons = DialogButtonProps::default()
                 .show_cancel(true)
@@ -147,7 +147,7 @@ impl Storage {
                     let _ = view.update(cx, |this, cx| this.start_cleanup(window, cx));
                     true
                 });
-            dialog.w(px(420.)).title(title).button_props(buttons).child(text)
+            dialog.width(px(420.)).title(title).description(text).button_props(buttons)
         });
     }
 }

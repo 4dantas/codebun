@@ -559,7 +559,7 @@ async function recordPrincipalFailure(
 ): Promise<void> {
   coordinator.queuePaused = true;
   pauseAndSaveGoal(coordinator);
-  const loginError = authenticationError(error, principal.engine, coordinator.engineProfiles[principal.engine].name);
+  const loginError = authenticationError(error, principal.engine, coordinator.engineProfile(principal.engine).name);
   if (loginError)
     coordinator.requestLogin(principal.engine, {
       engine: principal.engine,

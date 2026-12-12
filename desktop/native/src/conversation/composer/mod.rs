@@ -1,8 +1,14 @@
+use crate::design::glyph::Glyph;
 mod controls;
+mod draft_writes;
 mod excerpts;
 mod extras;
+pub(crate) use extras::AttachmentAnnotationEvent;
 mod models;
+mod prompt_model;
+mod prompt_suggestions;
 mod slash;
+mod steer;
 mod snapshot;
 mod toolkit;
 
@@ -22,10 +28,12 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::design::i18n::pick;
+use crate::conversation::agent::context::field;
 use crate::host::model::{Model, ModelEvent};
 use crate::design::theme::Theme;
 
 pub(crate) use controls::Chip;
+use draft_writes::{Draft, DraftWrites};
 use snapshot::{ComposerSnapshot, list, models_scope, text, toolkit_count, read_snapshot};
 
 const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -34,7 +42,7 @@ const COMPOSER_COLUMN_HORIZONTAL_PADDING: f32 = 24.;
 const COMPOSER_COLUMN_BOTTOM_PADDING: f32 = 16.;
 
 fn outgoing_command(view: &ComposerSnapshot, draft: &str, attachments: &[Value]) -> Option<(&'static str, Value)> {
-    if view.dictation || !view.connected {
+    if view.dictation.is_some() || !view.connected {
         return None;
     }
     if let Some(question) = draft.strip_prefix("/btw")
@@ -86,9 +94,13 @@ pub struct Composer {
     resources: HashMap<String, Value>,
     model_panel: Option<Entity<models::ModelPanel>>,
     toolkit_read: Option<Task<()>>,
-    host_draft: (String, Vec<Value>),
+    host_draft: Draft,
+    draft_writes: DraftWrites,
     save: Option<Task<()>>,
     placeholder: &'static str,
+    prompt_dismissed: bool,
+    prompt_overflow: Pixels,
+    learned_prompts: prompt_suggestions::LearnedPrompts,
     max_rows: usize,
     extras: extras::Extras,
     _subscriptions: Vec<Subscription>,
@@ -108,11 +120,11 @@ impl Composer {
                 this.input.update(cx, |input, cx| input.focus(window, cx));
                 this.save_later(window, cx);
             }
-            ModelEvent::Other(name, payload) if name == "dictationTextChunk" && this.view.dictation => {
-                if let Some(text) = payload.as_str().map(str::trim).filter(|text| !text.is_empty()) {
-                    this.extras.has_dictated_piece = true;
-                    this.insert_at_caret(text, true, window, cx);
-                }
+            ModelEvent::Other(name, payload) if name == "agent:attachFile" && field(payload, "conversationId") == this.view.conversation => {
+                this.attach_paths(vec![field(payload, "path").to_owned()], window, cx);
+            }
+            ModelEvent::Other(name, payload) if name == "agent:attachments" => {
+                this.receive(field(payload, "conversationId"), list(payload, "/attachments").to_vec(), window, cx);
             }
             ModelEvent::Other(name, payload) if name == "agent:draft" => this.prepare(payload, window, cx),
             ModelEvent::Other(name, payload) if name == "editor:mention" => this.mention_excerpts(payload, window, cx),
@@ -120,8 +132,10 @@ impl Composer {
             _ => {}
         });
         let typing = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { shift: false, secondary: true } => this.send_now(window, cx),
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
             InputEvent::Change => {
+                this.prompt_dismissed = false;
                 this.typed(window, cx);
                 this.highlight(cx);
                 this.save_later(window, cx);
@@ -129,7 +143,7 @@ impl Composer {
             }
             InputEvent::Focus => cx.notify(),
             InputEvent::Blur => {
-                this.save_now(cx);
+                this.save_now(window, cx);
                 cx.notify();
             }
             _ => {}
@@ -151,12 +165,17 @@ impl Composer {
             model_panel: None,
             toolkit_read: None,
             host_draft: Default::default(),
+            draft_writes: DraftWrites::default(),
             save: None,
             placeholder: "",
+            prompt_dismissed: false,
+            prompt_overflow: px(0.),
+            learned_prompts: Default::default(),
             max_rows: 12,
             _subscriptions: subscriptions,
         };
         this.refresh(window, cx);
+        this.load_learned_prompts(cx);
         this
     }
 
@@ -167,20 +186,9 @@ impl Composer {
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         if moved {
-            self.save_now(cx);
-            let draft = self
-                .model
-                .read(cx)
-                .store
-                .snapshot
-                .get("draft")
-                .cloned()
-                .unwrap_or_default();
-            self.attachments = list(&draft, "/attachments").to_vec();
-            let written = text(&draft, "text").unwrap_or_default();
-            self.adopt_draft(&next.conversation, &written);
-            self.host_draft = (written.clone(), self.attachments.clone());
-            self.fill(written, window, cx);
+            self.save = None;
+            self.save_now(window, cx);
+            self.restore_session_draft(&next.conversation, window, cx);
         }
         let locale = next.locale.as_str();
         let placeholder = if next.connected {
@@ -203,6 +211,9 @@ impl Composer {
             let stale = next.toolkit_stamp != self.view.toolkit_stamp;
             let moved_agent = models_scope(&next) != models_scope(&self.view);
             self.view = next;
+            if moved {
+                self.save_now(window, cx);
+            }
             if moved_agent {
                 self.models_error = None;
                 if self.models_open {
@@ -214,6 +225,18 @@ impl Composer {
             }
             cx.notify();
         }
+    }
+
+    fn restore_session_draft(&mut self, conversation: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = &self.model.read(cx).store.snapshot;
+        let draft = &snapshot["draft"];
+        self.host_draft = (text(draft, "text").unwrap_or_default(), list(draft, "/attachments").to_vec());
+        let (written, attachments) = self.draft_writes.pending_draft(conversation).unwrap_or(&self.host_draft).clone();
+        self.attachments = attachments;
+        self.adopt_draft(conversation, &written);
+        let end = written.len();
+        self.fill(written, window, cx);
+        self.input.update(cx, |input, cx| input.set_selected_range(end..end, cx));
     }
 
     fn count_toolkit(&mut self, cx: &mut Context<Self>) {
@@ -233,6 +256,7 @@ impl Composer {
     }
 
     fn fill(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_dismissed = false;
         self.input.update(cx, |input, cx| input.set_value(value, window, cx));
         self.highlight(cx);
         cx.notify();
@@ -241,21 +265,33 @@ impl Composer {
     fn save_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DRAFT_SAVE_DEBOUNCE).await;
-            let _ = this.update(cx, |this, cx| this.save_now(cx));
+            let _ = this.update_in(cx, |this, window, cx| this.save_now(window, cx));
         }));
     }
 
-    fn save_now(&mut self, cx: &mut Context<Self>) {
+    fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.view.conversation.is_empty() || self.extras.deriving {
             return;
         }
+        let conversation = self.view.conversation.clone();
         let draft = (self.input.read(cx).value().to_string(), self.attachments.clone());
-        if draft == self.host_draft {
-            return;
-        }
-        let input = json!({ "conversationId": self.view.conversation, "text": draft.0, "attachments": draft.1 });
-        self.host_draft = draft;
-        self.model.read(cx).call("saveDraft", input, cx).detach();
+        let Some(request_number) = self.draft_writes.start_write(&conversation, draft.clone(), &self.host_draft) else { return };
+        let input = json!({ "conversationId": conversation, "text": draft.0, "attachments": draft.1 });
+        let answer = self.model.read(cx).call("saveDraft", input, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.draft_writes.complete_write(&conversation, request_number, answer.is_ok()) {
+                    return;
+                }
+                if let Err(error) = answer {
+                    let message = pick(&this.view.locale, "Não foi possível salvar o rascunho", "Could not save the draft");
+                    window.push_notification(Notification::error(format!("{message}. {error}")), cx);
+                } else if this.view.conversation == conversation {
+                    this.host_draft = draft;
+                }
+            });
+        }).detach();
     }
 
     fn run(&self, name: &'static str, input: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,7 +317,7 @@ impl Composer {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view.dictation {
+        if self.view.dictation.is_some() {
             return self.dictate(window, cx);
         }
         if !self.extras.pending.is_empty() {
@@ -290,7 +326,7 @@ impl Composer {
         let draft = self.input.read(cx).value().to_string();
         let Some((name, input)) = outgoing_command(&self.view, &draft, &self.attachments) else {
             let view = &self.view;
-            if view.connected && !view.is_principal_connected && !view.dictation && !draft.trim().is_empty() {
+            if view.connected && !view.is_principal_connected && view.dictation.is_none() && !draft.trim().is_empty() {
                 let message = pick(
                     &view.locale,
                     "O agente está desconectado. Troque de agente ou reconecte.",
@@ -301,8 +337,10 @@ impl Composer {
             return;
         };
         if name == "submit" {
+            self.learned_prompts.learn(&draft);
             self.attachments.clear();
             self.host_draft = Default::default();
+            self.draft_writes.discard_pending(&self.view.conversation);
             self.save = None;
         }
         self.reindex("");
@@ -310,6 +348,26 @@ impl Composer {
         self.fill(String::new(), window, cx);
         if name == "askSideConversation" {
             self.save_later(window, cx);
+        }
+        self.run(name, input, window, cx);
+    }
+
+    fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.input.read(cx).value().to_string();
+        let Some((name, input)) = steer::steer_command(&self.view, &draft, &self.attachments) else {
+            return self.send(window, cx);
+        };
+        if self.view.dictation.is_some() || !self.extras.pending.is_empty() {
+            return;
+        }
+        if name == "steer" {
+            self.save_now(window, cx);
+            self.host_draft = Default::default();
+            self.draft_writes.discard_pending(&self.view.conversation);
+            self.save = None;
+            self.reindex("");
+            self.extras.mention = None;
+            self.fill(String::new(), window, cx);
         }
         self.run(name, input, window, cx);
     }
@@ -378,6 +436,20 @@ impl Render for Composer {
         let chips = self.context_chips(&theme, cx);
         let popup = self.popup(&theme, cx);
         let recording = self.extras.recording.read(cx).active().then(|| self.extras.recording.clone());
+        let textarea = Textarea::new(&self.input)
+            .token({
+                let tint = theme.accent.opacity(0.15);
+                move |token, _, _| InputToken::new(&token).bg(tint).border_color(tint)
+            })
+            .appearance(false)
+            .disabled(!self.view.connected)
+            .aria_label(pick(&self.view.locale, "Mensagem", "Message"))
+            .with_size(ComponentSize::Small)
+            .px(px(6.))
+            .pt(px(10.))
+            .pb(px(2.))
+            .text_size(theme.text_md.size)
+            .line_height(theme.text_md.line);
         let field = div()
             .rounded(theme.radius_xl)
             .border_1()
@@ -403,7 +475,7 @@ impl Render for Composer {
                     this.popup_choose(None, false, window, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| this.popup_close(cx)))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| this.popup_close(window, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if newline(&event.keystroke) {
                     this.insert_at_caret("\n", false, window, cx);
@@ -412,22 +484,7 @@ impl Render for Composer {
             }))
             .children(recording)
             .children(chips)
-            .child(
-                Textarea::new(&self.input)
-                    .token({
-                        let tint = theme.accent.opacity(0.15);
-                        move |token, _, _| InputToken::new(&token).bg(tint).border_color(tint)
-                    })
-                    .appearance(false)
-                    .disabled(!self.view.connected)
-                    .aria_label(pick(&self.view.locale, "Mensagem", "Message"))
-                    .with_size(ComponentSize::Small)
-                    .px(px(6.))
-                    .pt(px(10.))
-                    .pb(px(2.))
-                    .text_size(theme.text_md.size)
-                    .line_height(theme.text_md.line),
-            )
+            .child(div().relative().pb(self.prompt_overflow).child(textarea).child(Self::prompt_preview(cx)))
             .child(self.toolbar(filled, window, cx));
 
         div()
@@ -455,12 +512,16 @@ fn truncated(label: String) -> Div {
     div().min_w_0().truncate().child(label)
 }
 
-fn chevrons(theme: &Theme) -> Svg {
+fn chevrons(theme: &Theme) -> Glyph {
     kit::icon("ChevronsUpDown", theme.icon.xs, theme.subtle)
 }
 
 fn tip(label: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
     crate::design::key_badge::tooltip(label)
+}
+
+fn focus_toolbar_button(button: Stateful<Div>, theme: &Theme, background: Hsla) -> Stateful<Div> {
+    button.tab_index(0).focus_visible(|style| style.bg(background).shadow(kit::focus_ring(theme)))
 }
 
 fn ghost_pill_button(id: &'static str, diameter: Pixels, theme: &Theme) -> Stateful<Div> {
@@ -528,7 +589,7 @@ mod tests {
                 ..ready()
             },
             ComposerSnapshot {
-                dictation: true,
+                dictation: Some("recording".into()),
                 ..ready()
             },
         ] {

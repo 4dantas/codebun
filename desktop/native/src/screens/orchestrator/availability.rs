@@ -237,7 +237,7 @@ impl Configuration {
         let scope = parts::segmented(
             "scope",
             &[
-                (false, pick(locale, "Este workspace", "This workspace")),
+                (false, pick(locale, "Este projeto", "This project")),
                 (true, pick(locale, "Esta sessão", "This session")),
             ],
             Some(session),
@@ -264,8 +264,8 @@ impl Configuration {
             .child(row().flex_wrap().gap(px(12.)).child(scope).child(parts::hint_icon("scope-about", "Info", theme.icon.sm, theme.subtle, match session {
                 false => pick(
                     locale,
-                    "Agentes e modelos que as sessões deste workspace oferecem ao principal e à delegação.",
-                    "Agents and models this workspace's sessions offer to the principal and to delegation.",
+                    "Agentes e modelos que as sessões deste projeto oferecem ao principal e à delegação.",
+                    "Agents and models this project's sessions offer to the principal and to delegation.",
                 ),
                 true => pick(
                     locale,
@@ -280,7 +280,7 @@ impl Configuration {
         let model = self.model.clone();
         let workspace = availability["workspace"].clone();
         row()
-            .child(pick(locale, "Seguir o workspace", "Follow the workspace"))
+            .child(pick(locale, "Seguir o projeto", "Follow the project"))
             .child(Switch::new("availability-follow").checked(follows).on_click(move |on, window, cx| {
                 let input = match on {
                     true => json!({ "scope": "session" }),

@@ -31,6 +31,7 @@ export interface WorkspaceIntegrationContext {
   readonly conversation: Conversation;
   readonly changes: ChangeIntegration;
   readonly applying: Set<Promise<unknown>>;
+  readonly choosingComparisonGroups: Set<string>;
   saveTask: (task: Task) => void;
   interruptTask: (id: string) => Promise<void>;
   cleanWorktrees: () => Promise<number>;
@@ -152,17 +153,7 @@ export async function apply(
   if (coordinator.conversation.mode === "plan")
     throw new Error(t("core.applyNotInPlan"));
   const task = coordinator.tasks.find((candidate) => candidate.id === taskId);
-  if (
-    task?.discarded ||
-    task?.changeSet?.status === "discarded" ||
-    (task?.group &&
-      coordinator.tasks.some(
-        (other) =>
-          other.group === task.group &&
-          other.id !== task.id &&
-          other.changeSet?.status === "applied",
-      ))
-  )
+  if (isComparisonChoiceUnavailable(coordinator, task))
     throw new Error(t("core.changeDiscarded"));
   if (
     !task?.changeSet ||
@@ -170,11 +161,32 @@ export async function apply(
     task.changeSet.resultCommit !== revision
   )
     throw new Error(t("core.reviewBeforeApply"));
-  const applyChanges = coordinator.changes.apply(
-    task.changeSet,
-    revision,
-    `${task.id}:${revision}`,
+  const { group } = task;
+  if (group) coordinator.choosingComparisonGroups.add(group);
+  try {
+    return await incorporateReviewedChange(coordinator, task, task.changeSet, revision);
+  } finally {
+    if (group) coordinator.choosingComparisonGroups.delete(group);
+  }
+}
+
+function isComparisonChoiceUnavailable(coordinator: WorkspaceIntegrationContext, task?: Task): boolean {
+  if (task?.discarded || task?.changeSet?.status === "discarded") return true;
+  const group = task?.group;
+  return !!group && (
+    coordinator.choosingComparisonGroups.has(group) ||
+    coordinator.tasks.some((other) =>
+      other.group === group && other.id !== task.id && other.changeSet?.status === "applied")
   );
+}
+
+async function incorporateReviewedChange(
+  coordinator: WorkspaceIntegrationContext,
+  task: Task,
+  changeSet: ChangeSet,
+  revision: string,
+): Promise<ChangeSet> {
+  const applyChanges = coordinator.changes.apply(changeSet, revision, `${task.id}:${revision}`);
   coordinator.applying.add(applyChanges);
   try {
     task.changeSet = await applyChanges;

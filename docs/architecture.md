@@ -1,6 +1,6 @@
 # Architecture
 
-CodeBun has one process owning workflow state, the desktop app's Bun host (`desktop/src/host`), and a native GPUI interface in Rust (`desktop/native`) that renders its snapshots. Native engine subprocesses run model/tool loops. The MCP stdio bridge is an inbound adapter to that same coordinator over a private Unix socket, not another scheduler.
+The desktop app's Bun host (`desktop/src/host`) owns workflow state, and its native GPUI interface in Rust (`desktop/native`) renders snapshots. Native engine subprocesses run model/tool loops. The MCP stdio bridge connects to its coordinator over a Unix socket on Linux and macOS or a named pipe on Windows. Each agent authenticates with its own token.
 
 ## Layers
 

@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdir, stat, utimes } from "node:fs/promises";
+import { mkdir, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture, run } from "./helpers";
 import { loadWorkspace } from "../src/adapters/workspace/load";
@@ -50,6 +50,29 @@ test("removes applied, empty and old finished worktrees; keeps active and fresh 
     const listed = await run(["git", "worktree", "list", "--porcelain"], harness.f.repo);
     expect(listed).not.toContain(applied);
     expect(listed).toContain(fresh);
+  } finally {
+    await harness.done();
+  }
+});
+
+test("finished worktrees kept for review lose their tagged build caches; running ones keep them", async () => {
+  const harness = await setup();
+  try {
+    const addBuildOutput = async (worktree: string) => {
+      const cache = join(worktree, "desktop/native/target");
+      const untagged = join(worktree, "desktop/native/src");
+      await mkdir(join(cache, "debug"), { recursive: true });
+      await mkdir(untagged, { recursive: true });
+      await writeFile(join(cache, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+      await writeFile(join(untagged, "CACHEDIR.TAG"), "not a cache tag\n");
+      return { cache, untagged };
+    };
+    const finished = await addBuildOutput(await harness.add("completed"));
+    const running = await addBuildOutput(await harness.add("running"));
+    expect(await harness.clean()).toBe(0);
+    expect(await exists(finished.cache)).toBe(false);
+    expect(await exists(finished.untagged)).toBe(true);
+    expect(await exists(running.cache)).toBe(true);
   } finally {
     await harness.done();
   }

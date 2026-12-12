@@ -55,6 +55,7 @@ pub struct AppearancePreferences {
     pub style: Style,
     pub reduce_motion: bool,
     pub show_reasoning: bool,
+    pub shows_prompt_suggestions: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -67,7 +68,7 @@ pub enum Style {
 
 impl Default for AppearancePreferences {
     fn default() -> Self {
-        Self { sans: None, mono: None, ui_scale: 1., code_size: None, style: Style::Default, reduce_motion: false, show_reasoning: false }
+        Self { sans: None, mono: None, ui_scale: 1., code_size: None, style: Style::Default, reduce_motion: false, show_reasoning: false, shows_prompt_suggestions: true }
     }
 }
 
@@ -97,6 +98,7 @@ impl Theme {
     fn with_appearance(mut self, appearance: &AppearancePreferences) -> Self {
         self.apply_style(appearance.style);
         self.reduce_motion = appearance.reduce_motion;
+        self.shows_prompt_suggestions = appearance.shows_prompt_suggestions;
         if let Some(sans) = &appearance.sans {
             self.sans = sans.clone();
         }
@@ -192,6 +194,7 @@ pub struct Theme {
     pub mode: ThemeMode,
     pub(crate) agents: Arc<Agents>,
     pub reduce_motion: bool,
+    pub shows_prompt_suggestions: bool,
     pub(crate) syntax: HashMap<String, Hsla>,
     pub(crate) terminal: HashMap<String, Hsla>,
     pub app: Hsla,
@@ -221,6 +224,7 @@ pub struct Theme {
     pub scrim: Hsla,
     pub sans: SharedString,
     pub mono: SharedString,
+    pub(crate) emoji_fallbacks: Option<FontFallbacks>,
     pub font_size: Pixels,
     pub text_xs: TextStep,
     pub text_sm: TextStep,
@@ -283,6 +287,7 @@ impl Default for Theme {
             mode: ThemeMode::Dark,
             agents: Arc::default(),
             reduce_motion: false,
+            shows_prompt_suggestions: true,
             syntax: HashMap::new(),
             terminal: HashMap::new(),
             app: color(0x0b0f14),
@@ -293,7 +298,7 @@ impl Default for Theme {
             active: color(0x303a47),
             fg: color(0xf2f5f0),
             muted: color(0x9aa4ae),
-            subtle: color(0x848e99),
+            subtle: color(0x88929c),
             disabled: color(0x5a6470),
             line_subtle: color(0x1f2630),
             line: color(0x2a323d),
@@ -311,6 +316,7 @@ impl Default for Theme {
             reasoning: color(0xa7b1be),
             scrim: Hsla::from(Rgba { r: 4. / MAX_RGB_CHANNEL, g: 6. / MAX_RGB_CHANNEL, b: 9. / MAX_RGB_CHANNEL, a: 0.66 }),
             sans: "DM Sans Variable".into(),
+            emoji_fallbacks: None,
             mono: "DM Mono".into(),
             font_size: px(13.),
             text_xs: text_step(11., 16.),
@@ -437,10 +443,17 @@ impl Theme {
         }
     }
 
+    pub fn prose_font(&self) -> Font {
+        let mut prose_font = font(self.sans.clone());
+        prose_font.fallbacks = self.emoji_fallbacks.clone();
+        prose_font
+    }
+
     pub fn install(mut self, cx: &mut App) {
         let installed_families = cx.text_system().all_font_names();
         self.sans = resolve_family(&self.sans, &installed_families, ".SystemUIFont");
         self.mono = resolve_family(&self.mono, &installed_families, "DejaVu Sans Mono");
+        self.emoji_fallbacks = emoji_fallbacks(&installed_families);
         eprintln!("codebun-ui: fonts sans={:?} mono={:?}", self.sans, self.mono);
 
         ComponentTheme::change(self.mode, None, cx);
@@ -460,6 +473,17 @@ fn parse_color(value: &str) -> Option<Rgba> {
     Some(Rgba { r: red / MAX_RGB_CHANNEL, g: green / MAX_RGB_CHANNEL, b: blue / MAX_RGB_CHANNEL, a: alpha.trim().parse().ok()? })
 }
 
+fn emoji_fallbacks(installed_families: &[String]) -> Option<FontFallbacks> {
+    const EMOJI_FAMILIES: &[&str] = &[
+        "Apple Color Emoji", "Segoe UI Emoji", "Symbola", "Noto Emoji", "Noto Color Emoji", "Twemoji Mozilla",
+    ];
+    let families: Vec<_> = EMOJI_FAMILIES.iter()
+        .filter_map(|family| installed_families.iter().find(|installed| installed.eq_ignore_ascii_case(family)))
+        .cloned()
+        .collect();
+    (!families.is_empty()).then(|| FontFallbacks::from_fonts(families))
+}
+
 fn resolve_family(requested_family: &str, installed_families: &[String], fallback: &'static str) -> SharedString {
     [requested_family, requested_family.trim_end_matches(" Variable")]
         .into_iter()
@@ -470,9 +494,17 @@ fn resolve_family(requested_family: &str, installed_families: &[String], fallbac
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_RGB_CHANNEL, Theme, ThemeDefinition, ThemeMode, resolve_family};
+    use super::{MAX_RGB_CHANNEL, Theme, ThemeDefinition, ThemeMode, emoji_fallbacks, resolve_family};
     use gpui_kit::{Hsla, Rgba, px, rgb};
     use serde_json::json;
+
+    #[test]
+    fn the_emoji_chain_uses_installed_families_in_order() {
+        assert!(emoji_fallbacks(&["DM Sans Variable".into()]).is_none());
+        let installed = ["Noto Color Emoji".into(), "DM Sans Variable".into(), "Noto Emoji".into(), "Symbola".into()];
+        let fallbacks = emoji_fallbacks(&installed).unwrap();
+        assert_eq!(fallbacks.fallback_list(), ["Symbola", "Noto Emoji", "Noto Color Emoji"]);
+    }
 
     #[test]
     fn reading_column_widens_with_the_chat_up_to_880() {

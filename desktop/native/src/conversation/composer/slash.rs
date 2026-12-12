@@ -28,7 +28,7 @@ fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 }
 
 const SKILL_SEARCH_PREFIX: &str = "/skills ";
-const MAX_SUGGESTIONS: usize = 30;
+const MAX_SUGGESTIONS: usize = 50;
 
 fn skill_search(query: &str, resources: &Value) -> Vec<Extra> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
@@ -47,40 +47,57 @@ fn skill_search(query: &str, resources: &Value) -> Vec<Extra> {
         .collect()
 }
 
+fn match_rank(item: &Value, query: &str) -> Option<u8> {
+    let name = field(item, "name").to_lowercase();
+    if name == query {
+        Some(0)
+    } else if name.starts_with(query) {
+        Some(1)
+    } else if name.contains(query) {
+        Some(2)
+    } else if field(item, "description").to_lowercase().contains(query) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+fn is_typed_name(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+}
+
+fn ranked<'a>(found: impl Iterator<Item = (&'a Value, bool)>, query: &str) -> Vec<(&'a Value, bool)> {
+    let mut scored: Vec<_> = found.filter_map(|(item, skill)| match_rank(item, query).map(|rank| (rank, item, skill))).collect();
+    scored.sort_by_key(|(rank, _, skill)| (*rank, !skill));
+    scored.into_iter().take(MAX_SUGGESTIONS).map(|(_, item, skill)| (item, skill)).collect()
+}
+
 pub fn extras(before: &str, resources: &Value, catalog: &[SlashCommand]) -> Vec<Extra> {
     if let Some(query) = before.strip_prefix(SKILL_SEARCH_PREFIX) {
         return skill_search(query, resources);
     }
-    let word = |rest: &str| rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    let starts = |item: &Value, prefix: &str| field(item, "name").to_lowercase().starts_with(prefix);
-    let extra = |label: &str, item: &Value, skill: bool, start: usize| Extra {
-        label: label.to_owned(),
-        description: field(item, "description").to_owned(),
-        skill,
-        insertion: format!("{label} "),
-        start,
+    let extra = |item: &Value, skill: bool, start: usize| {
+        let label = if skill { field(item, "trigger").to_owned() } else { format!("/{}", field(item, "name")) };
+        Extra { description: field(item, "description").to_owned(), insertion: format!("{label} "), label, skill, start }
     };
-    if let Some(rest) = before.strip_prefix('/').filter(|rest| word(rest)) {
-        let prefix = rest.to_lowercase();
+    if let Some(rest) = before.strip_prefix('/').filter(|rest| is_typed_name(rest)) {
         let own = |item: &Value| catalog.iter().any(|command| command.name.strip_prefix('/') == Some(field(item, "name")));
-        let wanted = |item: &&Value| starts(item, &prefix) && !own(item);
-        return items(resources, "commands")
-            .filter(wanted)
-            .map(|item| extra(&format!("/{}", field(item, "name")), item, false, 0))
-            .chain(items(resources, "skills").filter(wanted).map(|item| extra(field(item, "trigger"), item, true, 0)))
-            .take(MAX_SUGGESTIONS)
-            .collect();
+        let skills: Vec<&Value> = items(resources, "skills").filter(|item| !own(item)).collect();
+        let found_on_disk = |name: &str| skills.iter().any(|skill| field(skill, "name") == name && !field(skill, "path").is_empty());
+        let commands = items(resources, "commands").filter(|item| !own(item) && !found_on_disk(field(item, "name")));
+        let command_names: Vec<&str> = items(resources, "commands").map(|item| field(item, "name")).collect();
+        let distinct_skills = skills.iter().copied().filter(|skill| !field(skill, "path").is_empty() || !command_names.contains(&field(skill, "name")));
+        let found = commands.map(|item| (item, false)).chain(distinct_skills.map(|item| (item, true)));
+        return ranked(found, &rest.to_lowercase()).into_iter().map(|(item, skill)| extra(item, skill, 0)).collect();
     }
     let Some(at) = before.rfind(['$', '/']) else { return Vec::new() };
     let rest = &before[at + 1..];
-    if !word(rest) || !before[..at].chars().next_back().is_none_or(char::is_whitespace) {
+    if !is_typed_name(rest) || !before[..at].chars().next_back().is_none_or(char::is_whitespace) {
         return Vec::new();
     }
-    let prefix = rest.to_lowercase();
-    items(resources, "skills")
-        .filter(|item| starts(item, &prefix))
-        .take(MAX_SUGGESTIONS)
-        .map(|item| extra(field(item, "trigger"), item, true, at))
+    ranked(items(resources, "skills").map(|item| (item, true)), &rest.to_lowercase())
+        .into_iter()
+        .map(|(item, _)| extra(item, true, at))
         .collect()
 }
 
@@ -104,7 +121,7 @@ mod tests {
             "skills": [{"name": "commit", "trigger": "$commit"}],
         });
         let found: Vec<_> = extras("/", &resources, &catalog).into_iter().map(|entry| entry.label).collect();
-        assert_eq!(found, ["/compact", "$commit"]);
+        assert_eq!(found, ["$commit", "/compact"]);
         let dollar = extras("use $com", &resources, &catalog);
         assert_eq!((dollar[0].insertion.as_str(), dollar[0].start), ("$commit ", 4));
         assert!(extras("a$com", &resources, &catalog).is_empty() && extras("$com x", &resources, &catalog).is_empty());
@@ -135,5 +152,27 @@ mod tests {
         let found = extras("/skills rewrite text", &resources, &[]);
         assert_eq!((found[0].label.as_str(), found[0].insertion.as_str(), found[0].start), ("$humanizer", "$humanizer ", 0));
         assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn the_slash_menu_finds_skills_by_description_ahead_of_unrelated_commands() {
+        let mut commands: Vec<_> = (0..80).map(|index| json!({"name": format!("cmd{index}")})).collect();
+        commands.extend([json!({"name": "humanizer"}), json!({"name": "compact", "description": "Compact the chat"})]);
+        let resources = json!({
+            "commands": commands,
+            "skills": [
+                {"name": "humanizer", "trigger": "/humanizer", "path": "/skills/humanizer", "description": "Rewrite AI-sounding text"},
+                {"name": "compact", "trigger": "/compact"},
+                {"name": "codex:rescue", "trigger": "/codex:rescue", "description": "Hand a task to Codex"},
+            ],
+        });
+        let labels = |text: &str| extras(text, &resources, &[]).into_iter().map(|entry| (entry.label, entry.skill)).collect::<Vec<_>>();
+        assert_eq!(labels("/rewrite"), [("/humanizer".to_owned(), true)]);
+        assert_eq!(labels("/compact"), [("/compact".to_owned(), false)]);
+        assert_eq!(labels("/codex:"), [("/codex:rescue".to_owned(), true)]);
+        assert_eq!(labels("/")[0], ("/humanizer".to_owned(), true));
+        assert_eq!(labels("/hu")[0], ("/humanizer".to_owned(), true));
+        let dollar = extras("use $rewrite", &resources, &[]);
+        assert_eq!((dollar[0].label.as_str(), dollar[0].start), ("/humanizer", 4));
     }
 }

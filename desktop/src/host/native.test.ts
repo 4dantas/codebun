@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   defaultInterface,
@@ -10,7 +11,10 @@ import {
 import type { NativeWindowPorts } from "./windows/native-window";
 import type { WindowIntent } from "./windows/window";
 
-const linux = process.platform === "linux" ? test : test.skip;
+async function createLaunchFixture() {
+  const directory = await mkdtemp("/tmp/cb-native-");
+  return { directory, address: () => join(directory, "app") };
+}
 
 function createNativeAppFixture() {
   const openedIntents: WindowIntent[] = [];
@@ -33,6 +37,7 @@ function createNativeAppFixture() {
         closeByWindowId.set(id, () => closed(id));
         return {
           id,
+          blocksAppUpdate: () => false,
           requestClose: () => closeByWindowId.get(id)!(),
           dispose: async () => {},
         };
@@ -48,14 +53,20 @@ function createNativeAppFixture() {
   };
 }
 
-linux(
+test.skipIf(process.platform === "win32")(
   "one owner per session: a second launch opens its window in the first, New window adds one, closing all exits",
   async () => {
-    const home = await mkdtemp("/tmp/cb-native-");
-    const address = () => join(home, "app");
+    const { directory, address } = await createLaunchFixture();
     const fixture = createNativeAppFixture();
+    const firstWorkspace = join(directory, "project");
+    const newWorkspace = join(directory, "other project");
     try {
-      const app = await launchNative(["/tmp"], {}, fixture.start, address);
+      const app = await launchNative(
+        [firstWorkspace],
+        {},
+        fixture.start,
+        address,
+      );
       expect(app).not.toBe("forwarded");
       const secondLaunch = await launchNative(
         [],
@@ -64,11 +75,15 @@ linux(
         address,
       );
       expect(secondLaunch).toBe("forwarded");
-      await fixture.ports().newWindow("/srv/project");
+      await fixture.ports().newWindow(newWorkspace);
       expect(fixture.openedIntents).toEqual([
-        { workspace: "/tmp", welcome: false, launchDirectory: undefined },
+        {
+          workspace: firstWorkspace,
+          welcome: false,
+          launchDirectory: undefined,
+        },
         { welcome: true, launchDirectory: undefined },
-        { workspace: "/srv/project", welcome: false },
+        { workspace: newWorkspace, welcome: false },
       ]);
       fixture.closeByWindowId.get(1)!();
       fixture.closeByWindowId.get(3)!();
@@ -77,8 +92,66 @@ linux(
       expect(await fixture.exit).toBe(0);
       expect(fixture.activationStops.count).toBe(1);
     } finally {
-      await rm(home, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a failed first window releases activation for the next launch",
+  async () => {
+    const { directory, address } = await createLaunchFixture();
+    const fixture = createNativeAppFixture();
+    try {
+      await expect(
+        launchNative(
+          [],
+          {},
+          () => ({
+            open: async () => {
+              throw new Error("first window failed");
+            },
+            requestQuit() {},
+            forceQuit() {},
+          }),
+          address,
+        ),
+      ).rejects.toThrow("first window failed");
+      const app = await launchNative([], {}, fixture.start, address);
+      expect(app).not.toBe("forwarded");
+      if (app !== "forwarded") {
+        app.requestQuit();
+        expect(await fixture.exit).toBe(0);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform !== "win32")(
+  "Windows starts a separate host for each launch",
+  async () => {
+    const first = createNativeAppFixture();
+    const second = createNativeAppFixture();
+    const address = () => {
+      throw new Error("unexpected activation address");
+    };
+    const apps = await Promise.all([
+      launchNative([], { CODEBUN_WELCOME: "1" }, first.start, address),
+      launchNative([], {}, second.start, address),
+    ]);
+    expect(first.openedIntents).toEqual([
+      { welcome: true, workspace: undefined, launchDirectory: undefined },
+    ]);
+    expect(second.openedIntents).toEqual([
+      { welcome: false, workspace: undefined, launchDirectory: undefined },
+    ]);
+    for (const app of apps) {
+      expect(app).not.toBe("forwarded");
+      if (app !== "forwarded") app.requestQuit();
+    }
+    expect(await Promise.all([first.exit, second.exit])).toEqual([0, 0]);
   },
 );
 
@@ -96,7 +169,9 @@ test("the interface comes from the install folder, else this tree's build, and t
     {},
     join(import.meta.dir, "no-such-install/bun"),
   );
-  expect(defaultUi.command[0]).toMatch(/native\/\.out\/codebun-ui(-release)?$/);
+  expect(defaultUi.command[0]).toMatch(
+    /native[/\\]\.out[/\\]codebun-ui(-release)?(\.exe)?$/,
+  );
   expect(defaultUi.env).toEqual({ CODEBUN_UI_ASSETS: undefined });
   expect(
     defaultInterface({
@@ -109,17 +184,52 @@ test("the interface comes from the install folder, else this tree's build, and t
   });
 });
 
+test.each(["linux", "darwin", "win32"] as const)(
+  "the %s bundle resolves paths from its own Resources folder",
+  async (platform) => {
+    const directory = await mkdtemp(join(tmpdir(), "CodeBun bundle ação "));
+    const host = join(directory, "Resources", "app", "bun");
+    const binary = join(
+      directory,
+      "Resources",
+      "app",
+      "native",
+      platform === "win32" ? "codebun-ui.exe" : "codebun-ui",
+    );
+    const assets = join(directory, "Resources", "app", "native", "assets");
+    try {
+      await mkdir(host, { recursive: true });
+      await mkdir(assets, { recursive: true });
+      await writeFile(join(host, "native.js"), "");
+      expect(defaultInterface({}, host, platform)).toEqual({
+        command: [binary],
+        env: { CODEBUN_UI_ASSETS: assets },
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 test("the start failure notice uses notify-send, else zenity, and says how to see the error", () => {
   const spawnSpy = spyOn(Bun, "spawn").mockImplementation((() => ({
     unref() {},
   })) as unknown as typeof Bun.spawn);
   const errorSpy = spyOn(console, "error").mockImplementation(() => {});
   try {
-    notifyStartFailure({ LANG: "pt_BR.UTF-8" }, (name) => `/bin/${name}`);
-    notifyStartFailure({}, (name) =>
-      name === "zenity" ? "/bin/zenity" : null,
+    notifyStartFailure(
+      { LANG: "pt_BR.UTF-8" },
+      (name) => `/bin/${name}`,
+      "linux",
     );
-    notifyStartFailure({}, () => null);
+    notifyStartFailure(
+      {},
+      (name) => (name === "zenity" ? "/bin/zenity" : null),
+      "linux",
+    );
+    notifyStartFailure({}, () => null, "linux");
+    notifyStartFailure({}, (name) => `/bin/${name}`, "darwin");
+    notifyStartFailure({}, (name) => `/bin/${name}`, "win32");
     const commands = spawnSpy.mock.calls.map(
       (call) => call[0] as unknown as string[],
     );

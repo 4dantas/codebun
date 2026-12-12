@@ -46,7 +46,7 @@ pub(in crate::screens::extensions) enum Verb {
 }
 
 pub(in crate::screens::extensions) fn needs_confirmation(kind: Kind, verb: Verb) -> bool {
-    matches!((kind, verb), (Kind::Agent, Verb::Install | Verb::Disable) | (Kind::Language, Verb::Install) | (Kind::Feature, Verb::Uninstall))
+    matches!((kind, verb), (Kind::Agent, Verb::Install | Verb::Disable) | (Kind::Language, Verb::Install) | (Kind::Feature | Kind::Mcp, Verb::Uninstall))
 }
 
 pub(in crate::screens::extensions) fn should_activate(verb: Verb, clicks: usize) -> bool {
@@ -94,5 +94,15 @@ pub(in crate::screens::extensions) fn command(id: &str, verb: Verb, purge: bool)
         Verb::Cancel => ("extensionCancelInstall", json!({ "id": id })),
         Verb::Uninstall => ("extensionUninstall", json!({ "id": id, "purge": purge })),
         Verb::Enable | Verb::Disable => ("extensionEnable", json!({ "id": id, "enabled": verb == Verb::Enable })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind, Verb, needs_confirmation};
+
+    #[test]
+    fn removing_a_registered_mcp_server_requires_confirmation() {
+        assert!(needs_confirmation(Kind::Mcp, Verb::Uninstall));
     }
 }

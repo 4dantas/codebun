@@ -17,35 +17,23 @@ impl FileTab {
         let open = self.call("plugin", json!({ "id": "lsp", "name": "open", "input": { "path": self.path, "text": text } }), cx);
         let generation = self.load_generation;
         cx.spawn(async move |this, cx| {
-            if !matches!(open.await, Ok(reply) if reply.as_bool().unwrap_or(!reply.is_null())) {
+            let Ok(reply) = open.await else { return };
+            if !reply.as_bool().unwrap_or(!reply.is_null()) {
                 return;
             }
+            let has_semantic_tokens = reply["semanticTokens"].as_bool().unwrap_or(false);
             this.update(cx, |this, cx| {
                 let Some(editor) = this.editor.clone().filter(|_| this.load_generation == generation) else { return };
                 let client = Client::new(this.model.clone(), this.path.clone(), text);
-                client.attach(&editor, cx);
+                client.attach(&editor, has_semantic_tokens, cx);
                 client.sync(&editor.read(cx).value(), cx);
                 this.lsp = Some(client);
+                this.refresh_lsp_later(Duration::ZERO, cx);
                 this.show_diagnostics(cx);
             })
             .ok();
         })
         .detach();
-    }
-
-    pub(super) fn send_changes_to_server_later(&mut self, cx: &mut Context<Self>) {
-        if self.lsp.is_none() {
-            return;
-        }
-        self.lsp_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(300)).await;
-            this.update(cx, |this, cx| {
-                if let (Some(client), Some(text)) = (&this.lsp, this.text(cx)) {
-                    client.sync(&text, cx);
-                }
-            })
-            .ok();
-        }));
     }
 
     pub fn lsp_close(&self, cx: &App) {
@@ -121,6 +109,7 @@ impl FileTab {
     }
 
     pub(super) fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.close_diagnostic_card(cx);
         let Some(editor) = &self.editor else { return };
         let is_portuguese = self.is_portuguese(cx);
         let from_syntax: Vec<Value> = self.syntax_errors.iter().map(|error| error.diagnostic_json(is_portuguese)).collect();

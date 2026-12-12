@@ -5,10 +5,12 @@ import {
 } from "../../../../src/domain/types";
 import type { DesktopSession } from "../ports/session-port";
 import type { CommandInput, Snapshot } from "../../contracts/protocol";
-import type {
-  RemoteCommand,
-  RemoteRequest,
-  RemoteState,
+import {
+  maxRemoteSessionTitleLength,
+  remoteSnoozeDurations,
+  type RemoteCommand,
+  type RemoteRequest,
+  type RemoteState,
 } from "../../contracts/remote";
 import type { Handlers } from "../ports/host-ports";
 
@@ -68,14 +70,23 @@ export async function remoteCall(
 }
 
 type RemoteInput = Record<string, unknown> | undefined;
+type RemoteSessionChange = Extract<
+  RemoteCommand,
+  "sessionRename" | "setSessionStarred" | "sessionArchive" | "sessionSnooze"
+>;
 type RequiredRemoteText = (key: string, maxLength?: number) => string;
 
 function remoteReady(
   context: RemoteDispatchContext,
   core: DesktopSession,
 ): RemoteState {
+  const snapshot = context.snapshot();
   return {
-    snapshot: { ...context.snapshot(), draft: { text: "", attachments: [] } },
+    snapshot: {
+      ...snapshot,
+      permissions: snapshot.permissions.filter((permission) => permission.kind !== "secret"),
+      draft: { text: "", attachments: [] },
+    },
     transcript: {
       conversationId: core.conversation.id,
       reset: true,
@@ -169,12 +180,69 @@ function dispatchRemoteCommand(
       return context.handlers.queueRemove({
         id: requiredText("id", maxRemoteIdLength),
       });
+    case "sessionRename":
+    case "setSessionStarred":
+    case "sessionArchive":
+    case "sessionSnooze":
+      return changeRemoteSession(context, command, input, reject);
     default:
       return reject(
         "Comando indisponível remotamente.",
         "Command unavailable remotely.",
       );
   }
+}
+
+function changeRemoteSession(
+  context: RemoteDispatchContext,
+  command: RemoteSessionChange,
+  input: RemoteInput,
+  reject: RejectRemoteCall,
+) {
+  const requiredText = remoteTextReader(input, reject);
+  const requiredFlag = (key: string) => {
+    const flag = input?.[key];
+    return typeof flag === "boolean"
+      ? flag
+      : reject("Valor inválido.", "Invalid value.");
+  };
+  const id = requiredText("id", maxRemoteIdLength);
+  switch (command) {
+    case "sessionRename":
+      return context.handlers.sessionRename({
+        id,
+        title: requiredText("title", maxRemoteSessionTitleLength),
+      });
+    case "setSessionStarred":
+      return context.handlers.setSessionStarred({
+        id,
+        starred: requiredFlag("starred"),
+      });
+    case "sessionArchive":
+      return context.handlers.sessionArchive({
+        id,
+        archived: requiredFlag("archived"),
+      });
+    case "sessionSnooze":
+      return snoozeRemoteSession(context, id, requiredFlag("snoozed"), input, reject);
+  }
+}
+
+function snoozeRemoteSession(
+  context: RemoteDispatchContext,
+  id: string,
+  snoozed: boolean,
+  input: RemoteInput,
+  reject: RejectRemoteCall,
+) {
+  const duration = remoteSnoozeDurations.find(
+    (choice) => choice === input?.duration,
+  );
+  if (input?.duration !== undefined && (!snoozed || !duration))
+    return reject("Prazo inválido.", "Invalid duration.");
+  return context.handlers.sessionSnooze(
+    duration ? { id, snoozed, duration } : { id, snoozed },
+  );
 }
 
 function openRemoteSession(
@@ -189,8 +257,8 @@ function openRemoteSession(
       .some((row) => row.id === id)
   )
     return reject(
-      "Sessão indisponível neste workspace.",
-      "Session unavailable in this workspace.",
+      "Sessão indisponível neste projeto.",
+      "Session unavailable in this project.",
     );
   return context.handlers.sessionOpen({ id });
 }
@@ -202,7 +270,10 @@ function openSavedProject(
 ) {
   const isSavedProject = context
     .snapshot()
-    .projects.some((project) => project.path === path && !project.archived);
+    .projects.some(
+      (project) =>
+        project.path === path && !project.archived && !project.missing,
+    );
   if (!isSavedProject)
     return reject("Projeto indisponível.", "Project unavailable.");
   return context.handlers.workspaceOpen({ path });
@@ -215,7 +286,7 @@ function answerRemotePermission(
   input: RemoteInput,
   reject: RejectRemoteCall,
 ) {
-  if (!core.permissions.some((permission) => permission.id === id))
+  if (!core.permissions.some((permission) => permission.id === id && permission.kind !== "secret"))
     return reject("Solicitação já respondida.", "Request already answered.");
   const answer = input?.answer as Record<string, unknown> | undefined;
   if (!isValidAnswer(answer))
@@ -325,7 +396,7 @@ function isValidAnswerText(value: unknown) {
 function isValidAnswer(
   answer: Record<string, unknown> | undefined,
 ): answer is Record<string, unknown> & CommandInput<"answerPermission">["answer"] {
-  if (!answer || typeof answer.allow !== "boolean") return false;
+  if (!answer || typeof answer.allow !== "boolean" || "secret" in answer) return false;
   if (answer.text !== undefined && !isValidAnswerText(answer.text))
     return false;
   const answers = answer.answers;

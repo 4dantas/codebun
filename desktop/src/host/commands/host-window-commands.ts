@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { isLocale } from "../../../../src/i18n";
 import { t } from "../../../../src/i18n/core";
 import type { DesktopSession } from "../ports/session-port";
@@ -5,6 +6,8 @@ import { activeRoot, loadWorkspace } from "../../../../src/adapters/workspace/lo
 import { notificationsKey, type Handlers } from "../ports/host-ports";
 import type { HostCommandsContext } from "../ports/host-command-context";
 import { isExternalUrl } from "./host-command-validation";
+import { readEditorSnapshot } from "../sessions/editor-state";
+import { selectTerminalShell } from "../workspace/terminals";
 
 export function lifecycleCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
@@ -27,6 +30,7 @@ export function lifecycleCommands<Session extends DesktopSession>(
       if (!context.hasAskedForUpdates) {
         context.hasAskedForUpdates = true;
         context.guarded("check updates", () => context.checkUpdates(true));
+        context.startPeriodicUpdateCheck();
       }
       context.voice.reset();
       await context.btw.close();
@@ -47,12 +51,13 @@ export function terminalCommands<Session extends DesktopSession>(
   return {
     terminalOpen: ({ cols, rows, rootId }) => {
       const root = context.project(rootId);
+      const shell = selectTerminalShell();
       return context.terminals.open({
-        command: [Bun.env.SHELL || "/bin/sh"],
+        command: [shell],
         cwd: root.path,
         rootId: root.id,
         workspaceId: context.core.conversation.workspace.id,
-        title: `${root.name} · ${(Bun.env.SHELL || "sh").split("/").pop()!}`,
+        title: `${root.name} · ${basename(shell)}`,
         kind: "shell",
         cols,
         rows,
@@ -108,12 +113,17 @@ export function windowCommands<Session extends DesktopSession>(
     setUnsavedFileCount: ({ count }) => {
       context.unsavedFileCount = count > 0 ? count : 0;
     },
+    editorState: (input) => {
+      const snapshot = readEditorSnapshot(input);
+      if (snapshot) context.setEditorSnapshot(snapshot);
+      return null;
+    },
     setNotificationsEnabled: ({ enabled }) => {
-      context.notifications = enabled !== false;
       context.core.store.setPreference(
         notificationsKey,
-        context.notifications ? "1" : "0",
+        enabled === false ? "0" : "1",
       );
+      context.schedule();
     },
     openExternal: ({ url }) => {
       if (!isExternalUrl(url)) throw new Error(t("host.invalidUrl"));

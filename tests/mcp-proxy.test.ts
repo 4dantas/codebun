@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ import { registryRoot } from "../src/adapters/mcp/registry-files";
 const tempDirs: string[] = [];
 const prevCodebunHome = process.env.CODEBUN_HOME;
 const prevRegistryDirectory = process.env.CODEBUN_REGISTRY_DIR;
+const prevSecretStore = process.env.CODEBUN_SECRET_STORE;
 
 async function makeTempDir(prefix: string) {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -35,7 +36,14 @@ async function makeTempDir(prefix: string) {
   return dir;
 }
 
+beforeEach(async () => {
+  process.env.CODEBUN_REGISTRY_DIR = await makeTempDir("codebun-mcp-test-");
+  process.env.CODEBUN_SECRET_STORE = "file";
+});
+
 afterEach(async () => {
+  if (prevSecretStore === undefined) delete process.env.CODEBUN_SECRET_STORE;
+  else process.env.CODEBUN_SECRET_STORE = prevSecretStore;
   if (prevCodebunHome === undefined) delete process.env.CODEBUN_HOME;
   else process.env.CODEBUN_HOME = prevCodebunHome;
   if (prevRegistryDirectory === undefined) delete process.env.CODEBUN_REGISTRY_DIR;

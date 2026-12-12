@@ -1,5 +1,26 @@
 use super::i18n::pick;
 
+pub fn date_time(iso: &str, locale: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(iso) {
+        Ok(date) => date_time_in(&date.with_timezone(&chrono::Local).naive_local(), locale),
+        Err(_) => String::new(),
+    }
+}
+
+pub(crate) fn date_time_in(date: &chrono::NaiveDateTime, locale: &str) -> String {
+    use chrono::{Datelike as _, Timelike as _};
+    let (year, month, day) = (date.year(), date.month0() as usize, date.day());
+    let (hour, minute) = (date.hour(), date.minute());
+    if locale == "pt" {
+        let name = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"][month];
+        format!("{day} de {name}. de {year}, {hour:02}:{minute:02}")
+    } else {
+        let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][month];
+        let meridiem = if hour < 12 { "AM" } else { "PM" };
+        format!("{name} {day}, {year}, {}:{minute:02} {meridiem}", (hour + 11) % 12 + 1)
+    }
+}
+
 pub fn number(value: f64, locale: &str, min_fraction_digits: usize, max_fraction_digits: usize) -> String {
     let (group_separator, decimal_separator) = if locale == "pt" { ('.', ',') } else { (',', '.') };
     let fixed = format!("{:.*}", max_fraction_digits, value.abs());

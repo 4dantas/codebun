@@ -108,6 +108,8 @@ pub fn translate(is_portuguese: bool, translation_key: &str) -> &'static str {
         "pull" => ("Integrar alterações remotas (pull)", "Pull remote changes"),
         "push" => ("Enviar commits (push)", "Push commits"),
         "running" => ("Em execução", "Running"),
+        "statusLoading" => ("Carregando status do Git…", "Loading Git status…"),
+        "commitConflict" => ("Resolva os conflitos antes de fazer commit.", "Resolve conflicts before committing."),
         "complete" => ("Concluído", "Done"),
         "failed" => ("Falhou", "Failed"),
         "output" => ("Saída", "Output"),

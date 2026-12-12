@@ -1,7 +1,7 @@
 import { t, variants } from "../../../../src/i18n/core";
 import type { ChangedKeys } from "../../../../src/domain/changed-keys";
 import type { TaskState } from "../../../../src/domain/types";
-import { agentManifests } from "../../../../src/adapters/engines/manifest";
+import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import type { DesktopSession } from "../ports/session-port";
 import type { NotificationSink } from "../ports/host-ports";
 import {
@@ -44,11 +44,7 @@ export function isBusy<Session extends DesktopSession>(
   return !!core.main.busy || activeMainStates.includes(core.main.state);
 }
 
-export function workStartedAt<Session extends DesktopSession>(
-  context: FocusNotificationsContext<Session>,
-  core: Session,
-): string {
-  const id = core.conversation.id;
+export function readWorkStartedAt(core: DesktopSession): number | undefined {
   const candidates: number[] = [];
   if (core.main.busy && core.main.startedAt)
     candidates.push(core.main.startedAt);
@@ -60,12 +56,19 @@ export function workStartedAt<Session extends DesktopSession>(
     if (agent.state === "running" && Number.isFinite(agent.startedAt))
       candidates.push(agent.startedAt);
   }
+  return candidates.length ? Math.min(...candidates) : undefined;
+}
+
+export function workStartedAt<Session extends DesktopSession>(
+  context: FocusNotificationsContext<Session>,
+  core: Session,
+): string {
+  const id = core.conversation.id;
+  const startedAt = readWorkStartedAt(core);
   const existing = context.workingSince.get(id);
-  if (existing) {
-    const at = Date.parse(existing);
-    if (Number.isFinite(at)) candidates.push(at);
-  }
-  const earliest = candidates.length ? Math.min(...candidates) : Date.now();
+  const earliest = existing
+    ? Math.min(Date.parse(existing), startedAt ?? Infinity)
+    : startedAt ?? Date.now();
   const iso = new Date(earliest).toISOString();
   context.workingSince.set(id, iso);
   return iso;
@@ -77,6 +80,7 @@ export function recordFinished<Session extends DesktopSession>(
   unseen: boolean,
 ): void {
   context.workingSince.delete(id);
+  context.core.store.setSessionSnoozed(id, false);
   context.finished.delete(id);
   context.finished.set(id, { finishedAt: new Date().toISOString(), unseen });
   while (context.finished.size > maxFinished) {
@@ -166,7 +170,7 @@ export function checkNotifications<Session extends DesktopSession>(
     ) {
       const summary = task.prompt.trim().split("\n")[0]!.slice(0, 120);
       const state = t(`state.${task.state}`);
-      const name = agentManifests[task.engine].name;
+      const name = agentManifest(task.engine).name;
       context.notificationSink!.publish({
         title,
         body: summary ? `${name} · ${state}: ${summary}` : `${name} · ${state}`,

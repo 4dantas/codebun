@@ -1,6 +1,6 @@
 # codebun-ui
 
-CodeBun's desktop interface: a native GPUI app in Rust (gpui-kit / gpui-component). Linux only (Wayland, X11). It is started by the Bun host (`desktop/src/host`) and holds no agent state.
+CodeBun's desktop interface is a native GPUI app in Rust (gpui-kit / gpui-component). It uses Wayland or X11 on Linux, AppKit and Metal on macOS, and Win32 and Direct3D on Windows. The Bun host (`desktop/src/host`) starts it and exchanges JSON over stdin and stdout.
 
 ```
 src/            app, shell and shared pieces
@@ -15,6 +15,26 @@ bench/          measurement fixtures (see bench/README.md)
 ```
 
 ## Build
+
+Run Cargo from `desktop/native` with Rust 1.100 or newer and the native toolchain for the target.
+
+| System | Build requirements | Window smoke requirements |
+| --- | --- | --- |
+| Linux | C compiler, fontconfig, FreeType, XCB and xkbcommon-x11 development libraries | Wayland or X11 session with a Vulkan driver, including Mesa software rendering |
+| macOS | Xcode command-line tools with clang and the macOS SDK | Graphical session with Metal support |
+| Windows | MSVC C++ tools and the Windows SDK with `rc.exe`. Release builds also need `fxc.exe` from the SDK. Set `GPUI_FXC_PATH` to its absolute path if GPUI cannot locate it. | Interactive desktop session with Direct3D 11 support |
+
+```sh
+cargo build --locked
+cargo build --locked --release
+cargo test --locked
+```
+
+The binary is `target/debug/codebun-ui` or `target/release/codebun-ui`, with `.exe` on Windows. Run `codebun-ui --version` to check that the binary loads without a graphical session. Start the interface through the Bun host.
+
+The browser panel uses a locally installed Chrome or Chromium browser and its own profile. With a browser installed, run `cargo test --locked chrome_answers_devtools_commands_and_releases_its_profile -- --ignored` to exercise the DevTools pipe and profile release.
+
+On Linux, the local build script also supports shared artifacts across worktrees.
 
 ```bash
 scripts/build.sh           # debug build → .out/codebun-ui
@@ -36,12 +56,16 @@ The GPUI Fast backend is the `fast` Cargo feature. It writes the same `release/c
 - `fonts/*.ttf|otf`: loaded at start; otherwise system fonts
 - `icons/*.svg`: served by path (`icons/name.svg`); gpui-kit's Lucide icons are the fallback
 
-The default path is baked in from `CARGO_MANIFEST_DIR`: a binary built in a worktree looks there.
+The UI uses `CODEBUN_UI_ASSETS` first, then an `assets` directory beside the executable, then the source directory recorded by Cargo.
 
-The Extensions screen embeds `assets/icon-packs/solar-preview.json` in the binary. `bun run icons`
-from `desktop/` generates it from an ordered selection of Solar drawings.
+The native icon resolver follows `iconPacks.active` from the host snapshot. It loads normal and
+active Solar drawings from `assets/icon-packs/solar.json`, keeping the default SVG path when a
+glyph has no Solar mapping. Provider marks and the CodeBun logo use their own assets.
+The Extensions screen embeds `assets/icon-packs/solar-preview.json` in the binary.
+`bun run icons` from `desktop/` generates both Solar catalogs and the attribution in
+`assets/icons/LICENSES.txt`. The desktop bundle ships these files in `Resources/app/native/assets`.
 
-## Screenshot and memory
+## Linux screenshot and memory
 
 Both run a release build in a private headless mutter (`desktop/scripts/virtual_display.py`), never on your display.
 

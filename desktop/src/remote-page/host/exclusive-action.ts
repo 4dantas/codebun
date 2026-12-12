@@ -23,4 +23,5 @@ export function useExclusiveAction() {
   return { busy, error, run };
 }
 
-export type RunAction = ReturnType<typeof useExclusiveAction>["run"];
+export type ExclusiveAction = ReturnType<typeof useExclusiveAction>;
+export type RunAction = ExclusiveAction["run"];

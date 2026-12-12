@@ -1,4 +1,5 @@
 mod caret;
+mod file_reach;
 mod frames;
 mod images;
 mod scan;
@@ -18,7 +19,8 @@ use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::conversation::chat::links::parse_file_link;
+use crate::conversation::chat::links::{link_code_paths, parse_file_link};
+pub(crate) use file_reach::reachable_sources;
 use crate::design::measured::Measured;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
@@ -36,6 +38,7 @@ pub struct MarkdownView {
     _parsed: Subscription,
     head: Option<Head>,
     merging: bool,
+    are_file_links_asked: bool,
 }
 
 const HEAD_FREEZE_STEP_BYTES: usize = 1536;
@@ -45,6 +48,7 @@ struct Head {
     panel: Measured,
     state: Entity<TextViewState>,
     asked: usize,
+    asked_lengths: Vec<(usize, usize)>,
     shown: usize,
     drawn: Rc<Cell<bool>>,
     _parsed: Subscription,
@@ -82,7 +86,7 @@ impl EventEmitter<Reparsed> for MarkdownView {}
 
 impl MarkdownView {
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
-        let body = cx.new(|cx| TextViewState::markdown(text, cx));
+        let body = cx.new(|cx| TextViewState::markdown(&link_code_paths(text), cx));
         let host = frames::Host {
             view: body.entity_id(),
             model: None,
@@ -108,6 +112,7 @@ impl MarkdownView {
             _parsed,
             head: None,
             merging: false,
+            are_file_links_asked: false,
         }
     }
 
@@ -142,6 +147,7 @@ impl MarkdownView {
         if self.scan.text == text {
             return;
         }
+        self.are_file_links_asked = false;
         let change = self.scan.update(text);
         if change == scan::Change::Replaced || self.scan.definition {
             self.unfreeze();
@@ -169,8 +175,9 @@ impl MarkdownView {
         let rest = self.scan.text.len() - split;
         if head.drawn.get() && split >= head.asked + HEAD_FREEZE_STEP_BYTES && rest <= caret::MAX_BYTES {
             head.asked = split;
-            let text = &self.scan.text[..split];
-            head.state.update(cx, |state, cx| state.set_text(text, cx));
+            let text = link_code_paths(&self.scan.text[..split]);
+            head.asked_lengths.push((text.len(), split));
+            head.state.update(cx, |state, cx| state.set_text(&text, cx));
         }
         head.view.update(cx, |frozen, cx| {
             if frozen.ordered != ordered {
@@ -195,15 +202,21 @@ impl MarkdownView {
             drawn: drawn.clone(),
         });
         let _parsed = cx.observe(&head_view, |this: &mut Self, head_view, cx| {
-            let shown = head_view.read(cx).rendered_text().source().len();
-            this.head_parsed(shown, cx);
+            let parsed = head_view.read(cx).rendered_text().source().len();
+            this.head_parsed(parsed, cx);
         });
         let panel = Measured::new(view.clone(), cx);
-        Head { view, panel, state: head_view, asked: 0, shown: 0, drawn, _parsed }
+        Head { view, panel, state: head_view, asked: 0, asked_lengths: Vec::new(), shown: 0, drawn, _parsed }
     }
 
-    fn head_parsed(&mut self, shown: usize, cx: &mut Context<Self>) {
+    fn head_parsed(&mut self, parsed: usize, cx: &mut Context<Self>) {
         let Some(head) = &mut self.head else { return };
+        let asked = head.asked_lengths.iter().find(|(linked, _)| *linked == parsed);
+        let shown = match asked {
+            Some(&(_, raw)) => raw,
+            None if parsed == 0 => 0,
+            None => return,
+        };
         if self.merging || shown == head.shown {
             return;
         }
@@ -212,6 +225,15 @@ impl MarkdownView {
         self.send(cx);
         cx.emit(Reparsed);
         cx.notify();
+    }
+
+    fn ask_where_file_links_lead(&mut self, cx: &mut Context<Self>) {
+        if self.writing || self.are_file_links_asked {
+            return;
+        }
+        let Some(model) = self.model.as_ref().and_then(WeakEntity::upgrade) else { return };
+        self.are_file_links_asked = true;
+        file_reach::ask_where_file_links_lead(&self.scan.text, &model, cx);
     }
 
     fn unfreeze(&mut self) {
@@ -239,12 +261,12 @@ impl MarkdownView {
     }
 
     fn source(&self, start: usize) -> String {
-        let text = &self.scan.text[start..];
+        let text = link_code_paths(&self.scan.text[start..]);
         let mut source = String::with_capacity(text.len() + 24);
         if start == 0 && self.padded {
             source.push('\n');
         }
-        source.push_str(text);
+        source.push_str(&text);
         if self.writing && source.len() <= caret::MAX_BYTES && self.scan.ends_in_prose() {
             caret::mark(&mut source);
         }
@@ -262,12 +284,13 @@ impl MarkdownView {
 
 impl Render for MarkdownView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ask_where_file_links_lead(cx);
         let theme = Theme::global(cx);
         let view = text_view(&self.body, self.model.clone(), &self.extensions, self.scan.ordered, window, cx);
         div()
             .w_full()
             .min_w_0()
-            .font_family(theme.sans.clone())
+            .font(theme.prose_font())
             .text_size(theme.text_md.size)
             .line_height(theme.text_md.line)
             .children(self.head.as_ref().map(Head::element))
@@ -291,10 +314,10 @@ fn text_view(
 fn with_message_link_handling(view: TextView, model: Option<WeakEntity<Model>>) -> TextView {
     view.selectable(true)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-        .link(|link, _| allowed(&link.url).then(|| link.clone()))
-        .on_link_click(move |url, event, window, cx| {
+        .link(|link, cx| (allowed(&link.url) && !file_reach::leads_nowhere(&link.url, cx)).then(|| link.clone()))
+        .on_link_click(move |url, _, window, cx| {
             if let Some(model) = model.as_ref().and_then(WeakEntity::upgrade) {
-                follow(&model, url, event.modifiers().control, window, cx);
+                follow(&model, url, window, cx);
             }
         })
 }
@@ -307,7 +330,7 @@ fn allowed(url: &str) -> bool {
     external_url(url) || parse_file_link(url).is_some()
 }
 
-pub(crate) fn follow(model: &Entity<Model>, url: &str, preview: bool, window: &mut Window, cx: &mut App) {
+pub(crate) fn follow(model: &Entity<Model>, url: &str, window: &mut Window, cx: &mut App) {
     let is_chat_shown = model.read(cx).store.ui.view == "agent";
     if external_url(url) && is_chat_shown {
         crate::conversation::agent::signal(model, "browse", serde_json::json!({ "url": url }), cx);
@@ -323,7 +346,7 @@ pub(crate) fn follow(model: &Entity<Model>, url: &str, preview: bool, window: &m
             })
             .detach();
     } else if let Some(file) = parse_file_link(url) {
-        let payload = serde_json::json!({ "path": file.path, "line": file.line, "preview": preview });
+        let payload = serde_json::json!({ "path": file.path, "line": file.line });
         crate::conversation::agent::signal(model, "file", payload, cx);
     }
 }

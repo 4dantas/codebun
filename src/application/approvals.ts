@@ -24,7 +24,7 @@ export function requestApproval(
     actorId: actor.id,
   };
   const record = (phase: "asked" | "answered", allow?: boolean) =>
-    context.store.event(context.conversation.id, actor.id, "permission", {
+    permission.kind !== "secret" && context.store.event(context.conversation.id, actor.id, "permission", {
       version: 2,
       id: permission.id,
       phase,
@@ -49,7 +49,7 @@ export function requestApproval(
   return new Promise<PermissionAnswer>((resolve) => {
     context.decisions.set(permission.id, (answer) => {
       record("answered", answer.allow);
-      context.store.clearPending(permission.id);
+      if (permission.kind !== "secret") context.store.clearPending(permission.id);
       context.permissions = context.permissions.filter(
         (pending) => pending.id !== permission.id,
       );
@@ -59,7 +59,7 @@ export function requestApproval(
       context.notify();
     });
     context.permissions.push(permission);
-    context.store.pending(context.conversation.id, permission);
+    if (permission.kind !== "secret") context.store.pending(context.conversation.id, permission);
     setActorState("waiting");
     context.notify();
   });

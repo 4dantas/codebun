@@ -36,6 +36,7 @@ struct Slot {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct PreviewState {
     pub open: bool,
+    pub maximized: bool,
 }
 
 impl Global for PreviewState {}

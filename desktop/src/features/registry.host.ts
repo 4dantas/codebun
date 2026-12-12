@@ -31,10 +31,9 @@ export const hostFeatures: HostFeature[] = [
 
 interface WhiteboardPorts extends Omit<
   WhiteboardHost,
-  "isDisabled" | "featureOffMessage" | "invalidDrawingMessage"
+  "isDisabled" | "invalidDrawingMessage"
 > {
   isFeatureDisabled(id: string): boolean;
-  locale(): keyof FeatureManifest["name"];
 }
 
 export function bindWhiteboardService(ports: WhiteboardPorts) {
@@ -42,8 +41,6 @@ export function bindWhiteboardService(ports: WhiteboardPorts) {
   return whiteboard.createService({
     ...ports,
     isDisabled: () => ports.isFeatureDisabled(manifest.id),
-    featureOffMessage: () =>
-      t("plugins.featureOff", { name: manifest.name[ports.locale()] }),
     invalidDrawingMessage: () => t("voice.invalidDrawing"),
   });
 }

@@ -1,6 +1,4 @@
-use std::time::Duration;
-
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{WindowExt as _, switch::Switch};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,28 +9,25 @@ use crate::design::i18n::pick;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
-use super::catalog::{Extension, McpRegistry, PROXY_ID, State, Verb};
-use super::hub_components::{area, form_input, items, list, row, text};
-use super::registry_forms::McpForm;
-use super::ui::{self, Tone, Variant};
-use super::{ExtensionsScreen, dialog, footer, run_host_command};
-
-const COPIED_NOTICE: Duration = Duration::from_millis(1500);
+use super::catalog::{Extension, McpRegistry, State, Verb};
+use super::hub_components::{area, form_input, items, text};
+use super::registry_forms::{McpForm, McpFormError};
+use super::ui::{self, Variant};
+use super::{ExtensionsScreen, dialog, footer};
 
 #[derive(Default)]
 pub(super) struct McpServers {
     servers: Vec<Value>,
     curated: Vec<Value>,
-    targets: Vec<Value>,
-    snippet: String,
-    busy_target: Option<String>,
-    is_snippet_copied: bool,
+    pub(super) awaiting_oauth: bool,
+    pub(super) warnings: Vec<Value>,
+    pub(super) registry_error: Option<String>,
     pending_load: Option<Task<()>>,
 }
 
 impl McpServers {
-    pub(super) fn registry(&self) -> McpRegistry<'_> {
-        McpRegistry { servers: &self.servers, curated: &self.curated, proxy_targets: &self.targets }
+    pub(super) fn registry<'a>(&'a self, discovered: &'a [Value]) -> McpRegistry<'a> {
+        McpRegistry { servers: &self.servers, curated: &self.curated, discovered }
     }
 }
 
@@ -44,23 +39,25 @@ impl ExtensionsScreen {
     pub(super) fn reload_mcp_registry(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let registry = model.call("mcpRegistryList", Value::Null, cx);
-        let proxy = model.call("mcpProxyTargets", Value::Null, cx);
         self.mcp.pending_load = Some(cx.spawn(async move |this, cx| {
-            let (registry, proxy) = (registry.await, proxy.await);
-            let _ = this.update(cx, |this, cx| this.accept_mcp_registry(registry, proxy, cx));
+            let registry = registry.await;
+            let _ = this.update(cx, |this, cx| this.accept_mcp_registry(registry, cx));
         }));
     }
 
-    fn accept_mcp_registry(&mut self, registry: Result<Value, String>, proxy: Result<Value, String>, cx: &mut Context<Self>) {
-        if let Ok(mut registry) = registry {
-            self.mcp.servers = items(registry["servers"].take());
-            self.mcp.curated = items(registry["curated"].take());
-        }
-        if let Ok(mut proxy) = proxy {
-            self.mcp.targets = items(proxy["targets"].take());
-            self.mcp.snippet = text(&proxy, "snippet");
-        }
-        self.mcp.busy_target = None;
+    fn accept_mcp_registry(&mut self, registry: Result<Value, String>, cx: &mut Context<Self>) {
+        self.mcp.registry_error = match registry {
+            Ok(mut registry) if registry["servers"].is_array() => {
+                self.mcp.warnings = items(registry["warnings"].take());
+                let servers = items(registry["servers"].take());
+                self.tests.retain_unchanged_servers(&self.mcp.servers, &servers);
+                self.mcp.servers = servers;
+                self.mcp.curated = items(registry["curated"].take());
+                None
+            }
+            Ok(_) => Some(pick(&self.shown.locale, "Lista de servidores indisponível.", "Server list unavailable.").into()),
+            Err(error) => Some(error),
+        };
         cx.notify();
     }
 
@@ -68,66 +65,29 @@ impl ExtensionsScreen {
         let Some(server) = extension.mcp_server.as_ref() else { return };
         let name = text(server, "name");
         let (command, input) = match verb {
+            Verb::Install if server["agents"].is_array() => return self.open_mcp_dialog(McpForm::discovered(server), window, cx),
             Verb::Install => return self.open_mcp_dialog(McpForm::curated(server), window, cx),
             Verb::Uninstall => ("mcpRegistryRemove", json!({ "name": name })),
             _ => ("mcpRegistryToggle", json!({ "name": name, "enabled": verb == Verb::Enable })),
         };
-        if self.pending.is_some() {
-            return;
-        }
-        self.pending = Some(extension.id.clone());
-        let answer = run_host_command(&self.model, command, input, window, cx);
-        cx.spawn(async move |this, cx| {
-            answer.await;
-            let _ = this.update(cx, |this, cx| {
-                this.pending = None;
-                this.reload_mcp_registry(cx);
-            });
-        })
-        .detach();
-        cx.notify();
+        self.change_registry(command, input, window, cx);
     }
 
     pub(super) fn open_mcp_dialog(&mut self, form: McpForm, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.shown.locale.clone();
-        let add = pick(&locale, "Adicionar servidor MCP", "Add MCP server");
+        let add = if form.is_editing {
+            pick(&locale, "Editar servidor MCP", "Edit MCP server")
+        } else {
+            pick(&locale, "Adicionar servidor MCP", "Add MCP server")
+        };
         let title: SharedString = if form.name.is_empty() { add.into() } else { format!("{add} · {}", form.name).into() };
         let (model, screen) = (self.model.clone(), cx.weak_entity());
         let view = cx.new(|cx| McpDialog::new(model, screen, form, locale, window, cx));
         dialog(title, 520., view.into(), window, cx);
     }
 
-    fn connect_proxy_target(&mut self, target_id: String, is_connected: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let command = if is_connected { "mcpProxyDisconnect" } else { "mcpProxyConnect" };
-        let answer = run_host_command(&self.model, command, json!({ "target": target_id }), window, cx);
-        self.mcp.busy_target = Some(target_id);
-        cx.spawn(async move |this, cx| {
-            answer.await;
-            let _ = this.update(cx, |this, cx| this.reload_mcp_registry(cx));
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn copy_proxy_snippet(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.mcp.snippet.clone()));
-        self.mcp.is_snippet_copied = true;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED_NOTICE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.mcp.is_snippet_copied = false;
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     pub(super) fn mcp_settings(&mut self, extension: &Extension, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = self.shown.locale.clone();
-        if extension.id == PROXY_ID {
-            return self.proxy_settings(theme, cx);
-        }
         let Some(server) = extension.mcp_server.clone().filter(|_| extension.state != State::NotInstalled) else {
             return setting_note(pick(&locale, "Instale para configurar.", "Install it to configure."), theme);
         };
@@ -149,81 +109,6 @@ impl ExtensionsScreen {
                 cx.listener(move |this, _, window, cx| this.open_mcp_dialog(McpForm::edit(&server), window, cx)),
             )))
     }
-
-    fn proxy_settings(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let locale = self.shown.locale.clone();
-        let copy = (!self.mcp.snippet.is_empty()).then(|| {
-            let copied = self.mcp.is_snippet_copied;
-            ui::button_icon(
-                "mcp-snippet",
-                if copied { "Check" } else { "Copy" },
-                if copied { pick(&locale, "Copiado", "Copied") } else { pick(&locale, "Copiar JSON", "Copy JSON") },
-                Variant::Ghost,
-                false,
-                theme,
-                cx.listener(|this, _, _, cx| this.copy_proxy_snippet(cx)),
-            )
-        });
-        let targets = self.mcp.targets.clone();
-        let rows = targets.iter().enumerate().map(|(row_index, target)| self.proxy_target_row(row_index, target, theme, cx)).collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(setting_note(pick(&locale, "Conecte os agentes que vão usar o proxy.", "Connect the agents that will use the proxy."), theme).flex_1())
-                    .children(copy),
-            )
-            .when(!targets.is_empty(), |body| body.child(list(rows, theme)))
-    }
-
-    fn proxy_target_row(&self, row_index: usize, target: &Value, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let locale = self.shown.locale.clone();
-        let id = text(target, "id");
-        let is_connected = target["connected"] == true;
-        let busy = self.mcp.busy_target.as_deref() == Some(id.as_str());
-        let (label, tone) = match (is_connected, target["detected"] == true) {
-            (true, _) => (pick(&locale, "Conectado", "Connected"), Tone::Success),
-            (false, true) => (pick(&locale, "Instalado", "Installed"), Tone::Neutral),
-            (false, false) => (pick(&locale, "Não encontrado", "Not found"), Tone::Neutral),
-        };
-        let engine = id.clone();
-        let toggle_proxy = cx.listener(move |this, _, window, cx| this.connect_proxy_target(engine.clone(), is_connected, window, cx));
-        let button = if is_connected {
-            ui::button(("mcp-proxy", row_index), pick(&locale, "Desconectar", "Disconnect"), Variant::Ghost, true, busy, theme, toggle_proxy)
-        } else {
-            ui::button_icon(("mcp-proxy", row_index), "Plug", pick(&locale, "Conectar", "Connect"), Variant::Secondary, busy, theme, toggle_proxy)
-        };
-        row()
-            .child(
-                div().size(theme.control.lg).flex_shrink_0().flex().items_center().justify_center().rounded(theme.radius_md)
-                    .bg(theme.raised).child(ui::engine_mark(&id, theme.icon.md.into(), theme)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().font_weight(FontWeight::MEDIUM).child(text(target, "name")))
-                            .child(ui::badge(label, tone, theme)),
-                    )
-                    .child(ui::line(text(target, "configPath"), theme.subtle, theme).truncate().font_family(theme.mono.clone()))
-                    .children(target["error"].as_str().map(|error| ui::line(error.to_owned(), theme.error, theme))),
-            )
-            .child(button)
-            .into_any_element()
-    }
 }
 
 struct McpDialog {
@@ -237,6 +122,10 @@ struct McpDialog {
     url: Entity<InputState>,
     description: Entity<InputState>,
     environment: Entity<TextareaState>,
+    headers: Entity<TextareaState>,
+    client_id: Entity<InputState>,
+    client_secret: Entity<InputState>,
+    scopes: Entity<InputState>,
     saving: bool,
     _changes: Vec<Subscription>,
 }
@@ -256,7 +145,14 @@ impl McpDialog {
         let url = form_input(&form.url, "https://mcp.example.com/mcp", window, cx);
         let description = form_input(&form.description, "", window, cx);
         let environment = area(&form.environment, "API_KEY=...", 3, window, cx);
-        let _changes = [&name, &command, &url]
+        let headers = area(&form.headers, "Authorization=${TOKEN}", 2, window, cx);
+        let client_id = form_input(&form.client_id, "", window, cx);
+        let placeholder = if form.has_stored_client_secret() {
+            pick(&locale, "Guardado no chaveiro", "Saved in keychain")
+        } else { "" };
+        let client_secret = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+        let scopes = form_input(&form.scopes, "read write", window, cx);
+        let mut changes: Vec<_> = [&name, &command, &url, &arguments]
             .map(|input_state| {
                 cx.subscribe(input_state, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -265,7 +161,10 @@ impl McpDialog {
                 })
             })
             .into();
-        Self { model, screen, locale, form, name, command, arguments, url, description, environment, saving: false, _changes }
+        changes.extend([&environment, &headers].map(|field| {
+            cx.subscribe(field, |_, _, _: &InputEvent, cx| cx.notify())
+        }));
+        Self { model, screen, locale, form, name, command, arguments, url, description, environment, headers, client_id, client_secret, scopes, saving: false, _changes: changes }
     }
 
     fn filled(&self, cx: &App) -> McpForm {
@@ -277,18 +176,21 @@ impl McpDialog {
             url: value(&self.url),
             description: value(&self.description),
             environment: self.environment.read(cx).value().to_string(),
+            headers: self.headers.read(cx).value().to_string(),
+            client_id: value(&self.client_id),
+            client_secret: value(&self.client_secret),
+            scopes: value(&self.scopes),
             ..self.form.clone()
         }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = &self.model.read(cx).store;
-        let workspace = &store.snapshot["conversation"]["workspace"];
-        let path = workspace["folders"]
-            .as_array()
-            .and_then(|folder| folder.iter().find(|folder| folder["id"] == workspace["activeRootId"]))
-            .and_then(|folder| folder["path"].as_str());
-        let input = self.filled(cx).input(path);
+        let workspace = store.workspace_scope();
+        let path = workspace.active_folder().and_then(|folder| folder["path"].as_str());
+        let form = self.filled(cx);
+        let replaced_secret = form.replaces_stored_secret().then(|| form.name.clone());
+        let Ok(input) = form.input(path) else { return };
         let answer = self.model.read(cx).call("mcpRegistrySave", input, cx);
         self.saving = true;
         cx.spawn_in(window, async move |this, cx| {
@@ -299,7 +201,12 @@ impl McpDialog {
                     Err(error) => window.push_notification(Notification::error(error), cx),
                     Ok(_) => {
                         window.close_dialog(cx);
-                        let _ = this.screen.update(cx, |screen, cx| screen.reload_mcp_registry(cx));
+                        let _ = this.screen.update(cx, |screen, cx| {
+                            if let Some(name) = replaced_secret {
+                                screen.tests.forget_server(&name);
+                            }
+                            screen.reload_mcp_registry(cx);
+                        });
                     }
                 }
                 cx.notify();
@@ -338,10 +245,23 @@ impl McpDialog {
         (transport, scope)
     }
 
-    fn connection_fields(&self, body: Div, theme: &Theme) -> Div {
+    fn connection_fields(&self, body: Div, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = self.locale.clone();
         if self.form.uses_http {
             body.child(ui::field(pick(&locale, "URL do servidor", "Server URL"), Input::new(&self.url), theme))
+                .child(ui::field(pick(&locale, "Cabeçalhos HTTP (CHAVE=VALOR por linha)", "HTTP headers (KEY=VALUE per line)"), Textarea::new(&self.headers), theme))
+                .child(ui::field(pick(&locale, "Client ID OAuth (opcional)", "OAuth client ID (optional)"), Input::new(&self.client_id), theme))
+                .child(ui::field(pick(&locale, "Client secret OAuth (opcional)", "OAuth client secret (optional)"), Input::new(&self.client_secret).disabled(self.form.should_remove_client_secret), theme))
+                .when(self.form.has_stored_client_secret(), |body| body.child(
+                    Switch::new("remove-client-secret")
+                        .label(pick(&locale, "Remover client secret", "Remove client secret"))
+                        .checked(self.form.should_remove_client_secret)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.form.should_remove_client_secret = *checked;
+                            cx.notify();
+                        })),
+                ))
+                .child(ui::field(pick(&locale, "Escopos OAuth (opcional)", "OAuth scopes (optional)"), Input::new(&self.scopes), theme))
         } else {
             body.child(ui::field(pick(&locale, "Comando", "Command"), Input::new(&self.command), theme))
                 .child(ui::field(
@@ -367,13 +287,15 @@ impl Render for McpDialog {
         let theme = Theme::global(cx).clone();
         let theme = &theme;
         let locale = self.locale.clone();
-        let complete = self.filled(cx).complete();
+        let form = self.filled(cx);
+        let error = form.validate_connection().err();
+        let can_save = form.complete() && error.is_none();
         let (transport, scope) = self.transport_and_scope(theme, cx);
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(ui::field(pick(&locale, "Nome do servidor", "Server name"), Input::new(&self.name), theme))
+            .child(ui::field(pick(&locale, "Nome do servidor", "Server name"), Input::new(&self.name).disabled(self.form.is_editing), theme))
             .child(
                 div()
                     .flex()
@@ -381,12 +303,18 @@ impl Render for McpDialog {
                     .child(ui::field(pick(&locale, "Transporte", "Transport"), div().flex().child(transport), theme).flex_1())
                     .child(ui::field(pick(&locale, "Escopo", "Scope"), div().flex().child(scope), theme).flex_1()),
             );
-        body = self.connection_fields(body, theme);
-        body.child(ui::field(
+        body = self.connection_fields(body, theme, cx);
+        let stored = self.form.stored_keys();
+        let fields = body.children(error.map(|error| ui::line(connection_error(error, &locale), theme.error, theme)))
+            .child(ui::line(pick(&locale, "Prefira referências como ${NOME}.", "Prefer references such as ${NAME}."), theme.muted, theme))
+            .when(!stored.is_empty(), |body| body.child(ui::line(format!("{} · {}", pick(&locale, "Guardado no chaveiro", "Saved in keychain"), stored.join(", ")), theme.muted, theme)))
+            .when(!self.form.blanked_keys.is_empty(), |body| body.child(ui::line(format!("{} · {}", pick(&locale, "Preencha estas chaves", "Fill in these keys"), self.form.blanked_keys.join(", ")), theme.warning, theme)))
+            .child(ui::field(
             pick(&locale, "Descrição (opcional)", "Description (optional)"),
             Input::new(&self.description),
             theme,
-        ))
+        ));
+        div().flex().flex_col().child(div().id("mcp-form-fields").max_h(px(420.)).overflow_y_scroll().child(fields))
         .child(
             footer()
                 .child(ui::button(
@@ -403,10 +331,23 @@ impl Render for McpDialog {
                     pick(&locale, "Salvar", "Save"),
                     Variant::Primary,
                     false,
-                    self.saving || !complete,
+                    self.saving || !can_save,
                     theme,
                     cx.listener(|this, _, window, cx| this.save(window, cx)),
                 )),
         )
+    }
+}
+
+fn connection_error(error: McpFormError, locale: &str) -> String {
+    match error {
+        McpFormError::InvalidConnectionLine(line) => pick(locale,
+            "Use CHAVE=VALOR na linha {line}.",
+            "Use KEY=VALUE on line {line}.",
+        ).replace("{line}", &line.to_string()),
+        McpFormError::UnclosedArgumentQuote => pick(locale,
+            "Feche as aspas nos argumentos.",
+            "Close the quote in the arguments.",
+        ).into(),
     }
 }

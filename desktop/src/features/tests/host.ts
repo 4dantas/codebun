@@ -2,6 +2,7 @@ import { hostMessages } from "./host-i18n";
 import type { FeatureService } from "../api/host";
 import {
   commandFor,
+  commandForSingleTest,
   parseResults,
   type Notices,
   type Requests,
@@ -83,9 +84,15 @@ const service: FeatureService<Requests, Notices> = async (context) => {
   };
   const buildCommand = (
     detected: TestCommand,
-    mode: Requests["run"]["input"]["mode"],
-    file?: string,
+    { mode, file, testName }: Requests["run"]["input"],
   ) => {
+    if (mode === "single") {
+      try {
+        return commandForSingleTest(detected, file, testName);
+      } catch {
+        throw new Error(messages().chooseTestFile);
+      }
+    }
     const failedCases =
       state.result?.cases.filter((testCase) => testCase.status === "failed") ??
       [];
@@ -112,12 +119,13 @@ const service: FeatureService<Requests, Notices> = async (context) => {
         }
         return state;
       },
-      run: async ({ mode, file }) => {
-        if (!["all", "file", "failed"].includes(mode))
+      run: async (request) => {
+        const { mode } = request;
+        if (!["all", "file", "failed", "single"].includes(mode))
           throw new Error(messages().chooseTests);
         if (state.running) throw new Error(messages().alreadyRunning);
         if (!state.detected) throw new Error(messages().noTestCommand);
-        const command = buildCommand(state.detected, mode, file);
+        const command = buildCommand(state.detected, request);
         state = { ...state, running: true };
         context.emit("state", state);
         const release = context.keepAlive();

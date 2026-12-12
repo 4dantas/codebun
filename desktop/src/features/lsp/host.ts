@@ -1,5 +1,8 @@
+import { resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Child, HostContext, Locale, FeatureService } from "../api/host";
 import { Rpc } from "./client";
+import { DiagnosticRead } from "./diagnostic-read";
 import {
   availableInstaller,
   builtinConfig,
@@ -9,14 +12,23 @@ import {
   resolveServerCommand,
 } from "./server-catalog";
 import type {
+  CallHierarchyCall,
+  CallHierarchyItem,
+  CallHierarchyRequest,
   CodeAction,
+  CodeLens,
+  Command,
   CompletionItem,
   Diagnostic,
+  Diagnosis,
+  InlayHint,
   Location,
   Notices,
   Position,
+  PreparedCallHierarchy,
   Range,
   Requests,
+  SemanticTokensLegend,
   ServerConfig,
   ServerState,
   SignatureHelp,
@@ -76,6 +88,7 @@ const languageIds: Record<string, string> = {
 };
 const idleServerTimeoutMs = 2 * 60_000;
 const requestTimeoutMs = 15_000;
+const defaultDiagnosticTimeoutMs = 4000;
 const installTimeoutMs = 10 * 60_000;
 const installErrorLines = 3;
 const installErrorLength = 400;
@@ -87,8 +100,14 @@ const summarizeErrorOutput = (output: string) =>
 
 const extensionOf = (path: string) =>
   path.slice(path.lastIndexOf(".") + 1).toLowerCase();
-const toUri = (path: string) => `file://${encodeURI(path)}`;
-const toPath = (uri: string) => decodeURIComponent(new URL(uri).pathname);
+const toUri = (path: string) => pathToFileURL(path).href;
+const toPath = (uri: string) => {
+  try {
+    return fileURLToPath(uri);
+  } catch {
+    return decodeURIComponent(new URL(uri).pathname);
+  }
+};
 
 const hoverText = (content: unknown): string => {
   if (typeof content === "string") return content;
@@ -118,6 +137,31 @@ const parseLocations = (result: unknown): Location[] =>
       return isFileUri(uri) && range ? [{ path: toPath(uri), range }] : [];
     },
   );
+type ServerCallItem = Omit<CallHierarchyItem, "path">;
+type ServerCall = { fromRanges: Range[] } & ({ from: ServerCallItem } | { to: ServerCallItem });
+type CallDirection = "incomingCalls" | "outgoingCalls";
+
+const locateCallItem = (item: ServerCallItem): CallHierarchyItem[] =>
+  isFileUri(item.uri) ? [{ ...item, path: toPath(item.uri) }] : [];
+
+async function requestCalls(
+  server: Server,
+  item: CallHierarchyItem,
+  direction: CallDirection,
+): Promise<CallHierarchyCall[]> {
+  const { path, ...serverItem } = item;
+  const calls = await server.rpc.request<ServerCall[] | null>(
+    `callHierarchy/${direction}`,
+    { item: serverItem },
+  );
+  return (calls ?? []).flatMap((call) =>
+    locateCallItem("from" in call ? call.from : call.to).map((target) => ({
+      item: target,
+      sites: call.fromRanges.map((range) => ({ path: "from" in call ? target.path : path, range })),
+    })),
+  );
+}
+
 const parseWorkspaceEdits = (result: any): Record<string, TextEdit[]> => {
   const editsByPath: Record<string, TextEdit[]> = {};
   const addEdits = (uri: unknown, edits: unknown) => {
@@ -258,6 +302,23 @@ const newServerConfig = (id: string): ServerConfig => ({
 const clientCapabilities = {
   textDocument: {
     synchronization: { didSave: false },
+    semanticTokens: {
+      requests: { range: true, full: true },
+      tokenTypes: [
+        "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+        "parameter", "variable", "property", "enumMember", "event", "function",
+        "method", "macro", "keyword", "modifier", "comment", "string", "number",
+        "regexp", "operator", "decorator",
+      ],
+      tokenModifiers: [
+        "declaration", "definition", "readonly", "static", "deprecated", "abstract",
+        "async", "modification", "documentation", "defaultLibrary",
+      ],
+      formats: ["relative"],
+      overlappingTokenSupport: false,
+      multilineTokenSupport: false,
+      augmentsSyntaxTokens: true,
+    },
     completion: {
       completionItem: {
         snippetSupport: false,
@@ -275,8 +336,11 @@ const clientCapabilities = {
     },
     definition: {},
     references: {},
+    callHierarchy: {},
     rename: {},
     formatting: {},
+    codeLens: {},
+    inlayHint: { resolveSupport: { properties: ["textEdits"] } },
     codeAction: {
       codeActionLiteralSupport: {
         codeActionKind: {
@@ -309,15 +373,55 @@ const clientCapabilities = {
   },
 };
 
+interface SemanticTokensProvider {
+  legend: SemanticTokensLegend;
+  range?: boolean | object;
+  full?: boolean | { delta?: boolean };
+}
+
+interface DecorationCapabilities {
+  codeLensProvider?: { resolveProvider?: boolean };
+  inlayHintProvider?: boolean | { resolveProvider?: boolean };
+}
+
+interface InitializeResult {
+  capabilities?: DecorationCapabilities & {
+    semanticTokensProvider?: SemanticTokensProvider;
+    callHierarchyProvider?: boolean | object;
+  };
+}
+
 interface Server {
   config: ServerConfig;
   child: Child;
   rpc: Rpc;
   ready: Promise<void>;
+  semanticTokens?: { legend: SemanticTokensLegend; request: "range" | "full" };
   documents: Map<string, number>;
   pending: Map<string, symbol>;
+  diagnosticReads: Map<string, DiagnosticRead>;
+  supportsCallHierarchy: boolean;
   idle?: ReturnType<typeof setTimeout>;
   applying?: Record<string, TextEdit[]>;
+  commandQueue?: Promise<void>;
+  capabilities?: DecorationCapabilities;
+}
+
+function executeCommand(server: Server, command: Command, edits: Record<string, TextEdit[]> = {}) {
+  const execution = (server.commandQueue ?? Promise.resolve()).then(async () => {
+    server.applying = edits;
+    try {
+      await server.rpc.request("workspace/executeCommand", {
+        command: command.command,
+        arguments: command.arguments,
+      });
+      return edits;
+    } finally {
+      server.applying = undefined;
+    }
+  });
+  server.commandQueue = execution.then(() => {}, () => {});
+  return execution;
 }
 
 function createServerConfigStore(context: HostContext<Notices>) {
@@ -370,7 +474,8 @@ function createDiagnosticsBoard(context: HostContext<Notices>) {
   const published = new Map<string, { server: Server; items: Diagnostic[] }>();
   const publish = (path: string, diagnostics: Diagnostic[]) =>
     context.emit("diagnostics", { workspaceId, path, diagnostics });
-  const clear = (path: string) => {
+  const clear = (path: string, server?: Server) => {
+    if (server && published.get(path)?.server !== server) return;
     if (published.delete(path)) publish(path, []);
   };
   return {
@@ -401,7 +506,6 @@ function createServerPool(
   const servers = new Map<string, Server>();
   const errors = new Map<string, string>();
   const installingIds = new Set<string>();
-  const which = (name: string) => context.which(name);
   let releaseHold: (() => void) | undefined;
 
   const isRunning = (server: Server) =>
@@ -422,6 +526,8 @@ function createServerPool(
     clearTimeout(server.idle);
     servers.delete(server.config.id);
     server.pending.clear();
+    for (const read of server.diagnosticReads.values()) read.end();
+    server.diagnosticReads.clear();
     server.rpc.fail(error ?? "stopped");
     server.child.kill();
     diagnostics.clearFrom(server);
@@ -461,6 +567,7 @@ function createServerPool(
     const items = Array.isArray(params.diagnostics)
       ? (params.diagnostics as Diagnostic[])
       : [];
+    server.diagnosticReads.get(path)?.receive(items);
     diagnostics.receive(server, path, items);
   };
 
@@ -503,14 +610,23 @@ function createServerPool(
 
   const initialize = (server: Server, folder: { uri: string; name: string }) =>
     server.rpc
-      .request("initialize", {
+      .request<InitializeResult | null>("initialize", {
         processId: null,
         rootUri: folder.uri,
         workspaceFolders: [folder],
         capabilities: clientCapabilities,
       })
-      .then(() => {
+      .then((reply) => {
         if (!isRunning(server)) return;
+        server.capabilities = reply?.capabilities;
+        server.supportsCallHierarchy = Boolean(reply?.capabilities?.callHierarchyProvider);
+        const provider = reply?.capabilities?.semanticTokensProvider;
+        if (provider?.legend && (provider.range || provider.full)) {
+          server.semanticTokens = {
+            legend: provider.legend,
+            request: provider.range ? "range" : "full",
+          };
+        }
         server.rpc.notify("initialized", {});
         errors.delete(server.config.id);
         context.emit("server", { id: server.config.id, running: true });
@@ -521,7 +637,7 @@ function createServerPool(
       });
 
   const start = (config: ServerConfig): Server => {
-    const command = resolveServerCommand(config, context.root(), which);
+    const command = resolveServerCommand(config, context.root(), context);
     if (!command) {
       const names = commandCandidates(config).map(([name = ""]) => name);
       throw new Error(`${config.name}: ${messages().notInstalled(names.join(", "))}`);
@@ -538,6 +654,8 @@ function createServerPool(
       rpc,
       documents: new Map(),
       pending: new Map(),
+      diagnosticReads: new Map(),
+      supportsCallHierarchy: false,
       ready: Promise.resolve(),
     };
     child.onData((chunk) => rpc.feed(chunk));
@@ -559,7 +677,7 @@ function createServerPool(
 
   const install = async (config: ServerConfig) => {
     if (installingIds.has(config.id)) return;
-    const installer = availableInstaller(config.id, which);
+    const installer = availableInstaller(config.id, context);
     if (!installer) throw new Error(messages().noInstaller(config.name));
     installingIds.add(config.id);
     errors.delete(config.id);
@@ -590,10 +708,10 @@ function createServerPool(
     forgetError: (id: string) => errors.delete(id),
     stateOf: (config: ServerConfig): ServerState => ({
       ...config,
-      found: resolveServerCommand(config, context.root(), which)?.[0],
+      found: resolveServerCommand(config, context.root(), context)?.[0],
       running: servers.has(config.id),
       error: errors.get(config.id),
-      installCommand: availableInstaller(config.id, which)?.command,
+      installCommand: availableInstaller(config.id, context)?.command,
       installing: installingIds.has(config.id) || undefined,
     }),
   };
@@ -614,10 +732,11 @@ const service: FeatureService<Requests, Notices> = (context) => {
           config.enabled && config.extensions.includes(extensionOf(path)),
       );
 
+  const findServerWithDocument = (path: string) =>
+    pool.running().find((candidate) => candidate.documents.has(path));
+
   const serverWithDocument = (path: string) => {
-    const server = pool
-      .running()
-      .find((candidate) => candidate.documents.has(path));
+    const server = findServerWithDocument(path);
     if (!server) throw new Error(messages().fileNotOpen);
     return server;
   };
@@ -650,6 +769,30 @@ const service: FeatureService<Requests, Notices> = (context) => {
       position: { line, character },
       ...extra,
     });
+
+  const requestSemanticTokens = async ({ path, range }: Requests["semanticTokens"]["input"]) => {
+    const server = serverWithDocument(path);
+    const provider = server.semanticTokens;
+    if (!provider) return undefined;
+    const version = server.documents.get(path);
+    const textDocument = { uri: toUri(path) };
+    const params = provider.request === "range" ? { textDocument, range } : { textDocument };
+    const tokens = await server.rpc.request<{ data: number[] } | null>(
+      `textDocument/semanticTokens/${provider.request}`,
+      params,
+    );
+    if (server.documents.get(path) !== version) return undefined;
+    return { legend: provider.legend, data: tokens?.data ?? [] };
+  };
+
+  const prepareCallHierarchy = async (position: Position): Promise<PreparedCallHierarchy> => {
+    if (!findServerWithDocument(position.path)?.supportsCallHierarchy) return { supported: false };
+    const items = await requestAtPosition<ServerCallItem[] | null>(position, "textDocument/prepareCallHierarchy");
+    return { supported: true, items: (items ?? []).flatMap(locateCallItem) };
+  };
+
+  const callsFor = ({ path, item }: CallHierarchyRequest, direction: CallDirection) =>
+    requestCalls(serverWithDocument(path), item, direction);
 
   const withChange = (
     current: ServerConfig[],
@@ -711,8 +854,12 @@ const service: FeatureService<Requests, Notices> = (context) => {
       await server.ready;
       if (!isLatestOpening() || !pool.isRunning(server)) return undefined;
       pool.holdWorkspace();
+      const read = server.diagnosticReads.get(path);
+      if (read) read.ownsDocument = false;
       syncDocument(server, path, text);
-      return { server: config.id };
+      return server.semanticTokens
+        ? { server: config.id, semanticTokens: true as const }
+        : { server: config.id };
     } finally {
       if (isLatestOpening()) {
         server.pending.delete(path);
@@ -721,17 +868,96 @@ const service: FeatureService<Requests, Notices> = (context) => {
     }
   };
 
+  const closeServerDocument = (server: Server, path: string) => {
+    const wasPending = server.pending.delete(path);
+    const wasOpen = server.documents.delete(path);
+    const read = server.diagnosticReads.get(path);
+    server.diagnosticReads.delete(path);
+    read?.end();
+    if (wasOpen)
+      server.rpc.notify("textDocument/didClose", {
+        textDocument: { uri: toUri(path) },
+      });
+    if (wasPending || wasOpen) pool.stopWhenIdle(server);
+  };
+
   const closeDocument = (path: string) => {
-    for (const server of pool.running()) {
-      const wasPending = server.pending.delete(path);
-      const wasOpen = server.documents.delete(path);
-      if (wasOpen)
-        server.rpc.notify("textDocument/didClose", {
-          textDocument: { uri: toUri(path) },
-        });
-      if (wasPending || wasOpen) pool.stopWhenIdle(server);
-    }
+    for (const server of pool.running()) closeServerDocument(server, path);
     diagnostics.clear(path);
+  };
+
+  const inspectDocument = async (
+    server: Server,
+    path: string,
+    timeoutMs: number,
+    diskText?: string,
+  ): Promise<Diagnostic[]> => {
+    const existingRead = server.diagnosticReads.get(path);
+    const isEditorDocument = server.pending.has(path) ||
+      (server.documents.has(path) && !existingRead?.ownsDocument);
+    if (isEditorDocument) return diagnostics.of(path);
+    if (!existingRead && diskText === undefined)
+      return diagnostics.of(path);
+
+    const read = existingRead ?? new DiagnosticRead();
+    read.readers++;
+    try {
+      if (!existingRead && diskText !== undefined) {
+        server.diagnosticReads.set(path, read);
+        pool.holdWorkspace();
+        syncDocument(server, path, diskText);
+      }
+      return await read.waitForPublication(timeoutMs);
+    } finally {
+      read.readers--;
+      if (!read.readers && server.diagnosticReads.get(path) === read) {
+        server.diagnosticReads.delete(path);
+        if (read.ownsDocument && !server.pending.has(path)) {
+          closeServerDocument(server, path);
+          diagnostics.clear(path, server);
+        }
+        read.end();
+      }
+    }
+  };
+
+  const diagnosePath = async (path: string, timeoutMs: number) => {
+    if (disposed) return undefined;
+    const openServer = findServerWithDocument(path);
+    if (openServer) return inspectDocument(openServer, path, timeoutMs);
+    if (!serverConfigFor(path)) return null;
+    const text = await context.readFile(path);
+    if (text === undefined || disposed) return undefined;
+    const config = serverConfigFor(path);
+    if (!config) return null;
+    const server = findServerWithDocument(path) ?? pool.get(config.id) ?? pool.start(config);
+    await server.ready;
+    if (!pool.isRunning(server)) return undefined;
+    return inspectDocument(server, path, timeoutMs, text);
+  };
+
+  const diagnose = async (
+    { paths, timeoutMs }: Requests["diagnose"]["input"] = {},
+  ): Promise<Diagnosis> => {
+    if (paths === undefined) {
+      const published = diagnostics.all();
+      return { diagnostics: published, checkedPaths: Object.keys(published), unsupportedPaths: [] };
+    }
+    const timeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs >= 0
+      ? timeoutMs
+      : defaultDiagnosticTimeoutMs;
+    const requested = [...new Set(paths.map((path) => resolve(context.root(), path)))];
+    const checked = await Promise.all(requested.map(async (path) => ({
+      path,
+      diagnostics: await diagnosePath(path, timeout),
+    })));
+    const supported = checked.flatMap(({ path, diagnostics }) =>
+      diagnostics ? [[path, diagnostics] as const] : []);
+    return {
+      diagnostics: Object.fromEntries(supported),
+      checkedPaths: supported.map(([path]) => path),
+      unsupportedPaths: checked.flatMap(({ path, diagnostics }) => diagnostics ? [] : [path]),
+    };
   };
 
   const searchSymbols = async (query: string) => {
@@ -777,17 +1003,37 @@ const service: FeatureService<Requests, Notices> = (context) => {
           )) ?? action)
         : action;
     const edits = parseWorkspaceEdits(resolved.edit);
-    if (!resolved.command) return edits;
-    server.applying = edits;
-    try {
-      await server.rpc.request("workspace/executeCommand", {
-        command: resolved.command.command,
-        arguments: resolved.command.arguments,
-      });
-    } finally {
-      server.applying = undefined;
-    }
-    return edits;
+    return resolved.command ? executeCommand(server, resolved.command, edits) : edits;
+  };
+
+  const codeLensesFor = async ({ path }: Requests["codeLens"]["input"]) => {
+    const server = serverWithDocument(path);
+    if (!server.capabilities?.codeLensProvider) return [];
+    return (await server.rpc.request<CodeLens[] | null>("textDocument/codeLens", {
+      textDocument: { uri: toUri(path) },
+    })) ?? [];
+  };
+
+  const resolveCodeLens = async ({ path, lens }: Requests["codeLensResolve"]["input"]) => {
+    const server = serverWithDocument(path);
+    if (lens.command || !server.capabilities?.codeLensProvider?.resolveProvider) return lens;
+    return (await server.rpc.request<CodeLens | null>("codeLens/resolve", lens)) ?? lens;
+  };
+
+  const inlayHintsFor = async ({ path, range }: Requests["inlayHint"]["input"]) => {
+    const server = serverWithDocument(path);
+    if (!server.capabilities?.inlayHintProvider) return [];
+    return (await server.rpc.request<InlayHint[] | null>("textDocument/inlayHint", {
+      textDocument: { uri: toUri(path) },
+      range,
+    })) ?? [];
+  };
+
+  const resolveInlayHint = async ({ path, hint }: Requests["inlayHintResolve"]["input"]) => {
+    const server = serverWithDocument(path);
+    const provider = server.capabilities?.inlayHintProvider;
+    if (typeof provider !== "object" || !provider?.resolveProvider) return hint;
+    return (await server.rpc.request<InlayHint | null>("inlayHint/resolve", hint)) ?? hint;
   };
 
   return {
@@ -816,16 +1062,20 @@ const service: FeatureService<Requests, Notices> = (context) => {
           ? { contents, range: result.range ?? undefined }
           : undefined;
       },
+      semanticTokens: requestSemanticTokens,
       definition: async (position) =>
         parseLocations(
           await requestAtPosition(position, "textDocument/definition"),
         ),
-      references: async (position) =>
+      references: async ({ includeDeclaration = true, ...position }) =>
         parseLocations(
           await requestAtPosition(position, "textDocument/references", {
-            context: { includeDeclaration: true },
+            context: { includeDeclaration },
           }),
         ),
+      prepareCallHierarchy,
+      "callHierarchy/incomingCalls": (request) => callsFor(request, "incomingCalls"),
+      "callHierarchy/outgoingCalls": (request) => callsFor(request, "outgoingCalls"),
       rename: async ({ newName, ...position }) =>
         parseWorkspaceEdits(
           await requestAtPosition(position, "textDocument/rename", { newName }),
@@ -841,7 +1091,13 @@ const service: FeatureService<Requests, Notices> = (context) => {
       symbols: ({ query }) => searchSymbols(query),
       codeAction: codeActionsFor,
       codeActionApply: applyCodeAction,
+      codeLens: codeLensesFor,
+      codeLensResolve: resolveCodeLens,
+      codeLensExecute: ({ path, command }) => executeCommand(serverWithDocument(path), command),
+      inlayHint: inlayHintsFor,
+      inlayHintResolve: resolveInlayHint,
       problems: () => diagnostics.all(),
+      diagnose,
     },
     dispose() {
       disposed = true;

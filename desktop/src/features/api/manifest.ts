@@ -41,7 +41,7 @@ export interface FeatureManifest {
     icon: string;
     group: LocalizedText;
     keywords: string;
-    action: "view" | "panel" | "whiteboard" | "toggleBlame";
+    action: "view" | "panel" | "whiteboard" | "toggleBlame" | "clearTestRuns";
     requiresEnabledFlag?: boolean;
     order?: number;
   }[];

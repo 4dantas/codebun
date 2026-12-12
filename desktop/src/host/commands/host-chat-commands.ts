@@ -4,13 +4,17 @@ import type { DesktopSession } from "../ports/session-port";
 import { composeMessage } from "../../../../src/adapters/workspace/composer-content";
 import type { Handlers } from "../ports/host-ports";
 import type { HostCommandsContext } from "../ports/host-command-context";
-import type { bindWhiteboardService } from "../../features/registry.host";
+import { ConversationResources } from "../sessions/conversation-resources";
 import { requireEngine } from "./host-command-validation";
+
+const PROMPT_HISTORY_LIMIT = 500;
 
 export function chatCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
+  const resources = new ConversationResources();
   return {
+    conversationResources: ({ conversationId }) => resources.read(context.core, conversationId),
     submit: ({ text: draft, attachments = [], keepDraft }) => {
       const core = context.core;
       const text = composeMessage(draft, attachments);
@@ -54,15 +58,33 @@ export function chatCommands<Session extends DesktopSession>(
     },
     steer: ({ text }) => {
       const core = context.core;
+      const conversationId = core.conversation.id;
+      const draftKey = `draft:${conversationId}`;
+      const hasMatchingDraft = () => {
+        const attachments = core.store.preference(`attachments:${conversationId}`);
+        return core.store.preference(draftKey) === text &&
+          (attachments === undefined || attachments === "[]");
+      };
+      const restoreDraft = () => {
+        if (core === context.core)
+          context.options.emit("restoreDraft", { text, attachments: [] });
+      };
       context.guarded("steer", async () => {
+        const hadMatchingDraft = hasMatchingDraft();
         try {
           if (context.isWelcomeScreen) throw new Error(t("host.noFolder"));
           if (context.pendingSettings?.core === core)
             throw new Error(t("core.waitSwitch"));
-          await core.steer(text);
+          if (!(await core.steer(text))) {
+            restoreDraft();
+            return;
+          }
         } catch (error) {
+          restoreDraft();
           context.toast("error", errorMessage(error));
+          return;
         }
+        if (hadMatchingDraft && hasMatchingDraft()) core.store.setPreference(draftKey, "");
       });
     },
     openSideConversation: async () => {
@@ -79,13 +101,14 @@ export function chatCommands<Session extends DesktopSession>(
     closeSideConversation: () => context.btw.close(),
     stopSessionWork: () => context.runCommand(() => context.core.stopMain()),
     saveDraft: ({ text, attachments, conversationId }) => {
-      const id = conversationId ?? context.core.conversation.id;
-      context.core.store.setPreference(`draft:${id}`, text);
-      context.core.store.setPreference(
-        `attachments:${id}`,
-        JSON.stringify(attachments),
-      );
+      const { conversation, store } = context.core;
+      const draftConversationId = conversationId ?? conversation.id;
+      store.writeSessionChanges(() => {
+        store.setPreference(`draft:${draftConversationId}`, text);
+        store.setPreference(`attachments:${draftConversationId}`, JSON.stringify(attachments));
+      });
     },
+    promptHistory: () => context.core.store.userMessages(PROMPT_HISTORY_LIMIT),
     answerPermission: ({ id, answer }) => context.core.answer(id, answer),
     queueRemove: ({ id }) => !!context.core.removeQueuedMessage(id),
     queueSendNow: ({ id }) =>
@@ -169,11 +192,9 @@ export function taskCommands<Session extends DesktopSession>(
 
 export function voiceCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
-  whiteboard: ReturnType<typeof bindWhiteboardService>["commands"],
 ) {
   return {
     voiceInstall: () => context.voice.install(),
-    ...whiteboard,
     dictationStart: () => context.voice.dictationStart(),
     dictationStop: () => context.voice.dictationStop(),
     dictationCancel: () => context.voice.dictationCancel(),

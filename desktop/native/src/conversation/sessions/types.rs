@@ -6,15 +6,21 @@ pub enum SessionState {
     Running,
     Waiting,
     Finished,
+    Failed,
 }
 
 impl SessionState {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Waiting)
+    }
+
     pub fn parse(value: Option<&str>) -> Option<Self> {
         match value {
             Some("idle") => Some(Self::Idle),
             Some("running") => Some(Self::Running),
             Some("waiting") => Some(Self::Waiting),
             Some("finished") => Some(Self::Finished),
+            Some("failed") => Some(Self::Failed),
             _ => None,
         }
     }
@@ -27,10 +33,26 @@ pub enum SessionFilter {
     Waiting,
     Finished,
     Archived,
+    Snoozed,
 }
 
 impl SessionFilter {
-    pub(super) const ALL: [Self; 5] = [Self::All, Self::Working, Self::Waiting, Self::Finished, Self::Archived];
+    pub(super) const ALL: [Self; 6] = [Self::All, Self::Working, Self::Waiting, Self::Finished, Self::Archived, Self::Snoozed];
+
+    pub fn label(self, locale: &str) -> &'static str {
+        match self {
+            Self::All => pick(locale, "Todas", "All"),
+            Self::Working => pick(locale, "Trabalhando", "Working"),
+            Self::Waiting => pick(locale, "Aguardando você", "Waiting for you"),
+            Self::Finished => pick(locale, "Concluídas", "Done"),
+            Self::Archived => pick(locale, "Arquivadas", "Archived"),
+            Self::Snoozed => pick(locale, "Adiadas", "Snoozed"),
+        }
+    }
+
+    pub(super) fn permits_content_search(self) -> bool {
+        self == Self::All
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +63,7 @@ pub enum SessionGrouping {
     Date,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionFolder {
-    pub id: String,
-    pub name: String,
-}
+pub use crate::host::store::SessionFolder;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionGroup<T> {
@@ -111,11 +129,14 @@ pub struct ResolvedSession {
     pub unseen: bool,
     pub starred: bool,
     pub archived: bool,
+    pub snoozed: bool,
+    pub snoozed_until: Option<String>,
+    pub needs_you: bool,
 }
 
 impl ResolvedSession {
     pub fn is_held_locked(&self) -> bool {
-        self.held_elsewhere && !self.running
+        self.held_elsewhere
     }
 
     pub fn display_time_iso(&self) -> &str {
@@ -152,6 +173,8 @@ pub struct ProjectSummary {
     pub name: String,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub missing: bool,
     #[serde(default)]
     pub current: bool,
 }

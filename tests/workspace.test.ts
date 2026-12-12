@@ -26,7 +26,7 @@ test("invalid JSONC and remote roots fail with actionable errors", async () => {
   try {
     const workspaceFile = join(repositoryFixture.directory, "bad.code-workspace");
     await writeFile(workspaceFile, "{ broken }");
-    await expect(loadWorkspace(workspaceFile)).rejects.toThrow("JSONC");
+    await expect(loadWorkspace(workspaceFile)).rejects.toThrow(".code-workspace inválido");
     await writeFile(
       workspaceFile,
       JSON.stringify({ folders: [{ uri: "vscode-remote://ssh/test" }] }),

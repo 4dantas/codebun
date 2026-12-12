@@ -3,27 +3,37 @@ import type {
   CoordinatorStore,
   StoredSession,
 } from "../../../../src/ports/persistence";
+import type { SavedWorkspaceFolders } from "../../../../src/adapters/workspace/load";
 import type {
   Message,
+  Conversation,
   Permission,
   Task,
+  Workspace,
 } from "../../../../src/domain/types";
 
-interface DesktopSessionStore extends CoordinatorStore {
+interface DesktopSessionStore extends CoordinatorStore, SavedWorkspaceFolders {
   readonly writes: number;
-  additionalWorkspaceFolders(workspaceId: string): string[];
   addWorkspaceFolder(workspaceId: string, path: string): void;
+  removeWorkspaceFolders(workspaceId: string, paths: string[]): void;
   touchedSince(previousWriteCount: number): number[] | undefined;
   transcriptRows(conversationId: string, ids: number[]): Message[];
-  sessionRows(workspaceId: string): StoredSession[];
+  userMessages(limit?: number): string[];
+  sessionRows(workspaceId: string, now?: Date): StoredSession[];
+  inactiveSessionRows(cutoff: string, now: string): StoredSession[];
+  expireSessionSnoozes(now: string): boolean;
+  writeSessionChanges<Change>(write: () => Change): Change;
+  moveConversationToWorkspace(conversation: Conversation, workspace: Workspace): void;
   folders(workspaceId: string): { id: string; name: string }[];
   createFolder(workspaceId: string, name: string): string;
   renameFolder(id: string, name: string): void;
   deleteFolder(id: string): void;
   moveSession(conversationId: string, folderId: string | null): void;
   setSessionStar(conversationId: string, starred: boolean): void;
-  setSessionArchived(conversationId: string, archived: boolean): void;
+  setSessionArchived(conversationId: string, archived: boolean, now?: string): void;
   isSessionArchived(conversationId: string): boolean;
+  setSessionSnoozed(conversationId: string, snoozed: boolean, wakeAt?: string): void;
+  acknowledgeFollowUp(conversationId: string): void;
   deleteConversation(conversationId: string): void;
   deletePreferences(prefix: string): void;
   inspectTasks(

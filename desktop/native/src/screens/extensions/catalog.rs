@@ -71,7 +71,7 @@ pub struct Extension {
 }
 
 impl Extension {
-    fn new(id: String, kind: Kind, name: &str, publisher: &str, description: &str) -> Self {
+    pub(super) fn new(id: String, kind: Kind, name: &str, publisher: &str, description: &str) -> Self {
         Self {
             id,
             kind,
@@ -150,7 +150,7 @@ fn agent(plugin: &Value, locale: &str) -> Extension {
     extension.version = probe.and_then(|probe_status| text(probe_status, "version"));
     extension.actions = Actions {
         install: probe.is_some() && !is_available,
-        uninstall: false,
+        uninstall: engine.starts_with("acp:"),
         enable: is_available && !is_connected,
         disable: is_connected,
     };
@@ -352,7 +352,7 @@ mod mcp;
 mod presentation;
 
 pub(super) use language::{LanguageServer, language_command, language_extensions};
-pub(super) use mcp::{McpRegistry, PROXY_ID, mcp_extensions, mcp_glyph};
+pub(super) use mcp::{McpRegistry, mcp_extensions, mcp_glyph};
 
 pub fn megabytes(bytes: f64) -> String {
     format!("{:.1}", bytes / 1e6)
@@ -466,6 +466,14 @@ mod tests {
 
     fn of<'a>(list: &'a [super::Extension], id: &str) -> &'a super::Extension {
         list.iter().find(|item| item.id == id).unwrap()
+    }
+
+    #[test]
+    fn only_registry_agents_offer_uninstall() {
+        for (engine, can_uninstall) in [("acp:example", true), ("codex", false)] {
+            let extension = super::agent(&json!({"id": engine, "probe": {"available": true}}), "en");
+            assert_eq!(extension.actions.uninstall, can_uninstall);
+        }
     }
 
     #[test]
@@ -589,11 +597,11 @@ mod tests {
     fn mcp_edits_keep_hidden_fields_and_omit_project_path_for_global_servers() {
         let saved = json!({"name": "api", "transport": "http", "url": "https://x", "scope": "project",
             "projectPath": "/a", "headers": {"Authorization": "k"}, "installedAt": "t", "enabled": false});
-        let input = McpForm::edit(&saved).input(Some("/other"));
+        let input = McpForm::edit(&saved).input(Some("/other")).unwrap();
         for key in ["projectPath", "headers", "installedAt", "enabled", "url"] {
             assert_eq!(input[key], saved[key], "{key}");
         }
-        let global = McpForm { is_project_scoped: false, ..McpForm::edit(&saved) }.input(Some("/other"));
+        let global = McpForm { is_project_scoped: false, ..McpForm::edit(&saved) }.input(Some("/other")).unwrap();
         assert!(global.get("projectPath").is_none());
     }
 
@@ -616,15 +624,15 @@ mod tests {
 
     #[test]
     fn registry_forms_encode_mcp_host_payloads() {
-        assert_eq!(Value::Object(parse_env_lines("A=1\r\n\n=x\nnope\n B =c=d ")), json!({"A": "1", "B": "c=d"}));
+        assert_eq!(Value::Object(parse_env_lines("A=1\r\n\n B =c=d ").unwrap()), json!({"A": "1", "B": "c=d"}));
         let curated = McpForm::curated(&json!({"name": "ctx", "transport": "stdio", "command": "npx",
             "args": ["-y", "pkg"], "envKeys": ["KEY"], "description": "d"}));
         assert!(curated.complete() && !McpForm::default().complete());
-        assert_eq!(curated.input(Some("/p")), json!({"name": "ctx", "enabled": true, "scope": "global",
+        assert_eq!(curated.input(Some("/p")).unwrap(), json!({"name": "ctx", "enabled": true, "scope": "global",
             "transport": "stdio", "command": "npx", "args": ["-y", "pkg"], "env": {"KEY": ""}, "description": "d"}));
         let edit = McpForm::edit(&json!({"name": "h", "transport": "http", "scope": "project", "url": "u", "enabled": false}));
-        assert_eq!(edit.input(Some("/p")), json!({"name": "h", "enabled": false, "scope": "project",
-            "projectPath": "/p", "transport": "http", "url": "u"}));
+        assert_eq!(edit.input(Some("/p")).unwrap(), json!({"name": "h", "enabled": false, "scope": "project",
+            "projectPath": "/p", "transport": "http", "url": "u", "headers": {}}));
     }
 
     #[test]
@@ -632,19 +640,21 @@ mod tests {
         let servers = [json!({"name": "context7", "transport": "stdio", "command": "npx", "enabled": false}),
             json!({"name": "mine", "transport": "http", "url": "https://x", "enabled": true})];
         let curated = [json!({"name": "context7", "description": "Docs", "homepage": "https://c7"}), json!({"name": "github"})];
-        let targets = [json!({"id": "codex", "connected": true})];
+        let discovered = [json!({"name": "mine", "agents": ["Codex"]}), json!({"name": "linear", "agents": ["Claude Code", "Codex"]}),
+            json!({"name": "linear", "agents": ["Cursor"]}), json!({"name": "old-sse", "unsupported": "sse"}), json!({"name": "github", "agents": ["Codex"]})];
         let mut list = list();
-        list.extend(mcp_extensions(&McpRegistry { servers: &servers, curated: &curated, proxy_targets: &targets }, "en"));
+        list.extend(mcp_extensions(&McpRegistry { servers: &servers, curated: &curated, discovered: &discovered }));
         let context7 = of(&list, "mcp:context7");
         assert_eq!((context7.state, context7.description.as_str(), context7.homepage.as_deref()), (State::Disabled, "Docs", Some("https://c7")));
         assert_eq!(header_verbs(context7), [(Verb::Enable, true), (Verb::Uninstall, false)]);
         assert_eq!(header_verbs(of(&list, "mcp:github")), [(Verb::Install, true)]);
         assert_eq!(of(&list, "mcp:mine").state, State::Enabled);
-        assert_eq!(of(&list, super::PROXY_ID).state, State::Enabled);
         assert_eq!(tabs(context7), [Tab::Details, Tab::Settings]);
         let mcp_ids = |filter, query| filtered_display_order(&list, filter, Some(Kind::Mcp), query).iter().map(|&i| list[i].id.as_str()).collect::<Vec<_>>();
-        assert_eq!(mcp_ids(Filter::All, ""), ["mcp:context7", "mcp:mine", "mcp:github", super::PROXY_ID]);
-        assert_eq!(mcp_ids(Filter::Available, ""), ["mcp:github"]);
+        assert_eq!(mcp_ids(Filter::All, ""), ["mcp:context7", "mcp:mine", "mcp:linear", "mcp:github"]);
+        assert_eq!(mcp_ids(Filter::Available, ""), ["mcp:linear", "mcp:github"]);
+        assert_eq!(of(&list, "mcp:linear").mcp_server.as_ref().unwrap()["agents"], json!(["Claude Code", "Codex"]));
+        assert_eq!(of(&list, "mcp:github").mcp_server.as_ref().unwrap()["agents"], json!(["Codex"]));
         assert_eq!(mcp_ids(Filter::All, "github"), ["mcp:github"]);
         assert!(mcp_ids(Filter::All, "openai").is_empty());
         assert_eq!(filtered_display_order(&list, Filter::All, None, "mcp").len(), 4);

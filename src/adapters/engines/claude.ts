@@ -95,6 +95,7 @@ async function inspectClaude(
       name: command.name,
       origin: "Claude Code",
       status: t("adapter.commandAnnounced"),
+      description: command.description || undefined,
       command: `/${command.name}`,
     }));
   if (kind === "agent")

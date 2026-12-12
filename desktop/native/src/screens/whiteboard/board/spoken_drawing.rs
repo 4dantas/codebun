@@ -129,7 +129,12 @@ impl Board {
             return Err(invalid.into());
         }
         if shapes.is_empty() {
-            return Ok(());
+            return Err(pick(
+                &self.locale,
+                "Nada para desenhar. Descreva o pedido de outro jeito.",
+                "Nothing to draw. Describe the request another way.",
+            )
+            .into());
         }
         let first_added = self.scene.elements.len();
         self.remember();
@@ -137,37 +142,8 @@ impl Board {
             shape.apply(&mut self.scene);
         }
         self.fit_to_drawing();
-        self.changed_with_reveal(first_added, cx);
+        self.start_playback(first_added, cx);
+        self.record_scene_change(cx);
         Ok(())
-    }
-}
-
-impl Board {
-    pub(super) fn reveal_spoken_elements(&mut self, cx: &mut Context<Self>) {
-        const REVEAL_INTERVAL_MS: u64 = 120;
-        const MAX_REVEAL_STEPS: usize = 8;
-        let Some(first) = self.revealed_elements else { return };
-        let total = self.scene.elements.len();
-        let stride = (total - first).div_ceil(MAX_REVEAL_STEPS);
-        let revision = self.revision;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(REVEAL_INTERVAL_MS)).await;
-                let continuing = this.update(cx, |board, cx| {
-                    if board.revision != revision {
-                        return false;
-                    }
-                    let Some(end) = board.revealed_elements else { return false };
-                    let next = end + stride;
-                    board.revealed_elements = (next < total).then_some(next);
-                    board.draw(cx);
-                    board.revealed_elements.is_some()
-                });
-                if !matches!(continuing, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 }
