@@ -71,6 +71,8 @@ jobs:
         run: cargo +stable build --release --locked --jobs 2 --manifest-path desktop/native/Cargo.toml
       - name: Bundle the runtime, host and interface
         run: bun desktop/scripts/bundle.ts --ui=desktop/native/target/release/codebun-ui --out=desktop/build/CodeBun
+      - name: Verify the packaged host and native version
+        run: desktop/build/CodeBun/bin/bun --no-install desktop/tests/packaged-desktop.ts desktop/build/CodeBun/Resources
       - name: Archive the application
         working-directory: desktop/build
         run: |

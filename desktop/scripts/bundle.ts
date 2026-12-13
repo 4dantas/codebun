@@ -17,6 +17,7 @@ import {
 	resolve,
 	sep,
 } from "node:path";
+import { assertMatchingVersions } from "../../scripts/release-version";
 import {
 	app,
 	bundleLayouts,
@@ -234,6 +235,7 @@ function resolvePackageRoot(platform: BundlePlatform) {
 if (import.meta.main) {
 	const platform = resolveBundlePlatform(process.platform);
 	const packageRoot = resolvePackageRoot(platform);
+	await assertMatchingVersions(app.version);
 	const interfaceExecutable =
 		readPathOption("ui") ?? (await buildInterface(platform));
 	if (!(await stat(interfaceExecutable)).isFile())
