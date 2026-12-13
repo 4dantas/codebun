@@ -43,6 +43,13 @@ function verifyAppearanceInBrowser(script: string) {
   expect(child.exitCode, child.stderr.toString()).toBe(0);
 }
 
+test("first paint applies every default theme color without saved preferences", () => {
+  verifyAppearanceInBrowser(`
+    await import("./appearance.ts");
+    assertThemeColors(defaultThemeId);
+  `);
+});
+
 test("first paint reads the theme from the old appearance object", () => {
   verifyAppearanceInBrowser(`
     saved.set(storageKey, JSON.stringify({
