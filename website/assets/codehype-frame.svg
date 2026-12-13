@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 65">
-  <mask id="frame">
-    <rect width="180" height="65" fill="white"/>
-    <rect x="11" y="9.5" width="42" height="42" rx="14" fill="black"/>
-  </mask>
-  <rect x="1" y="1" width="175" height="58" rx="15" fill="white" mask="url(#frame)"/>
-</svg>
