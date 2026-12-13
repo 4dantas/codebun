@@ -117,6 +117,7 @@ impl BarsView {
                 .font_family(theme.mono.clone())
                 .text_color(theme.subtle)
                 .text_size(theme.text_xs.size)
+                .line_height(theme.text_xs.line)
                 .tooltip(tooltip(count_hint))
                 .child(count),
         )
@@ -177,7 +178,7 @@ impl BarsView {
                 }),
         );
         if expanded && !note.is_empty() {
-            return card_view.child(div().px(px(30.)).text_color(subtle).child(note.to_owned()));
+            return card_view.child(div().px(theme.icon.sm + px(16.)).text_color(subtle).child(note.to_owned()));
         }
         card_view
     }

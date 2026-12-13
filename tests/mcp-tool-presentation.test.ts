@@ -38,7 +38,8 @@ test("codebun tools read their target from the arguments in pt and en, running a
   expect(stepLabel(stepFrom(delegated, "completed"))).toBe("Delegou a Iris");
   expect(delegated.kind).toBe("delegate");
   const waited = describeCodexItem({ type: "mcpToolCall", server: "codebun", tool: "wait_agent", arguments: { task_id: "Iris" } })!;
-  expect(stepLabel(stepFrom(waited, "failed"))).toBe("Aguardou Iris");
+  expect(stepLabel(stepFrom(waited, "completed"))).toBe("Aguardou Iris");
+  expect(stepLabel(stepFrom(waited, "failed"))).toBe("Falhou · Iris");
   setCoreLocale("en");
   const applied = describeClaudeTool("mcp__codebun__apply_changes", { task_id: "Iris", revision: "r" });
   expect(stepLabel(stepFrom(applied, "running"))).toBe("Applying changes from Iris");

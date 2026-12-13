@@ -28,6 +28,7 @@ pub(super) enum SearchRow {
     Failed(SharedString),
     Result(ContentResult),
     Recent(String),
+    LoadMore,
     ClearHistory,
 }
 
@@ -36,7 +37,7 @@ impl SearchRow {
         match self {
             Self::Result(_) => controls.lg + SEARCH_RESULT_EXTRA_HEIGHT,
             Self::Heading(_) | Self::Loading | Self::Failed(_) => controls.sm,
-            Self::Recent(_) | Self::ClearHistory => controls.sm + ROW_GAP,
+            Self::Recent(_) | Self::LoadMore | Self::ClearHistory => controls.sm + ROW_GAP,
         }
     }
 }
@@ -45,6 +46,7 @@ impl SearchRow {
 pub(super) enum SearchTarget {
     OpenSession(String),
     UseQuery(String),
+    LoadMore,
     ClearHistory,
 }
 
@@ -54,6 +56,7 @@ pub(super) fn target_of_row(row: &VirtualRow) -> Option<SearchTarget> {
         VirtualRow::ProjectSession { session, .. } => Some(SearchTarget::OpenSession(session.id.clone())),
         VirtualRow::Search(SearchRow::Result(result)) => Some(SearchTarget::OpenSession(result.id.clone())),
         VirtualRow::Search(SearchRow::Recent(query)) => Some(SearchTarget::UseQuery(query.clone())),
+        VirtualRow::Search(SearchRow::LoadMore) => Some(SearchTarget::LoadMore),
         VirtualRow::Search(SearchRow::ClearHistory) => Some(SearchTarget::ClearHistory),
         _ => None,
     }
@@ -148,11 +151,13 @@ pub(super) enum ContentStatus {
     Idle,
     Loading,
     Failed(String),
-    Found(Vec<ContentResult>),
+    Found,
 }
 
 pub(super) struct ContentSearch {
     pub status: ContentStatus,
+    results: Vec<ContentResult>,
+    total: usize,
     pub highlighted_row: Option<usize>,
     pub recent: Vec<String>,
     pub is_input_focused: bool,
@@ -163,6 +168,8 @@ impl ContentSearch {
     pub(super) fn new() -> Self {
         Self {
             status: ContentStatus::Idle,
+            results: Vec::new(),
+            total: 0,
             highlighted_row: None,
             recent: read_recent_searches(),
             is_input_focused: false,
@@ -197,27 +204,39 @@ impl SessionsView {
         }
     }
 
-    fn schedule_content_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.trim().to_owned();
-        if !is_content_query(&query) {
-            self.content_search.task = None;
-            self.content_search.status = ContentStatus::Idle;
+    pub(super) fn schedule_content_search(&mut self, cx: &mut Context<Self>) {
+        self.reset_content_search();
+        if is_content_query(&self.query) {
+            self.request_search_page(cx);
+        }
+    }
+
+    fn request_search_page(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.content_search.status, ContentStatus::Loading) {
             return;
         }
+        let query = self.query.trim().to_owned();
+        let offset = self.content_search.results.len();
         self.content_search.status = ContentStatus::Loading;
         self.content_search.task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CONTENT_SEARCH_DEBOUNCE).await;
-            let Ok(answer) = this.update(cx, |this, cx| this.model.read(cx).call("searchSessions", json!({ "query": query }), cx)) else {
-                return;
-            };
+            if offset == 0 {
+                cx.background_executor().timer(CONTENT_SEARCH_DEBOUNCE).await;
+            }
+            let Ok(answer) = this.update(cx, |this, cx| {
+                this.model.read(cx).call("searchSessions", json!({ "query": query, "offset": offset }), cx)
+            }) else { return };
             let outcome = answer.await;
             let _ = this.update(cx, |this, cx| {
                 if this.query.trim() != query {
                     return;
                 }
-                let locale = this.sidebar_snapshot.locale.clone();
-                this.content_search.status = match outcome {
-                    Ok(found) => ContentStatus::Found(parse_content_results(&found, current_epoch_ms(), &locale)),
+                let search = &mut this.content_search;
+                search.status = match outcome {
+                    Ok(page) => {
+                        search.results.extend(parse_content_results(&page["results"], current_epoch_ms(), &this.sidebar_snapshot.locale));
+                        search.total = page["total"].as_u64().unwrap_or_default() as usize;
+                        ContentStatus::Found
+                    }
                     Err(error) => ContentStatus::Failed(error),
                 };
                 this.rebuild_rows(cx);
@@ -241,17 +260,26 @@ impl SessionsView {
             Some(SearchTarget::OpenSession(id)) => Some(id),
             _ => None,
         }).collect();
-        let extra = match &self.content_search.status {
+        let search = &self.content_search;
+        let mut extra: Vec<_> = without_sessions_already_listed(&search.results, &listed).into_iter().map(SearchRow::Result).collect();
+        match &search.status {
             ContentStatus::Idle => return rows,
-            ContentStatus::Loading => vec![SearchRow::Loading],
-            ContentStatus::Failed(error) => vec![SearchRow::Failed(error.clone().into())],
-            ContentStatus::Found(results) => without_sessions_already_listed(results, &listed).into_iter().map(SearchRow::Result).collect(),
-        };
-        if extra.is_empty() {
+            ContentStatus::Loading => extra.push(SearchRow::Loading),
+            ContentStatus::Failed(error) => extra.push(SearchRow::Failed(error.clone().into())),
+            ContentStatus::Found => {}
+        }
+        if search.results.len() < search.total && !matches!(search.status, ContentStatus::Loading) {
+            extra.push(SearchRow::LoadMore);
+        }
+        if extra.is_empty() && search.total == 0 {
             return rows;
         }
         rows.retain(|row| !matches!(row, VirtualRow::EmptyFiltered));
-        rows.push(VirtualRow::Search(SearchRow::Heading(pick(locale, "Nas conversas", "In conversations").into())));
+        let mut heading = pick(locale, "Nas conversas", "In conversations").to_owned();
+        if search.total > 0 {
+            heading.push_str(&format!(" · {}/{}", search.results.len(), search.total));
+        }
+        rows.push(VirtualRow::Search(SearchRow::Heading(heading.into())));
         rows.extend(extra.into_iter().map(VirtualRow::Search));
         rows
     }
@@ -296,6 +324,11 @@ impl SessionsView {
                 self.run_act("sessionOpen", json!({ "id": id }), window, cx);
             }
             SearchTarget::UseQuery(query) => self.search_input.update(cx, |state, cx| state.set_value(query, window, cx)),
+            SearchTarget::LoadMore => {
+                self.request_search_page(cx);
+                self.rebuild_rows(cx);
+                cx.notify();
+            }
             SearchTarget::ClearHistory => {
                 self.content_search.recent.clear();
                 write_recent_searches(&self.content_search.recent);
@@ -306,6 +339,8 @@ impl SessionsView {
     }
 
     pub(super) fn reset_content_search(&mut self) {
+        self.content_search.results.clear();
+        self.content_search.total = 0;
         self.content_search.task = None;
         self.content_search.status = ContentStatus::Idle;
         self.content_search.highlighted_row = None;
@@ -358,6 +393,15 @@ impl SessionsView {
             SearchRow::Failed(error) => search_note(error, &theme).text_color(theme.error).into_any_element(),
             SearchRow::Result(result) => self.render_content_result(result, row_index, selected, &theme, cx).into_any_element(),
             SearchRow::Recent(query) => self.render_recent_search(query, row_index, selected, &theme, cx).into_any_element(),
+            SearchRow::LoadMore => {
+                let label = pick(&self.sidebar_snapshot.locale, "Carregar mais", "Load more");
+                search_option(("sessions-search-more", row_index), selected, &theme)
+                    .cursor_pointer()
+                    .text_color(theme.accent)
+                    .on_click(cx.listener(|this, _, window, cx| this.activate_search_target(SearchTarget::LoadMore, window, cx)))
+                    .child(label)
+                    .into_any_element()
+            }
             SearchRow::ClearHistory => {
                 let label = pick(&self.sidebar_snapshot.locale, "Limpar histórico", "Clear search history");
                 search_option(("sessions-search-clear", row_index), selected, &theme)
@@ -432,7 +476,7 @@ fn search_option(id: (&'static str, usize), selected: bool, theme: &Theme) -> St
         .rounded(theme.radius)
         .text_size(theme.text_sm.size)
         .line_height(theme.text_sm.line)
-        .when(selected, |element| element.bg(theme.accent.opacity(0.12)))
+        .when(selected, |element| element.bg(theme.chrome))
         .hover(move |style| style.bg(hover))
 }
 
@@ -479,9 +523,11 @@ mod tests {
             VirtualRow::Search(SearchRow::Heading("h".into())),
             VirtualRow::Search(SearchRow::Result(result("x"))),
             VirtualRow::Search(SearchRow::Recent("old".into())),
+            VirtualRow::Search(SearchRow::LoadMore),
             VirtualRow::Search(SearchRow::ClearHistory),
         ];
-        assert_eq!(selectable_row_indexes(&rows), [1, 2]);
+        assert_eq!(selectable_row_indexes(&rows), [1, 2, 3]);
+        assert_eq!(target_of_row(&rows[3]), Some(SearchTarget::LoadMore));
         assert_eq!(target_of_row(&rows[1]), Some(SearchTarget::OpenSession("x".into())));
         assert_eq!(target_of_row(&rows[2]), Some(SearchTarget::UseQuery("old".into())));
         assert_eq!(target_of_row(&rows[0]), None);

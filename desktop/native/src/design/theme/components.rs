@@ -10,6 +10,8 @@ impl Theme {
         component_theme.font_family = self.sans.clone();
         component_theme.mono_font_family = self.mono.clone();
         component_theme.font_size = self.font_size;
+        component_theme.radius = self.radius;
+        component_theme.radius_lg = self.radius_xl;
         component_theme.background = self.app;
         component_theme.tokens.background = self.app.into();
         component_theme.foreground = self.fg;
@@ -125,6 +127,13 @@ impl Theme {
             (&mut colors.table_foot_foreground, self.muted),
             (&mut colors.overlay, self.scrim),
             (&mut colors.window_border, self.line),
+            (&mut colors.chart_1, self.info),
+            (&mut colors.chart_2, self.success),
+            (&mut colors.chart_3, self.warning),
+            (&mut colors.chart_4, self.reasoning),
+            (&mut colors.chart_5, self.teal),
+            (&mut colors.list_highlight_foreground, self.info),
+            (&mut colors.scrollbar, transparent),
             (&mut colors.chart_bullish, self.success),
             (&mut colors.chart_bearish, self.error),
             (&mut colors.chart_grid, self.line.opacity(0.6)),

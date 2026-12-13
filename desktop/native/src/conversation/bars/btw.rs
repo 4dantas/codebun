@@ -299,10 +299,12 @@ impl BtwPanel {
         let locale = &self.locale;
         let close = pick(locale, "Fechar", "Close");
         row()
-            .h(px(40.))
+            .h(theme.control.lg)
             .flex_shrink_0()
             .gap(px(8.))
             .px(px(12.))
+            .border_b_1()
+            .border_color(theme.line_subtle)
             .child(kit::icon("MessageSquareText", theme.icon.sm, theme.subtle))
             .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(bar_label(locale, "btw.title")))
             .child(status_mark("btw-help", kit::icon("ShieldCheck", theme.icon.sm, theme.subtle), bar_label(locale, "btw.help")))
@@ -368,7 +370,7 @@ impl Render for BtwPanel {
         let theme = Theme::global(cx).clone();
         let wide = Self::wide(window, &theme);
         let header = self.header(&theme, cx);
-        let info = div().px(px(12.)).pb(px(8.)).child(self.model_picker(cx));
+        let info = div().px(px(12.)).py(px(8.)).child(self.model_picker(cx));
         let form = self.ask_form(&theme, cx);
         div()
             .flex()

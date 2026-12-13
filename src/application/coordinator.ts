@@ -409,8 +409,19 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     return delegation.outcomeSummary(this.delegationContext);
   }
   writes = new OrderedWrites((write) => this.store.tryWrite(write));
-  private event(actor: Actor, event: EngineEvent): void {
-    return actorEvents.event(this.actorEventsContext, actor, event);
+  private receiveEvent(actor: Actor, event: EngineEvent): void {
+    if (event.type === "fileWrite") {
+      this.emit("agentFileWrite", actorEvents.fileWrite(this.conversation.id, actor, event));
+      return;
+    }
+    const receivedAt = performance.now();
+    this.writes.run(() => actorEvents.event(this.actorEventsContext, actor, event, receivedAt), event.type === "tool" || event.type === "image");
+  }
+  runActorTurn(actor: Actor, prompt: string) {
+    return actorEvents.runActorTurn(this.actorEventsContext, actor, prompt);
+  }
+  endToolActivities(actor: Actor): void {
+    actorEvents.endToolActivities(this.actorEventsContext, actor);
   }
   endNativeAgents(actor: Actor, all = false): void {
     return actorEvents.endNativeAgents(this.actorEventsContext, actor, all);
@@ -627,7 +638,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   }
   sink(actor: Actor): EventSink {
     return {
-      emit: (event) => event.type === "fileWrite" ? this.emit("agentFileWrite", actorEvents.fileWrite(this.conversation.id, actor, event)) : this.writes.run(() => this.event(actor, event), event.type === "tool" || event.type === "image"),
+      emit: (event) => this.receiveEvent(actor, event),
       ask: (request) => this.writes.pending ? this.writes.drain().then(() => this.requestApproval(actor, request)) : this.requestApproval(actor, request),
     };
   }
@@ -1035,7 +1046,10 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
             await actor.busy;
           })(),
           Coordinator.shutdownActorMs,
-        ).finally(() => this.endNativeAgents(actor, true)),
+        ).finally(() => {
+          this.endToolActivities(actor);
+          this.endNativeAgents(actor, true);
+        }),
       ),
     );
     while (this.switching) await new Promise((resolve) => setTimeout(resolve, 50));

@@ -24,7 +24,7 @@ pub struct Remote {
 }
 
 pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
-    let locale: &'static str = if model.read(cx).store.locale() == "pt" { "pt" } else { "en" };
+    let locale: &'static str = model.read(cx).store.locale();
     let model = model.clone();
     let view = cx.new(|cx| {
         let mut view = Remote::new(model, window, cx);

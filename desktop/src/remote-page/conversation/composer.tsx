@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { TextArea } from "@heroui/react";
-import { call, useSnapshot } from "../host/store";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { maxRemoteTextLength } from "../../contracts/remote";
+import { Description, TextArea } from "@heroui/react";
+import { call, useSnapshot, useTranscript } from "../host/store";
 import { useT } from "../i18n";
 import {
   Badge,
@@ -18,6 +19,11 @@ import {
 } from "../design/icons";
 import { isWorking } from "../host/task-status";
 import type { RunAction } from "../host/exclusive-action";
+import { formatCompactNumber } from "../../../../src/presentation/format";
+import { readReplyMetrics } from "./reply-metrics";
+import { currentActivity } from "../../../../src/presentation/activity";
+
+const COUNTER_VISIBLE_RATIO = 0.8;
 
 function LiveStatus({
   disabled,
@@ -30,13 +36,19 @@ function LiveStatus({
 }) {
   const t = useT();
   const snapshot = useSnapshot();
+  const rows = useTranscript();
   const activeTasks = snapshot.tasks.filter((task) => isWorking(task.state));
   if (!snapshot.principal.busy && !activeTasks.length) return null;
+  const { principal } = snapshot;
+  const principalRows = rows.filter((row) => row.actorId === principal.id);
+  const label = principal.busy
+    ? currentActivity(principalRows, principal.state)
+    : t("remote.subagents");
   return (
     <div className="remote-live" role="status">
       <Spinner />
       <span className="min-w-0 flex-1 truncate">
-        {snapshot.activity[snapshot.principal.id]?.title ?? snapshot.notice}
+        {label}
       </span>
       {activeTasks.length > 0 && (
         <span
@@ -60,6 +72,19 @@ function LiveStatus({
       </Button>
     </div>
   );
+}
+
+function ContextUsage() {
+  const t = useT();
+  const usage = useSnapshot((snapshot) => snapshot.usage?.[snapshot.principal.id]);
+  const used = usage?.contextTokens;
+  const capacity = usage?.contextWindow;
+  if (used === undefined || used < 0 || !capacity || capacity < 0) return null;
+  const percent = Math.min(100, Math.round(used * 100 / capacity));
+  return <span className="remote-model">{t("remote.contextLeft", {
+    percent,
+    tokens: formatCompactNumber(Math.max(0, capacity - used)),
+  })}</span>;
 }
 
 function ConversationSettings({
@@ -113,6 +138,7 @@ function ConversationSettings({
         ]}
         onChange={(mode) => void run(() => call("configure", { mode }))}
       />
+      <ContextUsage />
       <span className="remote-model">
         {snapshot.model?.name ?? conversation.model ?? t("remote.model")}
       </span>
@@ -122,16 +148,31 @@ function ConversationSettings({
 
 function useConversationDraft(conversationId: string) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const draft = drafts[conversationId] ?? "";
-  const setDraft = (text: string) =>
-    setDrafts({ ...drafts, [conversationId]: text });
-  const clearIfUnchanged = (sent: string) =>
-    setDrafts((current) => ({
-      ...current,
-      [conversationId]:
-        current[conversationId] === sent ? "" : (current[conversationId] ?? ""),
-    }));
-  return { draft, setDraft, clearIfUnchanged };
+  const storageKey = `codebun.remote.draft.${conversationId}`;
+  const restored = useMemo(() => {
+    try {
+      return sessionStorage.getItem(storageKey) ?? "";
+    } catch {
+      return "";
+    }
+  }, [storageKey]);
+  const draft = drafts[conversationId] ?? restored;
+  const setDraft = (text: string) => {
+    setDrafts((current) => ({ ...current, [conversationId]: text }));
+    try {
+      if (text) sessionStorage.setItem(storageKey, text);
+      else sessionStorage.removeItem(storageKey);
+    } catch {}
+  };
+  const latest = useRef(new Map<string, string>());
+  const editDraft = (text: string) => {
+    latest.current.set(conversationId, text);
+    setDraft(text);
+  };
+  const clearIfUnchanged = (sent: string) => {
+    if ((latest.current.get(conversationId) ?? restored) === sent) editDraft("");
+  };
+  return { draft, setDraft: editDraft, clearIfUnchanged };
 }
 
 function useAutoGrowingField(text: string, shown: boolean) {
@@ -159,14 +200,31 @@ export function Composer({
   run: RunAction;
 }) {
   const t = useT();
-  const conversationId = useSnapshot((snapshot) => snapshot.conversation.id);
+  const snapshot = useSnapshot();
+  const { principal, conversation: { id: conversationId } } = snapshot;
+  const rows = useTranscript();
+  const latest = rows.findLast((row) => row.actorId === principal.id &&
+    (row.role === "user" || (row.role === "assistant" && row.sender?.id === principal.id)));
+  const interrupted = !principal.busy && (snapshot.sessionState === "failed" ||
+    readReplyMetrics(latest?.sender)?.interrupted === true);
   const { draft, setDraft, clearIfUnchanged } =
     useConversationDraft(conversationId);
   const field = useAutoGrowingField(draft, shown);
-  const submit = async () => {
-    if (!draft.trim() || disabled) return;
+  const limitId = useId();
+  const isTooLong = draft.length > maxRemoteTextLength;
+  const showsCounter =
+    draft.length >= maxRemoteTextLength * COUNTER_VISIBLE_RATIO;
+  const canSend = !disabled && !busy && !isTooLong && !!draft.trim();
+  const canSteer = principal.busy && principal.state === "running" && principal.startedAt !== undefined &&
+    (principal.engine === "codex" || principal.engine === "claude") && !draft.trimStart().startsWith("/");
+  const submit = async (steer = false) => {
+    if (!canSend) return;
     const sent = draft;
-    if (await run(() => call("submit", { text: sent }))) clearIfUnchanged(sent);
+    const startedAt = principal.startedAt;
+    const accepted = steer && canSteer && startedAt !== undefined
+      ? await run(() => call("steer", { text: sent, startedAt }))
+      : await run(() => call("submit", { text: sent }));
+    if (accepted) clearIfUnchanged(sent);
   };
   return (
     <form
@@ -178,24 +236,53 @@ export function Composer({
     >
       <LiveStatus disabled={disabled} busy={busy} run={run} />
       <Problem text={error} />
+      {interrupted && !draft && (
+        <Button type="button" size="sm" disabled={disabled} onClick={() => {
+          setDraft(t("remote.resumePrompt"));
+          field.current?.focus();
+        }}>{t("remote.resumeReply")}</Button>
+      )}
       <div className="remote-field">
         <TextArea
           ref={field}
           aria-label={t("remote.prompt")}
           placeholder={t("remote.prompt")}
           rows={1}
-          maxLength={16000}
+          aria-invalid={isTooLong}
+          aria-describedby={showsCounter ? limitId : undefined}
+          aria-keyshortcuts="Control+Enter Meta+Enter"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+            if (event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            void submit(canSteer);
+          }}
         />
+        {showsCounter && (
+          <Description id={limitId} className="px-2 text-right text-sm">
+            {isTooLong && (
+              <span role="alert" className="text-error">
+                {t("remote.shorten", { limit: maxRemoteTextLength, count: draft.length - maxRemoteTextLength })}
+              </span>
+            )}
+            {!isTooLong && <>{draft.length} / {maxRemoteTextLength}</>}
+          </Description>
+        )}
         <div className="remote-field-row">
           <ConversationSettings disabled={disabled} run={run} />
+          {canSteer && canSend && (
+            <Button type="button" size="sm" onClick={() => void submit(true)}>
+              {t("remote.steer")}
+            </Button>
+          )}
           <Button
             type="submit"
             variant="primary"
-            aria-label={t("remote.send")}
+            aria-label={t(principal.busy ? "remote.enqueue" : "remote.send")}
             loading={busy}
-            disabled={disabled || !draft.trim()}
+            disabled={!canSend}
             className="remote-send"
           >
             {!busy && <ArrowUp />}

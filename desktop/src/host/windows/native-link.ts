@@ -70,6 +70,24 @@ const requestFailure = {
     full: "Storage is full. Free some space and try again.",
     readonly: "Storage is read-only. Check permissions and try again.",
   },
+  es: {
+    submit: "No se pudo enviar el mensaje.",
+    sessionNew: "No se pudo crear la sesión.",
+    extensionInstall: "No se pudo instalar la extensión.",
+    fallback: "No se pudo completar la operación.",
+    busy: "El almacenamiento está ocupado. Inténtalo de nuevo.",
+    full: "El almacenamiento está lleno. Libera algo de espacio e intenta de nuevo.",
+    readonly: "El almacenamiento es de solo lectura. Compruebe los permisos e intente de nuevo.",
+  },
+  fr: {
+    submit: "Impossible d'envoyer le message.",
+    sessionNew: "Impossible de créer la session.",
+    extensionInstall: "Impossible d'installer l'extension.",
+    fallback: "Impossible de terminer l'opération.",
+    busy: "Le stockage est occupé. Réessayez.",
+    full: "Le stockage est plein. Libérez de l'espace et réessayez.",
+    readonly: "Le stockage est en lecture seule. Vérifiez les autorisations et réessayez.",
+  },
 };
 
 function nativeRequestError(command: unknown, error: unknown): string {

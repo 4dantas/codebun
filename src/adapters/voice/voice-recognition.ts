@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { errorMessage } from "../../domain/types";
 import { t } from "../../i18n/core";
 import { nameProcess } from "../process/process-name";
+import type { SpeechPreview } from "./dictation-preview";
 import { spokenLanguage } from "./voice-settings";
 import {
   sherpaLibrary,
@@ -46,14 +47,22 @@ export const stripNoiseMarkers = (text: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-export function recognitionText(output: string) {
+function parseRecognition(output: string): SpeechPreview | undefined {
   for (const line of output.trim().split("\n").reverse()) {
     if (!line.startsWith("{")) continue;
     try {
-      return String(JSON.parse(line).text ?? "");
+      const speech = JSON.parse(line);
+      return {
+        text: String(speech.text ?? ""),
+        tokens: speech.tokens,
+        timestamps: speech.timestamps,
+      };
     } catch {}
   }
-  return "";
+}
+
+export function recognitionText(output: string) {
+  return parseRecognition(output)?.text ?? "";
 }
 
 export const recognizerScript = `
@@ -183,7 +192,12 @@ async function recognizeWarm(file: string, workers: AudioWorkers) {
   recognizer.child.stdin!.write(`${file}\n`);
   scheduleRecognizerUnload(recognizer, workers);
   const line = await reply.promise.catch(() => "");
-  return line.startsWith("{") ? recognitionText(line) : undefined;
+  if (line.startsWith("{")) return parseRecognition(line) ?? { text: "" };
+}
+
+export async function previewSpeech(file: string, workers: AudioWorkers) {
+  const speech = await recognizeWarm(file, workers);
+  if (speech) return { ...speech, text: stripNoiseMarkers(speech.text) };
 }
 
 export const managedRecognition = () =>
@@ -257,8 +271,8 @@ async function transcribeWithOpenAi(file: string, language: string) {
 }
 
 async function transcribeWithSherpa(file: string, workers: AudioWorkers) {
-  const text = await recognizeWarm(file, workers);
-  if (text !== undefined) return stripNoiseMarkers(text);
+  const speech = await recognizeWarm(file, workers);
+  if (speech) return stripNoiseMarkers(speech.text);
   return stripNoiseMarkers(
     recognitionText(
       await runVoiceCommand([

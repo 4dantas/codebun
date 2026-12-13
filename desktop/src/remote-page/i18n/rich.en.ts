@@ -1,0 +1,26 @@
+import type { pt } from "./rich.pt";
+
+export const en: Record<keyof typeof pt, string> = {
+  "rich.searchJson": "Search keys and values",
+  "rich.noMatches": "No matches",
+  "rich.firstMatches": "Showing the first {count} matches",
+  "rich.diagram": "Mermaid diagram",
+  "rich.task": "Task",
+  "rich.newTab": "opens in a new tab",
+  "rich.code": "Code",
+  "rich.copyCode": "Copy code",
+  "rich.copied": "Code copied",
+  "rich.copyFailed": "Could not copy the code",
+  "rich.filterTable": "Filter table",
+  "rich.table": "Message table",
+  "rich.column": "Column {column}",
+  "rich.tableRow": "{visible} of {total} row",
+  "rich.tableRows": "{visible} of {total} rows",
+  "rich.tableEmpty": "No rows found",
+  "rich.sortColumn": "Sort by {column}",
+  "rich.tableChart": "View bar chart",
+  "rich.exploreJson": "Explore JSON",
+  "rich.jsonEntry": "{count} item",
+  "rich.jsonEntries": "{count} items",
+  "rich.showMoreJson": "Show more items",
+};

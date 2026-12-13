@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { fakeTarGzip as tar } from "./tar-fixture";
 import {
   Codegraph,
   assetName,
@@ -27,29 +28,6 @@ const asset = "codegraph-linux-x64.tar.gz";
 const archiveRoot = "codegraph-linux-x64";
 const shellVersion = (version = "1.6.2") =>
   `#!/bin/sh\nif [ "$1" = --version ]; then echo ${version}; exit 0; fi\nexit 9\n`;
-type TarEntry = { name: string; content?: string; kind?: string };
-
-function tar(entries: TarEntry[]) {
-  const parts: Buffer[] = [];
-  for (const { name, content = "", kind = "0" } of entries) {
-    const body = Buffer.from(content);
-    const tarHeader = Buffer.alloc(512);
-    tarHeader.write(name, 0, 100);
-    tarHeader.write("0000755\0", 100);
-    tarHeader.write("0000000\0", 108);
-    tarHeader.write("0000000\0", 116);
-    tarHeader.write(body.length.toString(8).padStart(11, "0") + "\0", 124);
-    tarHeader.write("00000000000\0", 136);
-    tarHeader.fill(32, 148, 156);
-    tarHeader.write(kind, 156);
-    tarHeader.write("ustar\0", 257);
-    tarHeader.write("00", 263);
-    const sum = tarHeader.reduce((a, b) => a + b, 0);
-    tarHeader.write(sum.toString(8).padStart(6, "0") + "\0 ", 148);
-    parts.push(tarHeader, body, Buffer.alloc((512 - (body.length % 512)) % 512));
-  }
-  return gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
-}
 const bundle = (version = "1.6.2") =>
   tar([
     { name: `${archiveRoot}/bin/codegraph`, content: shellVersion(version) },
@@ -474,15 +452,17 @@ test("managed install verifies compressed digest, extracts, checks version and a
     throw new Error("view failed");
   });
   try {
+    harness.store.setPreference("codegraph", "0");
     const pending = harness.codegraph.install();
     expect(harness.codegraph.install()).toBe(pending);
     expect((await harness.codegraph.status()).state).toBe("installing");
     expect(await pending).toMatchObject({
       state: "ready",
-      enabled: false,
+      enabled: true,
       source: "managed",
       version: "1.6.2",
     });
+    expect(harness.store.preference("codegraph")).toBe("1");
     const found = await harness.codegraph.detect();
     expect(found!.executable).toContain("/versions/1.6.2-");
     const metadata = JSON.parse(
@@ -511,11 +491,13 @@ for (const [name, opts, code] of [
     const server = releaseServer(bundle(), opts);
     const harness = await setup(server.options);
     try {
+      harness.store.setPreference("codegraph", "0");
       expect(await harness.codegraph.install()).toMatchObject({
         state: "error",
         enabled: false,
         error: { code },
       });
+      expect(harness.store.preference("codegraph")).toBe("0");
       expect(
         (await readdir(harness.dir).catch(() => [])).filter((name) =>
           name.startsWith(".install-"),

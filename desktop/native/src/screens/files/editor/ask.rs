@@ -77,7 +77,11 @@ fn excerpt_payload(excerpt: &Excerpt, locale_code: &str) -> Value {
 
 pub fn edit_prompt(instruction: &str, name: &str, excerpt: &Excerpt, locale_code: &str) -> String {
     let (shown, lines) = (&excerpt.shown, lines(excerpt, locale_code));
-    let rule = if locale_code == "pt" {
+    let rule = if locale_code == "es" {
+        format!("Modifica solo el fragmento @{name} ({shown}, {lines}) y deja intacto el resto.")
+    } else if locale_code == "fr" {
+        format!("Modifiez uniquement l’extrait @{name} ({shown}, {lines}) et laissez le reste intact.")
+    } else if locale_code == "pt" {
         format!("Altere somente o trecho @{name} ({shown}, {lines}) e não mexa em nada fora dele.")
     } else {
         format!("Change only the excerpt @{name} ({shown}, {lines}) and leave everything outside it as it is.")
@@ -159,7 +163,7 @@ pub(super) fn bind_agent_actions(this: Div, cx: &mut Context<FileTab>) -> Div {
 
 impl FileTab {
     fn locale(&self, cx: &App) -> &'static str {
-        if self.is_portuguese(cx) { "pt" } else { "en" }
+        self.ui_locale(cx)
     }
 
     fn shown_path(&self, cx: &App) -> String {
@@ -447,17 +451,18 @@ impl FileTab {
                     .flex_shrink_0()
                     .items_center()
                     .gap(px(4.))
-                    .h(px(20.))
+                    .min_h(theme.text_xs.line + px(4.))
                     .px(px(8.))
                     .rounded_full()
-                    .bg(theme.hover)
+                    .bg(theme.raised)
                     .text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line)
                     .text_color(theme.muted)
                     .child(kit::icon("Bot", theme.icon.xs, theme.muted))
                     .child(agent_label),
             )
             .child(div().flex_1())
-            .child(div().flex().flex_shrink_0().gap(px(12.)).text_size(theme.text_xs.size).text_color(theme.subtle).children([
+            .child(div().flex().flex_shrink_0().gap(px(12.)).text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).children([
                 crate::design::key_badge::key_hint("Enter", pick(locale_code, "envia", "sends"), theme),
                 crate::design::key_badge::key_hint("Shift+Enter", pick(locale_code, "quebra a linha", "new line"), theme),
                 crate::design::key_badge::key_hint("Esc", pick(locale_code, "fecha", "closes"), theme),
@@ -473,7 +478,7 @@ impl FileTab {
             .items_center()
             .gap(px(8.))
             .h(theme.control.sm)
-            .pl(px(10.))
+            .pl(px(8.))
             .pr(px(2.))
             .rounded_full()
             .border_1()
@@ -481,6 +486,7 @@ impl FileTab {
             .bg(theme.overlay)
             .shadow_sm()
             .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
             .text_color(theme.muted)
             .child(kit::icon("Bot", theme.icon.xs, theme.accent))
             .child(label)

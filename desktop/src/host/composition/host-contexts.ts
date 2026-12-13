@@ -102,11 +102,12 @@ export function createCommandsContext(
         insights.analyze(host.core.store, String(id).slice(0, 200)),
       insightsRead: ({ id }) =>
         insights.read(host.core, String(id).slice(0, 200), sessionState.locale),
-      searchSessions: ({ query }) =>
+      searchSessions: ({ query, offset }) =>
         searchSessions(
           host.core.store,
           host.core.conversation.workspace.id,
           query,
+          offset,
         ),
     },
     get handlers() {

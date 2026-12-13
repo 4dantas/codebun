@@ -32,24 +32,34 @@ const sessionRefreshMs = 5000;
 
 function usePolledSessions(conversationId: string, disabled: boolean) {
   const [sessions, setSessions] = useState<SessionSummary[]>();
+  const [hasFailed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (disabled) return;
     let mounted = true;
-    const refresh = () => {
-      if (!disabled)
-        void call("sessions")
-          .then((summaries) => {
-            if (mounted) setSessions(summaries);
-          })
-          .catch(() => {});
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const summaries = await call("sessions");
+        if (!mounted) return;
+        setSessions(summaries);
+        setFailed(false);
+      } catch {
+        if (mounted) setFailed(true);
+      }
+      if (mounted) timer = setTimeout(refresh, sessionRefreshMs);
     };
-    refresh();
-    const timer = setInterval(refresh, sessionRefreshMs);
+    void refresh();
     return () => {
       mounted = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [conversationId, disabled]);
-  return sessions;
+  }, [conversationId, disabled, attempt]);
+  const retry = () => {
+    setFailed(false);
+    setAttempt((count) => count + 1);
+  };
+  return { sessions, hasFailed, retry };
 }
 
 function WorkspaceFolders({
@@ -174,6 +184,7 @@ function FilteredSessions({
 }
 
 function CurrentSessions({
+  onLoadFailureChange,
   disabled,
   action,
   onSelect,
@@ -181,10 +192,22 @@ function CurrentSessions({
   disabled: boolean;
   action: ExclusiveAction;
   onSelect: (id: string) => void;
+  onLoadFailureChange: (hasFailed: boolean) => void;
 }) {
   const t = useT();
   const conversationId = useSnapshot((snapshot) => snapshot.conversation.id);
-  const sessions = usePolledSessions(conversationId, disabled);
+  const { sessions, hasFailed, retry } = usePolledSessions(conversationId, disabled);
+  useEffect(() => {
+    onLoadFailureChange(hasFailed);
+    return () => onLoadFailureChange(false);
+  }, [hasFailed, onLoadFailureChange]);
+  if (hasFailed)
+    return (
+      <>
+        <Problem text={t("remote.sessionsFailed")} />
+        <Button disabled={disabled} onClick={retry}>{t("remote.retry")}</Button>
+      </>
+    );
   if (!sessions)
     return [0, 1, 2].map((slot) => (
       <Skeleton key={slot} className="remote-skeleton" />
@@ -209,11 +232,13 @@ function CurrentSessions({
 }
 
 export function Sessions({
+  onLoadFailureChange,
   disabled,
   onOpen,
 }: {
   disabled: boolean;
   onOpen: () => void;
+  onLoadFailureChange: (hasFailed: boolean) => void;
 }) {
   const t = useT();
   const action = useExclusiveAction();
@@ -222,6 +247,7 @@ export function Sessions({
   const openAfter = async (action: () => Promise<unknown>) => {
     if (await run(action)) onOpen();
   };
+  const openSession = (id: string) => void openAfter(() => call("sessionOpen", { id }));
   return (
     <div className="remote-scroll">
       <WorkspaceFolders
@@ -241,16 +267,16 @@ export function Sessions({
       <Problem text={error} />
       <ProjectGroups
         disabled={isLocked}
+        onOpenSession={openSession}
         onOpenProject={(path) =>
           void run(() => call("workspaceOpen", { path }))
         }
         currentSessions={
           <CurrentSessions
+            onLoadFailureChange={onLoadFailureChange}
             disabled={isLocked}
             action={action}
-            onSelect={(id) =>
-              void openAfter(() => call("sessionOpen", { id }))
-            }
+            onSelect={openSession}
           />
         }
       />

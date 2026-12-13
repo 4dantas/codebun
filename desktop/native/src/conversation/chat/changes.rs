@@ -310,7 +310,11 @@ impl SessionChanges {
         let counts = self.files.as_ref().map(|files| {
             let noun = match (files.count, locale) {
                 (1, "pt") => "arquivo",
+                (1, "es") => "archivo",
+                (1, "fr") => "fichier",
                 (_, "pt") => "arquivos",
+                (_, "es") => "archivos",
+                (_, "fr") => "fichiers",
                 (1, _) => "file",
                 _ => "files",
             };
@@ -329,9 +333,11 @@ impl SessionChanges {
             .flex_shrink_0()
             .items_center()
             .gap(px(8.))
-            .h(px(40.))
-            .pl(px(14.))
+            .h(theme.control.lg)
+            .pl(px(12.))
             .pr(px(8.))
+            .border_b_1()
+            .border_color(theme.line_subtle)
             .child(
                 div()
                     .text_size(theme.text_sm.size)
@@ -384,7 +390,7 @@ fn note(text: impl Into<SharedString>, theme: &Theme) -> Div {
 impl Render for SessionChanges {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let locale: &'static str = if self.model.read(cx).store.locale() == "pt" { "pt" } else { "en" };
+        let locale: &'static str = self.model.read(cx).store.locale();
         let summary = self.summary(locale, &theme, cx);
         let body = match (&self.error, &self.files) {
             (Some(error), _) => note(error.clone(), &theme).text_color(theme.error).into_any_element(),

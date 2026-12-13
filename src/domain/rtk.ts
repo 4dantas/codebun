@@ -1,7 +1,14 @@
+import type { BrowserErrorCode, BrowserStatus } from "./managed-tools";
 import type { EngineId } from "./types";
+
+export type RtkInstallErrorCode = BrowserErrorCode | "archive";
 
 export interface RtkStatus {
   available: boolean;
+  state?: BrowserStatus["state"];
+  progress?: BrowserStatus["progress"];
+  error?: { code: RtkInstallErrorCode; detail?: string };
+  source?: "managed" | "path";
   version?: string;
   enabled: boolean;
   engines: Record<EngineId, { configured: boolean }>;

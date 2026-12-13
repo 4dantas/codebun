@@ -43,7 +43,7 @@ export {
   type SpeechOptions,
   type SpeechPiece,
 } from "./voice-speech";
-export { speakable, speechPieces } from "./voice-speech-text";
+export { readyToSpeak, speakable, speechPieces } from "./voice-speech-text";
 export {
   speechEngineScript,
   stopSpeechEngine,
@@ -83,6 +83,8 @@ export function createVoiceAudio(
           speaker: overrides?.speaker ?? speaker,
           speed: overrides?.speed ?? speed,
           onPiece: overrides?.onPiece,
+          playAfter: overrides?.playAfter,
+          useCallIntonation: overrides?.useCallIntonation,
         },
         workers,
       );

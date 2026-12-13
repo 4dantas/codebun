@@ -131,9 +131,77 @@ test("ACP MCP activity preserves the native edit and location", async () => {
     session.wait!.resolve({ text: "Done", status: "completed" });
     await sending;
 
+    const activity = core.messages().find((message) => message.role === "activity")!;
+    expect(parseStep(activity.text)).toMatchObject({ path: "src/a.ts", line: 8 });
+
     const resources = new ConversationResources().read(core, core.conversation.id);
     expect(resources.outputs).toContainEqual({ kind: "file", target: "src/a.ts" });
   } finally {
+    await core.shutdown();
+    await sandbox.cleanup();
+  }
+});
+
+test("activity JSON keeps bounded terminal diagnostics and closes unfinished tools on cancellation", async () => {
+  const sandbox = await fixture();
+  const store = new Store(join(sandbox.directory, "state/db"));
+  const adapters = fakeAdapters();
+  const core = createCoordinator(store, await loadWorkspace(sandbox.repo), adapters);
+  adapters.codex.hold = true;
+  const sending = core.send("Check failing tools");
+  try {
+    await until(() => !!adapters.codex.sessions[0]?.wait);
+    const session = adapters.codex.sessions[0]!;
+    const activity = () => core.messages().filter(({ role }) => role === "activity");
+    session.sink.emit({ type: "tool", id: "build", title: "Build", state: "started", detail: "input-to-keep-private" });
+    const buildRow = activity()[0]!;
+    expect(parseStep(buildRow.text)).toEqual({ title: "Build", state: "started" });
+
+    const detail = JSON.stringify([
+      { type: "content", content: { type: "text", text: "Compilation failed\r\n  src/a.ts:8: missing type\r\nAPI_TOKEN=fake-sensitive-value" } },
+      { type: "content", content: { type: "text", text: "Authorization: Bearer fake-auth-value\n" + "x".repeat(3000) + "\nexit 1" } },
+      { type: "resource", text: "private-resource" },
+    ]);
+    session.sink.emit({ type: "tool", id: "build", title: "", state: "error", detail });
+    const failedRow = activity()[0]!;
+    const failure = parseStep(failedRow.text);
+    expect(failedRow.id).toBe(buildRow.id);
+    expect(failure.durationMs).toBeGreaterThanOrEqual(0);
+    expect(failure.detail).toStartWith("Compilation failed\n  src/a.ts:8: missing type\n[redacted]\n[redacted]");
+    expect(failure.detail).toEndWith("\nexit 1");
+    expect(failure.detail!.length).toBeLessThanOrEqual(2000);
+    expect(failedRow.text).not.toMatch(/input-to-keep-private|fake-sensitive-value|fake-auth-value|private-resource/);
+    expect(failure).not.toHaveProperty("path");
+    expect(failure).not.toHaveProperty("line");
+
+    session.sink.emit({ type: "tool", id: "build", title: "", state: "running" });
+    expect(activity()[0]).toEqual(failedRow);
+    session.sink.emit({ type: "tool", id: "no-diagnostic", title: "Sparse", state: "running", detail: "{\"command\":\"private-input\"}" });
+    session.sink.emit({ type: "tool", id: "no-diagnostic", title: "", state: "declined" });
+    session.sink.emit({ type: "tool", id: "no-start", title: "Read", state: "interrupted", detail: "private-output" });
+    session.sink.emit({ type: "tool", id: "native-cancel", title: "List", state: "inProgress" });
+    session.sink.emit({ type: "tool", id: "native-cancel", title: "", state: "canceled" });
+    session.sink.emit({ type: "tool", id: "orphan", title: "Test", state: "running" });
+    session.sink.emit({ type: "tool", id: "structured", title: "Lookup", state: "failed", detail: JSON.stringify({
+      error: { message: "Lookup failed\nCheck the file name", output: "private-result" },
+      input: "private-request",
+    }) });
+    session.sink.emit({ type: "tool", id: "late-error", title: "Build", state: "in_progress", detail: '{"message":"Missing type"}' });
+    session.sink.emit({ type: "tool", id: "late-error", title: "", state: "failed" });
+    expect(parseStep(activity().at(-1)!.text).detail).toBe("Missing type");
+    await core.stopMain();
+    await sending;
+
+    const [, sparseFailure, noStart, nativeCancel, orphan, structuredFailure] = activity().map(({ text }) => parseStep(text));
+    expect(sparseFailure).toMatchObject({ state: "declined", durationMs: expect.any(Number) });
+    expect(sparseFailure).not.toHaveProperty("detail");
+    expect(noStart).toEqual({ title: "Read", state: "interrupted" });
+    expect(nativeCancel).toMatchObject({ state: "canceled", durationMs: expect.any(Number) });
+    expect(orphan).toEqual({ title: "Test", state: "cancelled" });
+    expect(structuredFailure).toEqual({ title: "Lookup", state: "failed", detail: "Lookup failed\nCheck the file name" });
+  } finally {
+    adapters.codex.sessions[0]?.wait?.resolve({ text: "", status: "cancelled" });
+    await sending.catch(() => {});
     await core.shutdown();
     await sandbox.cleanup();
   }

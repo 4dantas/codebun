@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use self::commands::{RowAction, Command, GitRef, Input, Row, Section, Session, branch_sections, commands, label, project_rows, sections};
+use self::commands::{RowAction, Command, GitRef, Input, Row, Section, Session, SessionMatches, branch_sections, commands, label, project_rows, sections};
 use self::files::{Found, file_query};
 use self::fuzzy::{Query, Scope, parse};
 use crate::design::fuzzy::{fold, marks};
@@ -99,7 +99,7 @@ pub struct Palette {
     projects: Vec<terminal::projects::ProjectCommands>,
     recent_first: bool,
     commands: Vec<Command>,
-    sessions: (String, Vec<Session>),
+    sessions: SessionMatches,
     asking: Option<Task<()>>,
     files: Found,
     files_first: bool,
@@ -316,20 +316,32 @@ impl Palette {
             Query::Search(None | Some(Scope::Sessions), text) => text.to_owned(),
             _ => return,
         };
+        self.request_session_page(text, 0, cx);
+    }
+
+    fn request_session_page(&mut self, text: String, offset: usize, cx: &mut Context<Self>) {
         let model = self.model.clone();
         self.asking = Some(cx.spawn(async move |this, cx| {
-            if !text.is_empty() {
+            if !text.is_empty() && offset == 0 {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
             }
             let search = text.chars().count() >= 2;
             let answer = cx.update(|cx| match search {
-                true => model.read(cx).call("searchSessions", json!({ "query": text }), cx),
+                true => model.read(cx).call("searchSessions", json!({ "query": text, "offset": offset }), cx),
                 false => model.read(cx).call("sessions", Value::Null, cx),
             });
-            let found = answer.await.unwrap_or_default();
+            let Ok(found) = answer.await else { return };
             let _ = this.update(cx, |this, cx| {
-                let locale = this.model.read(cx).store.locale().to_owned();
-                this.sessions = (text.clone(), read_sessions(&found, search, &text, now(), &locale));
+                let locale = this.model.read(cx).store.locale();
+                let page = if search { &found["results"] } else { &found };
+                let results = read_sessions(page, search, &text, now(), locale);
+                let total = found.get("total").and_then(Value::as_u64).map_or(results.len(), |count| count as usize);
+                if offset == 0 {
+                    this.sessions = SessionMatches { query: text, results, total };
+                } else if this.sessions.query == text && this.sessions.results.len() == offset {
+                    this.sessions.results.extend(results);
+                    this.sessions.total = total;
+                }
                 cx.notify();
             });
         }));
@@ -408,6 +420,9 @@ impl Palette {
                 self.type_in(text, window, cx);
                 self.ask_sessions(cx);
             }
+            RowAction::MoreSessions => {
+                self.request_session_page(self.sessions.query.clone(), self.sessions.results.len(), cx);
+            }
             RowAction::Narrow(scope) => {
                 self.only = Some(scope);
                 self.index = 0;
@@ -475,7 +490,7 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
         RowAction::Zoom(step) => crate::screens::settings::zoom(&model, step, cx),
         RowAction::RunCommand(root_id, id) => terminal::run_project_command(&model, root_id, id, window, cx),
         RowAction::Recent(places) => crate::screens::files::show_recent(places, &model, cx),
-        RowAction::Type(_) | RowAction::Narrow(_) | RowAction::ShowRecent | RowAction::Files => {}
+        RowAction::Type(_) | RowAction::Narrow(_) | RowAction::ShowRecent | RowAction::Files | RowAction::MoreSessions => {}
     }
 }
 
@@ -532,7 +547,7 @@ impl Palette {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .rounded(theme.radius_xl)
+                .rounded(theme.radius_md)
                 .when(selected, |el| el.bg(theme.hover))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if this.index != here {
@@ -747,7 +762,7 @@ impl Render for Palette {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(theme.radius_xl * 2.)
+            .rounded(theme.radius_xl)
             .border_1()
             .border_color(theme.line)
             .bg(theme.overlay)

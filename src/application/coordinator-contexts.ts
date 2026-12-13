@@ -26,6 +26,9 @@ export function goalTurnsContext(
   owner: Coordinator,
 ): goalTurns.GoalTurnsContext {
   return {
+    get writes() {
+      return owner.writes;
+    },
     get conversation() {
       return owner.conversation;
     },
@@ -105,6 +108,7 @@ export function goalTurnsContext(
     closePrincipalSession: (...args) => owner.closePrincipalSession(...args),
     log: (...args) => owner.log(...args),
     resetTurn: (...args) => owner.resetTurn(...args),
+    runActorTurn: (...args) => owner.runActorTurn(...args),
     get changes() {
       return owner.changes;
     },
@@ -291,6 +295,7 @@ export function delegationContext(
     },
     open: (...args) => owner.open(...args),
     resetTurn: (...args) => owner.resetTurn(...args),
+    runActorTurn: (...args) => owner.runActorTurn(...args),
     log: (...args) => owner.log(...args),
     get flush() {
       return owner.flush;
@@ -415,6 +420,8 @@ export function voiceHandoffsContext(
       return owner.infrastructure.engineProfile;
     },
     resetTurn: (...args) => owner.resetTurn(...args),
+    runActorTurn: (...args) => owner.runActorTurn(...args),
+    endToolActivities: (...args) => owner.endToolActivities(...args),
     log: (...args) => owner.log(...args),
     get flush() {
       return owner.flush;

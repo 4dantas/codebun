@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@heroui/react";
 import type { Message } from "../../contracts/protocol";
 import { call, useSnapshot, useTranscript } from "../host/store";
@@ -10,7 +10,6 @@ import {
   EmptyState,
   EngineMark,
   IconButton,
-  StatusDot,
   agentName,
 } from "../design";
 import { ArrowDown, Play, X } from "../design/icons";
@@ -18,17 +17,61 @@ import { Rich } from "./rich";
 import type { RunAction } from "../host/exclusive-action";
 import { Goal } from "./goal";
 import { PendingQuestion } from "./pending-question";
+import { isWorking } from "../host/task-status";
+import { ActivityGroup } from "./activity-group";
+import { readReplyMetrics, ReplyMetricsFooter } from "./reply-metrics";
+import { groupThreadRows } from "./activity-steps";
 
-function parseToolStep(text: string): { title: string; target?: string } {
-  try {
-    const step = JSON.parse(text);
-    if (step && typeof step.title === "string")
-      return {
-        title: step.title,
-        target: typeof step.target === "string" ? step.target : undefined,
-      };
-  } catch {}
-  return { title: text };
+const FAILURE_REVEAL_TOLERANCE = 2;
+
+const preferredScrollBehavior = (): ScrollBehavior =>
+  matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+
+function revealNextFailure(thread: HTMLElement) {
+  const failures = [
+    ...thread.querySelectorAll<HTMLElement>(".remote-activity[data-failed]"),
+  ];
+  const threadTop = thread.getBoundingClientRect().top;
+  const target =
+    failures.find(
+      (failure) =>
+        failure.getBoundingClientRect().top - threadTop >
+          (Number.parseFloat(getComputedStyle(failure).scrollMarginBlockStart) || 0) + FAILURE_REVEAL_TOLERANCE,
+    ) ?? failures[0];
+  if (!target) return;
+  target.scrollIntoView({ block: "start", behavior: preferredScrollBehavior() });
+  target
+    .querySelector<HTMLElement>(".remote-activity-trigger")
+    ?.focus({ preventScroll: true });
+}
+
+function ThreadNavigation({
+  failedGroupCount,
+  onNextFailure,
+  onLatest,
+}: {
+  failedGroupCount: number;
+  onNextFailure: () => void;
+  onLatest: () => void;
+}) {
+  const t = useT();
+  return (
+    <nav className="remote-thread-nav" aria-label={t("remote.threadNavigation")}>
+      {failedGroupCount > 0 && (
+        <Button
+          size="sm"
+          variant="danger"
+          className="remote-next-error"
+          onClick={onNextFailure}
+        >
+          {t("remote.activity.nextError", { count: failedGroupCount })}
+        </Button>
+      )}
+      <IconButton label={t("chat.latest")} className="remote-jump" onClick={onLatest}>
+        <ArrowDown />
+      </IconButton>
+    </nav>
+  );
 }
 
 function ChatMessage({
@@ -50,6 +93,7 @@ function ChatMessage({
     );
   if (message.role === "system")
     return <p className="remote-system">{message.text}</p>;
+  const replyMetrics = readReplyMetrics(message.sender);
   const continuesPreviousReply =
     previous?.role === "assistant" &&
     previous.engine === message.engine &&
@@ -64,36 +108,10 @@ function ChatMessage({
         </p>
       )}
       <Rich text={message.text} />
+      {replyMetrics && (
+        <ReplyMetricsFooter metrics={replyMetrics} model={message.sender?.model} />
+      )}
     </article>
-  );
-}
-
-function ActivityTrail({
-  activities,
-  busy,
-}: {
-  activities: Message[];
-  busy: boolean;
-}) {
-  const t = useT();
-  if (!activities.length) return null;
-  return (
-    <section className="remote-trail" aria-label={t("remote.activity")}>
-      {activities.map((activity, index) => {
-        const { title, target } = parseToolStep(activity.text);
-        const isCurrent = busy && index === activities.length - 1;
-        return (
-          <p key={activity.id}>
-            <StatusDot
-              tone={isCurrent ? "accent" : "neutral"}
-              pulse={isCurrent}
-            />
-            <span className="truncate">{title}</span>
-            {target && <code className="truncate">{target}</code>}
-          </p>
-        );
-      })}
-    </section>
   );
 }
 
@@ -109,6 +127,8 @@ function PromptQueue({
   const t = useT();
   const queue = useSnapshot((snapshot) => snapshot.queue);
   const paused = useSnapshot((snapshot) => snapshot.queuePaused);
+  const principal = useSnapshot((snapshot) => snapshot.principal);
+  const startedAt = principal.busy && principal.state === "running" ? principal.startedAt : undefined;
   if (!queue.length) return null;
   return (
     <Card>
@@ -122,6 +142,12 @@ function PromptQueue({
             <p className="remote-pre min-w-0 flex-1 text-md text-muted">
               {queued.text}
             </p>
+            {startedAt !== undefined && (
+              <Button size="sm" variant="danger" disabled={disabled || busy}
+                onClick={() => void run(() => call("queueSendNow", { id: queued.id, startedAt }))}>
+                {t("remote.interruptAndSend")}
+              </Button>
+            )}
             <IconButton
               size="sm"
               label={t("remote.queueRemove")}
@@ -155,21 +181,31 @@ function useFollowedThreadEnd(
   conversationId: string,
   rows: Message[],
   permissionCount: number,
+  shown: boolean,
 ) {
   const [atEnd, setAtEnd] = useState(true);
   const end = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const scrollToEnd = (behavior?: ScrollBehavior) =>
     end.current?.scrollIntoView({ block: "end", behavior });
-  useEffect(() => {
-    if (following.current) scrollToEnd();
-  }, [rows, permissionCount]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     following.current = true;
     setAtEnd(true);
-    scrollToEnd();
   }, [conversationId]);
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const thread = end.current?.parentElement;
+    if (!thread) return;
+    const follow = () => {
+      if (following.current) thread.scrollTop = thread.scrollHeight;
+    };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(thread);
+    return () => observer.disconnect();
+  }, [conversationId, rows, permissionCount, shown]);
   const trackScroll = (thread: HTMLElement) => {
+    if (!shown || !thread.clientHeight) return;
     following.current =
       thread.scrollHeight - thread.clientHeight - thread.scrollTop < 100;
     setAtEnd(following.current);
@@ -178,6 +214,7 @@ function useFollowedThreadEnd(
 }
 
 export function ChatThread({
+  shown,
   disabled,
   busy,
   run,
@@ -185,6 +222,7 @@ export function ChatThread({
   disabled: boolean;
   busy: boolean;
   run: RunAction;
+  shown: boolean;
 }) {
   const t = useT();
   const snapshot = useSnapshot();
@@ -193,15 +231,19 @@ export function ChatThread({
     snapshot.conversation.id,
     rows,
     snapshot.permissions.length,
+    shown,
   );
-  const messages = rows.filter(
-    (row) =>
-      row.role === "user" || row.role === "assistant" || row.role === "system",
-  );
-  const activities = rows.filter((row) => row.role === "activity").slice(-5);
+  const items = useMemo(() => {
+    const active = new Set(snapshot.tasks.filter((task) => isWorking(task.state)).map((task) => task.id));
+    if (snapshot.principal.busy) active.add(snapshot.principal.id);
+    return groupThreadRows(rows, active);
+  }, [rows, snapshot.principal.busy, snapshot.principal.id, snapshot.tasks, snapshot.locale]);
+  const failedGroupCount = items.filter(
+    (item) =>
+      item.kind === "activity" && item.steps.some((step) => step.state === "failed"),
+  ).length;
   const isEmpty =
-    !messages.length &&
-    !activities.length &&
+    !items.length &&
     !snapshot.goal &&
     !snapshot.permissions.length &&
     !snapshot.queue.length;
@@ -218,14 +260,17 @@ export function ChatThread({
             title={t("remote.empty")}
           />
         )}
-        {messages.map((message, index) => (
-          <ChatMessage
-            key={message.id}
-            message={message}
-            previous={messages[index - 1]}
-          />
-        ))}
-        <ActivityTrail activities={activities} busy={snapshot.principal.busy} />
+        {items.map((item) =>
+          item.kind === "message" ? (
+            <ChatMessage
+              key={item.message.id}
+              message={item.message}
+              previous={item.previous}
+            />
+          ) : (
+            <ActivityGroup key={item.id} steps={item.steps} />
+          ),
+        )}
         <Goal disabled={disabled} />
         {snapshot.permissions.map((permission) => (
           <PendingQuestion
@@ -238,13 +283,14 @@ export function ChatThread({
         <div ref={end} />
       </div>
       {!atEnd && (
-        <IconButton
-          label={t("chat.latest")}
-          className="remote-jump"
-          onClick={() => scrollToEnd("smooth")}
-        >
-          <ArrowDown />
-        </IconButton>
+        <ThreadNavigation
+          failedGroupCount={failedGroupCount}
+          onNextFailure={() => {
+            const thread = end.current?.parentElement;
+            if (thread) revealNextFailure(thread);
+          }}
+          onLatest={() => scrollToEnd(preferredScrollBehavior())}
+        />
       )}
     </div>
   );

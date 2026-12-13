@@ -4,6 +4,8 @@ import type { Notices, Requests } from "./shared";
 const messages: Record<Locale, { greeting: (name: string) => string }> = {
   pt: { greeting: (name) => `Olá, ${name}!` },
   en: { greeting: (name) => `Hello, ${name}!` },
+  es: { greeting: (name) => `¡Hola, ${name}!` },
+  fr: { greeting: (name) => `Bonjour, ${name} !` },
 };
 
 const service: FeatureService<Requests, Notices> = (context) => {

@@ -1,3 +1,4 @@
+pub(crate) mod media;
 pub(crate) mod session_analysis;
 pub mod agent;
 pub mod bars;

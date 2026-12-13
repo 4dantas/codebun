@@ -14,6 +14,7 @@ import type {
   SessionOptions,
   Task,
   ToolStep,
+  TurnResult,
 } from "../domain/types";
 import { errorMessage } from "../domain/types";
 
@@ -65,6 +66,8 @@ export interface VoiceHandoffsContext {
   readonly engineProfile: EngineProfileLookup;
   requestLogin: (engine: EngineId, connection?: LoginConnection) => void;
   resetTurn: (actor: Actor) => void;
+  runActorTurn: (actor: Actor, prompt: string) => Promise<TurnResult>;
+  endToolActivities: (actor: Actor) => void;
   log: (
     actor: Actor,
     text: string,

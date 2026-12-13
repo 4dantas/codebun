@@ -1,6 +1,9 @@
+import { t } from "../src/i18n/core";
+import { rtkAssetName } from "../src/adapters/rtk/installation";
+import { fakeRtkRelease } from "./rtk-release-fixture";
 import { createCoordinator } from "../src/composition/local-coordinator";
 import { test, expect } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
@@ -18,7 +21,8 @@ async function setup() {
   await mkdir(home);
   const store = new Store(join(sandbox.directory, "state/db"));
   const executable = await fakeRtk(sandbox.directory);
-  const rtk = new Rtk(store, { executable, home });
+  const dir = join(sandbox.directory, "state/rtk");
+  const rtk = new Rtk(store, { executable, home, dir });
   const options = (): SessionOptions => ({
     actorId: "a",
     cwd: sandbox.repo,
@@ -31,7 +35,7 @@ async function setup() {
     store.close();
     await sandbox.cleanup();
   };
-  return { ...sandbox, home, store, executable, rtk, options, done };
+  return { ...sandbox, home, dir, store, executable, rtk, options, done };
 }
 
 async function configureAll(home: string, project: string) {
@@ -57,13 +61,13 @@ async function configureAll(home: string, project: string) {
 test("rtk is found by path with its version; a missing one or a namesake is not rtk", async () => {
   const harness = await setup();
   try {
-    expect(await harness.rtk.detect()).toEqual({ executable: harness.executable, version: "9.9.9" });
-    expect(await new Rtk(harness.store, { executable: null }).detect()).toBeUndefined();
+    expect(await harness.rtk.detect()).toEqual({ executable: harness.executable, version: "9.9.9", source: "path" });
+    expect(await new Rtk(harness.store, { dir: harness.dir, executable: null }).detect()).toBeUndefined();
     const namesake = join(harness.directory, "namesake");
     await writeFile(namesake, `#!/bin/sh\n[ "$1" = --version ] && echo "rtk 0.1.0" && exit 0\nexit 2\n`);
     await chmod(namesake, 0o755);
-    expect(await new Rtk(harness.store, { executable: namesake }).detect()).toBeUndefined();
-    expect(await new Rtk(harness.store, { executable: join(harness.directory, "absent") }).detect()).toBeUndefined();
+    expect(await new Rtk(harness.store, { dir: harness.dir, executable: namesake }).detect()).toBeUndefined();
+    expect(await new Rtk(harness.store, { dir: harness.dir, executable: join(harness.directory, "absent") }).detect()).toBeUndefined();
   } finally {
     await harness.done();
   }
@@ -74,6 +78,8 @@ test("status: on by default, the preference persists, each agent's own setup is 
   try {
     expect(await harness.rtk.status(harness.repo)).toEqual({
       available: true,
+      source: "path",
+      state: "ready",
       version: "9.9.9",
       enabled: true,
       engines: {
@@ -86,7 +92,7 @@ test("status: on by default, the preference persists, each agent's own setup is 
     });
     await configureAll(harness.home, harness.repo);
     harness.rtk.setEnabled(false);
-    const status = await new Rtk(harness.store, { executable: harness.executable, home: harness.home }).status(harness.repo);
+    const status = await new Rtk(harness.store, { dir: harness.dir, executable: harness.executable, home: harness.home }).status(harness.repo);
     expect(status.enabled).toBe(false);
     expect(status.engines).toEqual({
       codex: { configured: true },
@@ -105,7 +111,7 @@ test("status: on by default, the preference persists, each agent's own setup is 
     }
     await writeFile(join(harness.home, ".claude/settings.json"), "{ nope");
     expect(await harness.rtk.configured("claude", harness.repo)).toBe(false);
-    expect(await new Rtk(harness.store, { executable: null, home: harness.home }).status(harness.repo)).toMatchObject({
+    expect(await new Rtk(harness.store, { dir: harness.dir, executable: null, home: harness.home }).status(harness.repo)).toMatchObject({
       available: false,
       version: undefined,
       savings: undefined,
@@ -158,13 +164,13 @@ test("Cursor RTK detection reads only a registered command in the global hooks f
   } finally { await harness.done(); }
 });
 
-test("a session gets rtk per engine: a hook for Claude, the instruction for the others", async () => {
+test("a session gets rtk per engine: a hook for Claude, the instruction for the others, registry agents included", async () => {
   const harness = await setup();
   try {
     const claude = harness.options();
     await harness.rtk.prepare(claude, "claude");
     expect(claude).toMatchObject({ rtk: harness.executable, instructions: "Base\n\n" + filteringHabitsInstruction });
-    for (const engine of ["codex", "antigravity", "cursor"] as const) {
+    for (const engine of ["codex", "antigravity", "cursor", "acp:example"] as const) {
       const options = harness.options();
       await harness.rtk.prepare(options, engine);
       expect(options.rtk).toBeUndefined();
@@ -187,7 +193,7 @@ test("nothing is added when rtk is off or missing; an agent set up by the person
         expect(options).toEqual(expected());
       }
     };
-    await each(new Rtk(harness.store, { executable: null, home: harness.home }), harness.options);
+    await each(new Rtk(harness.store, { dir: harness.dir, executable: null, home: harness.home }), harness.options);
     harness.rtk.setEnabled(false);
     await each(harness.rtk, harness.options);
     harness.rtk.setEnabled(true);
@@ -256,7 +262,7 @@ test("the official setup command per agent", async () => {
     expect(await harness.rtk.initCommand("codex")).toEqual([harness.executable, "init", "-g", "--codex"]);
     expect(await harness.rtk.initCommand("antigravity")).toEqual([harness.executable, "init", "--agent", "antigravity"]);
     expect(await harness.rtk.initCommand("cursor")).toEqual([harness.executable, "init", "-g", "--agent", "cursor"]);
-    expect(new Rtk(harness.store, { executable: null }).initCommand("claude")).rejects.toThrow("RTK");
+    expect(new Rtk(harness.store, { dir: harness.dir, executable: null }).initCommand("claude")).rejects.toThrow("RTK");
     const calls = (await readFile(harness.executable + ".calls", "utf8")).split("\n");
     expect(calls.some((line) => line.startsWith("init"))).toBe(false);
   } finally {
@@ -303,5 +309,114 @@ test("the filtered rate leaves out file reads, raw runs and oversized outputs, p
     expect(aggregateRtkSavings({ tokens: 0, percent: 0, daily: [] }).filteredPercent).toBeUndefined();
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["linux", "x64", "x86_64-unknown-linux-musl"],
+  ["linux", "arm64", "aarch64-unknown-linux-musl"],
+  ["darwin", "x64", "x86_64-apple-darwin"],
+  ["darwin", "arm64", "aarch64-apple-darwin"],
+])("RTK OSS asset for %s/%s", (platform, arch, target) => {
+  expect(rtkAssetName(platform, arch)).toBe(`rtk-oss-${target}.tar.gz`);
+});
+
+test("managed RTK validates and enables the OSS install, leaves PATH installs alone, and blocks global setup", async () => {
+  const harness = await setup();
+  const release = fakeRtkRelease();
+  const options = { dir: harness.dir, home: harness.home, fetch: release.fetcher, platform: "linux", arch: "x64" } as const;
+  const managed = new Rtk(harness.store, { ...options, executable: null });
+  try {
+    managed.setEnabled(false);
+    expect(await managed.install()).toMatchObject({
+      available: true, state: "ready", source: "managed", version: "1.3.0", enabled: true,
+    });
+    expect(harness.store.preference("rtk")).toBe("1");
+    expect(release.requests).toEqual([release.releaseUrl, release.downloadUrl]);
+    expect(await readdir(harness.dir)).toEqual(["rtk"]);
+    await expect(managed.initCommand("claude")).rejects.toThrow(t("rtk.configureRequiresPath"));
+    for (const engine of ["claude", "codex", "cursor", "antigravity"] as const) {
+      const session = harness.options();
+      await managed.prepare(session, engine);
+      expect(session.rtkDirectory).toBe(harness.dir);
+      if (engine === "claude") expect(session.rtk).toBe(managed.managedPath);
+      else expect(session.instructions).toContain(prefixCommandsInstruction);
+    }
+
+    const pathPreferred = new Rtk(harness.store, { ...options, executable: harness.executable });
+    expect(await pathPreferred.detect()).toMatchObject({ executable: harness.executable, source: "path" });
+    const pathSession = harness.options();
+    await pathPreferred.prepare(pathSession, "codex");
+    expect(pathSession.rtkDirectory).toBeUndefined();
+    await expect(pathPreferred.uninstall()).rejects.toThrow(t("extensions.pathOwned", { name: "RTK" }));
+    expect(await Bun.file(managed.managedPath).exists()).toBe(true);
+    expect(await managed.uninstall()).toMatchObject({ state: "absent", available: false, enabled: false });
+    expect(await Bun.file(harness.executable).exists()).toBe(true);
+  } finally {
+    await managed.shutdown();
+    await harness.done();
+  }
+});
+
+test.each([
+  ["checksum", { digest: "sha256:" + "0".repeat(64) }],
+  ["version", { executable: '#!/bin/sh\n[ "$1" = "--version" ] && echo "rtk 1.3.0" && exit 0\nexit 1\n' }],
+])("failed RTK install reports %s and preserves the disabled preference", async (code, fakeReleaseOptions) => {
+  const harness = await setup();
+  const release = fakeRtkRelease(fakeReleaseOptions);
+  const managed = new Rtk(harness.store, {
+    dir: harness.dir, home: harness.home, executable: null, platform: "linux", arch: "x64", fetch: release.fetcher,
+  });
+  try {
+    managed.setEnabled(false);
+    expect(await managed.install()).toMatchObject({ state: "error", enabled: false, error: { code } });
+    expect(harness.store.preference("rtk")).toBe("0");
+    expect(await readdir(harness.dir)).toEqual([]);
+  } finally {
+    await managed.shutdown();
+    await harness.done();
+  }
+});
+
+test("cancelling a streamed RTK download clears staging and leaves the preference off", async () => {
+  const harness = await setup();
+  const release = fakeRtkRelease({
+    download: (archive) => new Response(new ReadableStream({
+      start: (controller) => controller.enqueue(archive.subarray(0, 1)),
+    })),
+  });
+  const managed = new Rtk(harness.store, {
+    dir: harness.dir, home: harness.home, executable: null, platform: "linux", arch: "x64", fetch: release.fetcher,
+  });
+  try {
+    managed.setEnabled(false);
+    const installation = managed.install();
+    expect(managed.install()).toBe(installation);
+    const deadline = Date.now() + 2000;
+    while ((await managed.status()).progress?.received !== 1 && Date.now() < deadline)
+      await Bun.sleep(5);
+    expect(await managed.status()).toMatchObject({ state: "installing", progress: { received: 1 } });
+    await expect(managed.uninstall()).rejects.toThrow(t("extensions.cancelBeforeUninstall", { name: "RTK" }));
+    expect(await managed.cancelInstallAndReadStatus()).toMatchObject({
+      state: "error", enabled: false, error: { code: "cancelled" },
+    });
+    expect(await readdir(harness.dir)).toEqual([]);
+  } finally {
+    await managed.shutdown();
+    await harness.done();
+  }
+});
+
+test("unsupported RTK platforms do not fetch a release", async () => {
+  const harness = await setup();
+  const release = fakeRtkRelease();
+  const managed = new Rtk(harness.store, {
+    dir: harness.dir, home: harness.home, executable: null, platform: "win32", arch: "x64", fetch: release.fetcher,
+  });
+  try {
+    expect(await managed.install()).toMatchObject({ state: "unsupported", error: { code: "unsupported" } });
+    expect(release.requests).toEqual([]);
+  } finally {
+    await harness.done();
   }
 });

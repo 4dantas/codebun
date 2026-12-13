@@ -2,7 +2,7 @@ use super::*;
 
 impl Composer {
     pub(in crate::conversation::composer) fn prepare(&mut self, payload: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let locale: &'static str = if self.view.locale == "pt" { "pt" } else { "en" };
+        let locale: &'static str = crate::design::i18n::detect_locale(&self.view.locale);
         if field(payload, "conversationId") != self.view.conversation {
             let note = pick(locale, "Abra esta conversa para usar as ações da mensagem.", "Open this conversation to use message actions.");
             return crate::conversation::agent::toast(note, window, cx);
@@ -38,7 +38,7 @@ impl Composer {
                 dialog
                     .w(px(460.))
                     .title(pick(locale, "Já existe um rascunho", "You already have a draft"))
-                    .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(pick(
+                    .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(pick(
                         locale,
                         "Você pode acrescentar a mensagem ao rascunho atual ou substituí-lo. Nada será enviado automaticamente.",
                         "You can append the message to your current draft or replace it. Nothing will be sent automatically.",
@@ -54,6 +54,7 @@ impl Composer {
                             .p(px(12.))
                             .font_family(theme.mono.clone())
                             .text_size(theme.text_code.size)
+                            .line_height(theme.text_code.line)
                             .child(field(&draft, "text").to_owned()),
                     )
                     .child(

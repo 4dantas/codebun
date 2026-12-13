@@ -21,7 +21,7 @@ pub enum TransferError {
 }
 
 impl TransferError {
-    pub fn text(self, is_portuguese: bool) -> &'static str {
+    pub fn text(self, ui_locale: &'static str) -> &'static str {
         let (portuguese, english) = match self {
             Self::RootOperation => ("Selecione arquivos ou pastas dentro do projeto.", "Select files or folders inside the project."),
             Self::Recursive => ("Uma pasta não pode ser colocada dentro de si mesma.", "A folder cannot be placed inside itself."),
@@ -30,7 +30,7 @@ impl TransferError {
             Self::Duplicate => ("Os itens selecionados têm o mesmo nome: {name}.", "The selected items have the same name: {name}."),
             Self::Unavailable => ("Escolha uma pasta disponível do projeto.", "Choose an available project folder."),
         };
-        if is_portuguese { portuguese } else { english }
+        crate::design::i18n::pick(ui_locale, portuguese, english)
     }
 }
 
@@ -117,7 +117,7 @@ mod tests {
         );
         let occupied_destination = vec![FileEntry { name: "b".into(), path: "/r/c/b".into(), directory: false }];
         assert_eq!(plan_transfer(&owned(&["/r/b"]), "/r/c", &roots(), &occupied_destination), Err((TransferError::Collision, "b".into())));
-        assert!(TransferError::Collision.text(true).contains("{name}"));
+        assert!(TransferError::Collision.text("pt").contains("{name}"));
     }
 
     #[test]

@@ -16,6 +16,8 @@ export type ThemeId =
 export interface ThemeLocalizedText {
   pt: string;
   en: string;
+  es?: string;
+  fr?: string;
 }
 
 export interface ThemeColors {
@@ -123,6 +125,8 @@ const codebunTheme: ThemeDefinition = {
   description: {
     pt: "Tema escuro padrão do CodeBun.",
     en: "CodeBun's default dark theme.",
+    es: "Tema oscuro predeterminado de CodeBun.",
+    fr: "Thème sombre par défaut de CodeBun.",
   },
   preview: ["#0b0f14", "#161c24", "#e4e8ee", "#f2f5f0", "#9aa4ae"],
   colors: {
@@ -180,6 +184,8 @@ const codebunLightTheme: ThemeDefinition = {
   description: {
     pt: "Tema claro padrão do CodeBun, com superfícies neutras e alto contraste.",
     en: "CodeBun's default light theme with crisp neutral surfaces.",
+    es: "Tema claro predeterminado de CodeBun con tonos neutros.",
+    fr: "Thème clair par défaut de CodeBun aux tons neutres.",
   },
   preview: ["#f5f7fa", "#ffffff", "#18181b", "#101828", "#475467"],
   colors: {
@@ -260,6 +266,8 @@ const githubLightTheme: ThemeDefinition = {
   description: {
     pt: "Tema claro inspirado no GitHub Default Light.",
     en: "Crisp light IDE theme inspired by GitHub Light Default.",
+    es: "Tema claro inspirado en GitHub Light Default.",
+    fr: "Thème clair inspiré de GitHub Light Default.",
   },
   preview: ["#f6f8fa", "#ffffff", "#0969da", "#1f2328", "#cf222e"],
   colors: {
@@ -340,6 +348,8 @@ const solarizedLightTheme: ThemeDefinition = {
   description: {
     pt: "Paleta Solarized clara e quente para leitura confortável durante o dia.",
     en: "Warm Solarized light palette tuned for long daylight reading sessions.",
+    es: "Paleta clara y cálida de Solarized para largas sesiones de lectura.",
+    fr: "Palette claire et chaleureuse de Solarized pour les longues séances de lecture.",
   },
   preview: ["#fdf6e3", "#eee8d5", "#1b6ca8", "#2aa198", "#859900"],
   colors: {
@@ -420,6 +430,8 @@ const catppuccinLatteTheme: ThemeDefinition = {
   description: {
     pt: "Tema claro pastel Catppuccin Latte para toda a interface e editor.",
     en: "Soothing pastel light theme from Catppuccin Latte.",
+    es: "Tema claro en tonos pastel de Catppuccin Latte.",
+    fr: "Thème clair aux tons pastel de Catppuccin Latte.",
   },
   preview: ["#eff1f5", "#e6e9ef", "#1e66f5", "#8839ef", "#40a02b"],
   colors: {
@@ -500,6 +512,8 @@ const quietLightTheme: ThemeDefinition = {
   description: {
     pt: "Tema claro minimalista com acentos suaves de lavanda e sépia.",
     en: "Minimal daylight IDE theme with calm lavender and forest accents.",
+    es: "Tema claro minimalista con detalles en lavanda y verde bosque.",
+    fr: "Thème clair minimaliste aux accents lavande et vert forêt.",
   },
   preview: ["#f5f5f5", "#ffffff", "#7a3e9d", "#448c27", "#325cc0"],
   colors: {
@@ -580,6 +594,8 @@ const oneDarkTheme: ThemeDefinition = {
   description: {
     pt: "Clássico tema escuro Atom One Dark para interface, código e terminal.",
     en: "Classic Atom One Dark Pro palette across UI, editor and terminal.",
+    es: "Paleta clásica de Atom One Dark Pro para la interfaz, el editor y la terminal.",
+    fr: "Palette classique d’Atom One Dark Pro pour l’interface, l’éditeur et le terminal.",
   },
   preview: ["#21252b", "#282c34", "#61afef", "#c678dd", "#98c379"],
   colors: {
@@ -660,6 +676,8 @@ const tokyoNightTheme: ThemeDefinition = {
   description: {
     pt: "Tema noturno Tokyo Night em tons de índigo e azul elétrico.",
     en: "Tokyo Night dark indigo theme inspired by downtown Tokyo at night.",
+    es: "Tema índigo oscuro de Tokyo Night inspirado en el centro de Tokio de noche.",
+    fr: "Thème indigo sombre de Tokyo Night inspiré du centre de Tokyo la nuit.",
   },
   preview: ["#16161e", "#1a1b26", "#7aa2f7", "#bb9af7", "#9ece6a"],
   colors: {
@@ -740,6 +758,8 @@ const catppuccinMochaTheme: ThemeDefinition = {
   description: {
     pt: "Tema escuro Catppuccin Mocha quente e suave.",
     en: "Warm pastel dark theme from Catppuccin Mocha.",
+    es: "Tema oscuro en tonos pastel cálidos de Catppuccin Mocha.",
+    fr: "Thème sombre aux tons pastel chauds de Catppuccin Mocha.",
   },
   preview: ["#181825", "#1e1e2e", "#89b4fa", "#cba6f7", "#a6e3a1"],
   colors: {
@@ -820,6 +840,8 @@ const githubDarkTheme: ThemeDefinition = {
   description: {
     pt: "Tema escuro inspirado no GitHub Dark Default.",
     en: "Balanced dark IDE theme inspired by GitHub Dark Default.",
+    es: "Tema oscuro inspirado en GitHub Dark Default.",
+    fr: "Thème sombre inspiré de GitHub Dark Default.",
   },
   preview: ["#0d1117", "#161b22", "#58a6ff", "#e6edf3", "#ff7b72"],
   colors: {
@@ -902,6 +924,8 @@ const draculaTheme: ThemeDefinition = {
   description: {
     pt: "Tema escuro Dracula para toda a interface, editor e terminal.",
     en: "Dracula dark theme for the interface, editor and terminal.",
+    es: "Tema oscuro Dracula para la interfaz, el editor y la terminal.",
+    fr: "Thème sombre Dracula pour l’interface, l’éditeur et le terminal.",
   },
   preview: ["#282a36", "#bd93f9", "#ff79c6", "#50fa7b", "#8be9fd"],
   colors: {

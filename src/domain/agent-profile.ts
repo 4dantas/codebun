@@ -16,8 +16,8 @@ export type AgentIcon =
 export interface AgentParticularity {
   id: string;
   icon: AgentIcon;
-  title: { pt: string; en: string };
-  description: { pt: string; en: string };
+  title: { pt: string; en: string; es?: string; fr?: string };
+  description: { pt: string; en: string; es?: string; fr?: string };
   badge?: string;
   actionText?: string;
   command?: string;

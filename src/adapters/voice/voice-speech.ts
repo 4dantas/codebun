@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { t } from "../../i18n/core";
@@ -17,9 +17,10 @@ import {
   type AudioWorkers,
   type ChildProcess,
 } from "./voice-process";
-import { speechPieces, speakable } from "./voice-speech-text";
+import { callSpeechPieces, speechPieces, speakable } from "./voice-speech-text";
 import { supertonicModelFiles, synthesizeWarm } from "./voice-speech-worker";
 import { wavLoudnessEnvelope } from "./voice-pcm";
+import { shapeCallIntonation } from "./voice-intonation";
 
 const supportedSpeechLanguages = new Set(
   "en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru sk sl sv tr uk vi".split(
@@ -62,6 +63,8 @@ export interface SpeechOptions extends Partial<
   Pick<VoiceSettings, "speaker" | "speed">
 > {
   onPiece?: (piece: SpeechPiece) => (() => void) | void;
+  playAfter?: Promise<void>;
+  useCallIntonation?: boolean;
 }
 
 const speechLevelFrameMs = 50;
@@ -85,6 +88,8 @@ export function speak(
     speaker = voiceSetting("speaker"),
     speed = voiceSetting("speed"),
     onPiece,
+    playAfter,
+    useCallIntonation,
   }: SpeechOptions = {},
   workers = defaultWorkers,
 ): Speech {
@@ -102,7 +107,8 @@ export function speak(
     for (const child of activeProcesses) child.kill();
   };
   const done = (async () => {
-    const pieces = speechPieces(speakable(text));
+    const script = speakable(text);
+    const pieces = useCallIntonation ? callSpeechPieces(script) : speechPieces(script);
     if (!pieces.length) return;
     if (!voiceInstalled()) throw new Error(t("voice.notInstalled"));
     const directory = await mkdtemp(join(tmpdir(), "codebun-speech-"));
@@ -120,7 +126,14 @@ export function speak(
         workers,
         () => isStopped,
         runTrackedCommand,
-      );
+      ).then(async (file) => {
+        if (useCallIntonation && !isStopped) {
+          const wave = await readFile(file);
+          const shaped = shapeCallIntonation(wave, pieces[index]!);
+          if (shaped !== wave) await writeFile(file, shaped);
+        }
+        return file;
+      });
       pendingAudio.catch(() => {});
       return pendingAudio;
     };
@@ -129,6 +142,7 @@ export function speak(
       nextAudio = synthesize(0);
       for (let index = 0; nextAudio && !isStopped; index++) {
         const file = await nextAudio;
+        if (index === 0 && playAfter) await Promise.race([playAfter, cancelled.promise]);
         if (isStopped) break;
         nextAudio =
           index + 1 < pieces.length ? synthesize(index + 1) : undefined;

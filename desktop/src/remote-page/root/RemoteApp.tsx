@@ -16,7 +16,7 @@ function Agent({ disabled, shown }: { disabled: boolean; shown: boolean }) {
   const { busy, error, run } = useExclusiveAction();
   return (
     <div className="remote-chat">
-      <ChatThread disabled={disabled} busy={busy} run={run} />
+      <ChatThread shown={shown} disabled={disabled} busy={busy} run={run} />
       <Composer
         disabled={disabled}
         shown={shown}
@@ -31,6 +31,7 @@ function Agent({ disabled, shown }: { disabled: boolean; shown: boolean }) {
 export function RemoteApp() {
   const snapshot = useSnapshot();
   const connection = useRemoteConnection();
+  const [sessionsFailed, setSessionsFailed] = useState(false);
   const [view, setView] = useState<View>("sessions");
   const { busy, error, run } = useExclusiveAction();
   const disabled = connection !== "online" || snapshot.switching || busy;
@@ -49,6 +50,7 @@ export function RemoteApp() {
         connection={connection}
         disabled={disabled}
         isChat={view === "agent"}
+        sessionsFailed={view === "sessions" && sessionsFailed}
         onBack={() => setView("sessions")}
         onNewSession={() => void startSession()}
       />
@@ -63,9 +65,10 @@ export function RemoteApp() {
         onSelectionChange={(key) => setView(key as View)}
         className="remote-views"
       >
+        <ViewTabs counts={counts} />
         <main className="remote-main">
           <Tabs.Panel id="sessions">
-            <Sessions disabled={disabled} onOpen={showAgent} />
+            <Sessions disabled={disabled} onOpen={showAgent} onLoadFailureChange={setSessionsFailed} />
           </Tabs.Panel>
           <Tabs.Panel id="agent" shouldForceMount>
             <Agent disabled={disabled} shown={view === "agent"} />
@@ -77,7 +80,6 @@ export function RemoteApp() {
             <Usage disabled={disabled} />
           </Tabs.Panel>
         </main>
-        <ViewTabs counts={counts} />
       </Tabs>
     </div>
   );

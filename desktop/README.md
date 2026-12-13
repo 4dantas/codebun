@@ -1,8 +1,8 @@
 # CodeBun Desktop
 
 The agentic IDE: CodeBun's coordinator in a window. A Bun host owns the coordinator and starts the
-native interface, a GPUI app in Rust (`native/`, see its README), one process per window. Linux only
-(Wayland, X11).
+native interface, a GPUI app in Rust (`native/`, see its README), one process per window. The
+[release workflow](../.github/workflows/release.yml) packages the Linux x64 desktop.
 
 ```
 desktop/
@@ -136,17 +136,17 @@ The app's name and identifier are in `scripts/bundle.ts`. The installer's icons 
 `../assets/brand/png`, generated with every other raster of the brand by `bun scripts/brand.ts` at
 the repository root from the SVG masters in `../assets/brand`.
 
-## Plugins
+## Agent connections and features
 
 Native agents (Codex, Claude Code, Antigravity, Cursor) are plugins described by a manifest in
-`../src/adapters/engines/manifest.ts`. `Plugins` (`../src/application/agent-connections.ts`) wraps each adapter in a gate: a
+`../src/adapters/engines/manifest.ts`. `AgentConnections` (`../src/application/agent-connections.ts`) wraps each adapter in a gate: a
 plugin the user has not connected is only queried for its version and sign-in status, and is never
 started, given work or offered for delegation. The connection is a
-preference (`plugin:<id>`); the app starts with none connected and asks the user to connect what is
+preference (`engine-connected:<id>`); the app starts with none connected and asks the user to connect what is
 installed. Nothing is probed (the CLI's version and sign-in, rtk) until a screen shows it: the
 welcome's connect step, the Agents view and the RTK extension ask with `pluginsRefresh`,
-and only from then on does a session or language switch ask again. Adding an agent is a
-manifest, an adapter and an entry in `engines`.
+and only from then on does a session or language switch ask again. Adding a built-in agent takes a
+manifest, an adapter and an entry in `engines`. [ACP Registry agents](../docs/extending.md#agents-from-the-acp-registry) use the shared ACP adapter and join the connection list at runtime.
 
 **Agent updates.** The one thing asked without a screen: when the app opens, the host asks the npm
 registry whether the connected agents' CLIs are behind (`availableUpdates` in
@@ -196,7 +196,7 @@ back to the screen, not a second one on the same conversation. Quitting closes a
 **Folders and copies.** Sessions of a workspace can be put in folders (one level).
 Deleting a folder returns its sessions to "without folder" and never deletes one. `sessionDuplicate`
 is a derivation from the last message (`createDerivedConversation(..., copy = true)`): the copy gets
-the whole text history as a context attachment, a new native session, the title "… (cópia)" and the
+the whole text history as a context attachment, a new native session, the title "… (copy)" and the
 original's folder. The list groups by folder (default once one exists), project, agent or date; the
 text filter applies inside the groups, and sessions working in the background behave the same.
 
@@ -259,14 +259,16 @@ restarts (the last 200, in the preference `desktop:granted-files`). Its neighbou
 ## RTK
 
 [RTK](https://www.rtk-ai.app/) is a command-line proxy that compacts what `git`, tests, searches
-and builds print before it reaches a model. When it is installed, every agent CodeBun starts uses
+and builds print before it reaches a model. CodeBun uses the `rtk` on `PATH`, or installs the RTK OSS
+release into `<state>/rtk` and adds that folder to `PATH` for agent sessions only. When it is installed, every agent CodeBun starts uses
 it by default (`../src/adapters/rtk`), for the session only: Claude Code through an in-process `PreToolUse`
 hook that hands its Bash commands to `rtk hook claude`; Codex, Antigravity and Cursor through one
 paragraph added to the instructions CodeBun already gives them. Nothing is added for an agent the
 person already configured (it would be said twice), nor when rtk is missing or the switch in
 the RTK extension (Extensions) is off (preference `rtk`). The person's own agent configuration is only read. Writing it
 is the "Configure" button: the official `rtk init` for that agent, in a terminal of kind `setup`
-that stays open so the output can be read. The interface reads `Snapshot.rtk`.
+that stays open so the output can be read; it needs RTK on the user's `PATH`, because the hooks call
+`rtk` by name. The interface reads `Snapshot.rtk`.
 
 ## Native agents
 
@@ -303,10 +305,18 @@ test summary, opens its diff, and incorporates only the chosen winner (`taskChoo
 
 ## Languages
 
-Portuguese and English. `../src/i18n` has the typed `translator` for the host and the CLI. The native
-interface keeps each view's strings beside it and picks one with the snapshot's locale
-(`pick(locale, "Sessões", "Sessions")`, `native/src/design/i18n.rs`). The phone page uses the typed
-dictionaries in `src/remote-page/i18n/<area>.pt.ts` and `<area>.en.ts`. Text sent to models stays in English.
+The desktop, CLI and remote page support Portuguese, English, Spanish and French. The host reads
+the saved `locale` preference before checking `LC_ALL`, `LC_MESSAGES` and `LANG`. Regional tags
+select their base language. Unsupported languages fall back to English. Change the interface
+language from the welcome screen, Appearance settings or the command palette. The choice applies
+to all windows. Spoken language has a separate setting.
+
+The host and CLI use the typed catalogs in `../src/i18n`. Native views call
+`pick(locale, "Sessões", "Sessions")`. The English text indexes the Spanish and French entries in
+`native/src/design/i18n/`. Add translations there when adding or changing native labels. Keep
+placeholders and command identifiers intact. The remote page loads its selected dictionary
+from `src/remote-page/i18n/` on demand. Older extension manifests can supply just Portuguese
+and English. New manifests can also include `es` and `fr`.
 
 ## Interface rules
 

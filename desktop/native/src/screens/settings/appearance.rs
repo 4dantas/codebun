@@ -28,9 +28,34 @@ struct ThemeSelection {
     cards: Vec<ThemeDefinition>,
 }
 
+#[derive(serde::Deserialize)]
+struct PromptStatistics {
+    accepted: u64,
+    evaluated: u64,
+    saved: u64,
+}
+
+impl PromptStatistics {
+    fn description(&self, locale: &str) -> Option<SharedString> {
+        if self.evaluated == 0 { return None; }
+        let (accepted, evaluated, saved) = (self.accepted, self.evaluated, self.saved);
+        let rate = 100 * accepted / evaluated;
+        Some(if locale == "es" {
+            format!("En este proyecto se conservaron {accepted} de las últimas {evaluated} sugerencias completas ({rate}%). Se ahorraron {saved} caracteres con Tab.")
+        } else if locale == "fr" {
+            format!("Dans ce projet, {accepted} suggestions récentes sur {evaluated} ont été conservées intégralement ({rate} %). Tab a économisé {saved} caractères.")
+        } else if locale == "pt" {
+            format!("Neste projeto, {accepted} de {evaluated} sugestões recentes mantidas por inteiro ({rate}%). {saved} caracteres poupados com Tab.")
+        } else {
+            format!("{accepted} of {evaluated} recent suggestions kept in full in this project ({rate}%). {saved} characters saved with Tab.")
+        }.into())
+    }
+}
+
 pub struct Appearance {
     model: Entity<Model>,
     prefs: Prefs,
+    prompt_statistics: Option<PromptStatistics>,
     scheme_filter: SharedString,
     chosen_scope: Option<SharedString>,
     ui_custom_input: Entity<InputState>,
@@ -76,7 +101,16 @@ impl Appearance {
                 }
             }),
         ];
-        Self { model, prefs, scheme_filter: "all".into(), chosen_scope: None, ui_custom_input, code_custom_input, _subscriptions }
+        let statistics = model.read(cx).call("promptStatistics", serde_json::Value::Null, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(reply) = statistics.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.prompt_statistics = serde_json::from_value(reply).ok();
+                    cx.notify();
+                });
+            }
+        }).detach();
+        Self { model, prefs, prompt_statistics: None, scheme_filter: "all".into(), chosen_scope: None, ui_custom_input, code_custom_input, _subscriptions }
     }
 
     fn edit_prefs(&mut self, edit: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
@@ -185,7 +219,7 @@ impl Appearance {
         let text = template.replace("{workspace}", &selection.workspace_name).replace("{name}", &theme_name);
         Some(
             div().flex().flex_wrap().items_center().gap(px(8.)).px(px(12.)).py(px(8.)).rounded(theme.radius)
-                .border_1().border_color(theme.line_subtle).bg(theme.raised.opacity(0.6))
+                .border_1().border_color(theme.line_subtle).bg(theme.raised)
                 .text_size(theme.text_xs.size).text_color(theme.muted)
                 .child(div().flex_1().min_w_0().child(text))
                 .when(can_clear_workspace_theme, |notice| notice.child(
@@ -219,7 +253,7 @@ impl Appearance {
     fn theme_toolbar(&self, scope: &SharedString, welcome: bool, has_more_themes: bool, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
         let option = |value: &str, portuguese, english| (SharedString::from(value.to_owned()), SharedString::from(pick(locale, portuguese, english)));
-        let mut bar = div().flex().flex_wrap().items_center().gap(px(10.))
+        let mut bar = div().flex().flex_wrap().items_center().gap(px(8.))
             .child(div().flex_1().min_w(px(80.)).font_weight(FontWeight::MEDIUM).child(pick(locale, "Tema", "Theme")));
         if !welcome {
             bar = bar.child(ui::segmented("theme-scope", vec![option("global", "Global", "Global"), option("workspace", "Este projeto", "This project")], scope,
@@ -302,7 +336,7 @@ fn theme_card(card: &ThemeDefinition, selected: bool, label: &'static str, curre
 
 impl Appearance {
     fn interface_language_picker(&self, locale_code: &str, cx: &mut Context<Self>) -> Div {
-        ui::segmented("language", vec![("pt".into(), "Português".into()), ("en".into(), "English".into())], locale_code,
+        ui::segmented("language", crate::design::i18n::LANGUAGES.into_iter().map(|(code, name)| (code.into(), name.into())).collect(), locale_code,
             ui::pick_handler(|this: &mut Self, value: SharedString, window, cx| ui::run(&this.model, "setLocale", json!({"locale": value.as_ref()}), window, cx)), cx)
     }
 
@@ -378,6 +412,7 @@ impl Render for Appearance {
                 let on = *on;
                 this.edit_prefs(|prefs| prefs.show_reasoning = on, cx);
             }));
+        let prompt_summary = self.prompt_statistics.as_ref().and_then(|stats| stats.description(locale_code));
         let prompt_suggestions = Switch::new("prompt-suggestions")
             .checked(self.prefs.shows_prompt_suggestions)
             .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -403,7 +438,7 @@ impl Render for Appearance {
             .child(ui::row(pick(locale_code, "Fonte do código", "Code font"), None, &theme).child(code_font))
             .child(ui::row(pick(locale_code, "Tamanho do código", "Code size"), None, &theme).child(code_size))
             .child(ui::row(pick(locale_code, "Mostrar ou ocultar o raciocínio", "Show or hide reasoning"), None, &theme).child(reasoning))
-            .child(ui::row(pick(locale_code, "Sugerir prompts ao digitar", "Suggest prompts while typing"), None, &theme).child(prompt_suggestions))
+            .child(ui::row(pick(locale_code, "Sugerir prompts ao digitar", "Suggest prompts while typing"), prompt_summary, &theme).child(prompt_suggestions))
             .child(self.session_auto_archive_picker(locale_code, cx))
             .child(ui::row(pick(locale_code, "Notificações", "Notifications"), None, &theme).child(notifications))
             .child(ui::row(pick(locale_code, "Reduzir movimento", "Reduce motion"), None, &theme).child(motion))

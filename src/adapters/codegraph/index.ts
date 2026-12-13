@@ -6,14 +6,12 @@ import type {
 } from "../../domain/managed-tools";
 import { homedir } from "node:os";
 import { t } from "../../i18n/core";
-import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   lstat,
   mkdir,
   mkdtemp,
-  open,
   realpath,
   readdir,
   rename,
@@ -22,17 +20,23 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { Readable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { Database } from "bun:sqlite";
 import { stateDirectory, type Store } from "../storage/store";
 import type { EngineId, PortableMcp, SessionOptions } from "../../domain/types";
 import type { ManagedTool } from "../../ports/managed-tool";
 import { githubRelease } from "../updates/github-release";
+import {
+  downloadVerifiedReleaseAsset,
+  fetchLatestRelease,
+  findVerifiedReleaseAsset,
+  readStableReleaseVersion,
+  type VerifiedReleaseAsset,
+} from "../updates/verified-release-asset";
 import { executableFingerprint } from "../engines/executable-fingerprint";
 import { rethrowAsDiskError } from "../process/disk-error";
 import { isProcessAlive } from "../process/process-liveness";
-import { extractBundle } from "./archive";
+import { extractBundle } from "../updates/release-archive";
 import { hasUserCodegraph } from "./config";
 import {
   codegraphEnvironment,
@@ -59,7 +63,6 @@ export interface CodegraphOptions {
   maxArchiveEntries?: number;
 }
 const officialRelease = githubRelease("colbymchenry/codegraph");
-const progressStepBytes = 1 << 20;
 const sqliteHeaderBytes = 100;
 const suppressGitHookOfferDuringInit = {
   CODEGRAPH_NO_WATCH: "0",
@@ -74,14 +77,10 @@ export function assetName(platform: string, arch: string) {
     : undefined;
 }
 
-interface PublishedRelease {
+interface PublishedRelease extends VerifiedReleaseAsset {
   version: string;
   tag: string;
   asset: string;
-  url: string;
-  sha256: string;
-  size: number;
-  maxBytes: number;
 }
 
 class CodegraphError extends Error {
@@ -92,6 +91,9 @@ class CodegraphError extends Error {
     super(message);
   }
 }
+const createCodegraphError = (code: CodegraphErrorCode, detail?: string) =>
+  new CodegraphError(code, detail);
+
 const toFailure = (error: unknown, fallback: CodegraphErrorCode): Failure => ({
   code: error instanceof CodegraphError ? error.code : fallback,
   detail:
@@ -101,27 +103,6 @@ const toFailure = (error: unknown, fallback: CodegraphErrorCode): Failure => ({
 });
 const withDiskErrorCode = <T>(operation: Promise<T>) =>
   rethrowAsDiskError(operation, (message) => new CodegraphError("disk", message));
-
-async function boundedText(
-  body: ReadableStream<Uint8Array>,
-  signal: AbortSignal,
-) {
-  const stream = Readable.fromWeb(body as any, { signal });
-  const chunks: Buffer[] = [];
-  let size = 0;
-  try {
-    for await (const chunk of stream) {
-      size += chunk.length;
-      if (size > 1024 * 1024)
-        throw new CodegraphError("release", "Release metadata exceeds 1 MiB");
-      chunks.push(chunk);
-    }
-    signal.throwIfAborted();
-    return Buffer.concat(chunks).toString("utf8");
-  } finally {
-    stream.destroy();
-  }
-}
 
 async function rootDirectory(root: string, home: string) {
   if (!root || !isAbsolute(root) || root.includes("\0"))
@@ -505,6 +486,7 @@ export class Codegraph implements ManagedTool<CodegraphStatus> {
     this.completion = this.download(signal)
       .then(
         () => {
+          this.store.setPreference("codegraph", "1");
           this.installFailure = undefined;
         },
         (error) => {
@@ -550,117 +532,36 @@ export class Codegraph implements ManagedTool<CodegraphStatus> {
     }
   }
 
-  private async latestRelease(signal: AbortSignal): Promise<any> {
-    const get = this.options.fetch || fetch;
-    const response = await get(
-      this.options.releaseUrl || officialRelease.latest,
-      { signal, headers: { accept: "application/vnd.github+json" } },
-    );
-    if (!response.ok || !response.body)
-      throw new CodegraphError("release", `HTTP ${response.status}`);
-    try {
-      return JSON.parse(await boundedText(response.body, signal));
-    } catch (error) {
-      signal.throwIfAborted();
-      throw new CodegraphError(
-        "release",
-        error instanceof Error ? error.message : String(error),
-      );
-    }
+  private async publishedRelease(asset: string, signal: AbortSignal): Promise<PublishedRelease> {
+    const release = await fetchLatestRelease({
+      fetcher: this.options.fetch || fetch,
+      url: this.options.releaseUrl || officialRelease.latest,
+      signal,
+      createError: createCodegraphError,
+    });
+    const { tag, version } = readStableReleaseVersion(release, createCodegraphError);
+    const published = findVerifiedReleaseAsset(release, {
+      name: asset,
+      downloadPrefix: this.options.downloadPrefix || officialRelease.downloads,
+      exactTagPath: true,
+      maxBytes: this.options.maxDownloadBytes,
+      createError: createCodegraphError,
+    });
+    return { ...published, version, tag, asset };
   }
 
-  private async publishedRelease(
-    asset: string,
-    signal: AbortSignal,
-  ): Promise<PublishedRelease> {
-    const release = await this.latestRelease(signal);
-    const version = /^v?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)$/.exec(
-      release?.tag_name || "",
-    )?.[1];
-    if (!version || release.draft || release.prerelease)
-      throw new CodegraphError("release", "Invalid stable release version");
-    const releaseAsset = Array.isArray(release.assets)
-      ? release.assets.find((candidate: any) => candidate?.name === asset)
-      : undefined;
-    const url = releaseAsset?.browser_download_url;
-    const prefix = this.options.downloadPrefix || officialRelease.downloads;
-    if (
-      typeof url !== "string" ||
-      url !== `${prefix}${release.tag_name}/${asset}`
-    )
-      throw new CodegraphError("release", "Unexpected release asset URL");
-    const sha256 = /^sha256:([0-9a-f]{64})$/.exec(
-      releaseAsset.digest || "",
-    )?.[1];
-    if (!sha256) throw new CodegraphError("no-digest");
-    const maxBytes = this.options.maxDownloadBytes ?? 256 * 1024 * 1024;
-    const { size } = releaseAsset;
-    if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes)
-      throw new CodegraphError("release", "Invalid release asset size");
-    return {
-      version,
-      tag: release.tag_name,
-      asset,
-      url,
-      sha256,
-      size,
-      maxBytes,
-    };
-  }
-
-  private async downloadVerified(
-    published: PublishedRelease,
-    archive: string,
-    signal: AbortSignal,
-  ) {
-    const get = this.options.fetch || fetch;
-    const download = await get(published.url, { signal });
-    if (!download.ok || !download.body)
-      throw new CodegraphError("network", `HTTP ${download.status}`);
-    const length = download.headers.get("content-length");
-    if (length !== null && Number(length) !== published.size) {
-      await download.body.cancel();
-      throw new CodegraphError(
-        "release",
-        "Content-Length does not match release size",
-      );
-    }
-    const file = await withDiskErrorCode(open(archive, "wx", 0o600)).catch(
-      async (error) => {
-        await download.body!.cancel();
-        throw error;
+  private downloadVerified(published: PublishedRelease, archive: string, signal: AbortSignal) {
+    return downloadVerifiedReleaseAsset(published, {
+      fetcher: this.options.fetch || fetch,
+      destination: archive,
+      mode: 0o600,
+      signal,
+      createError: createCodegraphError,
+      onProgress: (progress, shouldNotify) => {
+        this.progress = progress;
+        if (shouldNotify) void this.changed();
       },
-    );
-    const hash = createHash("sha256");
-    const stream = Readable.fromWeb(download.body as any, { signal });
-    let received = 0;
-    let notified = 0;
-    try {
-      for await (const chunk of stream) {
-        signal.throwIfAborted();
-        received += chunk.length;
-        if (received > published.size || received > published.maxBytes)
-          throw new CodegraphError(
-            "release",
-            "Download exceeds its size limit",
-          );
-        hash.update(chunk);
-        await withDiskErrorCode(file.writeFile(chunk));
-        this.progress = { received, total: published.size };
-        if (received - notified > progressStepBytes) {
-          notified = received;
-          void this.changed();
-        }
-      }
-    } finally {
-      stream.destroy();
-      await withDiskErrorCode(file.close());
-    }
-    signal.throwIfAborted();
-    if (received !== published.size)
-      throw new CodegraphError("network", "Incomplete release asset");
-    if (hash.digest("hex") !== published.sha256)
-      throw new CodegraphError("checksum");
+    });
   }
 
   private async unpack(

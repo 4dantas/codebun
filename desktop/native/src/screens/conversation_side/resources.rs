@@ -66,7 +66,7 @@ impl ChatSide {
 
     pub(super) fn resource_home(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let groups = &self.resources.groups;
-        let library = div().flex().flex_col().gap(px(18.))
+        let library = div().flex().flex_col().gap(px(16.))
             .children(self.resource_group("outputs", pick(locale, "Saídas do agente", "Agent outputs"), &groups.outputs, theme, cx))
             .children(self.resource_group("attachments", pick(locale, "Enviados nesta conversa", "Sent in this conversation"), &groups.attachments, theme, cx));
         let status = match &self.resources.error {
@@ -77,11 +77,12 @@ impl ChatSide {
                 "Files you send and outputs from your agent appear here.").into()),
             _ => None,
         };
+        let status_color = if self.resources.error.is_some() { theme.error } else { theme.muted };
         div().id("conversation-resources").size_full().overflow_y_scroll()
-            .child(div().w_full().max_w(px(640.)).mx_auto().flex().flex_col().gap(px(20.)).p(px(20.))
-                .child(div().text_size(theme.text_lg.size).font_weight(FontWeight::SEMIBOLD).text_color(theme.fg)
+            .child(div().w_full().max_w(px(640.)).mx_auto().flex().flex_col().gap(px(16.)).p(px(16.))
+                .child(div().text_size(theme.text_lg.size).line_height(theme.text_lg.line).font_weight(FontWeight::SEMIBOLD).text_color(theme.fg)
                     .child(pick(locale, "Recursos da conversa", "Conversation resources")))
-                .when_some(status, |column, message: String| column.child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(message)))
+                .when_some(status, |column, message: String| column.child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(status_color).child(message)))
                 .when(!groups.outputs.is_empty() || !groups.attachments.is_empty(), |column| column.child(library))
                 .child(self.creation_tools(locale, theme, cx))
                 .child(self.resource_tools(locale, theme, cx)))
@@ -111,7 +112,7 @@ impl ChatSide {
         Some(div().flex().flex_col().gap(px(4.)).child(heading).children(rows).children(toggle))
     }
 
-    fn resource_row(&self, id: ElementId, resource: &ConversationResource, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn resource_row(&self, id: ElementId, resource: &ConversationResource, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let target = resource.target.clone();
         let (name, parent) = match resource.kind {
             ResourceKind::File => target.trim_end_matches(['/', '\\']).rsplit_once(['/', '\\'])
@@ -124,16 +125,20 @@ impl ChatSide {
         };
         let line = resource.line;
         let kind = resource.kind.clone();
-        resource_button(id, target.clone(), theme).min_h(px(42.)).child(glyph)
+        let row = resource_button(id, target.clone(), theme).min_h(theme.control.lg).child(glyph)
             .child(div().min_w_0().flex_1().flex().flex_col()
                 .child(div().truncate().text_color(theme.fg).child(name.to_owned()))
                 .when(!parent.is_empty(), |column| column.child(div().truncate().text_color(theme.muted)
-                    .text_size(theme.text_xs.size).child(parent.to_owned()))))
+                    .text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(parent.to_owned()))))
             .tooltip(crate::design::key_badge::plain_tooltip(SharedString::from(target.clone())))
             .on_click(cx.listener(move |this, _, window, cx| match kind {
                 ResourceKind::Page => this.browse(Some(&target), window, cx),
                 ResourceKind::File => this.follow(&json!({"path": target, "line": line}), false, window, cx),
-            }))
+            }));
+        match resource.kind {
+            ResourceKind::File => Media::new(&self.model, &resource.target).with_menu(row),
+            ResourceKind::Page => row.into_any_element(),
+        }
     }
 
     fn creation_tools(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -178,21 +183,21 @@ impl ChatSide {
 }
 
 fn section_heading(label: &'static str, theme: &Theme) -> Div {
-    div().flex().items_center().gap(px(8.)).text_size(theme.text_sm.size)
+    div().flex().items_center().gap(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line)
         .font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(label)
 }
 
 fn resource_button(id: ElementId, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (hover, focus) = (theme.hover, theme.accent);
     div().id(id).role(Role::Button).aria_label(label).tab_index(0).cursor_pointer()
-        .flex().items_center().gap(px(10.)).px(px(8.)).py(px(4.)).rounded(theme.radius_md)
-        .border_1().border_color(transparent_black()).text_size(theme.text_sm.size)
+        .flex().items_center().gap(px(8.)).px(px(8.)).py(px(4.)).rounded(theme.radius_md)
+        .border_1().border_color(transparent_black()).text_size(theme.text_sm.size).line_height(theme.text_sm.line)
         .hover(move |button| button.bg(hover)).focus_visible(move |button| button.border_color(focus))
 }
 
 fn tool_tile(id: &'static str, glyph: &str, label: &'static str, tint: Hsla, theme: &Theme) -> Stateful<Div> {
-    resource_button(id.into(), label, theme).min_w_0().min_h(px(40.))
-        .child(div().size(px(28.)).flex_shrink_0().flex().items_center().justify_center()
+    resource_button(id.into(), label, theme).min_w_0().min_h(theme.control.lg)
+        .child(div().size(theme.control.sm).flex_shrink_0().flex().items_center().justify_center()
             .rounded(theme.radius_md).bg(tint.opacity(0.12)).child(kit::icon(glyph, theme.icon.sm, tint)))
         .child(div().min_w_0().truncate().child(label))
 }

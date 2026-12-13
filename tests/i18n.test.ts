@@ -1,9 +1,11 @@
 import { test, expect } from "bun:test";
-import { detectLocale, translator } from "../src/i18n";
+import { detectLocale, systemLocale, isLocale, translator } from "../src/i18n";
 
 test("translator follows the active locale and fills placeholders", () => {
   const translations = translator({
     pt: { hello: "Olá, {name}", count: "{n} agentes" },
+    es: { hello: "Hola, {name}", count: "{n} agentes" },
+    fr: { hello: "Bonjour, {name}", count: "{n} agents" },
     en: { hello: "Hello, {name}", count: "{n} agents" },
   });
   expect(translations.t("hello", { name: "Bruno" })).toBe("Olá, Bruno");
@@ -13,4 +15,17 @@ test("translator follows the active locale and fills placeholders", () => {
   expect(detectLocale("pt_BR.UTF-8")).toBe("pt");
   expect(detectLocale("en-US")).toBe("en");
   expect(detectLocale()).toBe("en");
+});
+
+test("regional tags resolve to supported languages and preferences require exact codes", () => {
+  expect(detectLocale("es-MX")).toBe("es");
+  expect(detectLocale("FR_CA.UTF-8")).toBe("fr");
+  expect(detectLocale("esoteric")).toBe("en");
+  expect(detectLocale("france")).toBe("en");
+  expect(detectLocale("de-DE")).toBe("en");
+  expect(isLocale("es")).toBe(true);
+  expect(isLocale("fr")).toBe(true);
+  expect(isLocale("fr-CA")).toBe(false);
+  expect(systemLocale({ LC_ALL: "", LC_MESSAGES: "es_AR", LANG: "fr_FR" })).toBe("es");
+  expect(systemLocale({ LC_ALL: "C", LANG: "fr_FR" })).toBe("en");
 });

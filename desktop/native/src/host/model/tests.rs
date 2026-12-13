@@ -164,3 +164,37 @@ fn pushes_older_than_ready_do_not_overwrite_it() {
         ("restoreDraft".to_owned(), Some("A".to_owned())),
     ]);
 }
+
+#[test]
+fn a_transcript_gap_requests_one_reset_over_the_native_bridge() {
+    let full_delta = |sequence, text| json!({"conversationId": "c1", "reset": true, "sequence": sequence,
+        "rows": [{"id": 1, "conversationId": "c1", "actorId": "main", "role": "assistant",
+            "text": text, "recordedAt": "2026-12-02T00:00:00Z"}]});
+    let append_delta = |sequence, text| Inbound::Event("transcript".into(),
+        json!({"conversationId": "c1", "reset": false, "sequence": sequence, "rows": [],
+            "appends": [{"id": 1, "text": text}]}));
+    let (_sender, inbound) = queued_inbound([
+        Inbound::Ready(Ok(json!({"snapshot": {"conversation": {"id": "c1"}},
+            "transcript": full_delta(1, "before")}))),
+        append_delta(3, " incomplete"),
+        append_delta(4, " also incomplete"),
+        Inbound::Event("transcript".into(), full_delta(5, "recovered")),
+        append_delta(6, " ✅"),
+    ]);
+    let (bridge, requests) = Bridge::record_requests();
+    let (completed, completion) = std::sync::mpsc::channel();
+    platform::headless().run(move |cx| {
+        let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.update(|cx| {
+                completed.send(model.read(cx).store.rows[0].text.clone()).unwrap();
+                cx.quit();
+            })
+        }).detach();
+    });
+    assert_eq!(completion.try_recv().unwrap(), "recovered ✅");
+    let request = serde_json::from_str::<Value>(&requests.try_recv().unwrap()).unwrap();
+    assert_eq!(request, json!({"id": 1, "command": "$resyncTranscript", "input": null}));
+    assert!(requests.try_recv().is_err());
+}

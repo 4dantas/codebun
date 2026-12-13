@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="384" viewBox="0 0 400 300" fill="#171617">
+  <defs>
+    <g id="notebook">
+      <path fill="white" d="M14 56 17 31Q18 23 26 22L65 15Q76 13 75 24L72 52 79 60Q84 65 76 68L39 82Q35 85 30 81L16 68Q12 64 14 56Z"/>
+      <path fill="#171617" stroke="none" d="M22 54 25 34Q25 30 30 29L63 23Q68 22 67 28L65 46Q65 50 61 51L26 58Q21 59 22 54Z"/>
+      <path d="M32 68 41 66M51 64 61 62M41 74 54 71" stroke-width="3.6" stroke="#969496"/>
+      <path d="M17 65 68 54" stroke-width="3.6"/>
+    </g>
+    <g id="bulb">
+      <path fill="#c0bec0" d="M37 67V78C38 94 62 94 63 78V67Z"/>
+      <path fill="white" d="M37 69C35 61 18 57 18 39A32 30 0 0 1 82 39C82 57 65 61 63 69Q50 73 37 69Z"/>
+      <path fill="none" stroke-width="4" d="M37 78Q50 82 63 78"/>
+    </g>
+    <g id="wrench" transform="rotate(27 50 50)">
+      <path fill="white" d="M39 78 40 59C40 51 24 50 24 32Q24 19 35 11Q40 8 40 14V24Q40 29 50 29T60 24V14Q60 8 65 11Q76 19 76 32C76 50 60 51 60 59L61 78C61 94 39 94 39 78Z"/>
+      <circle cx="50" cy="78" r="4.3" fill="#bab8b9" stroke-width="3.6"/>
+      <path d="M47 47Q50 51 53 47" stroke-width="3" fill="none"/>
+    </g>
+    <g id="rocket" transform="rotate(39 50 50)">
+      <path fill="#545255" d="M33 48Q17 54 21 74Q22 79 25 75L38 65H62L75 75Q78 79 79 74Q83 54 67 48Z"/>
+      <path fill="white" d="M44 72Q38 77 40 85L45 83Q47 92 50 93Q53 92 55 83L60 85Q62 77 56 72Z"/>
+      <path fill="#b2b0b2" d="M36 62 39 71Q40 74 50 74T61 71L64 62Z"/>
+      <path fill="white" d="M34 64Q22 28 46 10Q50 7 54 10Q78 28 66 64Q50 68 34 64Z"/>
+      <path fill="#b2b0b2" d="M34 26Q37 17 46 10Q50 7 54 10Q63 17 66 26Q50 31 34 26Z"/>
+    </g>
+    <g id="characters" stroke="#171617" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round">
+      <use xlink:href="#notebook"/>
+      <use xlink:href="#bulb" x="100"/>
+      <use xlink:href="#wrench" x="200"/>
+      <use xlink:href="#rocket" x="300"/>
+    </g>
+    <g id="attentive">
+      <ellipse cx="-8.5" rx="3.9" ry="6.3"/>
+      <ellipse cx="8.5" rx="3.9" ry="6.3"/>
+    </g>
+    <path id="focused" d="M-14-2Q-14-4-12-4L-4-2Q-2-2-3 1Q-4 4-8 4Q-14 4-14-2ZM14-2Q14-4 12-4L4-2Q2-2 3 1Q4 4 8 4Q14 4 14-2Z"/>
+    <path id="happy" d="M-14 2Q-9-8-4 2M4 2Q9-8 14 2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="5"/>
+  </defs>
+  <use xlink:href="#characters"/>
+  <use xlink:href="#attentive" transform="translate(45 40) rotate(-10)" fill="white"/>
+  <use xlink:href="#attentive" transform="translate(150 41) scale(1.2)"/>
+  <use xlink:href="#attentive" transform="translate(255 39) rotate(27) scale(.85)"/>
+  <use xlink:href="#attentive" transform="translate(353 46) rotate(24)"/>
+  <g transform="translate(0 100)">
+    <use xlink:href="#characters"/>
+    <use xlink:href="#focused" transform="translate(45 40) rotate(-10)" fill="white"/>
+    <use xlink:href="#focused" transform="translate(150 41) scale(1.2)"/>
+    <use xlink:href="#focused" transform="translate(255 39) rotate(27) scale(.85)"/>
+    <use xlink:href="#focused" transform="translate(353 46) rotate(24)"/>
+  </g>
+  <g transform="translate(0 200)" color="#171617">
+    <use xlink:href="#characters"/>
+    <use xlink:href="#happy" transform="translate(45 40) rotate(-10)" color="white"/>
+    <use xlink:href="#happy" transform="translate(150 41) scale(1.2)"/>
+    <use xlink:href="#happy" transform="translate(255 39) rotate(27) scale(.85)"/>
+    <use xlink:href="#happy" transform="translate(353 46) rotate(24)"/>
+  </g>
+</svg>

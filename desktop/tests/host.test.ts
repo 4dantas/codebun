@@ -10,6 +10,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -20,6 +21,7 @@ import {
 import { trashByHand } from "../../src/adapters/workspace/files";
 import { fixture, fakeAdapters, run, until } from "../../tests/helpers";
 import { CatalogueRefresh } from "../../src/application/models";
+import { principalTranscriptRowLimit } from "../../src/application/coordinator";
 import { fakeRtk } from "../../tests/rtk-stand-in";
 import { prefixCommandsInstruction as rtkInstruction } from "../../src/adapters/rtk";
 import { Host, isExternalUrl } from "../src/host/host";
@@ -553,7 +555,7 @@ test("searchText answers paths from the active root; searchSessions reads the op
       "where is the coupon ceiling?",
     );
     expect(
-      wire(await host.handlers.searchSessions({ query: "COUPON" })),
+      wire(await host.handlers.searchSessions({ query: "COUPON" })).results,
     ).toMatchObject([{ id, snippet: "where is the coupon ceiling?" }]);
   } finally {
     await done();
@@ -652,6 +654,26 @@ test("files and folders are made, renamed, moved and sent to the trash, inside t
         host.handlers.readFileBase64({ path: join(harness.directory, "out.txt") }),
       ),
     ).toBe(invalid);
+  } finally {
+    await done();
+  }
+});
+
+test("image reads accept the attachment size limit while other files keep their lower limit", async () => {
+  const { f: harness, host, done } = await setup();
+  const attachmentLimit = 25 * 1024 * 1024;
+  const picture = join(harness.repo, "photo.JPEG");
+  const binary = join(harness.repo, "photo.bin");
+  try {
+    await writeFile(picture, "");
+    await truncate(picture, attachmentLimit);
+    const encoded = await host.handlers.readFileBase64({ path: picture });
+    expect(encoded.length).toBe(Math.ceil(attachmentLimit / 3) * 4);
+    await truncate(picture, attachmentLimit + 1);
+    await expect(host.handlers.readFileBase64({ path: picture })).rejects.toThrow();
+    await rename(picture, binary);
+    await truncate(binary, attachmentLimit);
+    await expect(host.handlers.readFileBase64({ path: binary })).rejects.toThrow();
   } finally {
     await done();
   }
@@ -1320,10 +1342,10 @@ test("A snapshot push skips the transcript read when storage writes have not cha
   }
 });
 
-test("a streamed row is sent alone; new rows slide the window as a whole read would", async () => {
+test("streamed rows send only suffixes; edits and the sliding window keep full rows", async () => {
   const { host, done, events } = await setup();
   try {
-    await host.handlers.ready(undefined);
+    const initial = await host.handlers.ready(undefined);
     const store = host.core.store;
     const id = host.core.conversation.id;
     const actor = host.core.main.id;
@@ -1336,24 +1358,44 @@ test("a streamed row is sent alone; new rows slide the window as a whole read wo
       events.findLast((event) => event.name === "transcript")?.payload ?? {
         rows: [],
       };
-    const reply = store.addMessage(id, actor, "assistant", "");
+    const reply = store.addMessage(id, actor, "assistant", "Olá 🧑");
+    const reasoning = store.addMessage(id, actor, "reasoning", "Lendo");
     host.core.notify();
     await until(() =>
       last().rows.some((row: { id: number }) => row.id === reply),
     );
-    for (const text of ["Hel", "Hello"]) {
-      store.updateMessage(reply, text);
-      host.core.notify();
-      await until(() => last().rows[0]?.text === text);
-      expect(last().rows).toHaveLength(1);
-      expect(last().reset).toBe(false);
-    }
-    for (let i = 0; i < 405; i++)
-      store.addMessage(id, actor, "assistant", `row ${i}`);
+    expect(last().sequence).toBe(initial.transcript.sequence! + 1);
+    const baseSequence = last().sequence;
+    store.updateMessage(reply, "Olá 🧑‍💻");
+    store.updateMessage(reply, "Olá 🧑‍💻 e 世界");
+    store.updateMessage(reasoning, "Lendo e\u0301");
+    host.core.notify();
+    await until(() => last().sequence > baseSequence);
+    expect(last()).toMatchObject({
+      sequence: baseSequence + 1,
+      reset: false,
+      rows: [],
+      appends: [
+        { id: reply, text: "‍💻 e 世界" },
+        { id: reasoning, text: " e\u0301" },
+      ],
+    });
+    store.updateMessage(reply, "Olá 🧑");
+    store.updateMessage(reasoning, "Li!");
+    host.core.notify();
+    await until(() => last().sequence > baseSequence + 1);
+    expect(last().appends).toBeUndefined();
+    expect(last().rows.map((row: { text: string }) => row.text)).toEqual(["Olá 🧑", "Li!"]);
+
+    const addedRows = principalTranscriptRowLimit + 1;
+    for (let index = 0; index < addedRows; index++)
+      store.addMessage(id, actor, "assistant", `row ${index}`);
+    store.updateMessage(reasoning, "Li! Fora da janela");
     host.core.notify();
     await until(() =>
-      last().rows.some((row: { text: string }) => row.text === "row 404"),
+      last().rows.some((row: { text: string }) => row.text === `row ${addedRows - 1}`),
     );
+    expect(last().appends).toBeUndefined();
     expect(windowReads).toBe(0);
     const window = host.core.messages();
     expect(last().firstVisibleMessageId).toBe(window[0]!.id);
@@ -1365,6 +1407,36 @@ test("a streamed row is sent alone; new rows slide the window as a whole read wo
     expect(reloaded.transcript.rows.map((row) => row.id)).toEqual(
       window.map((row) => row.id),
     );
+    expect(reloaded.transcript.appends).toBeUndefined();
+    store.updateMessage(window.at(-1)!.id, `${window.at(-1)!.text} ✅`);
+    host.core.notify();
+    await until(() => last().sequence > reloaded.transcript.sequence!);
+    expect(last().appends).toEqual([{ id: window.at(-1)!.id, text: " ✅" }]);
+  } finally {
+    await done();
+  }
+});
+
+test("a sender metadata change sends the full reply even when the text is unchanged", async () => {
+  const { host, done, events } = await setup();
+  try {
+    const { store, conversation, main } = host.core;
+    const sender = { id: main.id, name: "Agent", engine: "codex" } as const;
+    const replyText = "Resposta completa 🧑‍💻";
+    const replyId = store.addMessage(conversation.id, main.id, "assistant", replyText, sender.engine, sender);
+    const initial = await host.handlers.ready(undefined);
+    const updatedSender = { ...sender, reply: { completed: true } };
+    store.db.query("UPDATE messages SET sender=? WHERE id=?").run(JSON.stringify(updatedSender), replyId);
+    store.updateMessage(replyId, replyText);
+    host.core.notify();
+    const latestTranscript = () => events.findLast((event) => event.name === "transcript")?.payload;
+    await until(() => latestTranscript()?.sequence > initial.transcript.sequence!);
+    expect(latestTranscript()).toMatchObject({
+      sequence: initial.transcript.sequence! + 1,
+      reset: false,
+      rows: [{ id: replyId, text: replyText, sender: updatedSender }],
+    });
+    expect(latestTranscript().appends).toBeUndefined();
   } finally {
     await done();
   }
@@ -1408,15 +1480,55 @@ test("firstVisibleMessageId is the window's oldest row before 400 rows, and back
       "assistant",
       "other session",
     );
-    store.updateMessage(first, "first, edited");
+    store.updateMessage(first, "edited first");
     host.core.notify();
     await until(() => transcripts().length > count);
     const delta = transcripts().at(-1)!;
     expect(delta.rows.map((row: { text: string }) => row.text)).toEqual([
-      "first, edited",
+      "edited first",
     ]);
     expect(delta.firstVisibleMessageId).toBe(window[0]!.id);
     expect(starts).toBe(0);
+  } finally {
+    await done();
+  }
+});
+
+test("transcript resync, journal overflow, and session changes publish complete baselines", async () => {
+  const { host, done, events } = await setup();
+  try {
+    const initial = await host.handlers.ready(undefined);
+    const store = host.core.store;
+    const conversationId = initial.snapshot.conversation.id;
+    const actorId = host.core.main.id;
+    const last = () => events.findLast((event) => event.name === "transcript")?.payload;
+    store.addMessage(conversationId, "user", "user", "pergunta");
+    const reply = store.addMessage(conversationId, actorId, "assistant", "início");
+    await host.resyncTranscript();
+    expect(last()).toMatchObject({ sequence: initial.transcript.sequence! + 1, reset: true });
+    expect(last().rows).toEqual(host.core.messages());
+    const resyncedSequence = last().sequence;
+    const writesBeyondRetainedHistory = 4097;
+    for (let write = 0; write < writesBeyondRetainedHistory; write++)
+      store.updateMessage(reply, `início ${write}`);
+    host.core.notify();
+    await until(() => last().sequence > resyncedSequence);
+    expect(last()).toMatchObject({ sequence: resyncedSequence + 1, reset: true });
+    expect(last().rows).toEqual(host.core.messages());
+    expect(last().appends).toBeUndefined();
+
+    const finalSequence = last().sequence;
+    await host.handlers.sessionNew(undefined);
+    const newConversationId = host.core.conversation.id;
+    expect(newConversationId).not.toBe(conversationId);
+    expect(last()).toMatchObject({
+      conversationId: newConversationId, sequence: finalSequence + 1, reset: true, rows: [],
+    });
+    await host.handlers.sessionOpen({ id: conversationId });
+    expect(last()).toMatchObject({
+      conversationId, sequence: finalSequence + 2, reset: true, rows: host.core.messages(),
+    });
+    expect(last().rows.at(-1)?.text).toBe(`início ${writesBeyondRetainedHistory - 1}`);
   } finally {
     await done();
   }
@@ -2307,6 +2419,41 @@ test("opening a folder covered by a workspace file opens that folder alone", asy
   }
 });
 
+test("running a test uses the file project for detection and execution without switching projects", async () => {
+  const { f: harness, host, done } = await setup({ quiet: true });
+  try {
+    const library = join(harness.directory, "library");
+    await mkdir(library);
+    picked = [library];
+    expect(await host.handlers.projectFolderAdd(undefined)).toBe(true);
+    const [mainFolder, libraryFolder] = await host.handlers.projectFolders(undefined);
+    const file = "login.test.ts";
+    await writeFile(join(harness.repo, "package.json"), JSON.stringify({
+      packageManager: "bun@1.4.3", scripts: { test: "bun test" },
+    }));
+    await writeFile(join(library, "bunfig.toml"), "[test]\n");
+    for (const [folder, expected] of [[library, 2], [harness.repo, 1]] as const) {
+      await writeFile(join(folder, file), `import { test, expect } from "bun:test";
+test("login", () => expect(1).toBe(${expected}));`);
+    }
+    const runLogin = (rootId: string) => host.handlers.plugin({
+      id: "tests", name: "run", input: { mode: "single", rootId, file, testName: "login" },
+    });
+    expect(await runLogin(libraryFolder!.id)).toMatchObject({
+      detected: { command: ["bun", "test"] },
+      result: { code: 1, cases: [{ status: "failed" }] },
+    });
+    expect(host.core.conversation.workspace.activeRootId).toBe(mainFolder!.id);
+    expect(await runLogin(mainFolder!.id)).toMatchObject({
+      detected: { command: ["bun", "run", "test"] },
+      result: { code: 0, cases: [{ status: "passed" }] },
+    });
+    await expect(Promise.resolve().then(() => runLogin("removed"))).rejects.toThrow();
+  } finally {
+    await done();
+  }
+});
+
 test("removing a project folder keeps the main folder, the last folder and a folder a session works in", async () => {
   const { f: harness, host, native, done } = await connected(await setup({ quiet: true }));
   try {
@@ -2649,6 +2796,7 @@ test("Unavailable RTK is reported and leaves the agent session settings alone", 
     await host.handlers.ready(undefined);
     await until(() => !!view().rtk);
     expect(view().rtk).toEqual({
+      state: "absent",
       available: false,
       enabled: true,
       engines: {
@@ -2991,10 +3139,18 @@ test("a dictation records, transcribes and gives the text back; one at a time, a
       t("voice.dictating"),
     );
 
+    mic.options.onPreview!("escrita");
+    expect(last("dictationPreview")).toBe("escrita");
+    mic.options.onPreview!("escreva");
+    expect(last("dictationPreview")).toBe("escreva");
+    expect(last("dictationTextChunk")).toBeUndefined();
     mic.options.onPiece!("escreva");
     expect(last("dictationTextChunk")).toBe("escreva");
+    mic.options.onPreview!("um texto");
     const stopped = host.handlers.dictationStop(undefined);
     await until(() => view().voice.dictation === "transcribing");
+    mic.options.onPreview!("late preview");
+    expect(last("dictationPreview")).toBe("um texto");
     mic.text.resolve("um teste");
     expect(await stopped).toBe("escreva um teste");
     await until(() => view().voice.dictation === undefined);
@@ -3019,6 +3175,7 @@ test("a dictation cancelled, or cut by a reload, closes the microphone and repor
     events.length = 0;
     voice.mics[0]!.options.onLevel!(0.9);
     voice.mics[0]!.options.onRecorded!();
+    voice.mics[0]!.options.onPreview!("late preview");
     voice.mics[0]!.options.onPiece!("ignore this");
     await Bun.sleep(40);
     expect(events).toEqual([]);
@@ -3516,10 +3673,19 @@ test("the call streams the person's words while they speak and hands the whole u
     const attendant = await answered(context);
     const mic = voice.mics[1]!;
     expect(mic.options.onPiece).toBeFunction();
+    mic.options.onPreview!("Queria");
+    expect(last("callHearing")).toBe("Queria");
+    mic.options.onPreview!("Quero saber");
+    expect(last("callHearing")).toBe("Quero saber");
     mic.options.onPiece!("Quero saber");
     expect(last("callHearing")).toBe("Quero saber");
+    mic.options.onPreview!("o que faz");
+    expect(last("callHearing")).toBe("Quero saber o que faz");
     mic.options.onPiece!("o que falta");
     expect(last("callHearing")).toBe("Quero saber o que falta");
+    mic.options.onPreview!("no programa");
+    expect(last("callHearing")).toBe("Quero saber o que falta no programa");
+    expect(attendant.prompts).toEqual([]);
     native.codex.hold = true;
     heard(mic, "no projeto");
     await until(() => !!attendant.wait);
@@ -3574,6 +3740,119 @@ test("the speech engine is warmed with the ring and stopped on every way a call 
     await until(() => voice.speechEngine.length === 2);
     expect(voice.speechEngine).toEqual(["warm:true", "stop"]);
     (host as any).options.native.claude.open = open;
+  } finally {
+    await done();
+  }
+});
+
+test("a listening pause keeps the microphone open and never becomes a turn", async () => {
+  const context = await connected(await setup());
+  const { host, view, voice, done } = context;
+  try {
+    const attendant = await answered(context);
+    const microphone = voice.mics[1]!;
+    microphone.options.onSpeech!();
+    microphone.options.onListeningPause!();
+    const acknowledgement = voice.tones.at(-1)!;
+    expect(acknowledgement.name).toBe("listening");
+    microphone.options.onSpeechResumed!();
+    expect(acknowledgement.stopped).toBe("now");
+    expect(view().voice.call?.state).toBe("listening");
+    expect(microphone.cancelled).toBe(false);
+    expect(attendant.prompts).toEqual([]);
+    await host.handlers.callInterrupt(undefined);
+    microphone.options.onListeningPause!();
+    expect(voice.tones.at(-1)).toBe(acknowledgement);
+  } finally {
+    await done();
+  }
+});
+
+test("the attendant speaks stable phrases before turn completion and finishes the remaining text once", async () => {
+  const context = await connected(await setup());
+  const { native, voice, view, last, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.codex.hold = true;
+    heard(voice.mics[1]!, "Como ficou?");
+    await until(() => !!attendant.wait);
+    attendant.sink.emit({ type: "reasoning", text: "Pensamento privado." });
+    attendant.sink.emit({ type: "text", text: "O código está" });
+    await Bun.sleep(150);
+    expect(voice.speeches).toHaveLength(1);
+    attendant.sink.emit({ type: "text", text: " pronto. Quer que" });
+    await until(() => voice.speeches.length === 2);
+    const first = voice.speeches[1]!;
+    expect(first.text).toBe("O código está pronto.");
+    await until(() => view().voice.call?.state === "speaking");
+    first.overrides!.onPiece!({ text: first.text, levels: [], durationMs: 0, frameMs: 50 })?.();
+    attendant.sink.emit({ type: "text", text: " eu teste?" });
+    await until(() => voice.speeches.length === 3);
+    const second = voice.speeches[2]!;
+    expect(second.text).toBe("Quer que eu teste?");
+    expect(second.overrides!.playAfter).toBe(first.done.promise);
+    first.done.resolve();
+    second.overrides!.onPiece!({ text: second.text, levels: [], durationMs: 0, frameMs: 50 })?.();
+    expect(last("callSpeech")).toMatchObject({
+      text: "O código está pronto. Quer que eu teste?",
+      script: "O código está pronto. Quer que eu teste?",
+    });
+    second.done.resolve();
+    await until(() => view().voice.call?.state === "thinking");
+    expect(voice.mics).toHaveLength(2);
+    attendant.sink.emit({ type: "text", text: " Posso começar agora" });
+    attendant.wait!.resolve({ text: "", status: "completed" });
+    await until(() => voice.speeches.length === 4);
+    expect(voice.speeches[3]!.text).toBe("Posso começar agora");
+    voice.speeches[3]!.done.resolve();
+    await until(() => voice.mics.length === 3);
+    expect(voice.speeches).toHaveLength(4);
+  } finally {
+    for (const session of native.codex.sessions)
+      session.wait?.resolve({ text: "", status: "cancelled" });
+    await done();
+  }
+});
+
+test("interrupting streamed speech stops both clips and the still running attendant", async () => {
+  const context = await connected(await setup());
+  const { host, native, voice, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.codex.hold = true;
+    heard(voice.mics[1]!, "Como está?");
+    await until(() => !!attendant.wait);
+    attendant.sink.emit({ type: "text", text: "A revisão terminou." });
+    await until(() => voice.speeches.length === 2);
+    attendant.sink.emit({ type: "text", text: " Vou explicar." });
+    await until(() => voice.speeches.length === 3);
+    await host.handlers.callInterrupt(undefined);
+    await until(() => voice.mics.length === 3);
+    expect(attendant.wait).toBeUndefined();
+    expect(voice.speeches.slice(1).every((speech) => speech.stopped)).toBe(true);
+    expect(voice.speeches).toHaveLength(3);
+  } finally {
+    await done();
+  }
+});
+
+test("a failed clip keeps the line closed until the attendant finishes", async () => {
+  const context = await connected(await setup());
+  const { native, view, voice, done, toasts } = context;
+  try {
+    const attendant = await answered(context);
+    native.codex.hold = true;
+    heard(voice.mics[1]!, "Está funcionando?");
+    await until(() => !!attendant.wait);
+    attendant.sink.emit({ type: "text", text: "Tudo certo." });
+    await until(() => view().voice.call?.state === "speaking");
+    voice.speeches[1]!.done.reject(new Error("no playback"));
+    await until(() => view().voice.call?.state === "thinking");
+    expect(voice.mics).toHaveLength(2);
+    attendant.wait!.resolve({ text: "", status: "completed" });
+    await until(() => voice.mics.length === 3);
+    expect(voice.speeches).toHaveLength(2);
+    expect(toasts()).toEqual([{ kind: "error", text: "no playback" }]);
   } finally {
     await done();
   }
@@ -3803,18 +4082,55 @@ test("Late call callbacks cannot resume an ended call", async () => {
   }
 });
 
+for (const timing of ["before silence", "during transcription"]) {
+  test(`muting a call ${timing} keeps the whole utterance and plays the reply once`, async () => {
+    const context = await connected(await setup());
+    const { host, view, voice, done } = context;
+    try {
+      const attendant = await answered(context);
+      const microphone = voice.mics[1]!;
+      microphone.options.onSpeech!();
+      microphone.options.onPiece!("O que falta");
+      microphone.options.onPreview!("no programa");
+      if (timing === "during transcription") microphone.options.onRecorded!();
+
+      await host.handlers.callMute({ muted: true });
+      expect(microphone.cancelled).toBe(false);
+      await until(() => view().voice.call?.state === "transcribing");
+      microphone.text.resolve("no projeto?");
+      await until(() => voice.speeches.length === 2);
+      expect(attendant.prompts).toEqual(["O que falta no projeto?"]);
+      expect(voice.speeches[1]!.text).toBe("Reply codex");
+
+      voice.speeches[1]!.done.resolve();
+      await until(() => view().voice.call?.state === "listening");
+      expect(view().voice.call?.muted).toBe(true);
+      expect(voice.mics).toHaveLength(2);
+      await host.handlers.callMute({ muted: false });
+      await until(() => voice.mics.length === 3);
+      expect(voice.speeches).toHaveLength(2);
+    } finally {
+      await done();
+    }
+  });
+}
+
 test("a muted call closes the microphone and still tells what arrives; a microphone that fails mutes it", async () => {
   const context = await connected(await setup());
-  const { host, view, toasts, voice, done } = context;
+  const { host, last, view, toasts, voice, done } = context;
   try {
     const attendant = await answered(context);
     expect(await rejection(() => host.handlers.dictationStart(undefined))).toBe(
       t("voice.onCall"),
     );
+    voice.mics[1]!.options.onPreview!("fala parcial");
+    expect(last("callHearing")).toBe("fala parcial");
     await host.handlers.callMute({ muted: true });
     await until(
       () => voice.mics[1]!.cancelled && view().voice.call?.muted === true,
     );
+    voice.mics[1]!.options.onPreview!("prévia atrasada");
+    expect(last("callHearing")).toBe("");
     host.core.askPrincipal(host.core.attendant!.id, "Diga oi");
     await until(() => voice.speeches.length === 2);
     expect(attendant.prompts[0]).toContain("Reply claude");
@@ -4501,7 +4817,7 @@ test("voice settings are preferences read through one function, the environment 
       tones: true,
       toneLevel: 0.12,
       sensitivity: 0.004,
-      silenceMs: 1100,
+      silenceMs: 800,
       language: "auto",
       detail: "short",
     });

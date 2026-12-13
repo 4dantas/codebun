@@ -18,7 +18,7 @@ test("the ringback is 425 Hz for a second with four of silence, at a modest leve
   expect(Math.abs(pcm.readInt16LE(0))).toBeLessThan(50);
   expect(Math.abs(pcm.readInt16LE(pcm.length - 2))).toBeLessThan(50);
   expect(loudness(tone(425, 100, 0))).toBe(0);
-  for (const name of ["answer", "thinking", "hangup"] as const) {
+  for (const name of ["answer", "listening", "thinking", "hangup"] as const) {
     const toneSample = tones[name]();
     expect(toneSample.pauseMs).toBe(0);
     expect(toneSample.pcm.length).toBeLessThan(16000 * 2 * 1.5);
@@ -65,4 +65,6 @@ test("tone volume is passed to each playback independently", async () => {
   await playTone("answer", false, 0).done;
   expect(loudness(tone(425, 1000, 0.5))).toBeGreaterThan(0.3);
   expect(loudness(tones.ring(0).pcm)).toBe(0);
+  expect(loudness(tones.listening(0).pcm)).toBe(0);
+  expect(loudness(tones.thinking(0).pcm)).toBe(0);
 });

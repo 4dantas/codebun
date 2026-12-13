@@ -83,7 +83,11 @@ impl QuestionDialog {
     fn render_progress(&self, view: &WeakEntity<Dialogs>, locale: &str, theme: &Theme, window: &Window) -> Div {
         let total = self.answers.len();
         let answered = (0..total).filter(|&index| self.answered(index)).count();
-        let count_label = if locale == "pt" {
+        let count_label = if locale == "es" {
+            format!("{answered} de {total} respondidas")
+        } else if locale == "fr" {
+            format!("{answered} réponses sur {total}")
+        } else if locale == "pt" {
             format!("{answered} de {total} respondidas")
         } else {
             format!("{answered} of {total} answered")
@@ -264,7 +268,7 @@ impl QuestionDialog {
                 .items_start()
                 .justify_start()
                 .gap(px(10.))
-                .rounded(theme.radius_xl)
+                .rounded(theme.radius)
                 .border_1()
                 .border_color(if is_selected || focused {
                     theme.accent
@@ -311,7 +315,7 @@ impl QuestionDialog {
         let answer = &self.answers[self.step];
         let label = pick(locale, "Outra resposta…", "Another answer…");
         let box_style = div()
-            .rounded(theme.radius_xl)
+            .rounded(theme.radius)
             .border_1()
             .text_size(theme.text_sm.size)
             .line_height(theme.text_sm.line);
@@ -411,7 +415,11 @@ impl QuestionDialog {
             .flex_wrap()
             .gap(px(8.))
             .when(queued != 0, |row| {
-                let label = if locale == "pt" {
+                let label = if locale == "es" {
+                    format!("+{queued} en espera")
+                } else if locale == "fr" {
+                    format!("+{queued} en attente")
+                } else if locale == "pt" {
                     format!("+{queued} aguardando")
                 } else {
                     format!("+{queued} waiting")
@@ -535,7 +543,7 @@ fn handle_question_key(
 fn option_marker(accepts_multiple: bool, is_selected: bool, theme: &Theme) -> Div {
     div()
         .mt(px(2.))
-        .size(px(16.))
+        .size(theme.icon.md)
         .flex_shrink_0()
         .flex()
         .items_center()

@@ -29,8 +29,8 @@ impl Explorer {
             return;
         }
         if let Some(open) = self.unsaved_under(&row.path) {
-            let is_portuguese = self.is_portuguese(cx);
-            return self.toast(fill(text::unsaved_first(is_portuguese), &[("name", basename(&open))]), true, window, cx);
+            let ui_locale = self.ui_locale(cx);
+            return self.toast(fill(text::unsaved_first(ui_locale), &[("name", basename(&open))]), true, window, cx);
         }
         self.editing = Some((Editing::Rename, row.path.clone()));
         self.name_input(row.name.clone(), window, cx);
@@ -66,15 +66,15 @@ impl Explorer {
         self.name = None;
         self.rebuild(cx);
         let Some(name) = name else { return };
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         if !is_valid_entry_name(&name) {
-            return self.toast(text::name_invalid(is_portuguese), true, window, cx);
+            return self.toast(text::name_invalid(ui_locale), true, window, cx);
         }
         let model = self.model.clone();
         let (method, input, to) = match kind {
             Editing::Rename => {
                 if let Some(open) = self.unsaved_under(&path) {
-                    return self.toast(fill(text::unsaved_first(is_portuguese), &[("name", basename(&open))]), true, window, cx);
+                    return self.toast(fill(text::unsaved_first(ui_locale), &[("name", basename(&open))]), true, window, cx);
                 }
                 let to = format!("{}/{name}", dirname(&path));
                 if to == path {
@@ -117,16 +117,16 @@ impl Explorer {
         cx.notify();
         let model = self.model.clone();
         let roots = self.roots.clone();
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let listing = model.read(cx).call("fileList", json!({ "path": folder }), cx);
         cx.spawn_in(window, async move |this, cx| {
             let entries = listing.await.and_then(parse_entries);
             let plan = entries.and_then(|entries| {
                 plan_transfer(&paths, &folder, &roots, &entries)
-                    .map_err(|(error, name)| fill(error.text(is_portuguese), &[("name", &name)]))
+                    .map_err(|(error, name)| fill(error.text(ui_locale), &[("name", &name)]))
             });
             let (done, failure) = match plan {
-                Ok(steps) => run_transfer(&this, &model, steps, cut, is_portuguese, cx).await,
+                Ok(steps) => run_transfer(&this, &model, steps, cut, ui_locale, cx).await,
                 Err(error) => (Vec::new(), Some(error)),
             };
             this.update_in(cx, |this, window, cx| this.finish_transfer(done, failure, &folder, cut, window, cx))
@@ -136,7 +136,7 @@ impl Explorer {
     }
 
     pub(super) fn finish_transfer(&mut self, done: Vec<(String, String)>, failure: Option<String>, folder: &str, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         self.busy = false;
         if cut && let Some((paths, _)) = &mut self.clipboard {
             paths.retain(|path| !done.iter().any(|(from, _)| from == path));
@@ -146,7 +146,7 @@ impl Explorer {
             self.selection = done.iter().map(|(_, to)| to.clone()).collect();
             self.cursor = done.last().map(|(_, to)| to.clone());
             let count = done.len().to_string();
-            self.toast(fill(if cut { text::moved(is_portuguese) } else { text::copied(is_portuguese) }, &[("count", &count)]), false, window, cx);
+            self.toast(fill(if cut { text::moved(ui_locale) } else { text::copied(ui_locale) }, &[("count", &count)]), false, window, cx);
         }
         if let Some(error) = failure {
             self.toast(error, true, window, cx);
@@ -155,9 +155,12 @@ impl Explorer {
         cx.notify();
     }
 
-    pub(super) fn remember(&mut self, row: Option<&Row>, cut: bool, cx: &mut Context<Self>) {
+    pub(super) fn remember(&mut self, row: Option<&Row>, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.selection_or_row(row);
         if !paths.is_empty() {
+            if !cut {
+                crate::conversation::media::copy_files(&self.model, &paths, window, cx);
+            }
             self.clipboard = Some((paths, cut));
             cx.notify();
         }
@@ -182,14 +185,14 @@ async fn run_transfer(
     model: &Entity<Model>,
     steps: Vec<(String, String)>,
     cut: bool,
-    is_portuguese: bool,
+    ui_locale: &'static str,
     cx: &mut AsyncWindowContext,
 ) -> (Vec<(String, String)>, Option<String>) {
     let mut done = Vec::new();
     for (from, to) in steps {
         let unsaved = this.update(cx, |this, _| if cut { this.unsaved_under(&from) } else { None }).ok().flatten();
         if let Some(open) = unsaved {
-            return (done, Some(fill(text::unsaved_first(is_portuguese), &[("name", basename(&open))])));
+            return (done, Some(fill(text::unsaved_first(ui_locale), &[("name", basename(&open))])));
         }
         let method = if cut { "fileRename" } else { "fileCopy" };
         let Ok(call) = cx.update(|_, cx| model.read(cx).call(method, json!({ "from": from, "to": to }), cx)) else { break };

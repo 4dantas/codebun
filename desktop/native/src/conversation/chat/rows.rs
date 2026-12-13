@@ -268,13 +268,18 @@ fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, 
             }
         };
         let item = div().id(SharedString::from(format!("sent-{id}-{index}"))).cursor_pointer().on_click(open);
-        if is_image(path) {
-            item.rounded(theme.radius_md)
+        let attachment = if is_image(path) {
+            item.flex()
+                .w(px(240.))
+                .max_w_full()
+                .h(px(180.))
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius_md)
                 .overflow_hidden()
                 .border_1()
                 .border_color(theme.line_subtle)
-                .child(img(std::path::PathBuf::from(path)).max_w(px(240.)).max_h(px(180.)).object_fit(ObjectFit::ScaleDown))
-                .into_any_element()
+                .child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::ScaleDown))
         } else {
             item.flex()
                 .items_center()
@@ -287,8 +292,8 @@ fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, 
                 .text_color(theme.muted)
                 .child(kit::icon("File", theme.icon.xs, theme.muted))
                 .child(basename(path).to_owned())
-                .into_any_element()
-        }
+        };
+        crate::conversation::media::Media::new(model, path).with_menu(attachment)
     });
     div().flex().flex_wrap().items_start().gap(px(6.)).when(above_text, |this| this.mb(px(8.))).children(items)
 }
@@ -300,7 +305,11 @@ fn sources(model: &Entity<Model>, row: &Message, locale: &str, theme: &Theme, cx
     }
     let label = match (sources.len(), locale) {
         (1, "pt") => "1 fonte".to_owned(),
+        (1, "es") => "1 fuente".to_owned(),
+        (1, "fr") => "1 source".to_owned(),
         (n, "pt") => format!("{n} fontes"),
+        (n, "es") => format!("{n} fuentes"),
+        (n, "fr") => format!("{n} sources"),
         (1, _) => "1 source".to_owned(),
         (n, _) => format!("{n} sources"),
     };
@@ -491,10 +500,15 @@ impl BlockView {
             .when(some && !live, |this| {
                 this.children(sources(&self.model, row, props.locale, theme, cx)).child(
                     div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
                         .mt(px(2.))
                         .mb(px(-4.))
-                        .h(px(20.))
-                        .child(crate::conversation::agent::actions::bar(&self.model, row, props.locale, props.review, self.markdown.as_ref(), cx)),
+                        .min_h(theme.control.xs)
+                        .child(crate::conversation::agent::actions::bar(&self.model, row, props.locale, props.review, self.markdown.as_ref(), cx))
+                        .children(super::reply::metrics(row, props.locale, theme)),
                 )
             })
             .into_any_element()
@@ -507,11 +521,11 @@ impl BlockView {
             return div().children(head).child(self.reasoning(&items, props, theme, cx)).into_any_element();
         }
 
-        let is_open = self.open.unwrap_or_else(|| blocks::trail_open(&items, super::prefs::reasoning(cx)));
+        let is_open = self.open.unwrap_or_else(|| self.is_search_match || blocks::trail_open(&items, super::prefs::reasoning(cx)));
         let pinned: Vec<_> = items.iter().filter(|item| is_pinned(item)).cloned().collect();
-        let summary = if props.writing {
+        let summary = if props.writing && !is_open {
             Some(render_live_trail_summary(&items, props.locale, theme))
-        } else if pinned.len() < items.len() {
+        } else if pinned.len() < items.len() || is_open {
             Some(render_finished_trail_summary(&items, props.locale, theme))
         } else {
             None
@@ -526,15 +540,15 @@ impl BlockView {
             .children(summary.map(|summary| self.render_trail_toggle(summary, is_open, theme, cx)));
         if !has_summary || is_open {
             trail = trail.child(self.steps(&items, has_summary, props, theme, cx));
-        } else if !pinned.is_empty() {
+        } else if !pinned.is_empty() && (!props.writing || pinned.iter().any(|item| item.state == ToolState::Failed)) {
             trail = trail.child(self.steps(&pinned, true, props, theme, cx));
         }
         div().children(head).child(trail).into_any_element()
     }
 
     fn render_trail_toggle(&self, summary: Div, is_open: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("summary")
+        let label = pick(self.props.locale, "Detalhes da atividade", "Activity details");
+        kit::focusable_choice(div().id("summary"), label, is_open, theme)
             .h(theme.control.sm)
             .w_full()
             .px(px(8.))
@@ -573,8 +587,8 @@ impl BlockView {
                         this.child(
                             div()
                                 .absolute()
-                                .left(px(6.5))
-                                .top(px(19.))
+                                .left(theme.icon.sm / 2. - px(0.5))
+                                .top(theme.control.xs - px(5.))
                                 .bottom(px(-5.))
                                 .w(px(1.))
                                 .bg(theme.line),
@@ -595,7 +609,10 @@ impl BlockView {
 
     fn step(&self, item: &TrailItem, props: &BlockProps, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let state = item.state;
-        let duration = (state != ToolState::Running && item.seconds > 0).then(|| port::duration(item.seconds));
+        let duration = match &item.step {
+            Some(step) => super::reply::measured_duration(step, state, props.locale),
+            None => (state != ToolState::Running && item.seconds > 0).then(|| port::duration(item.seconds)),
+        };
         let id = item.row.id;
         let (line, body, toggles) = match (&item.kind, &item.step) {
             (ItemKind::SubagentMessage, _) => {
@@ -609,7 +626,8 @@ impl BlockView {
         let mark = self.render_step_status(state, theme);
         let open_now = body.is_some();
         let line = if toggles {
-            line.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+            let label = pick(props.locale, "Mostrar ou ocultar detalhes", "Show or hide details");
+            kit::focusable_choice(line, label, open_now, theme).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 this.steps_open.insert(id, !open_now);
                 this.changed(cx);
             }))
@@ -714,6 +732,7 @@ impl BlockView {
             .font_family(theme.mono.clone())
             .child(kit::icon(step_icon(step), theme.icon.sm, theme.subtle))
             .child(render_tool_step_label(step, state, locale, theme))
+            .children(super::reply::tool_action(&self.model, &item.row, step, locale, theme))
             .when_some(duration, |this, duration| this.child(render_step_metadata(duration, theme)))
             .when(detail.is_some(), |this| this.child(chevron(open, theme)));
         let can_expand = detail.is_some();
@@ -803,7 +822,7 @@ fn trail_speaker(rows: &[Arc<Message>], props: &BlockProps, theme: &Theme) -> Op
 fn render_live_trail_summary(items: &[TrailItem], locale: &str, theme: &Theme) -> Div {
     let live = blocks::live_item(items);
     let (name, color, label) = match live {
-        None => ("Wrench", theme.subtle, pick(locale, "Trabalhando…", "Working…").to_owned()),
+        None => ("Wrench", theme.subtle, pick(locale, "Aguardando resposta…", "Waiting for reply…").to_owned()),
         Some(TrailItem { step: Some(step), .. }) => (
             step_icon(step),
             theme.subtle,
@@ -844,7 +863,7 @@ fn render_finished_trail_summary(items: &[TrailItem], locale: &str, theme: &Them
                 .aria_label(part.text.clone())
                 .tooltip(crate::design::key_badge::plain_tooltip(part.text.clone()))
                 .child(kit::icon(name, theme.icon.xs, color))
-                .child(part.compact.clone()),
+                .child(if parts.len() <= 2 { part.text.clone() } else { part.compact.clone() }),
         );
     }
     div().flex().flex_1().min_w_0().items_center().gap(px(6.)).child(line).when_some(failure, |this, failure| {
@@ -905,13 +924,13 @@ fn reasoning_text(text: String, compact: bool, theme: &Theme) -> Div {
         .pt(px(2.))
         .pb(px(4.))
         .text_size(theme.text_sm.size)
-        .line_height(px(18.))
+        .line_height(theme.text_sm.line)
         .text_color(theme.muted)
         .child(text)
 }
 
 fn is_pinned(item: &TrailItem) -> bool {
-    matches!(item.kind, ItemKind::Tool(kind) if item.state == ToolState::Running || kind == ToolKind::Delegate)
+    matches!(item.kind, ItemKind::Tool(kind) if matches!(item.state, ToolState::Running | ToolState::Failed) || kind == ToolKind::Delegate)
 }
 
 fn time(at: &str, locale: &str, theme: &Theme) -> Div {
@@ -930,7 +949,7 @@ fn avatar(name: &str, size: f32, theme: &Theme) -> Div {
         .size(px(size))
         .flex_shrink_0()
         .rounded_full()
-        .bg(theme.hover)
+        .bg(theme.raised)
         .flex()
         .items_center()
         .justify_center()
@@ -965,7 +984,7 @@ fn speaker(row: &Message, props: &BlockProps, theme: &Theme) -> AnyElement {
                 .when_some(engine, |this, engine| this.child(engine_mark(engine, theme.icon.xs.into(), theme))),
             (None, Some(engine)) => this.child(
                 div()
-                    .size(px(20.))
+                    .size(theme.icon.lg)
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(theme.raised)

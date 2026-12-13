@@ -58,10 +58,8 @@ function applyTheme(themeId: ThemeId) {
   root.dataset.theme = theme.scheme;
   root.classList.toggle("dark", theme.scheme === "dark");
   root.style.colorScheme = theme.scheme;
-  for (const [color, hex] of Object.entries(theme.colors)) {
-    if (themeId === defaultThemeId) root.style.removeProperty(`--color-${color}`);
-    else root.style.setProperty(`--color-${color}`, hex);
-  }
+  for (const [name, color] of Object.entries(theme.colors))
+    root.style.setProperty(`--color-${name}`, color);
 }
 
 function followHostIconPack(iconPack: IconPackId | undefined) {

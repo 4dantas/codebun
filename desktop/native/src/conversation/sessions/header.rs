@@ -125,6 +125,7 @@ impl SessionsView {
             .ghost()
             .small()
             .size(theme.control.sm)
+            .rounded(theme.radius_md)
             .p_0()
             .accessibility_label(label)
             .tooltip(label)
@@ -150,6 +151,7 @@ fn search_toggle_button(is_open: bool, label: &'static str, theme: &Theme) -> St
     }
     let (hover, pressed) = (theme.hover, theme.active);
     crate::shell::ghost_button("sessions-search-toggle", theme.control.xs, true, label, theme)
+        .rounded(theme.radius_md)
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
         .child(crate::shell::icon("Search", true, theme.icon.sm, theme.accent, theme.fg))

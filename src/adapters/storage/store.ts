@@ -1,3 +1,4 @@
+import type { ReplyMeasurement } from "../../domain/reply-metrics";
 import { endsWithQuestion } from "../../domain/follow-up";
 import type { StoredSession } from "../../ports/persistence";
 export type { StoredSession } from "../../ports/persistence";
@@ -43,6 +44,7 @@ const messageColumns =
   "SELECT id,conversation_id AS conversationId,actor_id AS actorId,role,text,engine,sender,recorded_at AS recordedAt FROM messages";
 const transcriptActor = "actor_id NOT LIKE 'call:%' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=messages.actor_id AND conversation_id=messages.conversation_id)";
 const messageMatches = "role NOT IN ('reasoning','activity') AND instr(lower(text), lower(?2))>0";
+const PROMPT_HISTORY_CHARACTERS = 2048;
 const MESSAGE_TOUCH_CAPACITY = 4096;
 const FOLLOW_UP_TAIL_CHARACTERS = 4000;
 type MessageRow = Omit<Message, "sender"> & { sender: string | null };
@@ -329,6 +331,17 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     if (role === "user") sessionsChanged();
     return id;
   }
+  recordReplyMetrics({ conversationId, actorId, afterMessageId, reply }: ReplyMeasurement) {
+    const updated = this.db.query(
+      `UPDATE messages SET sender=json_set(sender, '$.reply', json(?1))
+       WHERE id=(SELECT id FROM messages
+                 WHERE conversation_id=?2 AND actor_id=?3 AND id>?4 AND role='assistant'
+                   AND json_extract(sender, '$.id')=actor_id
+                 ORDER BY id DESC LIMIT 1)
+       RETURNING id`,
+    ).get(JSON.stringify(reply), conversationId, actorId, afterMessageId) as { id: number } | null;
+    if (updated) this.recordMessageWrite(updated.id);
+  }
   updateMessage(id: number, text: string) {
     this.db.query("UPDATE messages SET text=? WHERE id=?").run(text, id);
     this.recordMessageWrite(id);
@@ -428,6 +441,15 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     return usageBaseline(this.db, conversationId, actorId, engine, nativeId, origin);
   }
 
+  promptMessages(limit: number) {
+    return this.db.query(`
+      SELECT substr(messages.text,1,?1) AS text, messages.conversation_id AS conversationId,
+        json_extract(conversations.conversation_json,'$.workspace.activeRootId') AS rootId
+      FROM messages JOIN conversations ON conversations.id=messages.conversation_id
+      WHERE messages.role='user' AND ${transcriptActor}
+      ORDER BY messages.id DESC LIMIT ?2
+    `).all(PROMPT_HISTORY_CHARACTERS, limit) as { text: string; conversationId: string; rootId: string | null }[];
+  }
   userMessages(limit = 1000): string[] {
     return (
       this.db
@@ -449,16 +471,14 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       .all(conversationId, text, actorId || null) as (Pick<Message, "id" | "actorId" | "role" | "text"> & { sender: string | null })[];
     return rows.map(readMessage);
   }
-  searchConversations(workspaceId: string, text: string, limit = 200) {
+  searchConversations(workspaceId: string, text: string) {
     return this.db
       .query(
-        `WITH recent AS (SELECT rowid AS r, id, json_extract(conversation_json,'$.title') AS title, json_extract(conversation_json,'$.createdAt') AS createdAt
-          FROM conversations WHERE workspace_id=?1 ORDER BY rowid DESC LIMIT ?3)
-        SELECT id, title, createdAt,
-          (SELECT text FROM messages WHERE conversation_id=recent.id AND ${messageMatches} ORDER BY id DESC LIMIT 1) AS text
-        FROM recent ORDER BY r DESC`,
+        `SELECT id, json_extract(conversation_json,'$.title') AS title, json_extract(conversation_json,'$.createdAt') AS createdAt,
+          (SELECT text FROM messages WHERE conversation_id=conversations.id AND ${messageMatches} ORDER BY id DESC LIMIT 1) AS text
+        FROM conversations WHERE workspace_id=?1 ORDER BY rowid DESC`,
       )
-      .all(workspaceId, text, limit) as { id: string; title: string; createdAt: string; text: string | null }[];
+      .iterate(workspaceId, text) as Iterable<{ id: string; title: string; createdAt: string; text: string | null }>;
   }
   saveTask(task: Task) {
     const serializedTask = JSON.stringify({ ...task, name: normalizeAgentName(task.name) ?? agentName(task) });

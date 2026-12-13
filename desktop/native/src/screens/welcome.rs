@@ -42,6 +42,8 @@ pub struct Welcome {
 
 impl EventEmitter<WelcomeEvent> for Welcome {}
 
+use crate::design::i18n::LANGUAGES;
+
 impl Welcome {
     pub fn new(model: Entity<Model>, step: Step, cx: &mut Context<Self>) -> Self {
         let _events = cx.subscribe(&model, |_, _, event: &ModelEvent, cx| {
@@ -121,7 +123,6 @@ impl Welcome {
         Button::new("welcome-folder")
             .primary()
             .small()
-            .rounded_full()
             .h(theme.control.xs)
             .mt(px(20.))
             .w_full()
@@ -136,7 +137,6 @@ impl Welcome {
         Button::new("welcome-file")
             .secondary()
             .small()
-            .rounded_full()
             .h(theme.control.xs)
             .mt(px(8.))
             .w_full()
@@ -166,7 +166,7 @@ impl Welcome {
                 .items_center()
                 .gap(px(12.))
                 .px(px(8.))
-                .rounded_full()
+                .rounded(theme.radius_md)
                 .hover(move |style| style.bg(hover))
                 .on_click(move |_, window, cx| run_command(&model, "workspaceOpen", json!({ "path": path }), window, cx))
                 .child(div().flex_shrink_0().child(recent.name.clone()))
@@ -314,19 +314,12 @@ fn pitch(locale: &str, art: Art, theme: &Theme) -> Div {
 }
 
 impl Welcome {
-    fn language_option(&self, id: &'static str, name: &'static str, locale: &str, theme: &Theme) -> Stateful<Div> {
+    fn language_picker(&self, locale: &str, theme: &Theme) -> Div {
         let model = self.model.clone();
-        let current = locale == id;
-        div()
-            .id(id)
-            .h(theme.control.xs)
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .when(current, |el| el.bg(theme.active).text_color(theme.fg))
-            .on_click(move |_, window, cx| run_command(&model, "setLocale", json!({ "locale": id }), window, cx))
-            .child(name)
+        let selected = LANGUAGES.into_iter().map(|(id, _)| id).find(|id| *id == locale);
+        kit::segmented("welcome-language", &LANGUAGES, selected, theme, move |id, window, cx| {
+            run_command(&model, "setLocale", json!({ "locale": id }), window, cx)
+        })
     }
 
     fn footer(&self, version: &str, locale: &str, theme: &Theme) -> Div {
@@ -341,18 +334,7 @@ impl Welcome {
             .text_size(theme.text_xs.size)
             .text_color(theme.subtle)
             .child(format!("v{version}"))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(2.))
-                    .p(px(1.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.line)
-                    .bg(theme.surface)
-                    .child(self.language_option("pt", "Português", locale, theme))
-                    .child(self.language_option("en", "English", locale, theme)),
-            )
+            .child(self.language_picker(locale, theme))
     }
 }
 

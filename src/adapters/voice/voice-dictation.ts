@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { t } from "../../i18n/core";
 import { namedTool } from "../process/process-name";
+import { DictationPreview } from "./dictation-preview";
 import { voiceSetting } from "./voice-settings";
 import type { VoiceSettings } from "../../domain/voice";
 import {
@@ -15,6 +16,7 @@ import {
 } from "./voice-process";
 import {
   managedRecognition,
+  previewSpeech,
   transcribe,
   warmRecognition,
 } from "./voice-recognition";
@@ -106,10 +108,14 @@ export function recorderCommands(): string[][] {
 export interface DictationOptions {
   onLevel?: (level: number) => void;
   onSpeech?: () => void;
+  onListeningPause?: () => void;
+  onSpeechResumed?: () => void;
+  allowHesitation?: boolean;
   untilSilence?: boolean;
   onRecorded?: () => void;
   hold?: boolean;
   onPiece?: (text: string) => void;
+  onPreview?: (text: string) => void;
 }
 
 export interface Dictation {
@@ -128,16 +134,33 @@ const minimumPieceBytes = () =>
     voiceNumberFromEnv("CODEBUN_STT_PIECE_S", 4),
   );
 
-async function recognizePcm(
+const previewIntervalMs = 600;
+const previewIntervalBytes = (previewIntervalMs / PCM_FRAME_MS) * PCM_FRAME_BYTES;
+const previewWindowSeconds = 8;
+const pcmBytesPerSecond = PCM_SAMPLE_RATE * 2;
+const previewWindowBytes = pcmBytesPerSecond * previewWindowSeconds;
+
+export function endsInHesitation(text: string) {
+  return /(?:…|\.{3}|(?:^|\s)(?:h+m+|u+h+|u+m{2,}|tipo|por exemplo|eu queria|deixa eu ver|como é que|i mean|let me think|for example)[,.]?)\s*$/iu.test(text);
+}
+
+function recentAudio(frames: Buffer[]) {
+  let start = frames.length;
+  let bytes = 0;
+  while (start > 0 && bytes < previewWindowBytes)
+    bytes += frames[--start]!.length;
+  return Buffer.concat(frames.slice(start)).subarray(-previewWindowBytes);
+}
+
+async function withRecognitionWave<Transcript>(
   pcm: Buffer,
-  language: string | undefined,
-  workers: AudioWorkers,
+  recognize: (file: string) => Promise<Transcript>,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "codebun-voice-"));
   try {
     const file = join(directory, "audio.wav");
     await writeFile(file, wav(recognitionAudio(pcm)), { mode: 0o600 });
-    return await transcribe(file, language, workers);
+    return await recognize(file);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -239,6 +262,9 @@ class DictationRecording {
   private quietFrames = 0;
   private hasSpeechInPiece = false;
   private recordedBytes = 0;
+  private lastPreviewBytes = 0;
+  private isPreviewPending = false;
+  private dictationPreview = new DictationPreview();
   private dictationResult = Promise.withResolvers<string>();
   private pendingFrames: Buffer[] = [];
   private pendingBytes = 0;
@@ -246,6 +272,7 @@ class DictationRecording {
   private peakLevel = 0;
   private lastLevelReport = 0;
   private isRecordingFinished = false;
+  private acknowledgement: "available" | "playing" | "finished" = "available";
   private stallTimer: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -313,10 +340,7 @@ class DictationRecording {
     )
       return this.dictationResult.resolve("");
     this.options.onRecorded?.();
-    if (hasAudibleTail)
-      this.pieceTranscripts.push(
-        recognizePcm(pcm, this.settings?.language, this.workers),
-      );
+    if (hasAudibleTail) this.pieceTranscripts.push(this.transcribeAudio(pcm));
     this.dictationResult.resolve(
       Promise.all(this.pieceTranscripts.slice(this.deliveredPieceCount)).then(
         (texts) => texts.filter(Boolean).join(" "),
@@ -324,17 +348,58 @@ class DictationRecording {
     );
   }
 
-  private enqueueTranscriptPiece(nextFrames: Buffer) {
-    const piece = recognizePcm(
-      Buffer.concat(this.pendingFrames),
-      this.settings?.language,
-      this.workers,
+  private transcribeAudio(pcm: Buffer) {
+    return withRecognitionWave(pcm, (file) =>
+      transcribe(file, this.settings?.language, this.workers),
     );
-    [this.pendingFrames, this.pendingBytes, this.hasSpeechInPiece] = [
-      [nextFrames],
-      nextFrames.length,
-      false,
-    ];
+  }
+
+  private previewPendingSpeech() {
+    const { onPreview } = this.options;
+    const speechEnd = this.recordedBytes - this.quietFrames * PCM_FRAME_BYTES;
+    if (
+      !onPreview ||
+      this.isPreviewPending ||
+      !this.hasSpeechInPiece ||
+      !this.segmenter.heard ||
+      speechEnd - this.lastPreviewBytes < previewIntervalBytes ||
+      this.deliveredPieceCount !== this.pieceTranscripts.length ||
+      !managedRecognition()
+    )
+      return;
+    this.lastPreviewBytes = speechEnd;
+    if (!this.workers.recognizer)
+      warmRecognition(undefined, this.options.hold, this.workers);
+    if (!this.workers.recognizer) return;
+    const pieceIndex = this.pieceTranscripts.length;
+    const audio = recentAudio(this.pendingFrames);
+    const window = {
+      start: (this.pendingBytes - audio.length) / pcmBytesPerSecond,
+      end: this.pendingBytes / pcmBytesPerSecond,
+    };
+    this.isPreviewPending = true;
+    void withRecognitionWave(audio, (file) =>
+      previewSpeech(file, this.workers),
+    )
+      .catch(() => undefined)
+      .then((speech) => {
+        this.isPreviewPending = false;
+        if (!speech?.text || this.isRecordingFinished || this.pieceTranscripts.length !== pieceIndex) return;
+        if (this.options.untilSilence) {
+          if (this.options.allowHesitation && endsInHesitation(speech.text))
+            this.segmenter.expectContinuation();
+          return onPreview(window.start > 0 ? `… ${speech.text}` : speech.text);
+        }
+        const text = this.dictationPreview.revise(speech, window);
+        if (text) onPreview(text);
+      });
+  }
+
+  private enqueueTranscriptPiece(nextFrames: Buffer) {
+    const piece = this.transcribeAudio(Buffer.concat(this.pendingFrames));
+    this.dictationPreview = new DictationPreview();
+    this.pendingFrames = [nextFrames];
+    this.pendingBytes = nextFrames.length;
     this.pieceTranscripts.push(piece);
     piece.catch(() => {});
     const index = this.pieceTranscripts.length;
@@ -353,6 +418,20 @@ class DictationRecording {
         );
   }
 
+  private trackSpeechLevel(level: number, offset: number) {
+    this.peakLevel = Math.max(this.peakLevel, level);
+    const isSpeech = level > this.speechThreshold;
+    if (isSpeech && this.acknowledgement === "playing") {
+      this.acknowledgement = "finished";
+      this.options.onSpeechResumed?.();
+    }
+    this.quietFrames = isSpeech ? 0 : this.quietFrames + 1;
+    if (isSpeech && !this.hasSpeechInPiece) {
+      this.hasSpeechInPiece = true;
+      this.lastPreviewBytes = this.recordedBytes + offset;
+    }
+  }
+
   private scanAudioFrames(samples: Buffer, completeFrameBytes: number) {
     let hasReachedSilence = false;
     let pieceEndOffset: number | undefined;
@@ -368,10 +447,7 @@ class DictationRecording {
       const level = loudness(
         samples.subarray(offset, offset + PCM_FRAME_BYTES),
       );
-      this.peakLevel = Math.max(this.peakLevel, level);
-      this.quietFrames =
-        level > this.speechThreshold ? 0 : this.quietFrames + 1;
-      this.hasSpeechInPiece ||= level > this.speechThreshold;
+      this.trackSpeechLevel(level, offset);
       if (
         canTranscribePieces &&
         pieceEndOffset === undefined &&
@@ -379,8 +455,10 @@ class DictationRecording {
         this.quietFrames * PCM_FRAME_MS >= minimumPieceSilenceMs &&
         this.pendingBytes + offset + PCM_FRAME_BYTES >=
           (this.options.untilSilence ? minimumCallPieceBytes : minimumPieceBytes())
-      )
+      ) {
         pieceEndOffset = offset + PCM_FRAME_BYTES;
+        this.hasSpeechInPiece = false;
+      }
       const hasDetectedSpeech = this.segmenter.heard;
       hasReachedSilence = this.segmenter.push(level) || hasReachedSilence;
       if (!hasDetectedSpeech && this.segmenter.heard) this.options.onSpeech?.();
@@ -404,6 +482,13 @@ class DictationRecording {
       this.lastLevelReport = Date.now();
       this.peakLevel = 0;
     }
+  }
+
+  private signalListeningPause() {
+    if (!this.options.untilSilence || !this.options.onListeningPause) return;
+    if (this.acknowledgement !== "available" || !this.segmenter.isListeningPause) return;
+    this.acknowledgement = "playing";
+    this.options.onListeningPause();
   }
 
   private acceptAudioChunk(chunk: Buffer) {
@@ -442,5 +527,9 @@ class DictationRecording {
         maxRecordingBytes
     )
       this.finish(true);
+    else {
+      this.signalListeningPause();
+      this.previewPendingSpeech();
+    }
   }
 }

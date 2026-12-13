@@ -107,7 +107,7 @@ struct ProblemsPanel {
     model: Entity<Model>,
     workspace: String,
     root: String,
-    is_portuguese: bool,
+    ui_locale: &'static str,
     problems: Problems,
     diagnostic_rows: std::rc::Rc<Vec<DiagnosticRow>>,
     load: Option<Task<()>>,
@@ -118,13 +118,13 @@ const LSP_WARNING_SEVERITY: u8 = 2;
 const LSP_INFORMATION_SEVERITY: u8 = 3;
 const LSP_HINT_SEVERITY: u8 = 4;
 
-fn diagnostic_scope(model: &Model) -> (String, String, bool) {
+fn diagnostic_scope(model: &Model) -> (String, String, &'static str) {
     let workspace = model.store.workspace_scope();
     let root = workspace.active_folder().and_then(|folder| folder["path"].as_str());
     (
         workspace.id().to_owned(),
         root.unwrap_or_default().to_owned(),
-        model.store.locale() == "pt",
+        model.store.locale(),
     )
 }
 
@@ -143,19 +143,19 @@ impl ProblemsPanel {
             }
             _ => {}
         });
-        let (workspace, root, is_portuguese) = diagnostic_scope(model.read(cx));
-        let mut this = Self { model, workspace, root, is_portuguese, problems: Problems::default(), diagnostic_rows: Default::default(), load: None, _events };
+        let (workspace, root, ui_locale) = diagnostic_scope(model.read(cx));
+        let mut this = Self { model, workspace, root, ui_locale, problems: Problems::default(), diagnostic_rows: Default::default(), load: None, _events };
         this.request_initial_diagnostics(cx);
         this
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let (workspace, root, is_portuguese) = diagnostic_scope(self.model.read(cx));
+        let (workspace, root, ui_locale) = diagnostic_scope(self.model.read(cx));
         let has_workspace_changed = workspace != self.workspace;
-        if !has_workspace_changed && root == self.root && is_portuguese == self.is_portuguese {
+        if !has_workspace_changed && root == self.root && ui_locale == self.ui_locale {
             return;
         }
-        (self.workspace, self.root, self.is_portuguese) = (workspace, root, is_portuguese);
+        (self.workspace, self.root, self.ui_locale) = (workspace, root, ui_locale);
         if has_workspace_changed {
             self.request_initial_diagnostics(cx);
         }
@@ -186,7 +186,7 @@ impl Render for ProblemsPanel {
         let theme = Theme::global(cx);
         let base = div().size_full().p(px(4.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line);
         if self.diagnostic_rows.is_empty() {
-            let text = pick(if self.is_portuguese { "pt" } else { "en" }, "Nenhum problema", "No problems");
+            let text = pick(self.ui_locale, "Nenhum problema", "No problems");
             return base.child(div().p(px(8.)).text_color(theme.subtle).child(text));
         }
         let diagnostic_rows = self.diagnostic_rows.clone();

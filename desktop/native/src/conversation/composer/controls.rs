@@ -1,6 +1,7 @@
 use crate::design::i18n::effort_label;
 use crate::design::kit;
 use gpui_kit::base::A11yDisabledExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use super::*;
 use super::steer;
@@ -201,7 +202,7 @@ impl Composer {
                             .py(px(4.))
                             .child(kit::icon(glyph, theme.icon.sm, theme.muted))
                             .child(div().child(label).child(
-                                div().text_size(theme.text_xs.size).text_color(theme.subtle).child(hint),
+                                div().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(hint),
                             ))
                     })
                     .accessibility_label(format!("{label} — {hint}"));
@@ -215,6 +216,76 @@ impl Composer {
             });
             items.into_iter().fold(menu.check_side(Side::Right), PopupMenu::item)
         }
+    }
+
+    fn render_stop(&self, filled: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (background, foreground, hover) = if filled {
+            (theme.hover, theme.fg, theme.active)
+        } else {
+            (theme.accent, theme.on_accent, theme.accent_hover)
+        };
+        let locale = &self.view.locale;
+        let label = if self.view.cancelling {
+            pick(locale, "Interrompendo…", "Stopping…")
+        } else if filled {
+            pick(locale, "Interromper execução", "Stop work")
+        } else {
+            pick(locale, "Interromper execução (Esc)", "Stop work (Esc)")
+        };
+        pill("composer-stop", theme.control.sm)
+            .role(Role::Button)
+            .aria_label(label)
+            .rounded(theme.radius)
+            .bg(background)
+            .text_color(foreground)
+            .hover(move |style| style.bg(hover))
+            .child(div().size(theme.icon.xs).rounded(theme.radius_sm).bg(foreground))
+            .tooltip(tip(label))
+            .when(self.view.cancelling, |button| button.opacity(0.5))
+            .when(!self.view.cancelling, |button| {
+                focus_toolbar_button(button, theme, background)
+                    .on_click(cx.listener(|this, _, window, cx| this.stop_work(window, cx)))
+            })
+            .a11y_disabled(self.view.cancelling)
+    }
+
+    fn send_options(&self, draft: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let can_steer = !draft.trim().is_empty() && self.extras.pending.is_empty()
+            && steer::steer_command(&self.view, draft, &self.attachments).is_some();
+        let can_interrupt = self.can_interrupt_and_send(draft);
+        if !can_steer && !can_interrupt {
+            return None;
+        }
+        let locale = self.view.locale.clone();
+        let label = pick(&locale, "Opções de envio", "Send options");
+        let composer = cx.entity().downgrade();
+        Some(Button::new("composer-send-options")
+            .ghost()
+            .with_size(theme.control.sm)
+            .accessibility_label(label)
+            .icon(icon("ChevronUp", theme.icon.sm))
+            .tooltip(label)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu: PopupMenu, _, _| {
+                let steer_composer = composer.clone();
+                let interrupt_composer = composer.clone();
+                menu
+                    .when(can_steer, |menu| {
+                        menu.item(crate::shell::entry(
+                            pick(&locale, "Direcionar agora", "Steer now"),
+                            "Ctrl+Enter",
+                            None,
+                            move |window, cx| {
+                                let _ = steer_composer.update(cx, |this, cx| this.send_now(window, cx));
+                            },
+                        ))
+                    })
+                    .when(can_interrupt, |menu| menu.item(PopupMenuItem::new(
+                        pick(&locale, "Interromper e enviar", "Interrupt and send"),
+                    ).on_click(move |_, window, cx| {
+                        let _ = interrupt_composer.update(cx, |this, cx| this.interrupt_and_send(window, cx));
+                    })))
+            })
+            .into_any_element())
     }
 
     pub(super) fn toolbar(&mut self, filled: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -235,10 +306,17 @@ impl Composer {
             .child(attach)
             .child(controls)
             .child(div().flex_1());
-        if view.switching {
+        if view.switching || self.priority_send.is_some() {
+            let status = if view.switching {
+                pick(locale, "Trocando de agente…", "Switching agent…")
+            } else {
+                pick(locale, "Confirmando mensagem na fila…", "Confirming queued message…")
+            };
             bar = bar.child(
                 div()
-                    .id("composer-switching")
+                    .id("composer-pending")
+                    .role(Role::Status)
+                    .aria_label(status)
                     .flex_shrink_0()
                     .child(
                         Spinner::new()
@@ -246,33 +324,11 @@ impl Composer {
                             .with_size(theme.icon.sm)
                             .color(theme.subtle),
                     )
-                    .tooltip(tip(pick(locale, "Trocando de agente…", "Switching agent…"))),
+                    .tooltip(tip(status)),
             );
         }
         bar = bar.children(unblock);
-        let stop = view.working.then(|| {
-            let (background, foreground, hover) = if filled {
-                (theme.hover, theme.fg, theme.active)
-            } else {
-                (theme.accent, theme.on_accent, theme.accent_hover)
-            };
-            let label = pick(locale, "Parar (Esc)", "Stop (Esc)");
-            pill("composer-stop", theme.control.sm)
-                .role(Role::Button)
-                .aria_label(label)
-                .rounded(theme.radius)
-                .bg(background)
-                .text_color(foreground)
-                .hover(move |style| style.bg(hover))
-                .child(div().size(px(10.)).rounded(px(2.)).bg(foreground))
-                .tooltip(tip(label))
-                .map(|this| match view.cancelling {
-                    true => this.opacity(0.5),
-                    false => focus_toolbar_button(this, &theme, background)
-                        .on_click(cx.listener(|this, _, window, cx| this.run("stopSessionWork", Value::Null, window, cx))),
-                })
-                .a11y_disabled(view.cancelling)
-        });
+        let stop = view.working.then(|| self.render_stop(filled, &theme, cx));
         bar = bar.child(self.mic(&theme, cx));
         if !filled {
             return bar.children(stop);
@@ -287,7 +343,7 @@ impl Composer {
         } else {
             (theme.hover, theme.fg)
         };
-        let queue = view.busy && !draft.starts_with("/btw");
+        let queue = queues_draft(view, &draft, &self.attachments);
         let label = if view.switching {
             pick(locale, "Preparando o agente…", "Preparing the agent…")
         } else if view.connected && !view.is_principal_connected {
@@ -297,16 +353,7 @@ impl Composer {
         } else {
             pick(locale, "Enviar (Enter)", "Send (Enter)")
         };
-        let steer_label = pick(locale, "Enviar agora (Ctrl+Enter)", "Send now (Ctrl+Enter)");
-        let steer = (steer::steer_command(view, &draft, &self.attachments).is_some()).then(|| {
-            focus_toolbar_button(ghost_pill_button("composer-steer", theme.control.sm, &theme), &theme, theme.raised)
-                .role(Role::Button)
-                .aria_label(steer_label)
-                .child(icon("Send", theme.icon.md))
-                .tooltip(tip(steer_label))
-                .on_click(cx.listener(|this, _, window, cx| this.send_now(window, cx)))
-        });
-        bar.children(steer).child(
+        bar.children(self.send_options(&draft, &theme, cx)).child(
             pill("composer-send", theme.control.sm)
                 .role(Role::Button)
                 .aria_label(label)
@@ -343,8 +390,8 @@ fn render_model_badge(glyph: &str, label: &str, color: Hsla, background: Hsla, t
         .rounded(theme.radius_sm)
         .bg(background)
         .px(px(4.))
-        .text_size(px(11.))
-        .line_height(px(16.))
+        .text_size(theme.text_xs.size)
+        .line_height(theme.text_xs.line)
         .text_color(color)
         .child(icon(glyph, theme.icon.xs))
         .child(div().font(theme.prose_font()).child(label.to_owned()))

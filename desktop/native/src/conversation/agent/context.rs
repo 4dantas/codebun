@@ -25,10 +25,7 @@ pub fn is_long(text: &str) -> bool {
 }
 
 pub fn is_image(name: &str) -> bool {
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"]
-        .iter()
-        .any(|known| extension.eq_ignore_ascii_case(known))
+    crate::conversation::media::picture_format(name).is_some()
 }
 
 pub fn merge_attachments(current: &mut Vec<Value>, incoming: impl IntoIterator<Item = Value>) {
@@ -82,7 +79,11 @@ pub fn message_draft(text: &str) -> Value {
 }
 
 pub fn quote_draft(id: i64, text: &str, locale: &str) -> Value {
-    let (name, source) = if locale == "pt" {
+    let (name, source) = if locale == "es" {
+        (format!("Cita · mensaje {id}"), format!("Fragmento del mensaje {id}:"))
+    } else if locale == "fr" {
+        (format!("Citation · message {id}"), format!("Extrait du message {id} :"))
+    } else if locale == "pt" {
         (format!("Citação · mensagem {id}"), format!("Trecho da mensagem {id}:"))
     } else {
         (format!("Quote · message {id}"), format!("Excerpt from message {id}:"))
@@ -214,7 +215,7 @@ pub fn file_size(bytes: usize, locale: &str) -> String {
     };
     let text = format!("{value:.1}");
     let text = text.strip_suffix(".0").unwrap_or(&text);
-    let text = if locale == "pt" { text.replace('.', ",") } else { text.to_owned() };
+    let text = if locale != "en" { text.replace('.', ",") } else { text.to_owned() };
     format!("{text} {unit}")
 }
 

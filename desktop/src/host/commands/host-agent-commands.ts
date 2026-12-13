@@ -4,7 +4,7 @@ import {
   type EngineId,
   type NativeResource,
 } from "../../../../src/domain/types";
-import { t } from "../../../../src/i18n/core";
+import { t, textIn } from "../../../../src/i18n/core";
 import {
   buildProxySnippet,
   connectExternalTarget,
@@ -197,9 +197,7 @@ export function agentToolCommands<Session extends DesktopSession>(
     codegraphInitialize: ({ rootId }) => {
       if (context.isWelcomeScreen)
         throw new Error(
-          context.locale === "pt"
-            ? "Abra um projeto antes de indexar."
-            : "Open a project before indexing.",
+          textIn(context.locale, "host.indexProject"),
         );
       return context.managedTools.codegraph.getTool().initialize(context.project(rootId).path);
     },
@@ -209,6 +207,7 @@ export function agentToolCommands<Session extends DesktopSession>(
       codegraph.cancelInitialize(root);
       return codegraph.status(root);
     },
+    rtkStatus: () => context.refreshRtk(),
     setRtk: ({ enabled }) =>
       context.managedTools.rtk.getTool().setEnabled(enabled === true),
     rtkConfigure: async ({ engine }) => {

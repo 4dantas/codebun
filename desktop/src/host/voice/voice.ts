@@ -15,7 +15,6 @@ import { playTone, type Tone } from "../../../../src/adapters/voice/tones";
 import {
   installVoice,
   createVoiceAudio,
-  speakable,
   spokenLanguage,
   voiceDefaults,
   voiceDownloadSize,
@@ -25,11 +24,12 @@ import {
   voiceSettings,
   voiceSupported,
   type Dictation,
+  type DictationOptions,
   type Speech,
 } from "../../../../src/adapters/voice/voice";
 import type { VoiceSettings } from "../../../../src/domain/voice";
 import { runReportingErrors } from "../composition/run-reporting-errors";
-import { CallSpeechPlayback } from "./call-speech";
+import { CallReply } from "./call-reply";
 import { isFarewell } from "../../../../src/adapters/voice/voice-farewell";
 import type { Locale } from "../../../../src/i18n";
 import type { Events, TranscriptDelta, VoiceState } from "../../contracts/protocol";
@@ -59,6 +59,7 @@ export interface VoiceHost {
   level(microphoneLevel: number): void;
   speech(caption: Events["callSpeech"]): void;
   hearing(text: string): void;
+  dictationPreview(text: string): void;
   piece(text: string): void;
   toast(kind: "info" | "error", text: string): void;
   core(): Coordinator;
@@ -80,23 +81,25 @@ interface Call {
   microphone?: Promise<Dictation>;
   hasHeardSpeech?: boolean;
   heardPieces: string[];
-  speech?: { audio: Speech; playback: CallSpeechPlayback };
+  hearing?: string;
+  reply?: CallReply;
   activeTone?: Tone;
+  feedbackTone?: Tone;
   thinkingTimer?: ReturnType<typeof setTimeout>;
   onCallNotice: () => void;
 }
 
 const installProgressIntervalMs = 100;
 const hangupToneLimitMs = 2000;
-const thinkingToneLimitMs = 1000;
+const feedbackToneLimitMs = 1000;
 const callTranscriptRows = 200;
 const spokenCharacterLimits = { normal: 900, short: 200 };
 
 export const callTimings = {
   ringWait: 300,
   answerWait: 400,
-  thinkAfter: 1200,
-  thinkEvery: 2500,
+  thinkAfter: 180,
+  thinkEvery: 2000,
 };
 
 const callAgentKey = "desktop:callAgent";
@@ -255,6 +258,9 @@ export class Voice {
         this.engine.startDictation({
           onLevel: (level) => {
             if (isCurrent()) this.host.level(level);
+          },
+          onPreview: (text) => {
+            if (isCurrent() && !session.stopping) this.host.dictationPreview(text);
           },
           onPiece: (text) => {
             if (!isCurrent()) return;
@@ -479,7 +485,8 @@ export class Voice {
     call.activeTone = undefined;
     call.answeredAt = Date.now();
     core.on("callNotice", call.onCallNotice);
-    this.speak(call, randomPhrasing("call.greeting"));
+    this.silenceCall(call);
+    this.createReply(call).finish(randomPhrasing("call.greeting"), null);
   }
 
   private async openAttendant(call: Call, effort?: string) {
@@ -530,9 +537,9 @@ export class Voice {
   callInterrupt() {
     const call = this.call;
     if (!call || call.state === "connecting") return;
-    const wasThinking = call.state === "thinking";
+    const hasPendingTurn = !!call.core.attendant?.busy;
     this.silenceCall(call);
-    if (!wasThinking) return this.resumeListening(call);
+    if (!hasPendingTurn) return this.resumeListening(call);
     const generation = this.callGeneration;
     this.runReportingErrors(async () => {
       try {
@@ -550,12 +557,17 @@ export class Voice {
     const call = this.call;
     if (!call || call.muted === muted) return;
     call.muted = muted;
-    if (muted && call.state === "transcribing") {
-      this.silenceCall(call);
-      call.state = "listening";
-    } else if (muted && call.state === "listening") this.silenceCall(call);
-    this.host.changed();
-    if (call.state === "listening") this.resumeListening(call);
+    if (call.state !== "listening") return this.host.changed();
+    const microphone = call.microphone;
+    if (muted && call.hasHeardSpeech && microphone) {
+      this.runReportingErrors(async () => {
+        const dictation = await microphone;
+        if (call.microphone === microphone) await dictation.stop();
+      });
+      return this.host.changed();
+    }
+    if (muted) this.silenceCall(call);
+    this.resumeListening(call);
   }
 
   rows(): TranscriptDelta | undefined {
@@ -625,15 +637,28 @@ export class Voice {
     call.microphone = undefined;
     call.hasHeardSpeech = false;
     this.hearPieces(call, []);
-    const speech = call.speech;
-    call.speech = undefined;
-    speech?.audio.stop();
-    speech?.playback.stop();
+    call.reply?.stop();
+    call.reply = undefined;
     this.stopThinking(call);
+  }
+
+  private stopFeedback(call: Call) {
+    call.feedbackTone?.stop(true);
+    call.feedbackTone = undefined;
+  }
+
+  private playFeedback(call: Call, name: "thinking" | "listening") {
+    this.stopFeedback(call);
+    const tone = (call.feedbackTone = this.engine.tone(name));
+    this.runReportingErrors(async () => {
+      await waitForToneOrCut(tone, feedbackToneLimitMs);
+      if (call.feedbackTone === tone) call.feedbackTone = undefined;
+    });
   }
 
   private startThinking(call: Call) {
     if (call.thinkingTimer) return;
+    this.stopFeedback(call);
     const generation = this.callGeneration;
     const scheduleThinkingTone = (wait: number) => {
       call.thinkingTimer = setTimeout(
@@ -642,10 +667,7 @@ export class Voice {
             if (generation !== this.callGeneration || call !== this.call)
               return;
             scheduleThinkingTone(callTimings.thinkEvery);
-            return waitForToneOrCut(
-              this.engine.tone("thinking"),
-              thinkingToneLimitMs,
-            );
+            this.playFeedback(call, "thinking");
           }),
         wait,
       );
@@ -654,6 +676,7 @@ export class Voice {
   }
 
   private stopThinking(call: Call) {
+    this.stopFeedback(call);
     clearTimeout(call.thinkingTimer);
     call.thinkingTimer = undefined;
   }
@@ -678,23 +701,27 @@ export class Voice {
     this.resumeListening(call);
   }
 
-  private hearPieces(call: Call, pieces: string[]) {
-    if (!call.heardPieces.length && !pieces.length) return;
+  private hearPieces(call: Call, pieces: string[], preview = "") {
     call.heardPieces = pieces;
-    this.host.hearing(pieces.join(" "));
+    const hearing = [...pieces, preview].filter(Boolean).join(" ");
+    if (hearing === (call.hearing ?? "")) return;
+    call.hearing = hearing;
+    this.host.hearing(hearing);
   }
 
-  private async listen(call: Call) {
-    const generation = this.callGeneration;
-    const isCurrentStep = () =>
-      generation === this.callGeneration && call === this.call;
-    this.hearPieces(call, []);
-    const startingMicrophone = (call.microphone = this.engine.startDictation({
+  private callRecordingOptions(call: Call, isCurrentStep: () => boolean): DictationOptions {
+    return {
       untilSilence: true,
+      allowHesitation:
+        !this.readPreference("voice:silenceMs") && !process.env.CODEBUN_VAD_SILENCE_MS,
       hold: true,
       onLevel: (level) => {
         if (!isCurrentStep()) return;
         this.host.level(level);
+      },
+      onPreview: (text) => {
+        if (isCurrentStep() && call.state === "listening")
+          this.hearPieces(call, call.heardPieces, text);
       },
       onPiece: (piece) => {
         if (isCurrentStep()) this.hearPieces(call, [...call.heardPieces, piece]);
@@ -702,23 +729,33 @@ export class Voice {
       onSpeech: () => {
         if (isCurrentStep()) call.hasHeardSpeech = true;
       },
+      onListeningPause: () => {
+        if (isCurrentStep() && call.state === "listening" && !call.muted)
+          this.playFeedback(call, "listening");
+      },
+      onSpeechResumed: () => {
+        if (isCurrentStep() && call.state === "listening") this.stopFeedback(call);
+      },
       onRecorded: () => {
         if (!isCurrentStep()) return;
         call.state = "transcribing";
         this.startThinking(call);
         this.host.changed();
       },
-    }));
-    let dictation: Dictation;
-    try {
-      dictation = await startingMicrophone;
-    } catch (error) {
-      if (isCurrentStep()) this.muteAfterMicrophoneFailure(call, error);
-      return;
-    }
+    };
+  }
+
+  private async listen(call: Call) {
+    this.hearPieces(call, []);
+    const isCurrentStep = (): boolean =>
+      call === this.call && call.microphone === startingMicrophone;
+    const startingMicrophone = this.engine.startDictation(
+      this.callRecordingOptions(call, isCurrentStep),
+    );
+    call.microphone = startingMicrophone;
     let text: string;
     try {
-      text = await dictation.text;
+      text = await (await startingMicrophone).text;
     } catch (error) {
       if (isCurrentStep()) this.muteAfterMicrophoneFailure(call, error);
       return;
@@ -747,22 +784,17 @@ export class Voice {
     call.state = "thinking";
     this.startThinking(call);
     this.host.changed();
+    const reply = this.createReply(call, transcribedSpeech ? undefined : 1);
+    if (transcribedSpeech) reply.observe(call.core);
     this.runReportingErrors(async () => {
-      const answer = await call.core
-        .callTurn(transcribedSpeech)
-        .catch((error) => {
-          if (isCurrentStep()) {
-            this.host.toast("error", errorMessage(error));
-            this.runReportingErrors(() => this.callEnd());
-          }
-        });
-      if (!isCurrentStep()) return;
-      if (answer)
-        this.speak(call, answer, {
-          sentences: transcribedSpeech ? undefined : 1,
-          rowId: this.findSpeechRowId(call, answer),
-        });
-      else this.resumeListening(call);
+      try {
+        const answer = await call.core.callTurn(transcribedSpeech);
+        if (isCurrentStep()) reply.finish(answer, this.findSpeechRowId(call, answer));
+      } catch (error) {
+        if (!isCurrentStep()) return;
+        this.host.toast("error", errorMessage(error));
+        await this.callEnd();
+      }
     });
   }
 
@@ -781,44 +813,30 @@ export class Voice {
     return spokenRow?.id ?? null;
   }
 
-  private speak(
-    call: Call,
-    text: string,
-    { sentences, rowId = null }: { sentences?: number; rowId?: number | null } = {},
-  ) {
-    this.silenceCall(call);
-    const generation = this.callGeneration;
-    call.state = "speaking";
-    this.host.changed();
-    const characterLimit =
-      voiceSetting("detail", this.readPreference) === "normal"
-        ? spokenCharacterLimits.normal
-        : spokenCharacterLimits.short;
-    const script = speakable(text, characterLimit, sentences);
-    const playback = new CallSpeechPlayback(rowId, script, (caption) =>
-      this.host.speech(caption),
-    );
-    const finishSpeaking = (error?: unknown) => {
-      if (generation !== this.callGeneration) return;
-      call.speech = undefined;
-      playback.stop();
-      if (error) this.host.toast("error", errorMessage(error));
-      this.resumeListening(call);
-    };
-    const audio = this.engine.speak(
-      script,
-      this.spokenLanguageCode(),
-      {
-        onPiece: (piece) => {
-          if (generation === this.callGeneration)
-            return playback.startPiece(piece);
-        },
+  private createReply(call: Call, sentenceLimit?: number) {
+    const detail = voiceSetting("detail", this.readPreference);
+    const characterLimit = detail === "normal" ? spokenCharacterLimits.normal : spokenCharacterLimits.short;
+    const reply = new CallReply({
+      speak: (text, options) => this.engine.speak(text, this.spokenLanguageCode(), options),
+      caption: (caption) => this.host.speech(caption),
+      speaking: () => {
+        this.stopThinking(call);
+        this.hearPieces(call, []);
+        call.state = "speaking";
+        this.host.changed();
       },
-    );
-    call.speech = { audio, playback };
-    void audio.done.then(
-      () => this.runReportingErrors(finishSpeaking),
-      (error) => this.runReportingErrors(() => finishSpeaking(error)),
-    );
+      waiting: () => {
+        call.state = "thinking";
+        this.startThinking(call);
+        this.host.changed();
+      },
+      finished: (error) => {
+        call.reply = undefined;
+        if (error) this.host.toast("error", errorMessage(error));
+        this.resumeListening(call);
+      },
+    }, characterLimit, sentenceLimit);
+    call.reply = reply;
+    return reply;
   }
 }

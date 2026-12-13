@@ -11,7 +11,7 @@ use crate::design::theme::Theme;
 impl Files {
     pub(super) fn pane(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::global(cx).clone();
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let group = &self.panes.groups[index];
         let mut strip = div()
             .id(("tab-strip", index))
@@ -26,14 +26,14 @@ impl Files {
             .border_color(theme.line_subtle)
             .overflow_x_scroll();
         for (position, path) in group.tabs.iter().enumerate() {
-            let chip = self.tab_chip(index, position, path, is_portuguese, &theme, cx);
+            let chip = self.tab_chip(index, position, path, ui_locale, &theme, cx);
             strip = strip.child(with_tab_menu(chip, group.tabs.clone(), path.clone(), cx));
         }
         let close_bar = self
             .tab_awaiting_close_answer
             .clone()
             .filter(|path| group.tabs.contains(path))
-            .map(|path| self.close_question(path, is_portuguese, &theme, cx));
+            .map(|path| self.close_question(path, ui_locale, &theme, cx));
         let body = group.active.as_ref().and_then(|path| self.tabs.get(path)).cloned();
         div()
             .id(("pane", index))
@@ -60,7 +60,7 @@ impl Files {
         self.reveal_current_in_explorer(cx);
     }
 
-    fn tab_chip(&self, index: usize, position: usize, path: &str, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tab_chip(&self, index: usize, position: usize, path: &str, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let group = &self.panes.groups[index];
         let name = basename(path).to_owned();
         let active = group.active.as_deref() == Some(path);
@@ -82,27 +82,29 @@ impl Files {
             .max_w(px(288.))
             .rounded(theme.radius_md)
             .border_1()
-            .border_color(if active { theme.line } else { theme.surface })
+            .border_color(if active { theme.line } else { transparent_black() })
             .cursor_pointer()
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .text_color(if active { theme.fg } else { theme.muted })
-            .when(active, |this| this.bg(theme.app))
-            .when(!active, |this| this.hover(|style| style.bg(theme.hover).text_color(theme.fg)))
+            .when(active, |this| this.bg(theme.chrome))
+            .hover(|style| style.bg(theme.hover).text_color(theme.fg))
+            .active(|style| style.bg(theme.active))
             .tooltip(crate::design::key_badge::tooltip(match (preview, dirty) {
-                (true, _) => format!("{} — {}", abbreviate_home(path), text::preview_help(is_portuguese)),
-                (false, true) => format!("{} — {}", abbreviate_home(path), text::tab_unsaved(is_portuguese)),
+                (true, _) => format!("{} — {}", abbreviate_home(path), text::preview_help(ui_locale)),
+                (false, true) => format!("{} — {}", abbreviate_home(path), text::tab_unsaved(ui_locale)),
                 (false, false) => abbreviate_home(path),
             }))
             .child(file_icon(&name, theme.icon.sm, theme))
             .child(div().truncate().when(preview, |this| this.italic()).child(name.clone()))
             .when(has_duplicate_name, |this| {
-                this.child(div().max_w(px(96.)).truncate().text_size(theme.text_xs.size).text_color(theme.subtle).child(basename(dirname(path)).to_owned()))
+                this.child(div().max_w(px(96.)).truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(basename(dirname(path)).to_owned()))
             })
             .when(dirty, |this| {
                 this.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme.warning))
             })
-            .child(self.tab_close_button(position, path, &name, is_portuguese, theme, cx))
+            .child(self.tab_close_button(position, path, &name, ui_locale, theme, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let panes = if event.click_count() >= 2 { this.panes.pin(&selected_path).show(&selected_path) } else { this.panes.show(&selected_path) };
                 this.apply_panes(panes, window, cx);
@@ -113,28 +115,28 @@ impl Files {
             }))
     }
 
-    fn tab_close_button(&self, position: usize, path: &str, name: &str, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tab_close_button(&self, position: usize, path: &str, name: &str, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let path = path.to_owned();
-        let label = fill(text::tab_close(is_portuguese), &[("name", name)]);
+        let label = fill(text::tab_close(ui_locale), &[("name", name)]);
         kit::icon_button(("tab-close", position), "X", label, theme)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.close_tabs(vec![path.clone()], false, window, cx)))
     }
 
-    fn close_question(&self, path: String, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn close_question(&self, path: String, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = basename(&path).to_owned();
         let (save, discard) = (path.clone(), path.clone());
         ui::bar(
             true,
-            fill(text::close_text(is_portuguese), &[("name", &name)]),
+            fill(text::close_text(ui_locale), &[("name", &name)]),
             vec![
-                button("close-save", text::close_save(is_portuguese), Tone::Default, true, theme)
+                button("close-save", text::close_save(ui_locale), Tone::Default, true, theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.save_then_close(save.clone(), window, cx)))
                 .into_any_element(),
-                button("close-discard", text::close_discard(is_portuguese), Tone::Danger, true, theme)
+                button("close-discard", text::close_discard(ui_locale), Tone::Danger, true, theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.close_tabs(vec![discard.clone()], true, window, cx)))
                     .into_any_element(),
-                button("close-cancel", text::cancel(is_portuguese), Tone::Ghost, true, theme)
+                button("close-cancel", text::cancel(ui_locale), Tone::Ghost, true, theme)
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_close_question(window, cx)))
                     .into_any_element(),
             ],
@@ -170,8 +172,12 @@ impl Files {
 fn with_tab_menu(chip: Stateful<Div>, tabs: Vec<String>, menu_path: String, cx: &mut Context<Files>) -> impl IntoElement + use<> {
     let view = cx.entity().downgrade();
     chip.context_menu(move |menu, _, cx| {
-        let is_portuguese = view.upgrade().is_some_and(|view| view.read(cx).is_portuguese(cx));
-        let preview = view.upgrade().is_some_and(|view| view.read(cx).panes.groups.iter().any(|group| group.preview.as_deref() == Some(&menu_path)));
+        let Some(files) = view.upgrade() else { return menu };
+        let files = files.read(cx);
+        let media = crate::conversation::media::Media::new(&files.model, &menu_path);
+        let menu = media.actions(menu, cx).separator();
+        let ui_locale = files.ui_locale(cx);
+        let preview = files.panes.groups.iter().any(|group| group.preview.as_deref() == Some(&menu_path));
         let close_menu_item = |label: &str, paths: Vec<String>, is_disabled: bool| {
             let view = view.clone();
             PopupMenuItem::new(label.to_owned()).disabled(is_disabled).on_click(move |_, window, cx| {
@@ -183,7 +189,7 @@ fn with_tab_menu(chip: Stateful<Div>, tabs: Vec<String>, menu_path: String, cx: 
         let tabs_to_the_right: Vec<String> = tabs[position + 1..].to_vec();
         let (pin_view, split_view, pin_path, split_path) = (view.clone(), view.clone(), menu_path.clone(), menu_path.clone());
         menu.when(preview, |menu| {
-            menu.item(PopupMenuItem::new(text::pin(is_portuguese)).on_click(move |_, window, cx| {
+            menu.item(PopupMenuItem::new(text::pin(ui_locale)).on_click(move |_, window, cx| {
                 pin_view.update(cx, |this, cx| {
                     let panes = this.panes.pin(&pin_path);
                     this.apply_panes(panes, window, cx)
@@ -191,12 +197,12 @@ fn with_tab_menu(chip: Stateful<Div>, tabs: Vec<String>, menu_path: String, cx: 
                 .ok();
             }))
         })
-        .item(close_menu_item(text::command_close(is_portuguese), vec![menu_path.clone()], false))
-        .item(close_menu_item(text::close_others(is_portuguese), others.clone(), others.is_empty()))
-        .item(close_menu_item(text::close_right(is_portuguese), tabs_to_the_right.clone(), tabs_to_the_right.is_empty()))
-        .item(close_menu_item(text::close_all(is_portuguese), tabs.clone(), false))
+        .item(close_menu_item(text::command_close(ui_locale), vec![menu_path.clone()], false))
+        .item(close_menu_item(text::close_others(ui_locale), others.clone(), others.is_empty()))
+        .item(close_menu_item(text::close_right(ui_locale), tabs_to_the_right.clone(), tabs_to_the_right.is_empty()))
+        .item(close_menu_item(text::close_all(ui_locale), tabs.clone(), false))
         .separator()
-        .item(PopupMenuItem::new(text::split_to(is_portuguese)).on_click(move |_, window, cx| {
+        .item(PopupMenuItem::new(text::split_to(ui_locale)).on_click(move |_, window, cx| {
             split_view.update(cx, |this, cx| {
                 let panes = this.panes.split(Some(&split_path));
                 this.apply_panes(panes, window, cx)

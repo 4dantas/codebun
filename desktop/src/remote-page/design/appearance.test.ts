@@ -2,10 +2,15 @@ import { expect, test } from "bun:test";
 
 const browser = `
   import { strict as assert } from "node:assert";
+  import { defaultThemeId, themeById } from "../../contracts/themes.ts";
   const storageKey = "codebun.appearance";
   const saved = new Map();
   const styles = new Map();
   const classes = new Set();
+  const assertThemeColors = (themeId) => {
+    for (const [name, color] of Object.entries(themeById(themeId).colors))
+      assert.equal(styles.get(\`--color-\${name}\`), color);
+  };
   let themeWrites = 0;
   let focused = true;
   const motion = Object.assign(new EventTarget(), { matches: false });
@@ -67,7 +72,7 @@ test("first paint reads a stored theme ID and falls back for invalid storage", (
     await import("./appearance.ts");
     assert.equal(root.dataset.theme, "dark");
     assert.equal(classes.has("dark"), true);
-    assert.equal(styles.size, 0);
+    assertThemeColors(defaultThemeId);
   `);
 });
 
@@ -114,7 +119,7 @@ test("theme snapshots replace the cached theme on boot and follow host theme cha
     assert.equal(styles.get("--color-app"), "#282a36");
 
     await boot();
-    assert.equal(styles.size, 0);
+    assertThemeColors(defaultThemeId);
     assert.equal(JSON.parse(saved.get(storageKey)), "codebun");
 
     const emitTheme = (active, installed) => bus.emit("snapshot", { themes: { active, installed } });
@@ -130,7 +135,7 @@ test("theme snapshots replace the cached theme on boot and follow host theme cha
     assert.equal(JSON.parse(saved.get(storageKey)), "dracula");
 
     emitTheme("codebun", []);
-    assert.equal(styles.size, 0);
+    assertThemeColors(defaultThemeId);
     assert.equal(JSON.parse(saved.get(storageKey)), "codebun");
 
     emitTheme("codebun-light", []);

@@ -97,7 +97,7 @@ impl TaskDetail {
         row()
             .min_h(theme.control.sm)
             .flex_wrap()
-            .text_size(theme.text_sm.size)
+            .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .text_color(theme.muted)
             .child(
                 row()

@@ -1,3 +1,4 @@
+import type { Locale } from "../../../../src/i18n";
 import { isDeepStrictEqual } from "node:util";
 import type { patchStats } from "../../../../src/application/best-of-n";
 import type { ChangedKeys } from "../../../../src/domain/changed-keys";
@@ -22,6 +23,7 @@ import type {
   SessionsDelta,
   Snapshot,
   SnapshotDelta,
+  TranscriptAppend,
   TranscriptDelta,
 } from "../../contracts/protocol";
 import { Btw } from "./btw";
@@ -39,6 +41,15 @@ interface CollectionVersion {
 export interface SentCollections {
   tasks?: CollectionVersion;
   usage?: CollectionVersion;
+}
+
+export interface TranscriptRead<Session extends DesktopSession> {
+  store: Session["store"];
+  conversationId: string;
+  writes: number;
+  ids: number[];
+  appendableRows: Map<number, Message>;
+  sequence: number;
 }
 
 export interface SessionProjectionContext<Session extends DesktopSession> {
@@ -75,7 +86,7 @@ export interface SessionProjectionContext<Session extends DesktopSession> {
   readonly voice: Voice;
   readonly pendingSettings:
     { core: Session; settings: CommandInput<"configure"> } | undefined;
-  readonly locale: "pt" | "en";
+  readonly locale: Locale;
   readonly isWelcomeScreen: boolean;
   pickerModels: (
     core: Session,
@@ -95,14 +106,7 @@ export interface SessionProjectionContext<Session extends DesktopSession> {
     { patch: string; stats: ReturnType<typeof patchStats> }
   >;
   shouldResetTranscript: boolean;
-  lastTranscriptRead:
-    | {
-        store: Session["store"];
-        conversationId: string;
-        writes: number;
-        ids: number[];
-      }
-    | undefined;
+  lastTranscriptRead: TranscriptRead<Session> | undefined;
 }
 
 export function hasExpiredSnoozes(rows: StoredSession[] | undefined, now = new Date()) {
@@ -336,7 +340,7 @@ export function push<Session extends DesktopSession>(
   const changed = context.delta(context.snapshot(false));
   if (changed) context.options.emit("snapshot", changed);
   const delta = context.transcript();
-  if (delta.reset || delta.rows.length)
+  if (delta.sequence !== undefined)
     context.options.emit("transcript", delta);
   const sessions = sessionsDelta(context, false);
   if (sessions) context.options.emit("sessions", sessions);
@@ -349,40 +353,70 @@ export function transcript<Session extends DesktopSession>(
 ): TranscriptDelta {
   const { store } = context.core;
   const conversationId = context.core.conversation.id;
-  const reset = context.shouldResetTranscript;
-  context.shouldResetTranscript = false;
-  const read =
-    context.lastTranscriptRead?.store === store &&
-    context.lastTranscriptRead.conversationId === conversationId
-      ? context.lastTranscriptRead
-      : undefined;
-  if (!reset && read?.writes === store.writes)
-    return { conversationId, reset, rows: [] };
-  const touched = reset || !read ? undefined : store.touchedSince(read.writes);
-  let rows: Message[];
-  let ids: number[];
-  if (read && touched) {
-    ids = read.ids;
-    const first = ids[0] ?? 0;
-    const last = ids.at(-1) ?? 0;
-    rows = store.transcriptRows(
-      conversationId,
-      touched.filter((id) => id >= first),
-    );
-    for (const { id } of rows) if (id > last) ids.push(id);
-    if (ids.length > principalTranscriptRowLimit) {
-      ids.splice(0, ids.length - principalTranscriptRowLimit);
-      rows = rows.filter((row) => row.id >= ids[0]!);
+  const previous = context.lastTranscriptRead;
+  if (!context.shouldResetTranscript && previous?.store === store &&
+      previous.conversationId === conversationId) {
+    const touchedIds = store.writes === previous.writes ? [] : store.touchedSince(previous.writes);
+    if (touchedIds) {
+      const delta = readTranscriptChanges(previous, touchedIds);
+      if (delta) return delta;
     }
-  } else {
-    rows = context.core.messages();
-    ids = rows.map((row) => row.id);
   }
+
+  const rows = context.core.messages();
+  const ids = rows.map((row) => row.id);
+  const sequence = (previous?.sequence ?? 0) + 1;
+  context.shouldResetTranscript = false;
   context.lastTranscriptRead = {
     store,
     conversationId,
     writes: store.writes,
     ids,
+    appendableRows: new Map(rows.filter(canAppendToRow).map((row) => [row.id, row])),
+    sequence,
   };
-  return { conversationId, reset, rows, firstVisibleMessageId: ids[0] };
+  return { conversationId, reset: true, rows, firstVisibleMessageId: ids[0], sequence };
+}
+
+function readTranscriptChanges<Session extends DesktopSession>(
+  read: TranscriptRead<Session>,
+  touchedIds: number[],
+): TranscriptDelta | undefined {
+  const { store, conversationId, ids, appendableRows } = read;
+  const delta: TranscriptDelta = { conversationId, reset: false, rows: [] };
+  if (!touchedIds.length) return delta;
+  const firstId = ids[0] ?? 0;
+  const lastId = ids.at(-1) ?? 0;
+  const touchedVisibleIds = touchedIds.filter((id) => id >= firstId);
+  const rows = store.transcriptRows(conversationId, touchedVisibleIds);
+  const foundIds = new Set(rows.map((row) => row.id));
+  if (touchedVisibleIds.some((id) => !foundIds.has(id) && ids.includes(id))) return;
+
+  for (const { id } of rows) if (id > lastId) ids.push(id);
+  for (const id of ids.splice(0, Math.max(0, ids.length - principalTranscriptRowLimit)))
+    appendableRows.delete(id);
+  delta.firstVisibleMessageId = ids[0];
+  for (const row of rows) {
+    if (delta.firstVisibleMessageId !== undefined && row.id < delta.firstVisibleMessageId) continue;
+    const previous = appendableRows.get(row.id);
+    if (canAppendToRow(row)) appendableRows.set(row.id, row);
+    else appendableRows.delete(row.id);
+    const append = readTranscriptAppend(previous, row);
+    if (append) (delta.appends ??= []).push(append);
+    else if (!previous || !isDeepStrictEqual(previous, row)) delta.rows.push(row);
+  }
+  read.writes = store.writes;
+  if (delta.rows.length || delta.appends?.length) delta.sequence = ++read.sequence;
+  return delta;
+}
+
+function canAppendToRow(row: Message): boolean {
+  return row.role === "assistant" || row.role === "reasoning";
+}
+
+export function readTranscriptAppend(previous: Message | undefined, row: Message): TranscriptAppend | undefined {
+  if (!previous || !canAppendToRow(row) || row.text.length <= previous.text.length ||
+      !row.text.startsWith(previous.text) ||
+      !isDeepStrictEqual({ ...row, text: previous.text }, previous)) return;
+  return { id: row.id, text: row.text.slice(previous.text.length) };
 }

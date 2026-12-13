@@ -64,16 +64,11 @@ for (const locale of ["pt", "en"] as const)
       const store = host.core.store;
       store.saveConversation(source);
       const principal = `principal:${source.id}`;
-      const ids: number[] = [];
-      for (let i = 0; i < 430; i++)
-        ids.push(
-          store.addMessage(
-            source.id,
-            principal,
-            i % 2 ? "assistant" : "user",
-            `visible-${i}`,
-          ),
-        );
+      const ids = store.writeSessionChanges(() =>
+        Array.from({ length: 430 }, (_, index) =>
+          store.addMessage(source.id, principal, index % 2 ? "assistant" : "user", `visible-${index}`),
+        ),
+      );
       const cutoff = ids[420]!;
       store.addMessage(source.id, principal, "reasoning", "private reasoning");
       store.saveNative(

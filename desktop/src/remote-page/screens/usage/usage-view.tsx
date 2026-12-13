@@ -107,7 +107,7 @@ function UsageReportCard({ report }: { report: AgentUsage }) {
             {agentName(report.engine)}
           </Card.Title>
           {report.engine === "cursor" && report.status !== "available" && (
-            <a href="https://cursor.com/dashboard/usage" target="_blank" rel="noreferrer" className="underline">
+            <a href="https://cursor.com/dashboard/usage" target="_blank" rel="noreferrer" className="inline-flex min-h-(--touch-target) items-center text-md underline">
               {t("remote.cursorDashboard")}
             </a>
           )}

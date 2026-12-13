@@ -278,8 +278,8 @@ impl Files {
         self.tabs.iter().filter_map(|(path, tab)| Some((path.clone(), tab.read(cx).text(cx)?))).collect()
     }
 
-    fn is_portuguese(&self, cx: &App) -> bool {
-        self.model.read(cx).store.locale() == "pt"
+    fn ui_locale(&self, cx: &App) -> &'static str {
+        self.model.read(cx).store.locale()
     }
 
     fn publish_unsaved_files(&mut self, cx: &mut Context<Self>) {
@@ -448,7 +448,7 @@ impl Files {
             if force {
                 if let Some(tab) = self.tabs.get(&path) {
                     if !tab.update(cx, |tab, cx| tab.discard_draft(cx)) {
-                        window.push_notification(Notification::error(text::draft_storage(self.is_portuguese(cx))), cx);
+                        window.push_notification(Notification::error(text::draft_storage(self.ui_locale(cx))), cx);
                         continue;
                     }
                 }
@@ -546,7 +546,7 @@ impl Files {
     fn moved(&mut self, from: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) {
         let kept: HashSet<String> = self.dirty.iter().filter(|path| *path == from || is_inside(path, from)).cloned().collect();
         if !kept.is_empty() {
-            window.push_notification(Notification::info(text::moved_while_editing(self.is_portuguese(cx))), cx);
+            window.push_notification(Notification::info(text::moved_while_editing(self.ui_locale(cx))), cx);
         }
         let panes = self.panes.renamed(from, to, &kept);
         let tabs = std::mem::take(&mut self.tabs);
@@ -672,7 +672,7 @@ impl Files {
         }
     }
 
-    fn explorer_resizer(&self, theme: &Theme, is_portuguese: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn explorer_resizer(&self, theme: &Theme, ui_locale: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id("files-resize")
             .w(px(4.))
@@ -682,7 +682,7 @@ impl Files {
             .flex_shrink_0()
             .cursor_col_resize()
             .hover(|style| style.bg(theme.accent.opacity(0.4)))
-            .tooltip(crate::design::key_badge::tooltip(text::resize(is_portuguese)))
+            .tooltip(crate::design::key_badge::tooltip(text::resize(ui_locale)))
             .on_drag(ResizeExplorer, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if event.click_count() >= 2 {
@@ -714,8 +714,8 @@ impl Files {
 
     fn empty(&self, cx: &App) -> AnyElement {
         let theme = Theme::global(cx);
-        let is_portuguese = self.is_portuguese(cx);
-        let hints = [("Ctrl P", text::hint_quick_open(is_portuguese)), ("Ctrl O", text::hint_open_file(is_portuguese)), ("F7", text::hint_agent(is_portuguese))];
+        let ui_locale = self.ui_locale(cx);
+        let hints = [("Ctrl P", text::hint_quick_open(ui_locale)), ("Ctrl O", text::hint_open_file(ui_locale)), ("F7", text::hint_agent(ui_locale))];
         div()
             .flex()
             .flex_col()
@@ -724,9 +724,9 @@ impl Files {
             .justify_center()
             .gap(px(12.))
             .child(crate::design::art::spot(crate::design::art::Art::OpenFolder, false, theme))
-            .child(div().font_weight(FontWeight::MEDIUM).text_size(theme.text_md.size).child(text::empty_title(is_portuguese)))
+            .child(div().font_weight(FontWeight::MEDIUM).text_size(theme.text_md.size).line_height(theme.text_md.line).child(text::empty_title(ui_locale)))
             .child(
-                div().flex().flex_col().gap(px(6.)).text_size(theme.text_sm.size).text_color(theme.muted).children(hints.map(|(keys, hint)| {
+                div().flex().flex_col().gap(px(6.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).children(hints.map(|(keys, hint)| {
                     div()
                         .flex()
                         .items_center()
@@ -781,7 +781,7 @@ fn with_navigation_actions(root: Stateful<Div>, cx: &mut Context<Files>) -> Stat
         }))
         .on_action(cx.listener(|this, _: &GotoSymbol, window, cx| {
             if let Some(tab) = this.active() {
-                symbols::go_to_symbol(tab, this.is_portuguese(cx), window, cx);
+                symbols::go_to_symbol(tab, this.ui_locale(cx), window, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &references::FindReferences, window, cx| this.find_references(window, cx)))
@@ -808,7 +808,7 @@ fn with_navigation_actions(root: Stateful<Div>, cx: &mut Context<Files>) -> Stat
 impl Render for Files {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let (min, max) = if self.available > 0. { explorer_limits(self.available) } else { (model::EXPLORER_MIN, model::EXPLORER_MAX) };
         let width = self.preferred_width.clamp(min, max.max(min));
         let panes: Vec<AnyElement> = if self.panes.all_tabs().is_empty() {
@@ -852,7 +852,7 @@ impl Render for Files {
                     .child(div().flex_1().min_h_0().child(self.explorer.clone()))
                     .children(self.file_outline(cx)),
             )
-            .child(self.explorer_resizer(&theme, is_portuguese, cx))
+            .child(self.explorer_resizer(&theme, ui_locale, cx))
             .child(
                 div()
                     .flex()

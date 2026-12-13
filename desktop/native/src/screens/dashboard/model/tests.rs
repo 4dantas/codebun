@@ -28,7 +28,7 @@ fn dashboard_snapshot_with_metrics() -> DashboardData {
     ]);
     let dates: Vec<String> = (4..=10).map(|day| format!("2026-11-{day:02}")).collect();
     serde_json::from_value(json!({
-        "days": 7, "scope": "project", "projectName": "foxcli",
+        "days": 7, "scope": "project", "projectName": "codebun",
         "since": "2026-11-04", "until": "2026-11-11", "dates": dates,
         "metrics": {
             "usage": [

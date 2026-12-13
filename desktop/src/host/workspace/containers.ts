@@ -1,3 +1,5 @@
+import type { Locale } from "../../../../src/i18n";
+import { textIn } from "../../../../src/i18n/core";
 import { resolve, sep } from "node:path";
 import type { RootFolder } from "../../contracts/protocol";
 import { run } from "../../../../src/adapters/process/process";
@@ -121,7 +123,7 @@ export class Containers {
   constructor(
     private execute: ExecuteContainerCommand = executeContainerCommand,
     private which: (name: string) => unknown = Bun.which,
-    private locale: () => string = () => "pt",
+    private locale: () => Locale = () => "pt",
   ) {}
   async list(roots: RootFolder[]): Promise<ContainerInventory> {
     const containers: ContainerInfo[] = [];
@@ -169,9 +171,7 @@ export class Containers {
       !["start", "stop"].includes(requestedAction.action)
     )
       throw new Error(
-        this.locale() === "pt"
-          ? "Ação de container inválida."
-          : "Invalid container action.",
+        textIn(this.locale(), "host.containerAction"),
       );
     const { containers } = await this.list(roots);
     const container = containers.find(
@@ -183,9 +183,7 @@ export class Containers {
     );
     if (!container)
       throw new Error(
-        this.locale() === "pt"
-          ? "Container indisponível. Atualize a lista."
-          : "Container unavailable. Refresh the list.",
+        textIn(this.locale(), "host.containerUnavailable"),
       );
     await this.execute([
       requestedAction.engine,

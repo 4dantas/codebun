@@ -131,6 +131,7 @@ class NativeWindow {
   }
 
   private readonly windowHandlers: NativeWindowHandlers = {
+    $resyncTranscript: () => this.host.resyncTranscript(),
     $saveWindowFrame: (input) => saveNativeFrame(this.host, input),
     $setWindowFocused: (input) =>
       this.host.setFocused(

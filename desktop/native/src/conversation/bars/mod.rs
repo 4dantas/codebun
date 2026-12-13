@@ -40,6 +40,7 @@ struct Cards {
     conversation: String,
     unknown: bool,
     busy: bool,
+    queue_actions_blocked: bool,
     calling: bool,
     side_open: bool,
     main_id: String,
@@ -58,6 +59,8 @@ fn read_cards(store: &Store) -> Cards {
         main_id: text_of(&snapshot["principal"]["id"]).into(),
         unknown: snapshot["principal"]["state"] == "unknown",
         busy: store.busy(),
+        queue_actions_blocked: snapshot["switching"] == true
+            || matches!(snapshot["principal"]["state"].as_str(), Some("unknown" | "cancelling")),
         calling: !snapshot["voice"]["call"].is_null(),
         side_open: !snapshot["sideConversation"].is_null(),
         queue: snapshot["queue"].clone(),
@@ -148,7 +151,11 @@ impl BarsView {
         }
         let store = &self.model.read(cx).store;
         if let Some(command) = escape_command(store, self.composer.read(cx).is_empty(cx)) {
-            self.run_command(command, Value::Null, window, cx);
+            if command == "stopSessionWork" {
+                self.composer.update(cx, |composer, cx| composer.stop_work(window, cx));
+            } else {
+                self.run_command(command, Value::Null, window, cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -157,6 +164,22 @@ impl BarsView {
         model.update(cx, |_, cx| cx.emit(ModelEvent::Other("restoreDraft".into(), draft)));
     }
     fn run_command(&self, name: &'static str, input: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if name == "goalAction" && input["action"] == "remove" {
+            let view = cx.entity().downgrade();
+            let conversation = self.cards.conversation.clone();
+            let goal = self.cards.goal.clone();
+            crate::conversation::sessions::confirm_goal_removal(&self.cards.locale, window, cx, move |window, cx| {
+                let _ = view.update(cx, |bars, cx| {
+                    let store = &bars.model.read(cx).store;
+                    let current = &store.snapshot["goal"];
+                    if store.conversation_id() == Some(&conversation)
+                        && current["startedAt"] == goal["startedAt"] && current["objective"] == goal["objective"] {
+                        crate::shell::run_view_command(&bars.model, name, input.clone(), window, cx);
+                    }
+                });
+            });
+            return;
+        }
         if name == "answerPermission" || (name == "goalAction" && input["action"] == "new") {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         }

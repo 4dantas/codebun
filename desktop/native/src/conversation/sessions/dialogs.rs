@@ -44,6 +44,25 @@ pub(super) fn confirm_remove_project(
     confirm_destructive(confirmation, window, cx, remove);
 }
 
+pub(crate) fn confirm_goal_removal(
+    locale: &str,
+    window: &mut Window,
+    cx: &mut App,
+    remove: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let confirmation = DestructiveConfirmation {
+        heading: pick(locale, "Remover este objetivo?", "Remove this goal?"),
+        text: pick(
+            locale,
+            "O trabalho principal em andamento será interrompido e o progresso do objetivo será apagado.",
+            "Current principal work will stop and the goal’s progress will be deleted.",
+        ).into(),
+        confirm_label: pick(locale, "Remover objetivo", "Remove goal"),
+        cancel_label: pick(locale, "Cancelar", "Cancel"),
+    };
+    confirm_destructive(confirmation, window, cx, remove);
+}
+
 struct DestructiveConfirmation {
     heading: &'static str,
     text: String,

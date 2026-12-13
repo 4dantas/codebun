@@ -2,14 +2,17 @@ import type { BrowserErrorCode, BrowserStatus } from "../../domain/managed-tools
 import { rethrowAsDiskError } from "../process/disk-error";
 import { t } from "../../i18n/core";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { chmod, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
-import { Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { stateDirectory, type Store } from "../storage/store";
 import type { EngineId, PortableMcp, SessionOptions } from "../../domain/types";
 import type { ManagedTool } from "../../ports/managed-tool";
 import { githubRelease } from "../updates/github-release";
+import {
+  downloadVerifiedReleaseAsset,
+  fetchLatestRelease,
+  findVerifiedReleaseAsset,
+  type VerifiedReleaseAsset,
+} from "../updates/verified-release-asset";
 import { run } from "../process/process";
 import { executableFingerprint } from "../engines/executable-fingerprint";
 import { hasUserLightpanda } from "./lightpanda-detection";
@@ -30,7 +33,6 @@ export interface LightpandaOptions {
   versionTimeoutMs?: number;
 }
 
-const progressStepBytes = 1 << 20;
 const officialRelease = githubRelease("lightpanda-io/browser");
 const serverName = "lightpanda";
 
@@ -46,13 +48,9 @@ export function assetName(platform: string, arch: string) {
   return os && cpu ? `lightpanda-${cpu}-${os}` : undefined;
 }
 
-interface PublishedAsset {
+interface PublishedAsset extends VerifiedReleaseAsset {
   name: string;
-  tag: string;
-  url: string;
-  sha256: string;
-  size: number;
-  maxBytes: number;
+  tag?: string;
 }
 
 class InstallError extends Error {
@@ -64,34 +62,8 @@ class InstallError extends Error {
   }
 }
 
-async function boundedText(
-  stream: ReadableStream<Uint8Array>,
-  limit: number,
-  signal: AbortSignal,
-) {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const cancel = () => {
-    void reader.cancel().catch(() => {});
-  };
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    while (true) {
-      signal.throwIfAborted();
-      const { done, value: chunk } = await reader.read();
-      signal.throwIfAborted();
-      if (done) return Buffer.concat(chunks).toString("utf8");
-      size += chunk.byteLength;
-      if (size > limit) throw new Error(`Response exceeds ${limit} bytes`);
-      chunks.push(chunk);
-    }
-  } finally {
-    signal.removeEventListener("abort", cancel);
-    cancel();
-    reader.releaseLock();
-  }
-}
+const createInstallError = (code: BrowserErrorCode, detail?: string) =>
+  new InstallError(code, detail);
 
 async function versionOf(
   executable: string,
@@ -299,6 +271,7 @@ export class Lightpanda implements ManagedTool<BrowserStatus> {
     const promise = this.download(signal)
       .then(
         () => {
+          this.store.setPreference("lightpanda", "1");
           this.failure = undefined;
         },
         (error) => {
@@ -359,117 +332,39 @@ export class Lightpanda implements ManagedTool<BrowserStatus> {
     return this.options.fetch || fetch;
   }
 
-  private async latestRelease(signal: AbortSignal): Promise<any> {
-    const get = this.fetcher;
-    const response = await get(
-      this.options.releaseUrl || officialRelease.latest,
-      { signal, headers: { accept: "application/vnd.github+json" } },
-    );
-    if (!response.ok)
-      throw new InstallError("release", `HTTP ${response.status}`);
-    if (!response.body) throw new InstallError("release");
-    try {
-      return JSON.parse(await boundedText(response.body, 1024 * 1024, signal));
-    } catch (error) {
-      signal.throwIfAborted();
-      throw new InstallError(
-        "release",
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  }
-
-  private async publishedAsset(
-    asset: string,
-    signal: AbortSignal,
-  ): Promise<PublishedAsset> {
-    const release = await this.latestRelease(signal);
-    const releaseAsset = Array.isArray(release?.assets)
-      ? release.assets.find((candidate: any) => candidate?.name === asset)
-      : undefined;
-    if (!releaseAsset || typeof releaseAsset.browser_download_url !== "string")
-      throw new InstallError("release", asset);
-    const url: string = releaseAsset.browser_download_url;
-    if (
-      !url.startsWith(this.options.downloadPrefix || officialRelease.downloads)
-    )
-      throw new InstallError("release", url);
-    const sha256 = /^sha256:([0-9a-f]{64})$/.exec(
-      releaseAsset.digest || "",
-    )?.[1];
-    if (!sha256) throw new InstallError("no-digest");
-    const maxBytes = this.options.maxDownloadBytes ?? 256 * 1024 * 1024;
-    const { size } = releaseAsset;
-    if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes)
-      throw new InstallError("release", "Invalid release asset size");
-    return {
+  private async publishedAsset(asset: string, signal: AbortSignal): Promise<PublishedAsset> {
+    const release = await fetchLatestRelease({
+      fetcher: this.fetcher,
+      url: this.options.releaseUrl || officialRelease.latest,
+      signal,
+      createError: createInstallError,
+      metadataLimitMessage: "Response exceeds 1048576 bytes",
+      includeStatusWhenBodyMissing: false,
+    });
+    const published = findVerifiedReleaseAsset(release, {
       name: asset,
-      tag: release.tag_name,
-      url,
-      sha256,
-      size,
-      maxBytes,
-    };
+      downloadPrefix: this.options.downloadPrefix || officialRelease.downloads,
+      maxBytes: this.options.maxDownloadBytes,
+      createError: createInstallError,
+    });
+    return { ...published, name: asset, tag: release?.tag_name };
   }
 
-  private async downloadVerified(
-    published: PublishedAsset,
-    partial: string,
-    signal: AbortSignal,
-  ) {
-    const get = this.fetcher;
-    const download = await get(published.url, { signal });
-    if (!download.ok || !download.body)
-      throw new InstallError("network", `HTTP ${download.status}`);
-    const length = download.headers.get("content-length");
-    const total = length === null ? published.size : Number(length);
-    if (!Number.isSafeInteger(total) || total !== published.size) {
-      await download.body.cancel();
-      throw new InstallError(
-        "release",
-        "Release asset size does not match Content-Length",
-      );
-    }
-    const file = await withDiskErrorCode(open(partial, "wx", 0o700)).catch(
-      async (error) => {
-        await download.body!.cancel();
-        throw error;
+  private downloadVerified(published: PublishedAsset, partial: string, signal: AbortSignal) {
+    return downloadVerifiedReleaseAsset(published, {
+      fetcher: this.fetcher,
+      destination: partial,
+      mode: 0o700,
+      signal,
+      createError: createInstallError,
+      sizeMismatchMessage: "Release asset size does not match Content-Length",
+      sizeLimitMessage: "Release asset exceeds its size limit",
+      describeChecksumMismatch: (expected, actual) => `${expected} ≠ ${actual}`,
+      onProgress: (progress, shouldNotify) => {
+        this.progress = progress;
+        if (shouldNotify) void this.changed();
       },
-    );
-    const source = Readable.fromWeb(
-      download.body as unknown as NodeReadableStream<Uint8Array>,
-      { signal },
-    );
-    const hash = createHash("sha256");
-    let received = 0;
-    let notified = 0;
-    try {
-      for await (const chunk of source as AsyncIterable<Buffer>) {
-        signal.throwIfAborted();
-        received += chunk.byteLength;
-        if (received > published.maxBytes || received > published.size)
-          throw new InstallError(
-            "release",
-            "Release asset exceeds its size limit",
-          );
-        hash.update(chunk);
-        await withDiskErrorCode(file.writeFile(chunk));
-        this.progress = { received, total };
-        if (received - notified > progressStepBytes) {
-          notified = received;
-          void this.changed();
-        }
-      }
-    } finally {
-      source.destroy();
-      await withDiskErrorCode(file.close());
-    }
-    signal.throwIfAborted();
-    if (received !== published.size)
-      throw new InstallError("network", "Incomplete release asset");
-    const actual = hash.digest("hex");
-    if (actual !== published.sha256)
-      throw new InstallError("checksum", `${published.sha256} ≠ ${actual}`);
+    });
   }
 
   private async activate(
@@ -525,6 +420,7 @@ export class Lightpanda implements ManagedTool<BrowserStatus> {
       options.instructions +=
         "\n\n" +
         "A headless browser is available as the MCP server `lightpanda` (goto, markdown, links, click, fill, screenshot, evaluate…). Use it to open and read web pages, including local servers. It is a separate process for this session: pages and cookies are not shared with other agents. " +
+        "Use the agent's native search for web research and Lightpanda to open, read and interact with pages, including those that run JavaScript or are served locally. " +
         "Lightpanda screenshots are text renderings without CSS colours, fonts or images. Use a browser with graphical rendering to verify visual UI design.";
     } catch {}
   }

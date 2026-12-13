@@ -18,6 +18,7 @@ interface DesktopSessionStore extends CoordinatorStore, SavedWorkspaceFolders {
   removeWorkspaceFolders(workspaceId: string, paths: string[]): void;
   touchedSince(previousWriteCount: number): number[] | undefined;
   transcriptRows(conversationId: string, ids: number[]): Message[];
+  promptMessages(limit: number): { text: string; conversationId: string; rootId: string | null }[];
   userMessages(limit?: number): string[];
   sessionRows(workspaceId: string, now?: Date): StoredSession[];
   inactiveSessionRows(cutoff: string, now: string): StoredSession[];

@@ -177,7 +177,7 @@ export class FeatureServices {
   }
 
   private displayName = (plugin: HostFeature) =>
-    plugin.manifest.name[this.host.locale()];
+    plugin.manifest.name[this.host.locale()] ?? plugin.manifest.name.en;
   private unknownRequestError = (id: string, name: string) =>
     new Error(
       t("plugins.unknownRequest", { request: name ? `${id}.${name}` : id }),

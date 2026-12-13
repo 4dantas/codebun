@@ -3,7 +3,6 @@ import type { Preferences } from "../../../../src/ports/persistence";
 
 export interface ManagedToolEntry {
   getTool(store?: Preferences): ManagedTool;
-  installHomepage?: string;
   shutdown?(): Promise<void> | undefined;
 }
 

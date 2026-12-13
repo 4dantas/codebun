@@ -106,9 +106,9 @@ impl EventEmitter<Replaced> for Search {}
 
 impl Search {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let is_portuguese = model.read(cx).store.locale() == "pt";
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(text::search_find(is_portuguese)));
-        let replacement = cx.new(|cx| InputState::new(window, cx).placeholder(text::replace_with(is_portuguese)));
+        let ui_locale = model.read(cx).store.locale();
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(text::search_find(ui_locale)));
+        let replacement = cx.new(|cx| InputState::new(window, cx).placeholder(text::replace_with(ui_locale)));
         let query_changed = cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event {
                 this.excluded_files.clear();
@@ -143,8 +143,8 @@ impl Search {
         self.query.focus_handle(cx).focus(window, cx);
     }
 
-    fn is_portuguese(&self, cx: &App) -> bool {
-        self.model.read(cx).store.locale() == "pt"
+    fn ui_locale(&self, cx: &App) -> &'static str {
+        self.model.read(cx).store.locale()
     }
 
     pub fn set_root(&mut self, root: Option<RootFolder>, cx: &mut Context<Self>) {
@@ -303,14 +303,14 @@ impl Search {
     }
 
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let (Some((choices, plan)), Some(root)) = (self.review.clone(), self.root.clone()) else { return };
         if choices != self.plan_choices_key(cx) {
-            self.error = Some(text::search_changed(is_portuguese).into());
+            self.error = Some(text::search_changed(ui_locale).into());
             return cx.notify();
         }
         if self.has_dirty(plan.files.iter().map(|file| file.path.as_str())) {
-            self.error = Some(text::search_dirty(is_portuguese).into());
+            self.error = Some(text::search_dirty(ui_locale).into());
             return cx.notify();
         }
         let id = root.id.clone();
@@ -323,7 +323,7 @@ impl Search {
             }
             let count = |key: &str| replacement_reply[key].as_u64().unwrap_or(0).to_string();
             window.push_notification(
-                Notification::info(fill(text::replace_done(is_portuguese), &[("count", &count("replaced")), ("files", &count("files"))])),
+                Notification::info(fill(text::replace_done(ui_locale), &[("count", &count("replaced")), ("files", &count("files"))])),
                 cx,
             );
             cx.emit(Replaced);
@@ -332,10 +332,10 @@ impl Search {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let (Some(receipt), Some(root)) = (self.receipt.clone(), self.root.clone()) else { return };
         if self.has_dirty(receipt.paths.iter().map(String::as_str)) {
-            self.error = Some(text::search_dirty(is_portuguese).into());
+            self.error = Some(text::search_dirty(ui_locale).into());
             return cx.notify();
         }
         self.run_replacement_request("replaceUndo", json!({ "rootId": root.id, "id": receipt.id }), window, cx, move |this, answer, window, cx| {
@@ -343,7 +343,7 @@ impl Search {
                 return this.load_last_replacement(cx);
             }
             this.receipt = None;
-            window.push_notification(Notification::info(text::search_undone(is_portuguese)), cx);
+            window.push_notification(Notification::info(text::search_undone(ui_locale)), cx);
             cx.emit(Replaced);
             this.search(cx);
         });

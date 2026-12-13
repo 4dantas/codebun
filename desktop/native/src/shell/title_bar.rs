@@ -32,7 +32,7 @@ pub(super) const BUN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBo
 
 #[derive(PartialEq)]
 pub(super) struct TitleState {
-    is_portuguese: bool,
+    ui_locale: &'static str,
     welcome: bool,
     workspace_id: SharedString,
     workspace_name: SharedString,
@@ -68,7 +68,7 @@ fn read_title_state(store: &Store, views: Rc<TitleViews>) -> TitleState {
     };
     let locale = store.locale();
     TitleState {
-        is_portuguese: locale == "pt",
+        ui_locale: crate::design::i18n::detect_locale(locale),
         welcome: store.snapshot.get("welcome").and_then(Value::as_bool).unwrap_or(false),
         workspace_id: text_at(store, "/conversation/workspace/id"),
         workspace_name: text_at(store, "/conversation/workspace/name"),
@@ -360,7 +360,7 @@ impl TitleBarView {
     }
 
     fn toggle_app_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = if self.state.is_portuguese { "pt" } else { "en" };
+        let locale = self.state.ui_locale;
         let model = self.model.clone();
         let store = &model.read(cx).store;
         let callbacks = self.callbacks;
@@ -396,7 +396,7 @@ impl TitleBarView {
     }
 
     fn toggle_gear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = if self.state.is_portuguese { "pt" } else { "en" };
+        let locale = self.state.ui_locale;
         let (model, views, current, attention, remote) =
             (self.model.clone(), self.state.views.gear.clone(), self.state.view.clone(), self.state.attention, self.state.remote);
         let open_remote = self.callbacks.open_remote;
@@ -444,7 +444,7 @@ fn control(id: &'static str, name: &str, label: &'static str, hover_bg: Hsla, ho
 
 impl TitleBarView {
     fn locale(&self) -> &'static str {
-        if self.state.is_portuguese { "pt" } else { "en" }
+        self.state.ui_locale
     }
 
     fn left_side(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -453,7 +453,10 @@ impl TitleBarView {
             .gap(px(6.))
             .when(cfg!(target_os = "macos") && !window.is_fullscreen(), |side| side.pl(TRAFFIC_LIGHT_SPACE))
             .child(svg().data(BUN).w(px(23.5)).h(px(14.)).ml(px(12.)).mr(px(6.)).flex_shrink_0().text_color(theme.accent))
-            .when(shows_tabs && !self.state.workspace_name.is_empty(), |this| this.child(self.workspace_name(theme)))
+            .when(shows_tabs && !self.state.workspace_name.is_empty(), |this| {
+                this.child(div().w(px(1.)).h(px(16.)).mr(px(6.)).flex_shrink_0().bg(theme.line))
+                    .child(self.workspace_name(theme))
+            })
             .when(shows_tabs, |this| this.child(self.view_tabs(theme)))
             .when(!self.bare, |this| this.child(self.app_menu_button(theme, cx)))
             .children(window_drag_space("left-window-drag-space"))
@@ -466,6 +469,7 @@ impl TitleBarView {
             .mr(px(6.))
             .truncate()
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg)
             .child(self.state.workspace_name.clone())
@@ -544,6 +548,7 @@ impl TitleBarView {
             .rounded_full()
             .bg(theme.hover)
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .text_color(muted)
             .hover(move |style| style.bg(pressed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

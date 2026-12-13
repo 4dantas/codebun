@@ -8,6 +8,19 @@ const production = ["src", "desktop/src"]
   .filter((path) => !/\.(test|fixture)\.tsx?$|\/node_modules\//.test(path));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 
+test("the old CLI name stays out of source files and test fixtures", () => {
+  const sourceFiles = new Bun.Glob("**/*.{ts,tsx,rs,json}");
+  const folders = ["src", "tests", "scripts", "desktop/src", "desktop/native/src", "desktop/tests", "desktop/scripts"];
+  const matches: string[] = [];
+  for (const folder of folders) {
+    for (const filename of sourceFiles.scanSync({ cwd: join(root, folder) })) {
+      const path = join(folder, filename);
+      if (/fox[ _-]?cli/i.test(read(path))) matches.push(path);
+    }
+  }
+  expect(matches).toEqual([]);
+});
+
 const terminalCode = [
   /^desktop\/src\/features\/tests\/shared\.ts$/,
 ];

@@ -1,3 +1,4 @@
+import type { PromptCommands } from "./prompt-learning";
 import type { DocumentCommands } from "./document-commands";
 import type { MemoryCommands } from "./memory";
 import type { BrowserStatus, CodegraphStatus } from "../../../src/domain/managed-tools";
@@ -232,11 +233,18 @@ export type SnapshotDelta = { [K in keyof Snapshot]?: Snapshot[K] | null } & {
   usageUpdates?: Record<string, Snapshot["usage"][string] | null>;
 };
 
+export interface TranscriptAppend {
+  id: number;
+  text: string;
+}
+
 export interface TranscriptDelta {
   conversationId: string;
   reset: boolean;
   rows: Message[];
   firstVisibleMessageId?: number;
+  sequence?: number;
+  appends?: TranscriptAppend[];
 }
 
 export interface ModalView {
@@ -336,7 +344,7 @@ export interface ConversationResource {
   line?: number;
 }
 
-export interface Commands extends MemoryCommands, DocumentCommands {
+export interface Commands extends MemoryCommands, DocumentCommands, PromptCommands {
   editorState(input: {
     path: string | null;
     line?: number;
@@ -415,6 +423,7 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   login(input: { engine: EngineId }): TerminalInfo;
   loginDismiss(input: { engine: EngineId }): void;
   usageRefresh(): void;
+  rtkStatus(): RtkStatus;
   setRtk(input: { enabled: boolean }): void;
   rtkConfigure(input: { engine: EngineId }): TerminalInfo;
 
@@ -432,7 +441,10 @@ export interface Commands extends MemoryCommands, DocumentCommands {
   modelProfileReject(input: { family: string }): void;
 
   sessions(): SessionSummary[];
-  searchSessions(input: { query: string }): { id: string; title: string; snippet?: string; at: string }[];
+  searchSessions(input: { query: string; offset?: number }): {
+    results: { id: string; title: string; snippet?: string; at: string }[];
+    total: number;
+  };
   sessionOpen(input: { id: string }): void;
   insightsLoad(input: { id: string }): SavedInsights | undefined;
   insightsAnalyze(input: { id: string }): SavedInsights;
@@ -558,6 +570,7 @@ export interface Events {
   callSpeech: { text: string; level: number; rowId: number | null; script: string };
   whiteboardRequest: { conversationId: string; request: string };
   callHearing: string;
+  dictationPreview: string;
   dictationTextChunk: string;
   navigate: { view: "task"; id: string } | { view: "documents" };
   restoreDraft: { text: string; attachments: Attachment[] };

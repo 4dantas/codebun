@@ -1,0 +1,31 @@
+@layer components {
+  .remote-reply-metrics {
+    color: var(--color-subtle);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    font-variant-numeric: tabular-nums;
+    scroll-margin-block-end: calc(var(--spacing) * 3);
+  }
+  .remote-reply-metrics .disclosure__content {
+    transition-property: opacity;
+  }
+  .remote-client .remote-metrics-trigger {
+    width: fit-content;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+    touch-action: manipulation;
+  }
+  .remote-client .remote-metrics-details {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: calc(var(--spacing) * 3);
+    row-gap: var(--spacing);
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+}

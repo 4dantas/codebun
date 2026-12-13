@@ -2,6 +2,8 @@ use super::super::*;
 
 const CHART_CONTENT_MAX_WIDTH: f32 = 640.;
 const CHART_BOTTOM_BORDER_WIDTH: f32 = 1.;
+const CHART_COLUMN_TOP_GAP: f32 = 4.;
+const CHART_COLUMN_MAX_WIDTH: Pixels = px(18.);
 const COST_POINT_SIZE: f32 = 3.;
 
 fn chart_max_width(height: f32) -> Pixels {
@@ -84,7 +86,7 @@ impl DashboardPainter<'_> {
         line: Option<Vec<Option<f32>>>,
     ) -> Div {
         let theme = self.theme;
-        let (rule, accent, back) = (theme.line_subtle, theme.accent, theme.raised.opacity(0.45));
+        let (rule, accent, back) = (theme.line_subtle, theme.accent, theme.raised);
         let count = days.len().max(1);
         div()
             .relative()
@@ -97,19 +99,19 @@ impl DashboardPainter<'_> {
             .children(days.into_iter().enumerate().map(|(index, (title, stack))| {
                 div().id((id, index)).flex_1().min_w_0().h_full().flex().justify_center().tooltip(tooltip(title)).child(
                     div()
-                        .mt(px(4.))
+                        .mt(px(CHART_COLUMN_TOP_GAP))
                         .w(relative(0.68))
                         .min_w(px(2.))
-                        .max_w(px(18.))
-                        .h(px(height - 5.))
+                        .max_w(CHART_COLUMN_MAX_WIDTH)
+                        .h(px(height - CHART_COLUMN_TOP_GAP - CHART_BOTTOM_BORDER_WIDTH))
                         .flex()
                         .flex_col_reverse()
                         .overflow_hidden()
-                        .rounded(px(2.))
+                        .rounded(theme.radius_sm)
                         .bg(back)
                         .children(
                             stack.into_iter().map(|(segment_height, color)| {
-                                div().w_full().flex_shrink_0().h(px(segment_height)).rounded(px(1.)).bg(color)
+                                div().w_full().flex_shrink_0().h(px(segment_height)).bg(color)
                             }),
                         ),
                 )

@@ -1,6 +1,6 @@
 import { engines, type EngineId } from "../../domain/types";
 import { coreLocale, textIn, type CoreKey } from "../../i18n/core";
-import type { Locale } from "../../i18n";
+import { forEachLocale, type Locale } from "../../i18n";
 
 type ArgumentHint = (locale: Locale, engineNames: string) => string;
 type HintKey = Extract<CoreKey, `hint.${string}`>;
@@ -80,20 +80,19 @@ export function slashCommands(isDesktop = false): readonly SlashCommand[] {
 
 export function slashCommandCatalog(agentIds: readonly EngineId[]) {
   const engineNames = agentIds.join("|");
-  const describeForBothLocales = (definition: SlashCommandDefinition) => {
-    const portuguese = describeCommand(definition, "pt", engineNames);
-    const english = describeCommand(definition, "en", engineNames);
+  const describeForAllLocales = (definition: SlashCommandDefinition) => {
+    const commands = forEachLocale((locale) => describeCommand(definition, locale, engineNames));
     return {
       name: definition.name,
-      description: { pt: portuguese.description, en: english.description },
-      argumentHint: { pt: portuguese.argumentHint ?? "", en: english.argumentHint ?? "" },
+      description: forEachLocale((locale) => commands[locale].description),
+      argumentHint: forEachLocale((locale) => commands[locale].argumentHint ?? ""),
       opensMenu: definition.behavior === "menu",
       showInPalette: definition.showInPalette ?? true,
     };
   };
   return {
-    group: { pt: textIn("pt", "slash.group"), en: textIn("en", "slash.group") },
-    commands: commandDefinitions.map(describeForBothLocales),
+    group: forEachLocale((locale) => textIn(locale, "slash.group")),
+    commands: commandDefinitions.map(describeForAllLocales),
   };
 }
 

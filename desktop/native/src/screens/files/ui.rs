@@ -1,4 +1,3 @@
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,9 +16,7 @@ pub enum Tone {
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: Tone, is_compact: bool, theme: &Theme) -> Button {
-    let button = Button::new(id)
-        .label(label)
-        .small()
+    let button = kit::small_button(id, label)
         .h(if is_compact { theme.control.xs } else { theme.control.sm })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     match tone {
@@ -36,8 +33,6 @@ pub fn toggle_icon_button(id: &'static str, icon_name: &str, label: impl Into<Sh
         let selected_theme = Theme {
             muted: theme.accent,
             fg: theme.accent,
-            hover: theme.chrome,
-            active: theme.chrome,
             ..theme.clone()
         };
         kit::icon_button(id, icon_name, label.clone(), &selected_theme).bg(theme.chrome)
@@ -65,8 +60,8 @@ pub fn bar(is_warning: bool, text: impl Into<SharedString>, actions: Vec<AnyElem
         .px(px(12.))
         .py(px(4.))
         .border_b_1()
-        .border_color(tone.opacity(0.25))
-        .bg(tone.opacity(0.1))
+        .border_color(tone.opacity(0.3))
+        .bg(tone.opacity(0.12))
         .text_size(theme.text_sm.size)
         .line_height(theme.text_sm.line)
         .child(crate::design::key_badge::prose(&text.into(), theme).flex_1().min_w(px(192.)))
@@ -79,8 +74,8 @@ pub fn frame(dialog: Dialog, title: impl Into<SharedString>, width: f32, theme: 
         .centered()
         .entrance(DialogEntrance::None)
         .bg(theme.overlay)
-        .border_color(theme.line_strong)
-        .rounded(px(16.))
+        .border_color(theme.line)
+        .rounded(theme.radius_xl)
         .p(px(16.))
         .font_family(theme.sans.clone())
         .text_size(theme.text_base.size)
@@ -89,18 +84,20 @@ pub fn frame(dialog: Dialog, title: impl Into<SharedString>, width: f32, theme: 
         .title(div().font_weight(FontWeight::MEDIUM).child(title.into()))
 }
 
+pub(super) use crate::design::kit::selection_marker;
+
 pub fn fill(template: &str, replacements: &[(&str, &str)]) -> String {
     replacements.iter().fold(template.to_owned(), |text, (placeholder, replacement)| {
         text.replace(&format!("{{{placeholder}}}"), replacement)
     })
 }
 
-pub fn file_size(bytes: u64, is_portuguese: bool) -> String {
+pub fn file_size(bytes: u64, ui_locale: &'static str) -> String {
     let unit = if bytes < 1024 { 0 } else if bytes < 1024 * 1024 { 1 } else { 2 };
     let scaled_size = bytes as f64 / 1024f64.powi(unit);
     let text = format!("{scaled_size:.1}");
     let text = text.strip_suffix(".0").unwrap_or(&text);
-    let text = if is_portuguese { text.replace('.', ",") } else { text.to_owned() };
+    let text = if ui_locale != "en" { text.replace('.', ",") } else { text.to_owned() };
     format!("{text} {}", ["B", "KB", "MB"][unit as usize])
 }
 
@@ -143,10 +140,10 @@ mod tests {
         assert_eq!(base64("aGk"), Some(b"hi".to_vec()));
         assert_eq!(base64("a"), None);
         assert_eq!(base64("**"), None);
-        assert_eq!(file_size(512, true), "512 B");
-        assert_eq!(file_size(2048, false), "2 KB");
-        assert_eq!(file_size(48_230, true), "47,1 KB");
-        assert_eq!(file_size(48_230, false), "47.1 KB");
+        assert_eq!(file_size(512, "pt"), "512 B");
+        assert_eq!(file_size(2048, "en"), "2 KB");
+        assert_eq!(file_size(48_230, "pt"), "47,1 KB");
+        assert_eq!(file_size(48_230, "en"), "47.1 KB");
         assert_eq!(fill("{name} at {line}", &[("name", "a"), ("line", "3")]), "a at 3");
     }
 }

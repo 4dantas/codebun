@@ -3,6 +3,8 @@ pub mod blocks;
 pub(crate) mod browser;
 pub(crate) mod changes;
 mod extra;
+mod navigation;
+mod reply;
 pub mod links;
 pub mod markdown;
 mod port;
@@ -13,7 +15,7 @@ pub(crate) use rows::{BlockProps, BlockView};
 
 use crate::design::kit;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use serde_json::{Value, json};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -41,7 +43,9 @@ pub struct PreviewState {
 
 impl Global for PreviewState {}
 
-const MIN_WINDOW_HEIGHT_FOR_TALL_EMPTY_STATE: Pixels = px(720.);
+const MIN_HEIGHT_FOR_EMPTY_ART: Pixels = px(500.);
+const MIN_HEIGHT_FOR_EMPTY_LOGO: Pixels = px(320.);
+const MIN_HEIGHT_FOR_EMPTY_DESCRIPTION: Pixels = px(160.);
 
 pub struct ChatView {
     model: Entity<Model>,
@@ -49,8 +53,10 @@ pub struct ChatView {
     blocks: Vec<Block>,
     slots: Vec<Slot>,
     width: Pixels,
+    empty_height: Pixels,
     scrollbar_gutter: Pixels,
     conversation: Option<String>,
+    navigation_target: Option<i64>,
     locale: &'static str,
     search: Option<(Entity<SearchBar>, Subscription)>,
     pub call: Entity<crate::conversation::agent::call::CallPanel>,
@@ -99,7 +105,9 @@ impl ChatView {
             let modifiers = event.keystroke.modifiers;
             let command = (modifiers.control || modifiers.platform) && !modifiers.alt;
             let key = event.keystroke.key.as_str();
-            if modifiers.control && !modifiers.shift && !modifiers.alt && key == "t" {
+            if modifiers.alt && !modifiers.control && !modifiers.platform && !modifiers.shift && matches!(key, "pageup" | "pagedown") {
+                this.navigate_message(key == "pagedown", cx);
+            } else if modifiers.control && !modifiers.shift && !modifiers.alt && key == "t" {
                 prefs::change(cx, |prefs| prefs.reasoning = !prefs.reasoning);
             } else if command && !modifiers.shift && key == "f" {
                 this.open_search(window, cx);
@@ -118,8 +126,10 @@ impl ChatView {
             blocks: Vec::new(),
             slots: Vec::new(),
             width: px(0.),
+            empty_height: px(0.),
             scrollbar_gutter: px(0.),
             conversation: None,
+            navigation_target: None,
             locale: "en",
             search: None,
             call,
@@ -136,13 +146,14 @@ impl ChatView {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let store = &self.model.read(cx).store;
         let busy = store.busy();
-        let locale = if store.locale() == "pt" { "pt" } else { "en" };
+        let locale = store.locale();
         let engine = store.snapshot.pointer("/conversation/engine").and_then(|v| v.as_str()).map(str::to_owned);
         let blocks = blocks::regroup_rows(&self.blocks, &store.rows);
         let props = block_props(&blocks, busy, locale, engine);
         let conversation = store.conversation_id().map(str::to_owned);
         let moved = conversation != self.conversation;
         let relocalized = locale != self.locale;
+        if moved { self.navigation_target = None; }
         self.conversation = conversation;
         self.locale = locale;
 
@@ -178,6 +189,7 @@ impl ChatView {
         let edit = if moved { ListEdit::Reset } else { list_edit(&old_keys, &new_keys) };
         let redraw = edit != ListEdit::Keep || relocalized || self.slots.is_empty();
         let to_latest = !moved && has_newly_sent_message(&old_keys, &self.blocks);
+        if to_latest { self.navigation_target = None; }
         self.scroller.update(cx, |list, cx| {
             let kept = match edit {
                 ListEdit::Keep => new_keys.len(),
@@ -254,6 +266,7 @@ impl ChatView {
         });
         if let Some(at) = at {
             self.scroller.update(cx, |list, cx| list.scroll_to_item(at, cx));
+            self.navigation_target = Some(id);
             self.mark(Some(at), cx);
             cx.notify();
         }
@@ -265,7 +278,7 @@ impl ChatView {
         }
     }
 
-    fn empty(&self, tall: bool, theme: &Theme, cx: &App) -> Div {
+    fn empty(&self, theme: &Theme, cx: &Context<Self>) -> Stateful<Div> {
         let store = &self.model.read(cx).store;
         let locale = store.locale();
         let connected = store
@@ -274,28 +287,31 @@ impl ChatView {
             .and_then(|plugins| plugins.as_array())
             .is_some_and(|plugins| plugins.iter().any(|plugin| plugin.get("connected").and_then(Value::as_bool) == Some(true)));
         let (title, text) = empty_chat_copy(locale, connected);
-        div().size_full().flex().justify_center().child(
+        let compact = self.empty_height < MIN_HEIGHT_FOR_EMPTY_DESCRIPTION;
+        let measure = crate::shell::preview_controls::measure(cx.entity().downgrade(), Self::measure_empty_chat);
+        div().id("empty-chat").size_full().overflow_y_scroll().child(measure).child(
             div()
                 .w_full()
+                .mx_auto()
                 .max_w(theme.read_width)
-                .h_full()
+                .min_h(relative(1.))
                 .flex()
                 .flex_col()
                 .justify_center()
                 .px(px(24.))
-                .py(px(24.))
-                .when(tall, |this| {
+                .py(if compact { px(8.) } else { px(24.) })
+                .when(self.empty_height >= MIN_HEIGHT_FOR_EMPTY_ART, |this| {
                     let art = if connected { Art::Conversation } else { Art::ConnectAgents };
                     this.child(div().mb(px(16.)).child(art::spot(art, false, theme)))
                 })
-                .child(
+                .when(self.empty_height >= MIN_HEIGHT_FOR_EMPTY_LOGO, |body| body.child(
                     svg()
                         .path("brand/codebun-logo.svg")
                         .h(px(EMPTY_CHAT_LOGO_HEIGHT))
                         .w(px(EMPTY_CHAT_LOGO_WIDTH))
                         .mb(px(20.))
                         .text_color(theme.accent),
-                )
+                ))
                 .child(
                     div()
                         .text_size(theme.text_xl.size)
@@ -304,13 +320,20 @@ impl ChatView {
                         .text_color(theme.fg)
                         .child(title),
                 )
-                .child(div().mt(px(4.)).text_color(theme.muted).child(text))
-                .when(!connected, |body| body.child(self.render_connect_button(locale, theme)))
+                .when(!compact, |body| body.child(div().mt(px(4.)).text_color(theme.muted).child(text)))
+                .when(!connected, |body| body.child(self.render_connect_button(locale)))
                 .child(self.render_example_prompts(locale, theme)),
         )
     }
 
-    fn render_connect_button(&self, locale: &str, theme: &Theme) -> Div {
+    fn measure_empty_chat(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.empty_height != bounds.size.height {
+            self.empty_height = bounds.size.height;
+            cx.notify();
+        }
+    }
+
+    fn render_connect_button(&self, locale: &str) -> Div {
         div().mt(px(12.)).flex().child(
             Button::new("connect")
                 .label(pick(locale, "Conectar agentes", "Connect agents"))
@@ -318,9 +341,7 @@ impl ChatView {
                     let model = self.model.clone();
                     move |_, _, cx| crate::conversation::agent::navigate(&model, "plugins", cx)
                 })
-                .rounded(px(999.))
-                .bg(theme.accent)
-                .text_color(theme.on_accent),
+                .primary(),
         )
     }
 
@@ -344,7 +365,7 @@ impl ChatView {
             .id(name)
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .min_w_0()
             .rounded(theme.radius)
             .border_1()
@@ -419,8 +440,7 @@ impl ChatView {
     fn transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::global(cx).clone();
         if self.slots.is_empty() {
-            let tall = window.viewport_size().height >= MIN_WINDOW_HEIGHT_FOR_TALL_EMPTY_STATE;
-            return self.empty(tall, &theme, cx).into_any_element();
+            return self.empty(&theme, cx).into_any_element();
         }
         let frame = gpui_kit::component::window_paddings(window);
         let workspace_width = window.viewport_size().width - frame.left - frame.right
@@ -451,11 +471,11 @@ impl ChatView {
                     .into_any_element(),
             };
             let last = index + 1 == this.read(cx).slots.len();
-            let summary = last.then(|| this.read(cx).summary(&this, cx)).flatten();
+            let files = last.then(|| this.read(cx).file_summary(&this, cx)).flatten();
             div()
                 .w_full()
                 .pl(margin)
-                .child(div().w_full().max_w(read_width).px(pad).child(content).children(summary))
+                .child(div().w_full().max_w(read_width).px(pad).child(content).children(files))
                 .into_any_element()
         })
         .size_full()
@@ -598,9 +618,10 @@ fn list_edit(old: &[i64], new: &[i64]) -> ListEdit {
 #[cfg(test)]
 mod tests {
     use super::{ListEdit, block_props, list_edit, review_targets, has_newly_sent_message};
-    use crate::conversation::chat::blocks::{Block, BlockBody};
+    use crate::conversation::chat::blocks::{Block, BlockBody, group_rows, regroup_rows};
     use crate::conversation::chat::rows::same_block;
-    use crate::host::store::Message;
+    use crate::host::store::{Message, Store};
+    use serde_json::json;
     use std::sync::Arc;
 
     fn message(id: i64, role: &str, text: &str) -> Arc<Message> {
@@ -675,5 +696,30 @@ mod tests {
         other.actor_id = "agent:2".into();
         let moved = Block { key: 1, head: true, body: BlockBody::Row(Arc::new(other)) };
         assert!(!props(question).text_only(&props(moved)));
+    }
+
+    #[test]
+    fn reply_metadata_with_unchanged_text_invalidates_the_rendered_block() {
+        let mut store = Store::default();
+        let mut reply = json!({"id": 1, "conversationId": "c", "actorId": "principal:c",
+            "role": "assistant", "text": "Resposta completa 🧑‍💻", "recordedAt": "2026-12-02T00:00:00Z",
+            "sender": {"id": "principal:c", "name": "Agent", "engine": "codex"}});
+        store.ready(json!({"snapshot": {"conversation": {"id": "c"}},
+            "transcript": {"conversationId": "c", "reset": true, "sequence": 1, "rows": [reply]}})).unwrap();
+        let before = group_rows(&store.rows);
+        reply["sender"]["reply"] = json!({"completed": true});
+        let changed = store.event("transcript", json!({"conversationId": "c", "reset": false,
+            "sequence": 2, "rows": [reply]})).unwrap();
+        assert!(changed.transcript);
+        let after = regroup_rows(&before, &store.rows);
+        assert!(!same_block(&before[0], &after[0]));
+        let (BlockBody::Row(previous_reply), BlockBody::Row(updated_reply)) = (&before[0].body, &after[0].body) else {
+            panic!("expected standalone reply blocks");
+        };
+        assert_eq!(previous_reply.text, updated_reply.text);
+        assert_eq!(updated_reply.sender.as_ref().unwrap()["reply"], reply["sender"]["reply"]);
+        let before_props = block_props(&before, false, "en", None);
+        let after_props = block_props(&after, false, "en", None);
+        assert!(!before_props[0].text_only(&after_props[0]));
     }
 }

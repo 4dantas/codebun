@@ -168,7 +168,7 @@ impl Menu {
                 .accessibility_label(choice.name.clone())
                 .track_focus(focus)
                 .w_full()
-                .min_h(px(32.))
+                .min_h(theme.control.md)
                 .justify_start()
                 .gap(px(12.))
                 .rounded(theme.radius)

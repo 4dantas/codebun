@@ -1,4 +1,10 @@
-import type { EngineId, Message, NativeSession, Task } from "../domain/types";
+import type { EngineId, Message, NativeSession, Task, ToolActivity } from "../domain/types";
+
+export interface ToolActivityRow {
+  messageId: number;
+  startedAt?: number;
+  step: ToolActivity;
+}
 
 export interface Actor {
   id: string;
@@ -19,7 +25,7 @@ export interface Actor {
     savedLength: number;
     sender: NonNullable<Message["sender"]>;
   };
-  steps?: Map<string, number>;
+  toolActivityRows?: Map<string, ToolActivityRow>;
   startedAt?: number;
   orchestration?: string;
   conversationContext?: { session: NativeSession; digest: string };

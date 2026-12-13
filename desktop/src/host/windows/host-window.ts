@@ -131,7 +131,7 @@ export async function refreshAgentConnections<Session extends DesktopSession>(
   const probeGeneration = ++context.probeRun;
   const [probes] = await Promise.all([
     context.plugins.status().catch(() => undefined),
-    refreshRtk(context),
+    refreshRtk(context).catch(() => undefined),
   ]);
   if (!probes || probeGeneration !== context.probeRun) return;
   context.probes = probes;
@@ -140,17 +140,19 @@ export async function refreshAgentConnections<Session extends DesktopSession>(
 
 export async function refreshRtk<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
-): Promise<void> {
+): Promise<RtkStatus> {
   const rtkGeneration = ++context.rtkRun;
   const workspace = context.core.conversation.workspace;
   const root =
     workspace.folders.find(
       (folder) => folder.id === workspace.activeRootId && folder.available,
     )?.path ?? dirname(currentWorkspaceSource(context));
-  const status = await context.readRtkStatus(root).catch(() => undefined);
-  if (!status || rtkGeneration !== context.rtkRun) return;
-  context.rtkStatus = status;
-  context.schedule();
+  const status = await context.readRtkStatus(root);
+  if (rtkGeneration === context.rtkRun) {
+    context.rtkStatus = status;
+    context.schedule();
+  }
+  return status;
 }
 
 export function toast<Session extends DesktopSession>(

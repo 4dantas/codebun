@@ -66,11 +66,13 @@ test("agent extensions share installation and preferences across conversation sw
   expect(status.project).toBeUndefined();
   await host.handlers.setCodegraph({ enabled: true });
   await host.handlers.setBrowser({ enabled: true });
+  await host.handlers.setRtk({ enabled: false });
   await host.handlers.workspaceOpen({ path: second });
   const [nextRtk, nextBrowser, nextGraph] = host.core.infrastructure.sessionTools;
-  expect(nextRtk).not.toBe(rtk);
+  expect(nextRtk).toBe(rtk);
   expect(nextBrowser).toBe(browser);
   expect(nextGraph).toBe(graph);
+  expect((await host.handlers.rtkStatus(undefined)).enabled).toBe(false);
   expect((await host.handlers.codegraphStatus(undefined)).enabled).toBe(true);
   expect((await host.handlers.browserStatus(undefined)).enabled).toBe(true);
   await host.handlers.setCodegraph({ enabled: false });

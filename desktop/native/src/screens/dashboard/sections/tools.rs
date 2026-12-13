@@ -9,10 +9,10 @@ impl DashboardPainter<'_> {
             div()
                 .grid()
                 .grid_cols(3)
-                .gap(px(10.))
+                .gap(px(12.))
                 .child(self.stat_card(StatCard::new(
                     "Wrench",
-                    theme.info,
+                    theme.muted,
                     self.translate("Execuções", "Executions"),
                     format_integer(tools.total as f64, locale),
                 )))

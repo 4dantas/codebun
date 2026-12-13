@@ -30,7 +30,7 @@ impl Explorer {
     fn run_selection_shortcut(&mut self, key: &str, row: Option<&Row>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
             "a" => self.select_all(cx),
-            "c" | "x" => self.remember(row, key == "x", cx),
+            "c" | "x" => self.remember(row, key == "x", window, cx),
             "v" => self.paste(row, window, cx),
             _ => return false,
         }

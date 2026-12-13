@@ -7,6 +7,8 @@ type Dictionary = Record<TextKey, string>;
 const loaders: Record<Locale, () => Promise<Dictionary>> = {
   pt: async () => (await import("./dictionary.pt")).pt,
   en: async () => (await import("./dictionary.en")).en,
+  es: async () => (await import("./dictionary.es")).es,
+  fr: async () => (await import("./dictionary.fr")).fr,
 };
 const loaded: Partial<Record<Locale, Dictionary>> = {};
 const pending = new Map<Locale, Promise<void>>();
@@ -31,14 +33,17 @@ export function loadLocale(language: Locale): Promise<void> {
   if (!loading) {
     loading = loaders[language]()
       .then((dictionary) => registerDictionary(language, dictionary))
-      .catch((error: unknown) => console.error(error))
+      .catch(async (error: unknown) => {
+        console.error(error);
+        if (language !== "en") await loadLocale("en");
+      })
       .finally(() => pending.delete(language));
     pending.set(language, loading);
   }
   return loading;
 }
 
-const current = () => loaded[locale] ?? loaded.pt ?? loaded.en;
+const current = () => loaded[locale] ?? loaded.en ?? loaded.pt;
 
 export const i18n = {
   get locale() {

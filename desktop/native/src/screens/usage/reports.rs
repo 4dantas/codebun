@@ -46,7 +46,7 @@ fn meter(window: &Value, locale: &str, now_ms: i64, index: usize, theme: &Theme)
         },
     };
     let detail = window["resetsAt"].as_str().filter(|text| !text.is_empty()).map(|timestamp| reset_text(timestamp, locale, now_ms));
-    let head = div().flex().justify_between().gap(px(12.)).font_family(theme.mono.clone()).text_size(theme.text_sm.size)
+    let head = div().flex().justify_between().gap(px(12.)).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line)
         .child(div().truncate().child(window["name"].as_str().unwrap_or_default().to_owned()))
         .child(mark(("used", index), hint, div().text_color(ink).child(value)));
     let bar = calculated_percent.map(|used| {
@@ -59,7 +59,7 @@ fn meter(window: &Value, locale: &str, now_ms: i64, index: usize, theme: &Theme)
             .child(div().h_full().rounded(theme.radius_sm).bg(color).w(relative((used as f32).min(FULL_PERCENT) / FULL_PERCENT)).when(used > 0., |bar| bar.min_w(px(2.))))
     });
     let detail = detail.map(|(detail, date)| {
-        div().id(("reset", index)).mt(px(6.)).text_size(theme.text_sm.size).text_color(theme.subtle).child(detail)
+        div().id(("reset", index)).mt(px(6.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.subtle).child(detail)
             .when(!date.is_empty(), |el| el.tooltip(crate::design::key_badge::tooltip(date)))
     });
     div().min_w_0().child(head).children(bar).children(detail)

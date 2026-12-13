@@ -177,7 +177,7 @@ test("searchSessions finds this workspace's conversations by title and by messag
     save("3", "w", "Cupons e coupon", "hello");
     save("4", "other", "coupon elsewhere", "coupon");
     save("5", "w", "ÁRVORE de pastas", "hello");
-    expect(searchSessions(store, "w", "árvore")).toEqual([
+    expect(searchSessions(store, "w", "árvore").results).toEqual([
       {
         id: "5",
         title: "ÁRVORE de pastas",
@@ -185,7 +185,7 @@ test("searchSessions finds this workspace's conversations by title and by messag
         at: "2026-01-05",
       },
     ]);
-    expect(searchSessions(store, "w", "coupon")).toEqual([
+    expect(searchSessions(store, "w", "coupon").results).toEqual([
       {
         id: "3",
         title: "Cupons e coupon",
@@ -200,8 +200,8 @@ test("searchSessions finds this workspace's conversations by title and by messag
         at: "2026-01-01",
       },
     ]);
-    expect(searchSessions(store, "w", "c")).toEqual([]);
-    expect(searchSessions(store, "w", "zzz")).toEqual([]);
+    expect(searchSessions(store, "w", "c").results).toEqual([]);
+    expect(searchSessions(store, "w", "zzz").results).toEqual([]);
   } finally {
     store.close();
     await rm(folder, { recursive: true, force: true });
@@ -228,29 +228,30 @@ test("One storage query returns the same session matches as scanning individual 
     let seed = 7;
     const pick = <T>(list: T[]) =>
       list[(seed = (seed * 48271) % 2147483647) % list.length]!;
-    for (let n = 0; n < 260; n++) {
-      const workspace = n % 13 === 0 ? "other" : "w";
-      const id = `c${n}`;
-      store.saveConversation({
-        id,
-        title: `${pick(words)} ${n}`,
-        workspace: { id: workspace },
-        createdAt: `t${n}`,
-      } as Conversation);
-      for (let m = 0; m < 4; m++)
-        store.addMessage(
+    store.writeSessionChanges(() => {
+      for (let conversationIndex = 0; conversationIndex < 260; conversationIndex++) {
+        const workspace = conversationIndex % 13 === 0 ? "other" : "w";
+        const id = `c${conversationIndex}`;
+        store.saveConversation({
           id,
-          "main",
-          pick(["user", "assistant", "reasoning", "activity"]),
-          `${"pad ".repeat(m * 20)}${pick(words)} ${m}`,
-        );
-    }
+          title: `${pick(words)} ${conversationIndex}`,
+          workspace: { id: workspace },
+          createdAt: `t${conversationIndex}`,
+        } as Conversation);
+        for (let messageIndex = 0; messageIndex < 4; messageIndex++)
+          store.addMessage(
+            id,
+            "main",
+            pick(["user", "assistant", "reasoning", "activity"]),
+            `${"pad ".repeat(messageIndex * 20)}${pick(words)} ${messageIndex}`,
+          );
+      }
+    });
     const before = (query: string) => {
       const typed = query.trim().toLowerCase();
       if (typed.length < 2) return [];
       const matches = store
         .conversations("w")
-        .slice(0, 200)
         .flatMap((session) => {
           const inTitle = session.title.toLowerCase().includes(typed);
           const hit = store.search(session.id, typed)[0];
@@ -299,19 +300,19 @@ test("One storage query returns the same session matches as scanning individual 
     ]) {
       const expected = before(query);
       queries = 0;
-      expect(searchSessions(store, "w", query)).toEqual(expected);
+      expect(searchSessions(store, "w", query).results).toEqual(expected);
       expect(queries).toBe(query.trim().length < 2 ? 0 : 1);
     }
-    expect(searchSessions(store, "w", "pad")).toHaveLength(20);
+    expect(searchSessions(store, "w", "pad").results).toHaveLength(20);
     expect(
-      searchSessions(store, "w", "plain").every(
+      searchSessions(store, "w", "plain").results.every(
         (session) => Number(session.id.slice(1)) % 13,
       ),
     ).toBe(true);
     store.db.query = original;
     const plan = store.db
       .query(`EXPLAIN QUERY PLAN ${actualSql}`)
-      .all("w", "plain", 200) as { detail: string }[];
+      .all("w", "plain") as { detail: string }[];
     expect(
       plan.some((row) =>
         row.detail.includes(
@@ -319,6 +320,42 @@ test("One storage query returns the same session matches as scanning individual 
         ),
       ),
     ).toBe(true);
+  } finally {
+    store.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("session search pages through older messages with title matches first", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "codebun-history-"));
+  const store = new Store(join(folder, "db"));
+  try {
+    store.writeSessionChanges(() => {
+      for (let index = 0; index < 221; index++) {
+        const id = String(index);
+        store.saveConversation({
+          id,
+          title: index === 1 ? "Cupom" : "Pedido",
+          workspace: { id: "shop" },
+          createdAt: id,
+        } as Conversation);
+        store.addMessage(id, "main", "user", index === 0 ? "cupom antigo" : "cupom");
+      }
+    });
+    expect(searchSessions(store, "shop", "antigo")).toMatchObject({
+      total: 1, results: [{ id: "0", snippet: "cupom antigo" }],
+    });
+    const ids: string[] = [];
+    while (ids.length < 221) {
+      const page = searchSessions(store, "shop", "cupom", ids.length);
+      expect(page.total).toBe(221);
+      expect(page.results).toHaveLength(Math.min(20, 221 - ids.length));
+      ids.push(...page.results.map((session) => session.id));
+    }
+    expect(ids[0]).toBe("1");
+    expect(ids.at(-1)).toBe("0");
+    expect(new Set(ids).size).toBe(221);
+    expect(searchSessions(store, "shop", "cupom", 221)).toEqual({ results: [], total: 221 });
   } finally {
     store.close();
     await rm(folder, { recursive: true, force: true });

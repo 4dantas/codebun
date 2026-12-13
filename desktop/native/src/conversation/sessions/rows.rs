@@ -251,7 +251,7 @@ impl SessionsView {
                 .small()
                 .p_0()
                 .size(theme.control.xs)
-                .rounded(theme.radius)
+                .rounded(theme.radius_md)
                 .disabled(busy)
                 .accessibility_label(label)
                 .tooltip(label)
@@ -350,18 +350,8 @@ impl SessionsView {
             .text_color(theme.error)
             .child(div().truncate().child(error))
             .child(
-                div()
-                    .id("sessions-retry-button")
-                    .h(theme.control.xs)
-                    .px(px(8.0))
+                kit::small_button("sessions-retry-button", retry_text)
                     .w(px(110.0))
-                    .rounded_full()
-                    .bg(theme.hover)
-                    .text_color(theme.fg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(|style| style.bg(theme.active))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sessions_error = None;
                         this.sessions_requested_for_workspace = None;
@@ -369,8 +359,7 @@ impl SessionsView {
                         this.request_sessions_reload(workspace_id, cx);
                         this.rebuild_rows(cx);
                         cx.notify();
-                    }))
-                    .child(retry_text),
+                    })),
             )
     }
 
@@ -498,10 +487,9 @@ pub(super) fn session_status_tooltip(session: &ResolvedSession, locale: &str, no
             let time = elapsed_label(session.started_at.as_deref(), now_ms);
             if time.is_empty() {
                 Some(pick(locale, "Trabalhando", "Working").to_owned())
-            } else if locale == "pt" {
-                Some(format!("Trabalhando · {time}"))
             } else {
-                Some(format!("Working · {time}"))
+                let working = crate::design::i18n::pick(locale, "Trabalhando", "Working");
+                Some(format!("{working} · {time}"))
             }
         }
         SessionState::Failed => Some(pick(locale, "falhou", "failed").to_owned()),

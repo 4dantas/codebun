@@ -8,6 +8,7 @@ import { claudeSubagents, codexSubagents } from "../src/adapters/engines/subagen
 import { ClaudeAdapter } from "../src/adapters/engines/claude";
 import { CodexAdapter } from "../src/adapters/engines/codex";
 import { agentName } from "../src/domain/agent-identity";
+import { parseStep } from "../src/domain/tool-step";
 import { Store } from "../src/adapters/storage/store";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { t } from "../src/i18n/core";
@@ -288,12 +289,17 @@ test("the coordinator keeps each actor's latest tool step and drops it when the 
     const task = await harness.core.spawn(harness.core.main.id, { engine: "claude", prompt: "Review" });
     await until(() => !!harness.adapters.claude.sessions[0]?.wait);
     const delegate = harness.adapters.claude.sessions[0]!;
-    delegate.sink.emit(tool("d1", { title: "Grep", kind: "search", target: "totals" }));
+    delegate.sink.emit(tool("t1", { title: "Grep", kind: "search", target: "totals" }));
     expect(harness.core.activity.get(task.id)).toMatchObject({ kind: "search", target: "totals" });
     expect([...harness.core.activity.keys()]).toEqual([harness.core.main.id, task.id]);
 
     await harness.core.interruptTask(task.id);
     expect(harness.core.activity.has(task.id)).toBe(false);
+    const delegateRow = harness.core.store.messages(harness.core.conversation.id, 10, undefined, task.id)
+      .find(({ role }) => role === "activity")!;
+    expect(parseStep(delegateRow.text)).toEqual({ title: "Grep", kind: "search", target: "totals", state: "cancelled" });
+    const principalRow = harness.core.messages().find(({ role }) => role === "activity")!;
+    expect(parseStep(principalRow.text).state).toBe("running");
     await harness.core.stopMain();
     await turn;
     expect(harness.core.activity.size).toBe(0);

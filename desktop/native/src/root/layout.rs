@@ -244,7 +244,7 @@ impl Root {
         let line = div()
             .absolute()
             .size_full()
-            .bg(theme.line)
+            .bg(theme.line_subtle)
             .group_hover(resize_id, move |style| style.bg(hover));
         let grab = div()
             .id(resize_id)

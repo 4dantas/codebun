@@ -259,7 +259,7 @@ impl SessionsView {
             .child(
                 div().id("locate-project-folder").role(Role::Button).tab_index(0)
                     .aria_label(locate_folder_label(locale))
-                    .flex().flex_1().min_w_0().h_full().items_center().gap(theme.icon.xs)
+                    .flex().flex_1().min_w_0().h_full().items_center().gap(px(8.0))
                     .rounded(theme.radius).hover(|style| style.bg(theme.hover))
                     .tooltip(crate::shell::tooltip(missing_project_tooltip(locale)))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -303,11 +303,12 @@ impl SessionsView {
             .ghost()
             .small()
             .size(theme.control.xs)
+            .rounded(theme.radius_md)
             .p_0()
             .disabled(self.is_busy())
             .accessibility_label(label)
             .tooltip(label)
-            .child(kit::icon("Ellipsis", theme.icon.sm, theme.subtle))
+            .child(kit::icon("Ellipsis", theme.icon.sm, theme.muted))
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| project_actions_menu(menu, &target, Theme::global(cx)))
             .into_any_element()
     }
@@ -328,7 +329,7 @@ impl SessionsView {
             .pl(theme.control.sm)
             .hover(|style| style.bg(theme.hover))
             .child(
-                div().id("open-project-session").flex().flex_1().min_w_0().h_full().items_center().gap(theme.icon.xs)
+                div().id("open-project-session").flex().flex_1().min_w_0().h_full().items_center().gap(px(8.0))
                     .tooltip(crate::shell::tooltip(tip))
                     .when(is_locked, |row| row.text_color(theme.muted))
                     .when(!busy && !is_locked, |row| row.tab_index(0).on_click(cx.listener(move |this, _, window, cx| {
@@ -446,7 +447,7 @@ impl SessionsView {
             .line_height(theme.text_sm.line)
             .hover(|style| style.bg(theme.hover))
             .child(
-                div().id("open-background-session").flex().flex_1().min_w_0().h_full().items_center().gap(theme.icon.xs)
+                div().id("open-background-session").flex().flex_1().min_w_0().h_full().items_center().gap(px(8.0))
                     .tooltip(crate::shell::tooltip(tip))
                     .when(!busy, |row| row.tab_index(0).on_click(cx.listener(move |this, _, window, cx| {
                         this.run_act("sessionOpen", json!({ "id": id }), window, cx);
@@ -518,7 +519,7 @@ fn background_status(state: SessionState, elapsed: String, theme: &Theme) -> Any
     if let Some((icon, color)) = icon {
         return kit::icon(icon, theme.icon.sm, color).into_any_element();
     }
-    div().flex_shrink_0().flex().items_center().gap(theme.icon.xs)
+    div().flex_shrink_0().flex().items_center().gap(px(4.0))
         .font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.info)
         .child(activity_dot(false, theme))
         .when(!elapsed.is_empty(), |row| row.child(elapsed))

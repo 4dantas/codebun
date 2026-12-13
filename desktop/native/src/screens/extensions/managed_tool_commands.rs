@@ -19,16 +19,34 @@ impl ExtensionsScreen {
         }
     }
 
-    fn tool(&mut self, which: ManagedToolKind) -> &mut ManagedToolState {
+    pub(super) fn follow_rtk_snapshot(&mut self, cx: &mut Context<Self>) {
+        if self.followed_rtk_snapshot == self.shown.rtk {
+            return;
+        }
+        self.followed_rtk_snapshot = self.shown.rtk.clone();
+        self.refresh_tool(ManagedToolKind::Rtk, true, cx);
+    }
+
+    pub(super) fn tool(&self, which: ManagedToolKind) -> &ManagedToolState {
+        match which {
+            ManagedToolKind::Browser => &self.browser,
+            ManagedToolKind::Graph => &self.graph,
+            ManagedToolKind::Rtk => &self.rtk,
+        }
+    }
+
+    fn tool_mut(&mut self, which: ManagedToolKind) -> &mut ManagedToolState {
         match which {
             ManagedToolKind::Browser => &mut self.browser,
             ManagedToolKind::Graph => &mut self.graph,
+            ManagedToolKind::Rtk => &mut self.rtk,
         }
     }
 
     fn status_call(&mut self, which: ManagedToolKind, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
         let (name, input) = match which {
             ManagedToolKind::Browser => ("browserStatus", Value::Null),
+            ManagedToolKind::Rtk => ("rtkStatus", Value::Null),
             ManagedToolKind::Graph => {
                 ("codegraphStatus", self.graph.root_id().map_or(Value::Null, |id| json!({ "rootId": id })))
             }
@@ -37,12 +55,12 @@ impl ExtensionsScreen {
     }
 
     pub(super) fn refresh_tool(&mut self, which: ManagedToolKind, silent: bool, cx: &mut Context<Self>) {
-        let Some(ticket) = self.tool(which).query(silent) else { return };
+        let Some(ticket) = self.tool_mut(which).query(silent) else { return };
         let answer = self.status_call(which, cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
-                this.tool(which).answered(ticket, answer);
+                this.tool_mut(which).answered(ticket, answer);
                 this.schedule_status_poll(which, cx);
                 cx.notify();
             });
@@ -61,7 +79,7 @@ impl ExtensionsScreen {
     }
 
     pub(super) fn run_tool_request(&mut self, which: ManagedToolKind, kind: Request, enabled: bool, cx: &mut Context<Self>) {
-        let Some(ticket) = self.tool(which).start_request(kind) else { return };
+        let Some(ticket) = self.tool_mut(which).start_request(kind) else { return };
         let verb = match kind {
             Request::Install => Verb::Install,
             Request::Cancel => Verb::Cancel,
@@ -81,7 +99,7 @@ impl ExtensionsScreen {
             };
             let _ = this.update(cx, |this, cx| {
                 let failed = answer.is_err();
-                if this.tool(which).accept_action_answer(ticket, answer) {
+                if this.tool_mut(which).accept_action_answer(ticket, answer) {
                     if !failed && which == ManagedToolKind::Graph {
                         this.refresh_tool(which, true, cx);
                     }

@@ -1,9 +1,72 @@
+import { useState } from "react";
+import { AlertDialog, Label, ProgressBar } from "@heroui/react";
+import type { GoalStep } from "../../contracts/protocol";
 import { call, useSnapshot } from "../host/store";
 import { useT } from "../i18n";
 import { Badge, Button, IconButton, Problem, type Tone } from "../design";
 import { Pause, Play, Trash2 } from "../design/icons";
 import { useExclusiveAction } from "../host/exclusive-action";
 import { Fold } from "./fold";
+
+function GoalProgress({ steps, full }: { steps: GoalStep[]; full?: boolean }) {
+  const t = useT();
+  const done = steps.filter((step) => step.status === "done").length;
+  const statuses = {
+    pending: t("remote.stepPending"),
+    in_progress: t("remote.stepRunning"),
+    done: t("remote.stepDone"),
+    blocked: t("remote.stepBlocked"),
+  };
+  return (
+    <>
+      <ProgressBar value={done} maxValue={steps.length}>
+        <Label>{t("remote.steps", { done, total: steps.length })}</Label>
+        <ProgressBar.Track><ProgressBar.Fill /></ProgressBar.Track>
+      </ProgressBar>
+      {full && (
+        <ol className="flex flex-col gap-2">
+          {steps.map((step) => (
+            <li key={step.id} className="remote-pre text-md">
+              <span className="text-muted">{statuses[step.status]} · </span>
+              {step.title}
+              {step.note && <p className="text-sm text-muted">{step.note}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+}
+
+function RemoveGoal({ disabled, onConfirm }: { disabled: boolean; onConfirm: () => void }) {
+  const t = useT();
+  const [isOpen, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton size="sm" label={t("remote.goalRemove")} disabled={disabled} onClick={() => setOpen(true)}>
+        <Trash2 />
+      </IconButton>
+      <AlertDialog.Backdrop isOpen={isOpen} onOpenChange={setOpen}>
+        <AlertDialog.Container>
+          <AlertDialog.Dialog className="remote-dialog">
+            <AlertDialog.Header>
+              <AlertDialog.Icon status="danger" />
+              <AlertDialog.Heading>{t("remote.goalRemoveTitle")}</AlertDialog.Heading>
+            </AlertDialog.Header>
+            <AlertDialog.Body>{t("remote.goalRemoveHint")}</AlertDialog.Body>
+            <AlertDialog.Footer className="flex-col items-stretch min-[400px]:flex-row min-[400px]:items-center">
+              <Button autoFocus variant="ghost" onClick={() => setOpen(false)}>{t("remote.cancel")}</Button>
+              <Button variant="danger" disabled={disabled} onClick={() => {
+                setOpen(false);
+                onConfirm();
+              }}>{t("remote.goalRemove")}</Button>
+            </AlertDialog.Footer>
+          </AlertDialog.Dialog>
+        </AlertDialog.Container>
+      </AlertDialog.Backdrop>
+    </>
+  );
+}
 
 export function Goal({
   disabled,
@@ -15,6 +78,7 @@ export function Goal({
   const t = useT();
   const goal = useSnapshot((snapshot) => snapshot.goal);
   const { busy, error, run } = useExclusiveAction();
+  const conversationId = useSnapshot((snapshot) => snapshot.conversation.id);
   if (!goal) return null;
   const tone: Tone = {
     active: "accent",
@@ -30,16 +94,14 @@ export function Goal({
           {t(`chat.goal.${goal.status}`)} ·{" "}
           {t("remote.turns", { count: goal.turns })}
         </span>
-        <IconButton
-          size="sm"
-          label={t("remote.goalRemove")}
+        <RemoveGoal
+          key={JSON.stringify([conversationId, goal.startedAt, goal.objective])}
           disabled={disabled || busy}
-          onClick={() => void run(() => call("goalAction", { action: "remove" }))}
-        >
-          <Trash2 />
-        </IconButton>
+          onConfirm={() => void run(() => call("goalAction", { action: "remove" }))}
+        />
       </div>
       <Fold text={goal.objective} />
+      {!!goal.steps?.length && <GoalProgress steps={goal.steps} full={full} />}
       {full && goal.evidence && (
         <Fold text={goal.evidence} className="text-md text-muted" />
       )}

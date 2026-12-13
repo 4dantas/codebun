@@ -368,7 +368,9 @@ test("the store remembers which messages each write touched, and says when it fo
     expect(store.transcriptStart("c", 1)).toBe(replyMessageId);
     expect(store.transcriptStart("c", 400)).toBe(userMessageId);
     expect(store.transcriptStart("empty", 400)).toBeUndefined();
-    for (let i = 0; i < 4100; i++) store.updateMessage(other, String(i));
+    store.writeSessionChanges(() => {
+      for (let revision = 0; revision < 4100; revision++) store.updateMessage(other, String(revision));
+    });
     expect(store.touchedSince(store.writes - 1)).toEqual([other]);
     expect(store.touchedSince(store.writes - 4096)).toEqual([other]);
     expect(store.touchedSince(store.writes - 4097)).toBeUndefined();

@@ -1,5 +1,6 @@
+import { join } from "node:path";
 import { hostMessages } from "./host-i18n";
-import type { FeatureService } from "../api/host";
+import type { FeatureService, HostContext } from "../api/host";
 import {
   commandFor,
   commandForSingleTest,
@@ -11,10 +12,10 @@ import {
   type TestState,
 } from "./shared";
 
-const service: FeatureService<Requests, Notices> = async (context) => {
+async function detectTestCommand(context: HostContext<Notices>, root: string) {
   const messages = () => hostMessages[context.locale()];
   const hasFile = async (name: string) =>
-    (await context.readFile(name)) !== undefined;
+    (await context.readFile(join(root, name))) !== undefined;
   const lockfileManager = async () => {
     if ((await hasFile("bun.lock")) || (await hasFile("bun.lockb")))
       return "bun";
@@ -46,7 +47,7 @@ const service: FeatureService<Requests, Notices> = async (context) => {
     };
   };
   const detect = async (): Promise<TestCommand | undefined> => {
-    const manifestText = await context.readFile("package.json");
+    const manifestText = await context.readFile(join(root, "package.json"));
     if (manifestText) {
       const packageJson = JSON.parse(manifestText);
       const script = packageJson.scripts?.test;
@@ -82,6 +83,17 @@ const service: FeatureService<Requests, Notices> = async (context) => {
     if (await hasFile("bunfig.toml"))
       return { runner: "bun", command: ["bun", "test"] };
   };
+  return detect();
+}
+
+const service: FeatureService<Requests, Notices> = (context) => {
+  const messages = () => hostMessages[context.locale()];
+  const testRoot = (rootId?: string) => {
+    if (rootId === undefined) return context.root();
+    const folder = context.workspace().folders.find((folder) => folder.id === rootId);
+    if (!folder?.available) throw new Error(messages().projectUnavailable);
+    return folder.path;
+  };
   const buildCommand = (
     detected: TestCommand,
     { mode, file, testName }: Requests["run"]["input"],
@@ -108,29 +120,39 @@ const service: FeatureService<Requests, Notices> = async (context) => {
       throw new Error(messages().chooseTestFile);
     }
   };
-  let root = context.root();
-  let state: TestState = { detected: await detect(), running: false };
+  let lastRoot: string | undefined;
+  let state: TestState = { running: false };
+  let preparing = false;
   return {
     handlers: {
       state: async () => {
-        if (context.root() !== root && !state.running) {
-          root = context.root();
-          state = { detected: await detect(), running: false };
-        }
-        return state;
+        const root = context.root();
+        if (state.running || preparing || lastRoot === root) return state;
+        return { detected: await detectTestCommand(context, root), running: false };
       },
       run: async (request) => {
         const { mode } = request;
         if (!["all", "file", "failed", "single"].includes(mode))
           throw new Error(messages().chooseTests);
-        if (state.running) throw new Error(messages().alreadyRunning);
-        if (!state.detected) throw new Error(messages().noTestCommand);
-        const command = buildCommand(state.detected, request);
-        state = { ...state, running: true };
+        if (preparing || state.running) throw new Error(messages().alreadyRunning);
+        const root = testRoot(request.rootId);
+        preparing = true;
+        let detected: TestCommand | undefined;
+        try {
+          detected = await detectTestCommand(context, root);
+        } finally {
+          preparing = false;
+        }
+        if (!detected) throw new Error(messages().noTestCommand);
+        if (lastRoot !== root) state = { detected, running: false };
+        lastRoot = root;
+        const command = buildCommand(detected, request);
+        state = { ...state, detected, running: true };
         context.emit("state", state);
         const release = context.keepAlive();
         try {
           const result = await context.exec(command, {
+            cwd: root,
             timeoutMs: 5 * 60_000,
             env: { CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
           });

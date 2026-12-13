@@ -34,6 +34,9 @@ import {
   type SpeechPiece,
 } from "../src/adapters/voice/voice";
 import { wavLoudnessEnvelope } from "../src/adapters/voice/voice-pcm";
+import { endsInHesitation } from "../src/adapters/voice/voice-dictation";
+import { shapeCallIntonation } from "../src/adapters/voice/voice-intonation";
+import { callSpeechPieces, readyToSpeak } from "../src/adapters/voice/voice-speech-text";
 import { fixture, until } from "./helpers";
 
 const tone = (amplitude: number) => {
@@ -157,17 +160,17 @@ test("ASR gain lifts quiet PCM within a bound and preserves silence and already 
 
 async function captureFixture(pcm: Buffer) {
   const directory = await mkdtemp(join(tmpdir(), "codebun-capture-test-"));
-  const keys = ["PATH", "CODEBUN_STT_COMMAND", "CODEBUN_VAD_THRESHOLD", "CODEBUN_VAD_SILENCE_MS"];
+  const keys = ["PATH", "CODEBUN_STT_COMMAND", "CODEBUN_VAD_THRESHOLD", "CODEBUN_VAD_SILENCE_MS", "CODEBUN_STT", "CODEBUN_VOICE_DIR"];
   const saved = keys.map((key) => process.env[key]);
   const captured = join(directory, "captured.wav");
   const recorder = join(directory, "pw-record");
   await writeFile(join(directory, "pcm"), pcm);
   await writeFile(recorder, `#!${process.execPath}
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 process.stdout.write(Buffer.alloc(640));
-const timer = setInterval(() => {
+setInterval(() => {
   if (!existsSync(${JSON.stringify(join(directory, "go"))})) return;
-  clearInterval(timer);
+  unlinkSync(${JSON.stringify(join(directory, "go"))});
   const pcm = readFileSync(${JSON.stringify(join(directory, "pcm"))});
   process.stdout.write(pcm.subarray(0, 13));
   setTimeout(() => process.stdout.write(pcm.subarray(13), () => {
@@ -187,7 +190,10 @@ console.log("fala baixa");`);
   process.env.CODEBUN_VAD_SILENCE_MS = "300";
   return {
     directory, captured, recorder,
-    go: () => writeFile(join(directory, "go"), ""),
+    async go(nextSamples?: Buffer) {
+      if (nextSamples) await writeFile(join(directory, "pcm"), nextSamples);
+      await writeFile(join(directory, "go"), "");
+    },
     async cleanup() {
       keys.forEach((key, index) => {
         if (saved[index] === undefined) delete process.env[key];
@@ -204,6 +210,90 @@ const pcmTone = (amplitude: number, frames: number) => {
     pcm.writeInt16LE(Math.round(amplitude * 32767 * Math.sin(index / 16000 * 2 * Math.PI * 440)), index * 2);
   return pcm;
 };
+
+test("a recent hesitation allows another breath while a resumed sentence restores the normal pause", () => {
+  expect(endsInHesitation("Então, por exemplo...")).toBe(true);
+  expect(endsInHesitation("Eu queria")).toBe(true);
+  expect(endsInHesitation("Eu queria testar.")).toBe(false);
+  const turn = new Segmenter(0.01, 800);
+  for (let frame = 0; frame < 40; frame++) turn.push(0.1);
+  turn.expectContinuation();
+  for (let frame = 0; frame < 45; frame++) expect(turn.push(0)).toBe(false);
+  expect(turn.isListeningPause).toBe(true);
+  for (let frame = 0; frame < 30; frame++) turn.push(0.1);
+  expect(turn.isListeningPause).toBe(false);
+  for (let frame = 0; frame < 20; frame++) turn.push(0);
+  turn.push(0.2);
+  expect(Array.from({ length: 20 }, () => turn.push(0)).indexOf(true)).toBe(19);
+});
+
+test.skipIf(process.platform === "win32")("a call acknowledges a pause once and keeps recording the next words", async () => {
+  const capture = await captureFixture(Buffer.concat([pcmTone(0.08, 110), Buffer.alloc(640 * 19)]));
+  const events: string[] = [];
+  let recording: Awaited<ReturnType<typeof startDictation>> | undefined;
+  try {
+    process.env.CODEBUN_VAD_SILENCE_MS = "800";
+    recording = await startDictation({
+      untilSilence: true,
+      onListeningPause: () => events.push("pause"),
+      onSpeechResumed: () => events.push("resumed"),
+      onRecorded: () => events.push("recorded"),
+    });
+    await capture.go();
+    await until(() => events.length === 1);
+    expect(events).toEqual(["pause"]);
+    await capture.go(pcmTone(0.1, 25));
+    await until(() => events.length === 2);
+    await capture.go(Buffer.alloc(640 * 19));
+    await Bun.sleep(220);
+    expect(events).toEqual(["pause", "resumed"]);
+    await capture.go(Buffer.alloc(640 * 25));
+    expect(await recording.text).toBe("fala baixa");
+    expect(events).toEqual(["pause", "resumed", "recorded"]);
+  } finally {
+    recording?.cancel();
+    await capture.cleanup();
+  }
+});
+
+test("call speech waits for stable clauses and preserves questions, decimals and abbreviations", () => {
+  expect(readyToSpeak("A revisão acabou. Você quer")).toBe("A revisão acabou.");
+  expect(readyToSpeak("A versão é 3.")).toBe("");
+  expect(readyToSpeak("Vamos chamar a Dra.")).toBe("");
+  expect(readyToSpeak("Veja [a documentação.")).toBe("");
+  expect(readyToSpeak("Confira. ```texto.")).toBe("Confira.");
+  expect(callSpeechPieces("O Dr. Silva já instalou a versão 3.5. Ficou bom?")).toEqual([
+    "O Dr. Silva já instalou a versão 3.5.", "Ficou bom?",
+  ]);
+  const clause = "Já atualizei as duas partes da aplicação,";
+  expect(readyToSpeak(clause + " mas")).toBe(clause);
+  const opening = "Já atualizei as duas partes da aplicação";
+  expect(readyToSpeak(opening + " e agora estou conferindo os testes no servidor")).toBe(opening);
+});
+
+test("call intonation raises the final pitch of questions and lowers statements before trailing silence", () => {
+  const silence = Buffer.alloc(640 * 10);
+  const samples = pcmTone(0.25, 50);
+  const recording = wav(Buffer.concat([samples, silence]));
+  const rising = shapeCallIntonation(recording, "Tudo certo?");
+  const falling = shapeCallIntonation(recording, "Tudo certo.");
+  const countEndingCycles = (wave: Buffer) => {
+    const voiced = wave.subarray(-silence.length - 3200, -silence.length);
+    let cycles = 0;
+    for (let offset = 2; offset < voiced.length; offset += 2)
+      if (voiced.readInt16LE(offset - 2) < 0 && voiced.readInt16LE(offset) >= 0) cycles++;
+    return cycles;
+  };
+  expect(countEndingCycles(rising)).toBeGreaterThan(countEndingCycles(recording));
+  expect(countEndingCycles(falling)).toBeLessThan(countEndingCycles(recording));
+  for (const wave of [rising, falling]) {
+    expect(wave.subarray(44, 16044)).toEqual(samples.subarray(0, 16000));
+    expect(wave.subarray(-silence.length)).toEqual(silence);
+    expect(wavLoudnessEnvelope(wave, 50)?.durationMs).toBeCloseTo((wave.length - 44) / 32);
+  }
+  expect(shapeCallIntonation(recording, "Uma pausa,")).toBe(recording);
+  expect(shapeCallIntonation(silence, "Teste?")).toBe(silence);
+});
 
 test.skipIf(process.platform === "win32")("manual dictation sends low speech below VAD to ASR, preserving split PCM samples", async () => {
   const pcm = pcmTone(0.001, 10);
@@ -226,36 +316,181 @@ test.skipIf(process.platform === "win32")("manual dictation sends low speech bel
   } finally { dictation?.cancel(); await audioCapture.cleanup(); }
 });
 
+async function localCaptureFixture(pcm: Buffer, transcripts: string[] = []) {
+  const capture = await captureFixture(pcm);
+  delete process.env.CODEBUN_STT_COMMAND;
+  delete process.env.CODEBUN_STT;
+  const voice = join(capture.directory, "voice");
+  process.env.CODEBUN_VOICE_DIR = voice;
+  for (const folder of ["runtime/bin", "stt", "tts"]) await mkdir(join(voice, folder), { recursive: true });
+  for (const file of ["runtime/bin/sherpa-onnx-offline", "stt/encoder.int8.onnx", "tts/vocoder.int8.onnx"])
+    await writeFile(join(voice, file), "");
+  const log = join(capture.directory, "pieces");
+  const warmRecognizerScriptPath = join(capture.directory, "loaded.js");
+  await writeFile(warmRecognizerScriptPath, `import { appendFileSync, existsSync, statSync } from "node:fs";
+let count = 0;
+const transcripts = ${JSON.stringify(transcripts)};
+for await (const file of console) {
+  appendFileSync(${JSON.stringify(log)}, statSync(file).size + "\\n");
+  while (existsSync(import.meta.dir + "/hold")) await Bun.sleep(10);
+  count++;
+  console.log(JSON.stringify({ text: transcripts[count - 1] ?? "parte " + count }));
+}`);
+  const workers = {};
+  warmRecognition([process.execPath, warmRecognizerScriptPath], false, workers);
+  return {
+    ...capture, log, workers,
+    async cleanup() {
+      stopRecognition(workers);
+      await capture.cleanup();
+    },
+  };
+}
+
+for (const untilSilence of [false, true]) {
+  test.skipIf(!voiceSupported() || process.platform === "win32")(
+    `${untilSilence ? "a call" : "dictation"} previews continuous speech before a pause and transcribes the original audio once at the end`,
+    async () => {
+      const speech = pcmTone(0.05, 45);
+      const capture = await localCaptureFixture(speech);
+      const previews: string[] = [];
+      const pieces: string[] = [];
+      let recording: Awaited<ReturnType<typeof startDictation>> | undefined;
+      let hasFinished = false;
+      try {
+        recording = await startDictation({
+          untilSilence,
+          onPreview: (text) => previews.push(text),
+          onPiece: (text) => pieces.push(text),
+          onRecorded: () => { hasFinished = true; },
+        }, undefined, capture.workers);
+        await capture.go();
+        await until(() => previews.length > 0);
+        await capture.go(speech);
+        await until(() => previews.length > 1);
+        expect(previews).toEqual(["parte 1", "parte 2"]);
+        expect(pieces).toEqual([]);
+        expect(hasFinished).toBe(false);
+        if (untilSilence) await capture.go(Buffer.alloc(640 * 15));
+        expect(await (untilSilence ? recording.text : recording.stop())).toBe("parte 3");
+        expect(hasFinished).toBe(true);
+        const sizes = (await readFile(capture.log, "utf8")).trim().split("\n").map(Number);
+        expect(sizes.at(-1)!).toBeGreaterThanOrEqual(44 + speech.length * 2);
+      } finally {
+        recording?.cancel();
+        await capture.cleanup();
+      }
+    },
+  );
+}
+
+test.skipIf(!voiceSupported() || process.platform === "win32")(
+  "long dictation accumulates bounded previews until a pause and starts the next segment cleanly",
+  async () => {
+    const speech = pcmTone(0.05, 80);
+    const capture = await localCaptureFixture(speech, [
+      "um", "um dois", "um dois três", "um dois três quatro",
+      "um dois três quatro cinco", "dois três quatro cinco seis",
+      "Um dois três quatro cinco seis.", "nova frase", "Nova frase.",
+    ]);
+    const previews: string[] = [];
+    const pieces: string[] = [];
+    let recording: Awaited<ReturnType<typeof startDictation>> | undefined;
+    try {
+      recording = await startDictation({
+        onPreview: (text) => previews.push(text),
+        onPiece: (text) => pieces.push(text),
+      }, undefined, capture.workers);
+      for (let count = 1; count <= 6; count++) {
+        await capture.go();
+        await until(() => previews.length >= count);
+      }
+      expect(previews.at(-1)).toBe("um dois três quatro cinco seis");
+      await capture.go(Buffer.alloc(640 * 30));
+      await until(() => pieces.length > 0);
+      expect(pieces).toEqual(["Um dois três quatro cinco seis."]);
+      await capture.go(pcmTone(0.05, 50));
+      await until(() => previews.length === 7);
+      expect(previews.at(-1)).toBe("nova frase");
+      expect(await recording.stop()).toBe("Nova frase.");
+      const sizes = (await readFile(capture.log, "utf8")).trim().split("\n").map(Number);
+      expect(sizes[5]).toBe(44 + speech.length * 5);
+      expect(sizes[6]!).toBeGreaterThanOrEqual(44 + speech.length * 6);
+    } finally {
+      recording?.cancel();
+      await capture.cleanup();
+    }
+  },
+);
+
+test.skipIf(!voiceSupported() || process.platform === "win32")(
+  "a slow preview cannot queue more previews or publish after stop",
+  async () => {
+    const speech = pcmTone(0.05, 45);
+    const capture = await localCaptureFixture(speech);
+    const hold = join(capture.directory, "hold");
+    const previews: string[] = [];
+    let speechReports = 0;
+    let recording: Awaited<ReturnType<typeof startDictation>> | undefined;
+    try {
+      await writeFile(hold, "");
+      recording = await startDictation({
+        onPreview: (text) => previews.push(text),
+        onLevel: (level) => { if (level > 0) speechReports++; },
+      }, undefined, capture.workers);
+      await capture.go();
+      await until(() => existsSync(capture.log));
+      await capture.go(speech);
+      await until(() => speechReports >= 2);
+      const finalText = recording.stop();
+      await rm(hold);
+      expect(await finalText).toBe("parte 2");
+      expect(previews).toEqual([]);
+    } finally {
+      recording?.cancel();
+      await capture.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a configured transcription command receives audio only at finalization",
+  async () => {
+    const capture = await captureFixture(pcmTone(0.05, 65));
+    const previews: string[] = [];
+    let recording: Awaited<ReturnType<typeof startDictation>> | undefined;
+    try {
+      let reports = 0;
+      recording = await startDictation({
+        onPreview: (text) => previews.push(text),
+        onLevel: () => reports++,
+      });
+      await capture.go();
+      await until(() => reports >= 3);
+      expect(existsSync(capture.captured)).toBe(false);
+      expect(await recording.stop()).toBe("fala baixa");
+      expect(previews).toEqual([]);
+    } finally {
+      recording?.cancel();
+      await capture.cleanup();
+    }
+  },
+);
+
 for (const [setting, minimum, legacyMinimum] of [
   ["current", "2", "600"],
   ["legacy", undefined, "2"],
 ] as const) test.skipIf(!voiceSupported() || process.platform === "win32")(`the ${setting} minimum dictation chunk duration cuts audio at pauses while recording`, async () => {
   const speech = pcmTone(0.05, 150);
-  const audioCapture = await captureFixture(Buffer.concat([speech, Buffer.alloc(640 * 30), pcmTone(0.05, 50)]));
-  delete process.env.CODEBUN_STT_COMMAND;
-  const originalVoiceDirectory = process.env.CODEBUN_VOICE_DIR;
+  const audioCapture = await localCaptureFixture(Buffer.concat([speech, Buffer.alloc(640 * 30), pcmTone(0.05, 50)]));
+  const { workers, log } = audioCapture;
   const originalMinimum = process.env.CODEBUN_STT_MIN_CHUNK_SECONDS;
   const originalLegacyMinimum = process.env.CODEBUN_STT_PIECE_S;
-  const voice = join(audioCapture.directory, "voice");
-  process.env.CODEBUN_VOICE_DIR = voice;
   if (minimum === undefined) delete process.env.CODEBUN_STT_MIN_CHUNK_SECONDS;
   else process.env.CODEBUN_STT_MIN_CHUNK_SECONDS = minimum;
   process.env.CODEBUN_STT_PIECE_S = legacyMinimum;
-  const workers = {};
   let dictation: Awaited<ReturnType<typeof startDictation>> | undefined;
   try {
-    for (const folder of ["runtime/bin", "stt", "tts"]) await mkdir(join(voice, folder), { recursive: true });
-    for (const file of ["runtime/bin/sherpa-onnx-offline", "stt/encoder.int8.onnx", "tts/vocoder.int8.onnx"])
-      await writeFile(join(voice, file), "");
-    const log = join(audioCapture.directory, "pieces");
-    const warmRecognizerScriptPath = join(audioCapture.directory, "loaded.js");
-    await writeFile(warmRecognizerScriptPath, `import { appendFileSync, statSync } from "node:fs";
-let count = 0;
-for await (const file of console) {
-  appendFileSync(${JSON.stringify(log)}, statSync(file).size + "\\n");
-  console.log(JSON.stringify({ text: "parte " + ++count }));
-}`);
-    warmRecognition([process.execPath, warmRecognizerScriptPath], false, workers);
     const deliveredPieces: string[] = [];
     dictation = await startDictation({ onPiece: (text) => deliveredPieces.push(text) }, undefined, workers);
     await audioCapture.go();
@@ -268,9 +503,6 @@ for await (const file of console) {
     expect(pieceFileSizes.reduce((sum, size) => sum + size - 44, 0)).toBe(640 * (1 + 150 + 30 + 50 + 1));
   } finally {
     dictation?.cancel();
-    stopRecognition(workers);
-    if (originalVoiceDirectory === undefined) delete process.env.CODEBUN_VOICE_DIR;
-    else process.env.CODEBUN_VOICE_DIR = originalVoiceDirectory;
     if (originalMinimum === undefined) delete process.env.CODEBUN_STT_MIN_CHUNK_SECONDS;
     else process.env.CODEBUN_STT_MIN_CHUNK_SECONDS = originalMinimum;
     if (originalLegacyMinimum === undefined) delete process.env.CODEBUN_STT_PIECE_S;
@@ -534,6 +766,19 @@ appendFileSync(${JSON.stringify(played)}, basename(process.argv.at(-1)) + "\\n")
         { text: "e eu já conferi os testes locais.", levels: [0, 0.625], durationMs: 100, frameMs: 50 },
       ]);
       expect(playbackLog).toEqual(["", "0.wav\n", "0.wav\n", "0.wav\n1.wav\n"]);
+      const previousClip = Promise.withResolvers<void>();
+      const clip = audio.speak("Tudo pronto?", "pt", {
+        playAfter: previousClip.promise,
+        useCallIntonation: true,
+        onPiece: (piece) => { pieces.push(piece); },
+      });
+      await Bun.sleep(120);
+      expect(pieces).toHaveLength(2);
+      expect(readPlayedPieces()).toBe("0.wav\n1.wav\n");
+      previousClip.resolve();
+      await clip.done;
+      expect(pieces.at(-1)?.text).toBe("Tudo pronto?");
+      expect(readPlayedPieces()).toBe("0.wav\n1.wav\n0.wav\n");
     } finally {
       for (const [key, previous] of saved)
         if (previous === undefined) delete process.env[key];

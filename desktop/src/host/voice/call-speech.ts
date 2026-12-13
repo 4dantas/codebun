@@ -46,9 +46,15 @@ export class CallSpeechPlayback {
 
   constructor(
     private readonly rowId: number | null,
-    private readonly script: string,
+    private script: string,
     private readonly emit: (caption: Events["callSpeech"]) => void,
   ) {}
+
+  updateScript(script: string) {
+    if (script === this.script) return;
+    this.script = script;
+    this.publishProgress();
+  }
 
   startPiece(piece: SpeechPiece) {
     const playingPiece = {
@@ -66,6 +72,8 @@ export class CallSpeechPlayback {
       if (this.playingPiece !== playingPiece) return;
       this.completedText = this.joinCaption(piece.text);
       this.playingPiece = undefined;
+      clearInterval(this.captionTimer);
+      this.captionTimer = undefined;
       this.publishProgress();
     };
   }

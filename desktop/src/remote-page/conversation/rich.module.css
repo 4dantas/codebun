@@ -1,0 +1,160 @@
+.root,
+.flow {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.flow {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--spacing) * 2);
+}
+
+.link {
+  color: var(--color-info);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.link:focus-visible,
+.codeBody:focus-visible,
+.details > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.list > li + li {
+  margin-block-start: var(--spacing);
+}
+
+ul.list > .task {
+  list-style: none;
+}
+
+.taskRow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: calc(var(--spacing) * 2);
+  align-items: start;
+}
+
+.taskRow > input {
+  inline-size: 1em;
+  block-size: 1em;
+  margin-block-start: 0.25em;
+  accent-color: var(--color-accent);
+}
+
+.codeCard {
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.codeToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing);
+  padding: var(--spacing) calc(var(--spacing) * 2);
+  border-block-end: var(--border-width) solid var(--color-line-subtle);
+}
+
+.language {
+  margin-inline-end: auto;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.codeCard .codeBody {
+  max-block-size: 20rem;
+  border: 0;
+  background: transparent;
+  overscroll-behavior-inline: contain;
+}
+
+.codeCard .codeBody code {
+  background: transparent;
+}
+
+.copyStatus:not(:empty) {
+  padding: 0 calc(var(--spacing) * 3) calc(var(--spacing) * 2);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.details {
+  min-inline-size: 0;
+}
+
+.codeCard > .details {
+  padding-inline: calc(var(--spacing) * 3);
+  border-block-start: var(--border-width) solid var(--color-line-subtle);
+}
+
+.details > summary {
+  min-block-size: var(--touch-target);
+  padding-block: calc(var(--spacing) * 3);
+  cursor: pointer;
+  white-space: normal;
+}
+
+.details > summary span {
+  margin-inline-start: var(--spacing);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.details > code {
+  display: inline-block;
+  margin-block-end: calc(var(--spacing) * 2);
+}
+
+.details .jsonTree {
+  display: grid;
+  gap: var(--spacing);
+  padding-inline-start: calc(var(--spacing) * 2);
+  padding-block-end: calc(var(--spacing) * 2);
+  border-inline-start: 1px solid var(--color-line);
+  list-style: none;
+}
+
+.jsonTree code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.clipboard {
+  position: fixed;
+  inset: 0 auto auto 0;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.equation, .diagram {
+  display: block;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  padding-block: calc(var(--spacing) * 2);
+}
+
+.diagram {
+  background: var(--color-surface);
+  color: var(--color-fg);
+}
+
+.diagram:empty {
+  display: none;
+}
+
+.diagram img {
+  display: block;
+  max-inline-size: none;
+  margin-inline: auto;
+}

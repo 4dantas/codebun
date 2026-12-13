@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use crate::host::store::Message;
 use crate::design::glyph::Glyph;
 use crate::design::kit;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +17,8 @@ use crate::design::theme::Theme;
 #[derive(Default)]
 pub struct Extras {
     changed: Vec<ChangedFile>,
+    activities: Vec<Arc<Message>>,
+    turn: Option<i64>,
     root: String,
     changes_open: bool,
     pins_open: bool,
@@ -32,8 +36,19 @@ impl ChatView {
             .and_then(|folder| folder["path"].as_str())
             .unwrap_or_default()
             .to_owned();
-        let changed = changed_files(&store.rows, &root);
-        if changed != self.extras.changed || root != self.extras.root {
+        let first = store.rows.iter().rposition(|row| row.role == "user" && row.sender.is_none()).unwrap_or(0);
+        let turn = store.rows.get(first).map(|row| row.id);
+        let activities = store.rows[first..].iter().filter(|row| row.role == "activity");
+        let unchanged = self.extras.turn == turn && self.extras.root == root
+            && self.extras.activities.iter().map(Arc::as_ptr).eq(activities.clone().map(Arc::as_ptr));
+        if unchanged {
+            return;
+        }
+        self.extras.activities = activities.cloned().collect();
+        let changed = changed_files(&self.extras.activities, &root);
+        if changed != self.extras.changed || root != self.extras.root || turn != self.extras.turn {
+            if turn != self.extras.turn { self.extras.changes_open = false; }
+            self.extras.turn = turn;
             self.extras.changed = changed;
             self.extras.root = root;
             self.remeasure_last(cx);
@@ -48,7 +63,7 @@ impl ChatView {
         cx.notify();
     }
 
-    pub(super) fn summary(&self, chat: &Entity<Self>, cx: &App) -> Option<Div> {
+    pub(super) fn file_summary(&self, chat: &Entity<Self>, cx: &App) -> Option<Div> {
         let files = &self.extras.changed;
         if files.is_empty() {
             return None;
@@ -82,12 +97,17 @@ impl ChatView {
         let edited = files.len() - created;
         let heading = SharedString::from(match (files.len(), locale) {
             (1, "pt") => "1 arquivo alterado".to_owned(),
+            (1, "es") => "1 archivo modificado".to_owned(),
+            (1, "fr") => "1 fichier modifié".to_owned(),
             (count, "pt") => format!("{count} arquivos alterados"),
+            (count, "es") => format!("{count} archivos modificados"),
+            (count, "fr") => format!("{count} fichiers modifiés"),
             (1, _) => "1 file changed".to_owned(),
             (count, _) => format!("{count} files changed"),
         });
         let chat = chat.clone();
         let model = self.model.clone();
+        let side = model.clone();
         div()
             .flex()
             .items_center()
@@ -109,9 +129,10 @@ impl ChatView {
                     .child(
                         div()
                             .flex()
-                            .gap(px(10.))
+                            .gap(px(8.))
                             .font_family(theme.mono.clone())
-                            .text_size(px(11.))
+                            .text_size(theme.text_xs.size)
+                            .line_height(theme.text_xs.line)
                             .when(edited > 0, |element| {
                                 element.child(render_change_count("changes-edited", kit::icon("Pencil", theme.icon.xs, theme.warning), edited, theme.warning, pick(locale, "editado", "edited"), pick(locale, "editados", "edited")))
                             })
@@ -127,6 +148,8 @@ impl ChatView {
                         })
                     }),
             )
+            .child(kit::icon_button("changes-side", "PanelRight", pick(locale, "Comparar sessão no painel", "Compare session in panel"), theme)
+                .on_click(move |_, _, cx| signal(&side, "changes", json!({}), cx)))
             .child(
                 kit::icon_button("changes-review", "GitCompareArrows", pick(locale, "Revisar alterações", "Review changes"), theme)
                     .on_click(move |_, window, cx| crate::conversation::agent::review::open(&model, None, window, cx)),
@@ -183,7 +206,11 @@ impl ChatView {
         let count = pins.len();
         let title = SharedString::from(match (count, locale) {
             (1, "pt") => "1 mensagem fixada".to_owned(),
+            (1, "es") => "1 mensaje fijado".to_owned(),
+            (1, "fr") => "1 message épinglé".to_owned(),
             (n, "pt") => format!("{n} mensagens fixadas"),
+            (n, "es") => format!("{n} mensajes fijados"),
+            (n, "fr") => format!("{n} messages épinglés"),
             (1, _) => "1 pinned message".to_owned(),
             (n, _) => format!("{n} pinned messages"),
         });
@@ -255,7 +282,7 @@ fn render_change_count(key: &'static str, mark: Glyph, count: usize, color: Hsla
         .id(key)
         .flex()
         .items_center()
-        .gap(px(3.))
+        .gap(px(4.))
         .text_color(color)
         .tooltip(crate::design::key_badge::plain_tooltip(hint))
         .child(mark)

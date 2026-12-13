@@ -25,6 +25,19 @@ fn cards_ignore_unrelated_updates_and_hide_a_proposal_outside_plan() {
 }
 
 #[test]
+fn queue_actions_are_blocked_during_cancellation_switching_and_reconciliation() {
+    for snapshot in [
+        json!({"principal":{"state":"cancelling","busy":true}}),
+        json!({"switching":true}),
+        json!({"principal":{"state":"unknown"}}),
+    ] {
+        assert!(read_cards(&store(snapshot)).queue_actions_blocked);
+    }
+    let ready = store(json!({"principal":{"state":"running","busy":true}}));
+    assert!(!read_cards(&ready).queue_actions_blocked);
+}
+
+#[test]
 fn delegate_alone_can_be_stopped_while_composer_is_empty() {
     let mut state_store =
         store(json!({"principal":{"id":"principal","state":"idle","busy":false},"tasks":[{"state":"running"}]}));

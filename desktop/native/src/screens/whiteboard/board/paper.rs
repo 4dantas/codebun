@@ -3,6 +3,7 @@ use super::{Board, Tool};
 use crate::design::art::{self, Art};
 use crate::design::{i18n::pick, theme::Theme};
 
+const MIN_HINT_HEIGHT: Pixels = px(260.);
 const DOT_SPACING: f32 = 24.;
 const DOT_SIZE: f32 = 1.4;
 const DOT_TINT: f32 = 0.25;
@@ -48,7 +49,7 @@ impl Board {
     }
 
     pub(super) fn empty_hint(&self, theme: &Theme) -> Option<Div> {
-        if self.read_only || self.ai_activity || self.drag.is_some() || self.typing.is_some()
+        if self.bounds.size.height < MIN_HINT_HEIGHT || self.read_only || self.ai_activity || self.drag.is_some() || self.typing.is_some()
             || self.tool != Tool::Select || self.scene.live().next().is_some() {
             return None;
         }

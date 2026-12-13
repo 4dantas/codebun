@@ -86,7 +86,7 @@ pub struct HistoryView {
     path: String,
     current: String,
     blocked: bool,
-    is_portuguese: bool,
+    ui_locale: &'static str,
     list: Option<Vec<Revision>>,
     selected: Option<String>,
     text: Option<Option<String>>,
@@ -108,14 +108,14 @@ impl HistoryView {
         restore_part: Box<dyn Fn(String, &mut Window, &mut App) -> Restored>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let is_portuguese = model.read(cx).store.locale() == "pt";
+        let ui_locale = model.read(cx).store.locale();
         Self::load_revisions(&model, &path, cx);
         Self {
             model,
             path,
             current,
             blocked,
-            is_portuguese,
+            ui_locale,
             list: None,
             selected: None,
             text: None,
@@ -194,7 +194,7 @@ impl HistoryView {
     }
 
     fn label(&self, key: &str) -> &'static str {
-        let translate = |portuguese, english| pick(if self.is_portuguese { "pt" } else { "en" }, portuguese, english);
+        let translate = |portuguese, english| pick(self.ui_locale, portuguese, english);
         match key {
             "revision" => translate("Revisões e rodadas do agente", "Revisions and agent rounds"),
             "hunk" => translate("Restaurar este trecho", "Restore this hunk"),
@@ -251,7 +251,7 @@ impl Render for HistoryView {
                 Failure::Changed => "changed",
                 Failure::Dirty => "dirty",
             };
-            body = body.child(div().text_size(theme.text_sm.size).text_color(theme.error).child(self.label(key)));
+            body = body.child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.error).child(self.label(key)));
         }
         if self.blocked {
             body = body.child(muted(self.label("dirty")));
@@ -284,8 +284,8 @@ impl HistoryView {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(div().text_size(theme.text_sm.size).child(self.label("revision")))
-            .child(div().id("revisions").max_h(px(120.)).overflow_y_scroll().children(rows))
+            .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(self.label("revision")))
+            .child(div().id("revisions").max_h(px(120.)).overflow_y_scroll().px(px(6.)).children(rows))
     }
 
     fn revision_row(&self, index: usize, revision: &Revision, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -293,15 +293,19 @@ impl HistoryView {
         let is_chosen = self.selected.as_deref() == Some(&revision.id);
         div()
             .id(("revision", index))
+            .relative()
             .min_h(theme.control.sm)
             .px(px(8.))
             .py(px(2.))
-            .rounded(theme.radius_sm)
+            .rounded(theme.radius_md)
             .cursor_pointer()
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size)
-            .when(is_chosen, |this| this.bg(theme.active).text_color(theme.fg))
-            .when(!is_chosen, |this| this.text_color(theme.muted).hover(|style| style.bg(theme.hover)))
+            .line_height(theme.text_sm.line)
+            .text_color(if is_chosen { theme.fg } else { theme.muted })
+            .when(is_chosen, |this| this.bg(theme.chrome).child(super::ui::selection_marker(theme)))
+            .hover(|style| style.bg(theme.hover))
+            .active(|style| style.bg(theme.active))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -324,12 +328,13 @@ impl HistoryView {
             .flex_col()
             .gap(px(12.))
             .min_w_0()
-            .child(div().text_size(theme.text_sm.size).child(self.label("compare")))
+            .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(self.label("compare")))
             .child(
                 div()
                     .flex()
                     .gap(px(16.))
                     .text_size(theme.text_sm.size)
+                    .line_height(theme.text_sm.line)
                     .child(div().text_color(theme.error).child(self.label("removed")))
                     .child(div().text_color(theme.success).child(self.label("added"))),
             )
@@ -338,7 +343,7 @@ impl HistoryView {
                     .id("history-diff")
                     .max_h(px(360.))
                     .overflow_scroll()
-                    .rounded(theme.radius_md)
+                    .rounded(theme.radius)
                     .bg(theme.surface)
                     .py(px(4.))
                     .font_family(theme.mono.clone())
@@ -435,7 +440,7 @@ impl HistoryView {
 }
 
 fn muted_text(text: &str, theme: &Theme) -> Div {
-    div().text_size(theme.text_sm.size).text_color(theme.muted).child(text.to_owned())
+    div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(text.to_owned())
 }
 
 fn diff_line(line: Option<(usize, &(LineKind, String))>, theme: &Theme) -> AnyElement {

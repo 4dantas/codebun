@@ -55,7 +55,7 @@ fn words(server: &Value, key: &str) -> Vec<String> {
 }
 
 fn description(profile: &BuiltinProfile, file_extensions: &[String], locale: &str) -> String {
-    let languages = profile.languages[usize::from(locale != "pt")];
+    let languages = pick(locale, profile.languages[0], profile.languages[1]);
     let files = file_extensions.iter().map(|extension| format!(".{extension}")).collect::<Vec<_>>().join(", ");
     let template = pick(
         locale,

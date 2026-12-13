@@ -1,6 +1,8 @@
 export interface LocalizedText {
   pt: string;
   en: string;
+  es?: string;
+  fr?: string;
 }
 
 export interface FeatureManifest {

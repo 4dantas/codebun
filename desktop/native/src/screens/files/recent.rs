@@ -136,15 +136,15 @@ impl Files {
     pub(super) fn show_popup(&mut self, show_locations: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.record_cursor(false, cx);
         self.save_recent();
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let active_path = self.panes.active_tab();
         let files = self.recent_popup_files(active_path);
         let locations = self.recent_popup_places(cx);
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if is_portuguese { "Filtrar por nome ou código" } else { "Filter by name or code" })
+            InputState::new(window, cx).placeholder(crate::design::i18n::pick(ui_locale, "Filtrar por nome ou código", "Filter by name or code"))
         });
-        let popup = self.create_recent_popup(files, locations, active_path.is_some(), show_locations, input.clone(), is_portuguese, cx);
-        open_recent_dialog(popup, input, is_portuguese, window, cx);
+        let popup = self.create_recent_popup(files, locations, active_path.is_some(), show_locations, input.clone(), ui_locale, cx);
+        open_recent_dialog(popup, input, ui_locale, window, cx);
     }
 
     fn recent_popup_files(&self, active_path: Option<&str>) -> Vec<String> {
@@ -179,7 +179,7 @@ impl Files {
         has_active_file: bool,
         show_locations: bool,
         input: Entity<InputState>,
-        is_portuguese: bool,
+        ui_locale: &'static str,
         cx: &mut Context<Self>,
     ) -> Entity<Popup> {
         let PopupLocations { places, snippets, missing_paths } = locations;
@@ -206,7 +206,7 @@ impl Files {
                 only_edited: false,
                 selected: 0,
                 root,
-                is_portuguese,
+                ui_locale,
                 scroll: ScrollHandle::new(),
                 _subscription: subscription,
             };
@@ -217,16 +217,15 @@ impl Files {
     }
 }
 
-fn open_recent_dialog(popup: Entity<Popup>, input: Entity<InputState>, is_portuguese: bool, window: &mut Window, cx: &mut App) {
+fn open_recent_dialog(popup: Entity<Popup>, input: Entity<InputState>, ui_locale: &'static str, window: &mut Window, cx: &mut App) {
     let theme = Theme::global(cx).clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         let focus = input.focus_handle(cx);
         window.defer(cx, move |window, cx| focus.focus(window, cx));
-        let title = match (popup.read(cx).locations, is_portuguese) {
-            (false, true) => "Arquivos recentes",
-            (false, false) => "Recent files",
-            (true, true) => "Lugares recentes",
-            (true, false) => "Recent locations",
+        let title = if popup.read(cx).locations {
+            crate::design::i18n::pick(ui_locale, "Lugares recentes", "Recent locations")
+        } else {
+            crate::design::i18n::pick(ui_locale, "Arquivos recentes", "Recent files")
         };
         let popup_on_enter = popup.clone();
         frame(dialog, title, if popup.read(cx).locations { 640. } else { 480. }, &theme)
@@ -249,7 +248,7 @@ struct Popup {
     only_edited: bool,
     selected: usize,
     root: String,
-    is_portuguese: bool,
+    ui_locale: &'static str,
     scroll: ScrollHandle,
     _subscription: Subscription,
 }
@@ -349,22 +348,25 @@ impl Popup {
                 true => format!("{name}:{}", self.places[index].at.line),
                 false => name.clone(),
             }))
-            .child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.subtle).child(self.folder(path)))
+            .child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(self.folder(path)))
             .when(self.locations && self.places[index].edited, |this| this.child(kit::icon("Pencil", theme.icon.xs, theme.warning)));
         let code = self.locations.then(|| self.snippets[index].as_ref()).flatten().map(|snippet| snippet_preview(snippet, theme));
         div()
             .id(("recent-row", at))
+            .relative()
             .role(Role::Button)
             .aria_label(abbreviate_home(path))
             .flex()
             .flex_col()
             .flex_shrink_0()
             .px(px(8.))
-            .rounded(theme.radius_sm)
+            .rounded(theme.radius_md)
             .cursor_pointer()
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .hover(|style| style.bg(theme.hover))
-            .when(selected, |this| this.bg(theme.raised))
+            .when(selected, |this| this.bg(theme.chrome).child(super::ui::selection_marker(theme)))
+            .active(|style| style.bg(theme.active))
             .child(head)
             .children(code)
             .on_click(cx.listener(move |this, _, window, cx| this.choose(at, window, cx)))
@@ -375,7 +377,7 @@ fn snippet_preview(snippet: &Snippet, theme: &Theme) -> Div {
     let lines = snippet.text.split('\n').count() as u32;
     div()
         .flex()
-        .gap(px(10.))
+        .gap(px(8.))
         .px(px(8.))
         .py(px(4.))
         .mb(px(6.))
@@ -404,37 +406,37 @@ fn mode_chip(id: &'static str, label: &'static str, is_active: bool, theme: &The
 
 impl Popup {
     fn mode_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_portuguese = self.is_portuguese;
+        let ui_locale = self.ui_locale;
         let (locations, only_edited) = (self.locations, self.only_edited);
         div()
             .flex()
             .items_center()
             .gap(px(4.))
             .child(
-                mode_chip("recent-files", if is_portuguese { "Arquivos" } else { "Files" }, !locations, theme)
+                mode_chip("recent-files", crate::design::i18n::pick(ui_locale, "Arquivos", "Files"), !locations, theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.show(false, only_edited, cx))),
             )
             .child(
-                mode_chip("recent-places", if is_portuguese { "Lugares" } else { "Locations" }, locations, theme)
+                mode_chip("recent-places", crate::design::i18n::pick(ui_locale, "Lugares", "Locations"), locations, theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.show(true, only_edited, cx))),
             )
             .child(div().flex_1())
             .when(locations, |this| {
                 this.child(
-                    mode_chip("recent-edited", if is_portuguese { "Só editados" } else { "Edited only" }, only_edited, theme)
+                    mode_chip("recent-edited", crate::design::i18n::pick(ui_locale, "Só editados", "Edited only"), only_edited, theme)
                         .on_click(cx.listener(move |this, _, _, cx| this.show(true, !only_edited, cx))),
                 )
             })
     }
 
     fn empty_message(&self, cx: &App) -> &'static str {
-        let is_portuguese = self.is_portuguese;
+        let ui_locale = self.ui_locale;
         if !self.input.read(cx).value().trim().is_empty() {
-            if is_portuguese { "Nada encontrado." } else { "Nothing found." }
+            crate::design::i18n::pick(ui_locale, "Nada encontrado.", "Nothing found.")
         } else if self.only_edited && self.locations {
-            if is_portuguese { "Nenhum lugar editado ainda." } else { "No edited places yet." }
+            crate::design::i18n::pick(ui_locale, "Nenhum lugar editado ainda.", "No edited places yet.")
         } else {
-            if is_portuguese { "Nada recente ainda." } else { "Nothing recent yet." }
+            crate::design::i18n::pick(ui_locale, "Nada recente ainda.", "Nothing recent yet.")
         }
     }
 }
@@ -468,7 +470,7 @@ impl Render for Popup {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
-            .when_some(empty, |this, message| this.child(div().text_size(theme.text_sm.size).text_color(theme.subtle).child(message)))
+            .when_some(empty, |this, message| this.child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.subtle).child(message)))
     }
 }
 

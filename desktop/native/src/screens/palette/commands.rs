@@ -27,6 +27,7 @@ pub enum RowAction {
     Call(&'static str, Value),
     NewSession,
     OpenSession(String),
+    MoreSessions,
     EditProject(ProjectTarget),
     Task(String),
     Terminal,
@@ -230,12 +231,19 @@ fn action_commands(all: &mut Vec<Command>, store: &Store) {
     action("plugins:mcps", "Server", "Gerenciar servidores MCP", "Manage MCP servers", "mcp proxy servidores servers context7", None, RowAction::McpServers);
     action("remote:open", "Smartphone", "Controlar pelo celular (QR Code)", "Control from your phone (QR code)", "remote remoto conexão connection celular telefone phone mobile qr code lan wifi", None, RowAction::Remote);
     action("toggle:terminal", "PanelBottom", "Mostrar ou ocultar o terminal", "Show or hide the terminal", "shell", Some("Ctrl `"), RowAction::Terminal);
-    let other = if locale == "pt" { "en" } else { "pt" };
-    action("locale", "Languages", "Mudar o idioma para English", "Switch language to Português", "language idioma português english", None, RowAction::Call("setLocale", json!({ "locale": other })));
     if snapshot["principal"]["busy"] == true {
         action("stop", "CircleStop", "Interromper o turno", "Stop the turn", "", None, RowAction::Call("stopSessionWork", Value::Null));
     }
     action("usage:refresh", "RefreshCw", "Atualizar o uso", "Refresh usage", "", None, RowAction::Call("usageRefresh", Value::Null));
+    for (code, name) in crate::design::i18n::LANGUAGES {
+        if code == locale { continue; }
+        let language = pick(locale, "Idioma da interface", "Interface language");
+        all.push(command(
+            format!("locale:{code}"), "Languages", format!("{language} · {name}"), actions,
+            "language idioma langue português english español français",
+            RowAction::Call("setLocale", json!({ "locale": code })),
+        ));
+    }
     for update in list("updates") {
         let engine = text(&update["engine"]);
         all.push(command(
@@ -260,7 +268,7 @@ fn search_commands(all: &mut Vec<Command>, store: &Store) {
     push("search:files".into(), "Search", words("Ir para arquivo…", "Go to file…"), pick(locale, "Arquivos", "Files"), "quick open abrir go to file", Some("Ctrl P"), RowAction::Files);
     push("search:symbols".into(), "Hash", words("Ir para símbolo no projeto…", "Go to symbol in project…"), pick(locale, "Arquivos", "Files"), "symbols símbolos workspace projeto project", Some("Ctrl T"), RowAction::Type("#".into()));
     push("editor:references".into(), "Search", words("Referências do símbolo (no editor)", "Symbol references (in the editor)"), "Editor", "references referências usos usages", Some("Shift F12"), RowAction::Editor { rename: false });
-    push("editor:call-hierarchy".into(), "Network", crate::screens::files::call_hierarchy_label(locale == "pt").to_owned(), "Editor", "call hierarchy callers callees hierarquia chamadas", None, RowAction::CallHierarchy);
+    push("editor:call-hierarchy".into(), "Network", crate::screens::files::call_hierarchy_label(locale).to_owned(), "Editor", "call hierarchy callers callees hierarquia chamadas", None, RowAction::CallHierarchy);
     push("editor:rename".into(), "Pencil", words("Renomear símbolo (no editor)", "Rename symbol (in the editor)"), "Editor", "rename renomear refactor", Some("F2"), RowAction::Editor { rename: true });
     push("files:recent".into(), "History", words("Arquivos recentes", "Recent files"), pick(locale, "Arquivos", "Files"), "recent recentes ultimos", Some("Ctrl E"), RowAction::Recent(false));
     push("files:places".into(), "History", words("Lugares recentes", "Recent locations"), pick(locale, "Arquivos", "Files"), "recent locations lugares editados", Some("Ctrl Shift E"), RowAction::Recent(true));
@@ -524,11 +532,18 @@ pub struct Section {
     score: usize,
 }
 
+#[derive(Default)]
+pub struct SessionMatches {
+    pub query: String,
+    pub results: Vec<Session>,
+    pub total: usize,
+}
+
 pub struct Input<'a> {
     pub query: &'a str,
     pub only: Option<Scope>,
     pub commands: &'a [Command],
-    pub sessions: &'a (String, Vec<Session>),
+    pub sessions: &'a SessionMatches,
     pub tasks: &'a [Value],
     pub files: &'a Found,
     pub files_first: bool,
@@ -670,12 +685,12 @@ fn text_section(input: &Input, text: &str, scope: Option<Scope>) -> Section {
 
 fn session_section(input: &Input, text: &str) -> Section {
     let locale = input.locale;
-    let (asked, found) = input.sessions;
+    let SessionMatches { query: asked, results: found, total } = input.sessions;
     let sessions: Vec<&Session> = found
         .iter()
         .filter(|session| asked == text || contains(text, &format!("{} {}", session.title, session.snippet)))
         .collect();
-    let rows = sessions
+    let mut rows: Vec<_> = sessions
         .iter()
         .map(|session| {
             let title = match session.title.is_empty() {
@@ -688,6 +703,10 @@ fn session_section(input: &Input, text: &str) -> Section {
             row
         })
         .collect();
+    if asked == text && sessions.len() < *total {
+        let label = format!("{} ({}/{total})", pick(locale, "Carregar mais", "Load more"), sessions.len());
+        rows.push(Row::new("more-sessions", "Ellipsis", label, RowAction::MoreSessions));
+    }
     let score = closeness(text, sessions.first().map_or("", |session| &session.title)).max(1);
     Section { scope: Scope::Sessions, labelled: true, rows, score }
 }
@@ -759,9 +778,10 @@ fn command_sections(input: &Input, text: &str, scope: Option<Scope>) -> Vec<Sect
 fn limit_each_group(sections: &mut [Section], input: &Input, text: &str, first: Option<Scope>) {
     let locale = input.locale;
     for section in sections {
-        let total = match text.is_empty() && section.scope == Scope::Commands {
-            true => input.commands.len(),
-            false => section.rows.len(),
+        let total = match section.scope {
+            Scope::Commands if text.is_empty() => input.commands.len(),
+            Scope::Sessions if input.sessions.query == text => input.sessions.total,
+            _ => section.rows.len(),
         };
         let limit = if Some(section.scope) == first { ROWS_IN_FIRST_GROUP } else { ROWS_PER_GROUP };
         if total <= limit && total == section.rows.len() {
@@ -832,7 +852,7 @@ pub use crate::design::format::format_past_age as ago;
 
 #[cfg(test)]
 mod tests {
-    use super::{RowAction, GitRef, Input, Scope, Session, action_commands, ago, branch_sections, commands, project_rows, sections};
+    use super::{RowAction, GitRef, Input, Scope, Session, SessionMatches, action_commands, ago, branch_sections, commands, project_rows, sections};
     use crate::screens::terminal::projects::{Command as ProjectCommand, ProjectCommands};
     use crate::shell::project_editor::ProjectTarget;
 
@@ -939,6 +959,25 @@ mod tests {
     }
 
     #[test]
+    fn language_actions_offer_every_other_language_and_older_features_fall_back_to_english() {
+        let mut store = store();
+        for (active, _) in crate::design::i18n::LANGUAGES {
+            store.snapshot["locale"] = json!(active);
+            let mut commands = Vec::new();
+            super::action_commands(&mut commands, &store);
+            let choices = commands.iter().filter(|entry| entry.0.id.starts_with("locale:")).collect::<Vec<_>>();
+            assert_eq!(choices.len(), crate::design::i18n::LANGUAGES.len() - 1);
+            for (code, name) in crate::design::i18n::LANGUAGES {
+                let action = RowAction::Call("setLocale", json!({"locale": code}));
+                assert_eq!(choices.iter().any(|entry| entry.0.act == action && entry.0.title.contains(name)), code != active);
+            }
+            if matches!(active, "es" | "fr") {
+                assert_eq!(super::feature_commands(&store).next().unwrap().0.title, "Show problems");
+            }
+        }
+    }
+
+    #[test]
     fn feature_commands_preserve_their_order_actions_and_flag_defaults() {
         let mut store = store();
         let rows = |store: &Store| super::feature_commands(store).map(|command| command.0).collect::<Vec<_>>();
@@ -965,10 +1004,27 @@ mod tests {
     }
 
     #[test]
+    fn session_scope_exposes_the_next_page_and_the_unfiltered_palette_shows_the_total() {
+        let sessions = SessionMatches {
+            query: "cupom".into(),
+            results: (0..20).map(|index| Session { id: index.to_string(), ..Session::default() }).collect(),
+            total: 221,
+        };
+        let files = Found::default();
+        let mut input = Input { query: "cupom", only: None, commands: &[], sessions: &sessions, tasks: &[], files: &files, files_first: false, locale: "pt" };
+        assert_eq!(sections(&input)[0].rows.last().unwrap().title, "Ver todos (221)");
+        input.only = Some(Scope::Sessions);
+        let groups = sections(&input);
+        let last = groups[0].rows.last().unwrap();
+        assert_eq!(last.title, "Carregar mais (20/221)");
+        assert_eq!(last.act, RowAction::MoreSessions);
+    }
+
+    #[test]
     fn nothing_typed_offers_sessions_and_a_few_commands() {
         let commands = commands(&store(), &SlashCommandCatalog::default(), &["/w".into(), "/other".into()], false, &(None, 0));
         assert_eq!(commands.iter().filter(|c| c.0.id.starts_with("recent:")).count(), 1);
-        let sessions = (String::new(), vec![Session { id: "s".into(), title: "Checkout".into(), ..Session::default() }]);
+        let sessions = SessionMatches { results: vec![Session { id: "s".into(), title: "Checkout".into(), ..Session::default() }], total: 1, ..Default::default() };
         let found = sections(&Input { query: "", only: None, commands: &commands, sessions: &sessions, tasks: &[], files: &Found::default(), files_first: false, locale: "pt" });
         assert_eq!(found.iter().map(|s| s.scope).collect::<Vec<_>>(), [Scope::Sessions, Scope::Commands]);
         let ids: Vec<_> = found[1].rows.iter().map(|row| row.id.as_str()).collect();
@@ -989,7 +1045,7 @@ mod tests {
             ],
         })).unwrap();
         let commands = commands(&store(), &catalog, &[], false, &(None, 0));
-        let sessions = (String::new(), vec![Session { id: "s".into(), title: "Painel de uso".into(), ..Session::default() }]);
+        let sessions = SessionMatches { results: vec![Session { id: "s".into(), title: "Painel de uso".into(), ..Session::default() }], total: 1, ..Default::default() };
         let tasks = [json!({"id": "t", "prompt": "usar o painel\nmais", "state": "running"})];
         let ask = |query| sections(&Input { query, only: None, commands: &commands, sessions: &sessions, tasks: &tasks, files: &Found::default(), files_first: false, locale: "pt" });
         let uso = ask("uso");
@@ -1027,7 +1083,7 @@ mod tests {
             text: ("totals".into(), vec![TextMatch { path: "c.ts".into(), line: 7, column: 1, text: "  totals()".into() }]),
             symbols: Default::default(),
         };
-        let sessions = (String::new(), Vec::new());
+        let sessions = SessionMatches::default();
         let ask = |query, files_first| {
             sections(&Input { query, only: None, commands: &commands, sessions: &sessions, tasks: &[], files: &files, files_first, locale: "pt" })
         };

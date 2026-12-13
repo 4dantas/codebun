@@ -164,9 +164,9 @@ impl Render for SearchBar {
                         .id(("find-result", id as u64))
                         .px(px(8.))
                         .py(px(4.))
-                        .rounded(theme.radius_sm)
+                        .rounded(theme.radius_md)
                         .text_color(if current { theme.fg } else { theme.muted })
-                        .when(current, |this| this.bg(theme.hover))
+                        .when(current, |this| this.bg(theme.chrome).border_l_2().border_color(theme.accent).pl(px(6.)))
                         .hover(|style| style.bg(theme.hover))
                         .line_clamp(2)
                         .child(StyledText::new(found.excerpt.clone()).with_highlights([(found.hit.clone(), mark)]))
@@ -199,7 +199,8 @@ impl Render for SearchBar {
                     .gap(px(4.))
                     .child(div().flex_1().min_w_0().child(kit::search_input(&self.input, &theme)))
                     .children(status.map(|status| {
-                        div().flex_shrink_0().px(px(4.)).text_size(theme.text_xs.size).text_color(theme.muted).child(status)
+                        div().flex_shrink_0().px(px(4.)).font_family(theme.mono.clone())
+                            .text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.muted).child(status)
                     }))
                     .child(
                         kit::disabled_icon_button(

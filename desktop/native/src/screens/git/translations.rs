@@ -1,5 +1,5 @@
 #[rustfmt::skip]
-pub fn translate(is_portuguese: bool, translation_key: &str) -> &'static str {
+pub fn translate(ui_locale: &'static str, translation_key: &str) -> &'static str {
     let (portuguese, english) = match translation_key {
         "repository" => ("Projeto", "Project"),
         "changeCount" => ("{count} alterações", "{count} changes"),
@@ -147,5 +147,5 @@ pub fn translate(is_portuguese: bool, translation_key: &str) -> &'static str {
         "diffEmpty" => ("Sem alterações.", "No changes."),
         _ => ("", ""),
     };
-    if is_portuguese { portuguese } else { english }
+    crate::design::i18n::pick(ui_locale, portuguese, english)
 }

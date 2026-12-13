@@ -16,20 +16,20 @@ pub struct SyntaxError {
 }
 
 impl SyntaxError {
-    pub fn message(&self, is_portuguese: bool) -> String {
+    pub fn message(&self, ui_locale: &'static str) -> String {
         match self.missing_kind {
-            Some(kind) => text::syntax_missing(is_portuguese).replace("{kind}", kind),
-            None => text::syntax_error(is_portuguese).to_owned(),
+            Some(kind) => text::syntax_missing(ui_locale).replace("{kind}", kind),
+            None => text::syntax_error(ui_locale).to_owned(),
         }
     }
 
-    pub fn diagnostic_json(&self, is_portuguese: bool) -> Value {
+    pub fn diagnostic_json(&self, ui_locale: &'static str) -> Value {
         let position = |(line, character): (usize, usize)| json!({ "line": line, "character": character });
         json!({
             "range": { "start": position(self.start), "end": position(self.end) },
             "severity": 1,
             "source": "tree-sitter",
-            "message": self.message(is_portuguese),
+            "message": self.message(ui_locale),
         })
     }
 }
@@ -102,8 +102,8 @@ mod tests {
     fn unclosed_brace_in_typescript_is_reported() {
         let found = syntax_errors("typescript", "function f() {\n  return 1;\n");
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].message(true), "Falta `}`");
-        assert_eq!(found[0].message(false), "Missing `}`");
+        assert_eq!(found[0].message("pt"), "Falta `}`");
+        assert_eq!(found[0].message("en"), "Missing `}`");
         assert!(found[0].start < found[0].end);
     }
 

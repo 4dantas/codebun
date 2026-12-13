@@ -128,11 +128,12 @@ pub(crate) fn session_menu_button(
         .ghost()
         .small()
         .size(theme.control.xs)
+        .rounded(theme.radius_md)
         .p_0()
         .disabled(is_busy)
         .accessibility_label(label)
         .tooltip(label)
-        .child(kit::icon("Ellipsis", theme.icon.sm, theme.subtle))
+        .child(kit::icon("Ellipsis", theme.icon.sm, theme.muted))
         .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, cx| session_actions_menu(menu, &target, window, cx))
 }
 

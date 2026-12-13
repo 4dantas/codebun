@@ -1,6 +1,8 @@
 mod caret;
+mod document;
 mod file_reach;
 mod frames;
+mod formula;
 mod images;
 mod scan;
 mod style;
@@ -21,6 +23,7 @@ use gpui_kit::*;
 
 use crate::conversation::chat::links::{link_code_paths, parse_file_link};
 pub(crate) use file_reach::reachable_sources;
+pub(crate) use document::MarkdownDocument;
 use crate::design::measured::Measured;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
@@ -90,6 +93,7 @@ impl MarkdownView {
         let host = frames::Host {
             view: body.entity_id(),
             model: None,
+            document: None,
         };
         let parsed = body.read(cx).rendered_text();
         let _parsed = cx.observe(&body, |this: &mut Self, body, cx| {
@@ -121,6 +125,7 @@ impl MarkdownView {
         self.extensions = framed_extensions(frames::Host {
             view: self.body.entity_id(),
             model: self.model.clone(),
+            document: None,
         });
         self
     }
@@ -193,6 +198,7 @@ impl MarkdownView {
         let extensions = framed_extensions(frames::Host {
             view: head_view.entity_id(),
             model: self.model.clone(),
+            document: None,
         });
         let view = cx.new(|_| Frozen {
             state: head_view.clone(),
@@ -306,24 +312,35 @@ fn text_view(
     window: &Window,
     cx: &App,
 ) -> TextView {
-    with_message_link_handling(TextView::new(body), model)
+    with_link_handling(TextView::new(body), model, None)
         .style(style::prose(Theme::global(cx), window.rem_size(), ordered))
         .markdown_extensions(extensions.clone())
 }
 
-fn with_message_link_handling(view: TextView, model: Option<WeakEntity<Model>>) -> TextView {
+fn with_link_handling(view: TextView, model: Option<WeakEntity<Model>>, document: Option<document::Navigation>) -> TextView {
+    let folder = document.as_ref().map(|target| target.folder.clone());
     view.selectable(true)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-        .link(|link, cx| (allowed(&link.url) && !file_reach::leads_nowhere(&link.url, cx)).then(|| link.clone()))
-        .on_link_click(move |url, _, window, cx| {
-            if let Some(model) = model.as_ref().and_then(WeakEntity::upgrade) {
+        .link(move |link, cx| match &folder {
+            Some(folder) => document::link_target(folder, &link.url).map(|target| link.clone().url(target)),
+            None => (allowed(&link.url) && !file_reach::leads_nowhere(&link.url, cx)).then(|| link.clone()),
+        })
+        .on_link_click(move |url, event, window, cx| {
+            let Some(model) = model.as_ref().and_then(WeakEntity::upgrade) else { return };
+            if let Some(document) = &document && let Some(anchor) = url.strip_prefix('#') {
+                document.reveal_anchor(anchor, cx);
+            } else if matches!(event, ClickEvent::Mouse(click) if click.up.button == MouseButton::Right)
+                && let Some(file) = parse_file_link(url)
+            {
+                crate::shell::screen_requests::ScreenRequest::FileMenu(file).emit(&model, cx);
+            } else {
                 follow(&model, url, window, cx);
             }
         })
 }
 
-pub(crate) fn document_view(id: SharedString, text: SharedString, model: &Entity<Model>) -> TextView {
-    with_message_link_handling(TextView::markdown(id, text), Some(model.downgrade())).markdown_extensions(plain_extensions().clone())
+pub(crate) fn source_view(id: SharedString, text: SharedString, model: &Entity<Model>) -> TextView {
+    with_link_handling(TextView::markdown(id, text), Some(model.downgrade()), None).markdown_extensions(plain_extensions().clone())
 }
 
 fn allowed(url: &str) -> bool {
@@ -363,6 +380,8 @@ fn framed_extensions(host: frames::Host) -> MarkdownExtensions {
     plain_extensions()
         .clone()
         .plugin(images::ImageFrame(host.clone()))
+        .plugin(formula::DisplayFormula)
+        .plugin(formula::InlineFormula)
         .plugin(frames::CodeFrame(host.clone()))
         .plugin(frames::TableFrame(host))
         .plugin(caret::Caret)

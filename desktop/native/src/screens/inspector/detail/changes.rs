@@ -58,7 +58,7 @@ impl TaskDetail {
                         .px(px(12.))
                         .py(px(8.))
                         .font_family(theme.mono.clone())
-                        .text_size(theme.text_xs.size)
+                        .text_size(theme.text_xs.size).line_height(theme.text_xs.line)
                         .text_color(theme.muted)
                         .child(output),
                 )
@@ -77,7 +77,7 @@ impl TaskDetail {
         let can_choose = self.can_choose(change_set, cx);
         row()
             .flex_wrap()
-            .text_size(theme.text_sm.size)
+            .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .text_color(theme.muted)
             .child(
                 parts::hinted("change-status", explanation)
@@ -139,11 +139,10 @@ impl TaskDetail {
     fn finish_log(&self, change_set: &ChangeSet, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         change_set.worktree_finish_log.clone().map(|output| {
             let has_failed = change_set.did_worktree_finish_fail == Some(true);
-            let title = match (has_failed, locale == "pt") {
-                (false, true) => "Ações ao terminar",
-                (false, false) => "Actions on finish",
-                (true, true) => "Ações ao terminar · falharam",
-                (true, false) => "Actions on finish · failed",
+            let title = if has_failed {
+                pick(locale, "Ações ao terminar · falharam", "Actions on finish · failed")
+            } else {
+                pick(locale, "Ações ao terminar", "Actions on finish")
             };
             let log = WorktreeLog {
                 id: "finish",
@@ -192,7 +191,7 @@ impl TaskDetail {
                         let diff = LineComments::wire(comments, Diff::new(state), Vec::new(), |_, _, _| div().into_any_element(), cx);
                         div().flex_1().min_h(px(240.)).child(diff.size_full())
                     }
-                    None => div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).child(patch.clone()),
+                    None => div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(patch.clone()),
                 }
             }
             None => muted_text(
@@ -217,7 +216,7 @@ fn commit_facts(change_set: &ChangeSet, locale: &str, theme: &Theme) -> Div {
                     .min_w_0()
                     .gap(px(4.))
                     .font_family(theme.mono.clone())
-                    .text_size(theme.text_xs.size)
+                    .text_size(theme.text_xs.size).line_height(theme.text_xs.line)
                     .text_color(theme.muted)
                     .cursor_pointer()
                     .hover(move |style| style.text_color(hover))
@@ -234,7 +233,7 @@ fn commit_facts(change_set: &ChangeSet, locale: &str, theme: &Theme) -> Div {
     }
     col()
         .gap(px(4.))
-        .text_size(theme.text_sm.size)
+        .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
         .child(copyable("worktree", "Worktree", abbreviate_home(&change_set.worktree), change_set.worktree.clone()))
         .child(copyable("commits", "Commits", commits.clone(), commits))
 }

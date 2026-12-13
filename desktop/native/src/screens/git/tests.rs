@@ -123,9 +123,9 @@ fn file_names_keep_the_directory_separate() {
 
 #[test]
 fn commit_label_includes_only_a_nonzero_staged_count() {
-    for is_portuguese in [true, false] {
-        assert_eq!(commit_button_label(0, is_portuguese), "Commit");
-        assert_eq!(commit_button_label(3, is_portuguese), "Commit · 3");
+    for ui_locale in ["pt", "en"] {
+        assert_eq!(commit_button_label(0, ui_locale), "Commit");
+        assert_eq!(commit_button_label(3, ui_locale), "Commit · 3");
     }
 }
 
@@ -184,8 +184,8 @@ fn snapshot_reports_ai_activity_and_sorts_latest_local_review_findings() {
 
 #[test]
 fn git_translations_support_path_substitution_and_portuguese_labels() {
-    assert_eq!(translate(false, "stageFile").replace("{path}", "a"), "Stage a");
-    assert_eq!(translate(true, "commit"), "Commit");
+    assert_eq!(translate("en", "stageFile").replace("{path}", "a"), "Stage a");
+    assert_eq!(translate("pt", "commit"), "Commit");
 }
 
 #[test]
@@ -204,12 +204,12 @@ fn snapshot_locale_changes_all_form_placeholders_and_keeps_drafts() {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             let git = cx.new(|cx| GitView::new(model.clone(), window, cx));
             git.update(cx, |view, cx| {
-                assert_form_placeholders(&view.fields, false, cx);
+                assert_form_placeholders(&view.fields, "en", cx);
                 view.fields.commit_message.update(cx, |field, cx| field.set_value("Draft commit", window, cx));
                 view.fields.branch_name.update(cx, |field, cx| field.set_value("draft-branch", window, cx));
                 model.update(cx, |model, _| model.store.snapshot["locale"] = "pt".into());
                 view.apply_snapshot(window, cx);
-                assert_form_placeholders(&view.fields, true, cx);
+                assert_form_placeholders(&view.fields, "pt", cx);
                 assert_eq!(view.fields.commit_message.read(cx).value().as_ref(), "Draft commit");
                 assert_eq!(view.fields.branch_name.read(cx).value().as_ref(), "draft-branch");
             });
@@ -219,7 +219,7 @@ fn snapshot_locale_changes_all_form_placeholders_and_keeps_drafts() {
     });
 }
 
-fn assert_form_placeholders(fields: &FormFields, is_portuguese: bool, cx: &App) {
+fn assert_form_placeholders(fields: &FormFields, ui_locale: &'static str, cx: &App) {
     for (presentation, key) in [
         (fields.commit_message.read(cx).presentation(), "message"),
         (fields.branch_name.read(cx).presentation(), "branchName"),
@@ -230,7 +230,7 @@ fn assert_form_placeholders(fields: &FormFields, is_portuguese: bool, cx: &App) 
         (fields.pr_body.read(cx).presentation(), "prBody"),
         (fields.ai_prompt.read(cx).presentation(), "aiPlaceholder"),
     ] {
-        assert_eq!(presentation.placeholder().as_ref(), translate(is_portuguese, key), "{key}");
+        assert_eq!(presentation.placeholder().as_ref(), translate(ui_locale, key), "{key}");
     }
 }
 

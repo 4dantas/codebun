@@ -1,25 +1,59 @@
+mod editor;
+mod screens;
+mod workspace;
+
+fn lookup(english: &str) -> Option<(&'static str, &'static str)> {
+    workspace::lookup(english).or_else(|| screens::lookup(english)).or_else(|| editor::lookup(english))
+}
+
+pub const LANGUAGES: [(&str, &str); 4] = [
+    ("pt", "Português"),
+    ("en", "English"),
+    ("es", "Español"),
+    ("fr", "Français"),
+];
+
+pub fn detect_locale(tag: &str) -> &'static str {
+    let language = tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default();
+    LANGUAGES.iter().find(|(code, _)| code.eq_ignore_ascii_case(language))
+        .map_or("en", |(code, _)| *code)
+}
+
 pub fn pick(locale: &str, portuguese: &'static str, english: &'static str) -> &'static str {
-    if locale == "pt" { portuguese } else { english }
+    match locale {
+        "pt" => portuguese,
+        "es" => lookup(english).map_or(english, |words| words.0),
+        "fr" => lookup(english).map_or(english, |words| words.1),
+        _ => english,
+    }
 }
 
 pub(crate) fn effort_label<'a>(effort: &'a str, locale: &str) -> &'a str {
-    if locale != "pt" {
-        return effort;
-    }
+    if locale == "en" { return effort; }
     match effort {
-        "minimal" => "Mínimo",
-        "low" => "Baixo",
-        "medium" => "Médio",
-        "high" => "Alto",
-        "xhigh" => "Muito alto",
-        "max" => "Máximo",
+        "minimal" => pick(locale, "Mínimo", "Minimal"),
+        "low" => pick(locale, "Baixo", "Low"),
+        "medium" => pick(locale, "Médio", "Medium"),
+        "high" => pick(locale, "Alto", "High"),
+        "xhigh" => pick(locale, "Muito alto", "Very high"),
+        "max" => pick(locale, "Máximo", "Maximum"),
         _ => effort,
     }
 }
 
 #[cfg(test)]
 mod effort_tests {
-    use super::effort_label;
+    use super::{effort_label, pick};
+
+    #[test]
+    fn localized_labels_use_english_when_an_entry_is_unknown() {
+        assert_eq!(pick("es", "Idioma da interface", "Interface language"), "Idioma de la interfaz");
+        assert_eq!(pick("fr", "Idioma da interface", "Interface language"), "Langue de l’interface");
+        assert_eq!(pick("fr", "Teste", "Missing translation"), "Missing translation");
+        assert_eq!(pick("de", "Teste", "Test"), "Test");
+        assert_eq!(effort_label("high", "es"), "Alto");
+        assert_eq!(effort_label("high", "fr"), "Élevé");
+    }
 
     #[test]
     fn configured_efforts_keep_their_identifier_when_the_label_is_localized() {

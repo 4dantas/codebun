@@ -80,9 +80,9 @@ impl Configuration {
         let toggled_engine = engine.clone();
         row()
             .flex_wrap()
-            .min_h(px(48.))
+            .min_h(theme.control.lg)
             .px(px(12.))
-            .py(px(8.))
+            .py(px(4.))
             .child(crate::design::art::engine_mark(engine, f32::from(theme.icon.md), theme))
             .child(
                 col()
@@ -170,7 +170,7 @@ impl Configuration {
             )));
         }
         let Some(allowed) = &allowed else { return models };
-        let mut list = col().gap(px(4.)).ml(px(8.)).pl(px(16.)).border_l_1().border_color(theme.line_strong);
+        let mut list = col().gap(px(4.)).ml(px(8.)).pl(px(16.)).border_l_1().border_color(theme.line_subtle);
         for (index, model_id) in shown.iter().enumerate() {
             let label = catalogue.iter().find(|(known, _)| known == model_id).map_or(model_id, |(_, name)| name);
             let checked = allowed.contains(model_id);
@@ -309,23 +309,24 @@ struct BranchPosition {
 
 fn wired_branch(card: Div, on: bool, position: BranchPosition, wide: bool, theme: &Theme) -> Div {
     const BRANCH: f32 = 24.;
-    const PORT: f32 = 24.;
+    const PORT_RADIUS: Pixels = px(4.);
     const GAP: f32 = 12.;
     let BranchPosition { is_first, is_last } = position;
     let wire = theme.line_strong;
+    let port_center = theme.control.lg / 2.;
     let reach = if wide && is_first { -BRANCH } else { 0. };
     let top = if is_first { 0. } else { GAP };
-    let trunk = div().absolute().left(px(0.)).w(px(1.)).bg(wire).top(px(if is_first { PORT } else { 0. }));
+    let trunk = div().absolute().left(px(0.)).w(px(1.)).bg(wire).top(if is_first { port_center } else { px(0.) });
     let trunk = match is_last {
-        true => trunk.h(px(top + PORT)),
+        true => trunk.h(px(top) + port_center),
         false => trunk.bottom_0(),
     };
-    let twig = div().absolute().left(px(reach)).top(px(PORT + top)).w(px(BRANCH - reach)).h(px(1.)).bg(wire);
+    let twig = div().absolute().left(px(reach)).top(port_center + px(top)).w(px(BRANCH - reach)).h(px(1.)).bg(wire);
     let port = div()
         .absolute()
-        .left(px(BRANCH - 4.))
-        .top(px(PORT + top - 4.))
-        .size(px(8.))
+        .left(px(BRANCH) - PORT_RADIUS)
+        .top(port_center + px(top) - PORT_RADIUS)
+        .size(PORT_RADIUS * 2.)
         .rounded_full()
         .border_1()
         .border_color(if on { theme.accent } else { wire })

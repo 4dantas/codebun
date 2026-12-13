@@ -1,4 +1,5 @@
 import { CODEBUN_VERSION } from "../../domain/version";
+import { sessionEnvironment } from "./session-environment";
 import { t } from "../../i18n/core";
 import { replaceCatalogue } from "../../application/models";
 import { nativeAuthStatus, loginHint } from "../auth/native";
@@ -93,6 +94,7 @@ export class CodexAdapter implements EngineAdapter {
       executable,
       codexSessionArgs(options.bridge),
       options.cwd,
+      sessionEnvironment(options),
     );
     const turns = new CodexTurns(rpc, sink);
     rpc.handler = codexRequestHandler(options, sink);

@@ -88,7 +88,7 @@ fn numeric_column(index: usize) -> Div {
 }
 
 fn usage_line(row_index: usize, first: AnyElement, values: [String; 3], theme: &Theme) -> Div {
-    div().h(theme.control.lg).flex().items_center().text_size(theme.text_sm.size)
+    div().h(theme.control.lg).flex().items_center().text_size(theme.text_sm.size).line_height(theme.text_sm.line)
         .child(div().flex_1().min_w_0().px(px(12.)).flex().items_center().gap(px(8.)).child(first))
         .children(values.into_iter().enumerate().map(|(column, text)| {
             numeric_column(column).child(div().id(("usage-cell", row_index * USAGE_COLUMN_SHARES.len() + column))
@@ -229,7 +229,7 @@ impl UsageView {
                 total("inputTokens", &tokens),
                 total("outputTokens", &tokens),
                 total("costUsd", &cost),
-            ], &theme).border_t_1().border_color(theme.line));
+            ], &theme).border_t_1().border_color(theme.line_subtle));
         }
         table
     }
@@ -258,7 +258,17 @@ impl Render for UsageView {
             let page = kit::page("usage", kit::READABLE_PAGE_WIDTH, empty(cx)).h_auto().max_h_full();
             return div().size_full().flex().items_center().child(page).into_any_element();
         }
-        let section = |title: &'static str| div().min_h(theme.control.sm).flex().items_center().font_weight(FontWeight::MEDIUM).child(title);
+        let section = |title: &'static str| {
+            div()
+                .min_h(theme.control.sm)
+                .flex()
+                .items_center()
+                .text_size(theme.text_base.size)
+                .line_height(theme.text_base.line)
+                .text_color(theme.fg)
+                .font_weight(FontWeight::MEDIUM)
+                .child(title)
+        };
         let refresh = ui::icon_action(
             "usage-refresh", "RefreshCw", pick(locale, "Atualizar", "Refresh"), !has_connected_engine || is_refreshing, &theme,
             cx.listener(|this, _, window, cx| this.refresh(window, cx)),

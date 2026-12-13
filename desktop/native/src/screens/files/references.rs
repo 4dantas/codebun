@@ -353,7 +353,7 @@ impl Files {
 
     fn reference_list(&self, references: &References, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let places = references.places.as_deref();
-        let note = |message: &'static str| div().px(px(12.)).py(px(8.)).text_size(theme.text_sm.size).text_color(theme.subtle).child(message);
+        let note = |message: &'static str| div().px(px(12.)).py(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.subtle).child(message);
         let mut list = div()
             .id("reference-list")
             .flex()
@@ -362,6 +362,7 @@ impl Files {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&references.scroll)
+            .px(px(6.))
             .pb(px(4.));
         if places.is_some_and(<[Place]>::is_empty) {
             list = list.child(note(pick(locale, "Nenhuma referência encontrada.", "No references found.")));
@@ -390,10 +391,11 @@ impl Files {
             .px(px(12.))
             .font_family(theme.mono.clone())
             .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
             .text_color(theme.muted)
             .child(file_icon(basename(path), theme.icon.sm, theme))
             .child(div().flex_1().min_w_0().truncate().child(relative_path.to_owned()))
-            .child(div().text_color(theme.subtle).child(count.to_string()))
+            .child(crate::screens::settings::ui::badge(count.to_string(), theme.muted, theme))
     }
 
     fn reference_row(&self, index: usize, place: &Place, is_selected: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -402,6 +404,7 @@ impl Files {
             .then(|| (range, HighlightStyle { background_color: Some(theme.warning.opacity(0.25)), ..Default::default() }));
         div()
             .id(("reference", index))
+            .relative()
             .role(Role::Button)
             .aria_label(format!("{}:{} {line}", place.path, place.line + 1))
             .flex()
@@ -409,13 +412,16 @@ impl Files {
             .items_center()
             .gap(px(8.))
             .h(theme.control.sm)
-            .pl(px(20.))
-            .pr(px(12.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .rounded(theme.radius_md)
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover))
-            .when(is_selected, |this| this.bg(theme.raised))
+            .when(is_selected, |this| this.bg(theme.chrome).child(super::ui::selection_marker(theme)))
+            .active(|style| style.bg(theme.active))
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .child(
                 div()
                     .w(px(32.))
@@ -423,6 +429,7 @@ impl Files {
                     .flex_shrink_0()
                     .justify_end()
                     .text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line)
                     .text_color(theme.subtle)
                     .child((place.line + 1).to_string()),
             )
@@ -447,10 +454,12 @@ impl Files {
             .border_b_1()
             .border_color(theme.line_subtle)
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title))
             .child(
                 div()
                     .text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line)
                     .text_color(theme.subtle)
                     .flex()
                     .flex_shrink_0()

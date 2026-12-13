@@ -46,6 +46,7 @@ enum Choice {
 
 pub(super) struct Extras {
     pub(super) recording: Entity<Recording>,
+    dictation: dictation::DictationPreview,
     pub(super) pending: Vec<Pending>,
     next: u64,
     items_for_closed_conversations: HashMap<String, Vec<Value>>,
@@ -66,6 +67,7 @@ impl Extras {
     pub(super) fn new(recording: Entity<Recording>) -> Self {
         Self {
             recording,
+            dictation: dictation::DictationPreview::default(),
             pending: Vec::new(),
             next: 0,
             items_for_closed_conversations: HashMap::new(),
@@ -81,6 +83,16 @@ impl Extras {
             open_preview: None,
             deriving: false,
         }
+    }
+}
+
+fn insertion_text(input: &TextareaState, piece: &str, spaced: bool) -> String {
+    let draft = input.value();
+    let before = draft.get(..input.selected_range().start).unwrap_or_default();
+    if spaced && !before.is_empty() && !before.ends_with(char::is_whitespace) {
+        format!(" {piece}")
+    } else {
+        piece.to_owned()
     }
 }
 
@@ -117,10 +129,7 @@ impl Composer {
 
     pub(super) fn insert_at_caret(&mut self, piece: &str, spaced: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| {
-            let value = input.value();
-            let before = value.get(..input.selected_range().start).unwrap_or_default();
-            let space = spaced && !before.is_empty() && !before.ends_with(char::is_whitespace);
-            input.replace(if space { format!(" {piece}") } else { piece.to_owned() }, window, cx);
+            input.replace(insertion_text(input, piece, spaced), window, cx);
             input.focus(window, cx);
         });
         self.typed(window, cx);

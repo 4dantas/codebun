@@ -5,6 +5,8 @@ mod excerpts;
 mod extras;
 pub(crate) use extras::AttachmentAnnotationEvent;
 mod models;
+mod prioritize;
+mod prompt_adapter;
 mod prompt_model;
 mod prompt_suggestions;
 mod slash;
@@ -56,6 +58,11 @@ fn outgoing_command(view: &ComposerSnapshot, draft: &str, attachments: &[Value])
     Some(("submit", json!({ "text": draft, "attachments": attachments })))
 }
 
+fn queues_draft(view: &ComposerSnapshot, draft: &str, attachments: &[Value]) -> bool {
+    view.busy && (!draft.starts_with('/') || !attachments.is_empty())
+        && outgoing_command(view, draft, attachments).is_some_and(|(command, _)| command == "submit")
+}
+
 fn append_draft(text: &str, attachments: &mut Vec<Value>, incoming: &Value) -> String {
     for item in list(incoming, "/attachments") {
         if !attachments.iter().any(|held| held.get("id") == item.get("id")) {
@@ -71,13 +78,10 @@ fn append_draft(text: &str, attachments: &mut Vec<Value>, incoming: &Value) -> S
         .join("\n\n")
 }
 
-fn restorable_draft(name: &str, input: &Value, same_conversation: bool, typed: &str, held: &[Value]) -> Option<(String, Vec<Value>)> {
-    if !same_conversation || !typed.is_empty() {
-        return None;
-    }
-    match name {
-        "submit" if held.is_empty() => Some((text(input, "text")?, list(input, "/attachments").to_vec())),
-        "askSideConversation" => Some((format!("/btw {}", text(input, "question")?), held.to_vec())),
+fn rejected_draft(command: &str, input: &Value) -> Option<Value> {
+    match command {
+        "submit" | "steer" => Some(input.clone()),
+        "askSideConversation" => Some(json!({"text": format!("/btw {}", text(input, "question")?)})),
         _ => None,
     }
 }
@@ -96,11 +100,15 @@ pub struct Composer {
     toolkit_read: Option<Task<()>>,
     host_draft: Draft,
     draft_writes: DraftWrites,
+    rejected_drafts: HashMap<String, Vec<Value>>,
+    priority_send: Option<prioritize::PrioritySend>,
+    priority_timeout: Option<Task<()>>,
     save: Option<Task<()>>,
     placeholder: &'static str,
     prompt_dismissed: bool,
     prompt_overflow: Pixels,
     learned_prompts: prompt_suggestions::LearnedPrompts,
+    prompt_read: Option<Task<()>>,
     max_rows: usize,
     extras: extras::Extras,
     _subscriptions: Vec<Subscription>,
@@ -110,15 +118,22 @@ impl Composer {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true));
         let events = cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| match event {
-            ModelEvent::Changed(changed) if changed.snapshot => this.refresh(window, cx),
+            ModelEvent::Changed(changed) => {
+                if changed.snapshot {
+                    this.refresh(window, cx);
+                    this.prioritize_queued_draft(window, cx);
+                }
+                if changed.transcript { this.learned_prompts.invalidate_offer(); }
+            }
+            ModelEvent::Other(name, payload) if this.view.dictation.is_some() && matches!(name.as_str(), "dictationPreview" | "dictationTextChunk") => {
+                if let Some(piece) = payload.as_str() {
+                    this.preview_dictation(piece, name == "dictationTextChunk", window, cx);
+                }
+            }
             ModelEvent::Other(name, payload) if name == "restoreDraft" => {
                 this.refresh(window, cx);
-                let typed = this.input.read(cx).value();
-                let next = append_draft(&typed, &mut this.attachments, payload);
-                this.reindex(&next);
-                this.fill(next, window, cx);
+                this.restore_rejected_message(payload, window, cx);
                 this.input.update(cx, |input, cx| input.focus(window, cx));
-                this.save_later(window, cx);
             }
             ModelEvent::Other(name, payload) if name == "agent:attachFile" && field(payload, "conversationId") == this.view.conversation => {
                 this.attach_paths(vec![field(payload, "path").to_owned()], window, cx);
@@ -132,10 +147,12 @@ impl Composer {
             _ => {}
         });
         let typing = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { shift: false, secondary: true } => this.send_now(window, cx),
+            InputEvent::PressEnter { shift: false, secondary: true } if this.view.busy
+                && steer::steer_command(&this.view, &this.input.read(cx).value(), &this.attachments).is_some() => this.send_now(window, cx),
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
             InputEvent::Change => {
                 this.prompt_dismissed = false;
+                this.observe_prompt_edit(cx);
                 this.typed(window, cx);
                 this.highlight(cx);
                 this.save_later(window, cx);
@@ -166,22 +183,32 @@ impl Composer {
             toolkit_read: None,
             host_draft: Default::default(),
             draft_writes: DraftWrites::default(),
+            rejected_drafts: HashMap::new(),
+            priority_send: None,
+            priority_timeout: None,
             save: None,
             placeholder: "",
             prompt_dismissed: false,
             prompt_overflow: px(0.),
             learned_prompts: Default::default(),
+            prompt_read: None,
             max_rows: 12,
             _subscriptions: subscriptions,
         };
         this.refresh(window, cx);
-        this.load_learned_prompts(cx);
         this
     }
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = read_snapshot(&self.model.read(cx).store, self.fetched.as_ref());
         let moved = next.conversation != self.view.conversation;
+        let project_changed = next.root_id != self.view.root_id;
+        if moved || project_changed {
+            self.flush_prompt_learning(cx);
+        }
+        if moved || (self.view.dictation != next.dictation && matches!(next.dictation.as_deref(), None | Some("starting"))) {
+            self.clear_dictation_preview(window, cx);
+        }
         if self.view.conversation.is_empty() && !next.conversation.is_empty() && !next.welcome && window.focused(cx).is_none() {
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
@@ -211,7 +238,15 @@ impl Composer {
             let stale = next.toolkit_stamp != self.view.toolkit_stamp;
             let moved_agent = models_scope(&next) != models_scope(&self.view);
             self.view = next;
+            if moved || project_changed {
+                self.load_learned_prompts(cx);
+            }
             if moved {
+                if let Some(drafts) = self.rejected_drafts.remove(&self.view.conversation) {
+                    for draft in drafts {
+                        self.restore_rejected_message(&draft, window, cx);
+                    }
+                }
                 self.save_now(window, cx);
             }
             if moved_agent {
@@ -257,6 +292,7 @@ impl Composer {
 
     fn fill(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt_dismissed = false;
+        self.learned_prompts.clear_draft();
         self.input.update(cx, |input, cx| input.set_value(value, window, cx));
         self.highlight(cx);
         cx.notify();
@@ -270,6 +306,7 @@ impl Composer {
     }
 
     fn save_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_prompt_learning(cx);
         if self.view.conversation.is_empty() || self.extras.deriving {
             return;
         }
@@ -301,19 +338,29 @@ impl Composer {
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = answer.await {
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let same = this.view.conversation == asked_in;
-                    let typed = this.input.read(cx).value();
-                    if let Some((text, attachments)) = restorable_draft(name, &sent, same, &typed, &this.attachments) {
-                        this.attachments = attachments;
-                        this.adopt_draft(&asked_in, &text);
-                        this.fill(text, window, cx);
-                        this.save_later(window, cx);
+                    if let Some(draft) = rejected_draft(name, &sent) {
+                        if this.view.conversation == asked_in {
+                            this.restore_rejected_message(&draft, window, cx);
+                        } else {
+                            this.rejected_drafts.entry(asked_in).or_default().push(draft);
+                        }
                     }
                     window.push_notification(Notification::error(error), cx);
                 });
             }
         })
         .detach();
+    }
+
+    fn restore_rejected_message(&mut self, draft: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.priority_send.as_ref().is_some_and(|priority| priority.matches_draft(draft)) {
+            self.clear_priority_send(cx);
+        }
+        let typed = self.input.read(cx).value();
+        let next = append_draft(&typed, &mut self.attachments, draft);
+        self.reindex(&next);
+        self.fill(next, window, cx);
+        self.save_later(window, cx);
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,7 +384,7 @@ impl Composer {
             return;
         };
         if name == "submit" {
-            self.learned_prompts.learn(&draft);
+            self.learn_prompt(&draft, cx);
             self.attachments.clear();
             self.host_draft = Default::default();
             self.draft_writes.discard_pending(&self.view.conversation);
@@ -355,20 +402,22 @@ impl Composer {
     fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.input.read(cx).value().to_string();
         let Some((name, input)) = steer::steer_command(&self.view, &draft, &self.attachments) else {
-            return self.send(window, cx);
+            return;
         };
-        if self.view.dictation.is_some() || !self.extras.pending.is_empty() {
+        if !self.extras.pending.is_empty() {
             return;
         }
-        if name == "steer" {
-            self.save_now(window, cx);
-            self.host_draft = Default::default();
-            self.draft_writes.discard_pending(&self.view.conversation);
-            self.save = None;
-            self.reindex("");
-            self.extras.mention = None;
-            self.fill(String::new(), window, cx);
+        if name == "queueSendNow" {
+            return self.run(name, input, window, cx);
         }
+        self.learn_prompt(&draft, cx);
+        self.save_now(window, cx);
+        self.host_draft = Default::default();
+        self.draft_writes.discard_pending(&self.view.conversation);
+        self.save = None;
+        self.reindex("");
+        self.extras.mention = None;
+        self.fill(String::new(), window, cx);
         self.run(name, input, window, cx);
     }
 
@@ -410,61 +459,8 @@ impl Composer {
         cx.notify();
     }
 
-    pub fn is_empty(&self, cx: &App) -> bool {
-        self.input.read(cx).value().is_empty() && self.attachments.is_empty() && self.extras.pending.is_empty()
-    }
-
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.input.focus_handle(cx).focus(window, cx);
-    }
-}
-
-impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx).clone();
-        let chat = window.viewport_size().height - theme.title_bar_height - theme.status_bar_height;
-        let max_rows = ((f32::from(chat) * MAX_INPUT_SHARE_OF_CHAT_HEIGHT / f32::from(theme.text_md.line)) as usize).max(2);
-        if max_rows != self.max_rows {
-            self.max_rows = max_rows;
-            self.input.update(cx, |input, cx| input.set_auto_grow(2, max_rows, cx));
-        }
-        let focused = self.input.focus_handle(cx).is_focused(window);
-        let filled = !self.input.read(cx).value().trim().is_empty()
-            || !self.attachments.is_empty()
-            || !self.extras.pending.is_empty();
-
-        let chips = self.context_chips(&theme, cx);
-        let popup = self.popup(&theme, cx);
-        let recording = self.extras.recording.read(cx).active().then(|| self.extras.recording.clone());
-        let textarea = Textarea::new(&self.input)
-            .token({
-                let tint = theme.accent.opacity(0.15);
-                move |token, _, _| InputToken::new(&token).bg(tint).border_color(tint)
-            })
-            .appearance(false)
-            .disabled(!self.view.connected)
-            .aria_label(pick(&self.view.locale, "Mensagem", "Message"))
-            .with_size(ComponentSize::Small)
-            .px(px(6.))
-            .pt(px(10.))
-            .pb(px(2.))
-            .text_size(theme.text_md.size)
-            .line_height(theme.text_md.line);
-        let field = div()
-            .rounded(theme.radius_xl)
-            .border_1()
-            .border_color(if focused {
-                theme.accent.opacity(0.7)
-            } else {
-                theme.line_strong
-            })
-            .bg(theme.surface)
-            .when(!self.view.connected, |this| this.opacity(0.6))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
-            .drag_over::<ExternalPaths>({
-                let accent = theme.accent;
-                move |style, _, _, _| style.border_dashed().border_color(accent)
-            })
+    fn draft_actions(field: Div, cx: &mut Context<Self>) -> Div {
+        field
             .capture_action(cx.listener(|this, _: &Paste, window, cx| this.paste_excerpt(window, cx)))
             .capture_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.popup_move(-1, cx)))
@@ -482,6 +478,74 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
+    }
+
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.input.read(cx).value().is_empty() && self.attachments.is_empty() && self.extras.pending.is_empty()
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.message_field().focus_handle(cx).focus(window, cx);
+    }
+}
+
+impl Render for Composer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::global(cx).clone();
+        let chat = window.viewport_size().height - theme.title_bar_height - theme.status_bar_height;
+        let max_rows = ((f32::from(chat) * MAX_INPUT_SHARE_OF_CHAT_HEIGHT / f32::from(theme.text_md.line)) as usize).max(2);
+        let message = self.message_field().clone();
+        let is_preview = message != self.input;
+        if max_rows != self.max_rows {
+            self.max_rows = max_rows;
+            self.input.update(cx, |input, cx| input.set_auto_grow(2, max_rows, cx));
+            if is_preview {
+                message.update(cx, |input, cx| input.set_auto_grow(2, max_rows, cx));
+            }
+        }
+        let focused = message.focus_handle(cx).is_focused(window);
+        let filled = !self.input.read(cx).value().trim().is_empty()
+            || !self.attachments.is_empty()
+            || !self.extras.pending.is_empty();
+
+        let chips = self.context_chips(&theme, cx);
+        let popup = if is_preview { None } else { self.popup(&theme, cx) };
+        let recording = self.extras.recording.read(cx).active().then(|| self.extras.recording.clone());
+        let textarea = Textarea::new(&message)
+            .readonly(is_preview)
+            .token({
+                let tint = theme.accent.opacity(0.15);
+                move |token, _, _| InputToken::new(&token).bg(tint).border_color(tint)
+            })
+            .appearance(false)
+            .disabled(!self.view.connected)
+            .aria_label(pick(&self.view.locale, "Mensagem", "Message"))
+            .with_size(ComponentSize::Small)
+            .px(px(6.))
+            .pt(px(8.))
+            .pb(px(2.))
+            .text_size(theme.text_md.size)
+            .line_height(theme.text_md.line);
+        let field = div()
+            .rounded(theme.radius_xl)
+            .border_1()
+            .border_color(if focused { theme.accent.opacity(0.7) } else { theme.line })
+            .bg(theme.surface)
+            .when(!self.view.connected, |this| this.opacity(0.6))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.dropped(paths, window, cx)))
+            .drag_over::<ExternalPaths>({
+                let accent = theme.accent;
+                move |style, _, _, _| style.border_dashed().border_color(accent)
+            })
+            .when(!is_preview, |field| Self::draft_actions(field, cx))
+            .when(is_preview, |field| {
+                field.capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                    if !enter.shift && !enter.secondary {
+                        this.dictate(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .children(recording)
             .children(chips)
             .child(div().relative().pb(self.prompt_overflow).child(textarea).child(Self::prompt_preview(cx)))
@@ -544,7 +608,7 @@ fn pill(id: &'static str, diameter: Pixels) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ComposerSnapshot, append_draft, restorable_draft, models_scope, outgoing_command, toolkit_count, read_snapshot};
+    use super::{ComposerSnapshot, append_draft, models_scope, outgoing_command, queues_draft, read_snapshot, rejected_draft, toolkit_count};
     use crate::host::store::Store;
     use serde_json::json;
 
@@ -607,21 +671,26 @@ mod tests {
     }
 
     #[test]
-    fn failed_send_restores_a_draft_only_if_the_current_draft_is_empty() {
+    fn rejected_messages_preserve_original_text_and_attachments() {
         let sent = json!({"text": "oi", "attachments": [{"id": "a"}]});
-        let all = Some(("oi".to_owned(), vec![json!({"id": "a"})]));
-        assert_eq!(restorable_draft("submit", &sent, true, "", &[]), all);
-        assert_eq!(restorable_draft("submit", &sent, true, "novo", &[]), None);
-        assert_eq!(restorable_draft("submit", &sent, true, "", &[json!({"id": "b"})]), None);
-        assert_eq!(restorable_draft("submit", &sent, false, "", &[]), None);
-        assert_eq!(restorable_draft("stopSessionWork", &sent, true, "", &[]), None);
+        assert_eq!(rejected_draft("submit", &sent), Some(sent));
+        let directed = json!({"text": "direcione"});
+        assert_eq!(rejected_draft("steer", &directed), Some(directed));
+        assert_eq!(rejected_draft("stopSessionWork", &json!(null)), None);
         assert_eq!(
-            restorable_draft("askSideConversation", &json!({"question": "why?"}), true, "", &[]),
-            Some(("/btw why?".to_owned(), Vec::new()))
+            rejected_draft("askSideConversation", &json!({"question": "why?"})),
+            Some(json!({"text": "/btw why?"}))
         );
-        let mut held = vec![json!({"id": "a"})];
-        assert_eq!(append_draft("oi", &mut held, &sent), "oi");
-        assert_eq!(held.len(), 1);
+    }
+
+    #[test]
+    fn busy_submission_queues_messages_and_attachments() {
+        let busy = ComposerSnapshot { busy: true, ..ready() };
+        assert!(queues_draft(&busy, "oi", &[]));
+        assert!(queues_draft(&busy, "", &[json!({"id": "file"})]));
+        assert!(!queues_draft(&busy, "/btw why?", &[]));
+        assert!(!queues_draft(&busy, "/compact", &[]));
+        assert!(!queues_draft(&ready(), "oi", &[]));
     }
 
     #[test]

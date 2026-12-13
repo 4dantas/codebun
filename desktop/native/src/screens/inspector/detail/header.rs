@@ -10,12 +10,12 @@ impl TaskDetail {
                 kit::icon_button("task-back", "ArrowLeft", pick(locale, "Voltar", "Back"), theme)
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
-            .child(task_identity(&task, locale, theme))
+            .child(task_identity(&task, self.avatar, locale, theme))
             .child(actions);
         let prompt = self.prompt_box(&task, theme, cx);
         col()
             .flex_shrink_0()
-            .gap(px(10.))
+            .gap(px(8.))
             .p(px(12.))
             .child(top)
             .child(prompt)
@@ -83,7 +83,7 @@ impl TaskDetail {
         let (subtle, id, copy) = (theme.subtle, self.task.id.clone(), pick(locale, "Copiar o id", "Copy the id"));
         Popover::new("task-details")
             .anchor(Anchor::TopRight)
-            .trigger(Button::new("task-details-button").ghost().small().compact().icon(size_glyph("Info", theme.icon.sm, theme.muted)).tooltip(pick(
+            .trigger(Button::new("task-details-button").ghost().small().size(theme.control.xs).icon(size_glyph("Info", theme.icon.sm, theme.muted)).tooltip(pick(
                 locale, "Detalhes", "Details",
             )))
             .content(move |_, _, cx| {
@@ -148,7 +148,7 @@ fn expanded_prompt(prompt: &str, theme: &Theme) -> Stateful<Div> {
         .child(prompt.to_owned())
 }
 
-fn task_identity(task: &Task, locale: &str, theme: &Theme) -> Div {
+fn task_identity(task: &Task, avatar: Avatar, locale: &str, theme: &Theme) -> Div {
     let name = model::agent_name(&task.id, task.name.as_deref());
     let elapsed = model::millis(&task.created_at)
         .filter(|_| model::is_active(task) && task.state != "starting")
@@ -157,7 +157,7 @@ fn task_identity(task: &Task, locale: &str, theme: &Theme) -> Div {
         .flex_1()
         .min_w_0()
         .gap(px(12.))
-        .child(avatar_with_state_ring(task, theme))
+        .child(avatar_with_state_ring(task, avatar, theme))
         .child(
             col()
                 .flex_1()
@@ -166,7 +166,7 @@ fn task_identity(task: &Task, locale: &str, theme: &Theme) -> Div {
                 .child(
                     div()
                         .truncate()
-                        .text_size(theme.text_md.size)
+                        .text_size(theme.text_md.size).line_height(theme.text_md.line)
                         .font_weight(FontWeight::MEDIUM)
                         .child(name),
                 )
@@ -174,7 +174,7 @@ fn task_identity(task: &Task, locale: &str, theme: &Theme) -> Div {
                     row()
                         .gap(px(6.))
                         .min_w_0()
-                        .text_size(theme.text_xs.size)
+                        .text_size(theme.text_xs.size).line_height(theme.text_xs.line)
                         .text_color(theme.muted)
                         .child(parts::state_icon("task-state", &task.state, locale, theme))
                         .children(elapsed.map(|time| mono_xs(theme).text_color(theme.subtle).child(time)))
@@ -183,7 +183,7 @@ fn task_identity(task: &Task, locale: &str, theme: &Theme) -> Div {
         )
 }
 
-fn avatar_with_state_ring(task: &Task, theme: &Theme) -> Div {
+fn avatar_with_state_ring(task: &Task, avatar: Avatar, theme: &Theme) -> Div {
     let (color, pip) = match task.state.as_str() {
         "queued" | "waiting" => (theme.warning, None),
         "completed" => (theme.success, Some("Check")),
@@ -198,7 +198,7 @@ fn avatar_with_state_ring(task: &Task, theme: &Theme) -> Div {
         .border_2()
         .border_color(color)
         .p(px(1.))
-        .child(avatar(&task.id, 38., &task.engine, theme))
+        .child(avatar.render(38., &task.engine, theme))
         .children(pip.map(|glyph| {
             div()
                 .absolute()

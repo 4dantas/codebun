@@ -20,6 +20,8 @@ pub(super) fn labeled_value(label: &'static str, value: impl Into<SharedString>,
         .child(div().flex_1().min_w_0().font_family(theme.mono.clone()).text_color(theme.muted).child(value.into()))
 }
 
+const BADGE_HEIGHT: Pixels = px(18.);
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
     Primary,
@@ -134,12 +136,11 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, theme: &Theme) -> Div {
         Tone::Success => theme.success,
         Tone::Warning => theme.warning,
     };
-    kit::badge_pill(color, color.opacity(0.14), theme)
-        .h(px(18.))
+    crate::screens::settings::ui::badge(label, color, theme)
+        .h(BADGE_HEIGHT)
         .flex()
         .items_center()
         .font_family(theme.mono.clone())
-        .child(label.into())
 }
 
 pub fn segmented(

@@ -56,18 +56,18 @@ function SessionStatus({ session }: { session: SessionRow }) {
       {session.state === "failed" ? (
         <>
           <StatusDot tone="error" />
-          <span className="shrink-0 text-error">{t("remote.failed")}</span>
+          <span className="shrink-0 text-fg">{t("remote.failed")}</span>
         </>
       ) : session.waiting ? (
         <>
           <StatusDot tone="warning" />
-          <span className="shrink-0 text-warning">{t("remote.waiting")}</span>
+          <span className="shrink-0 text-fg">{t("remote.waiting")}</span>
         </>
       ) : (
         session.running && (
           <>
             <StatusDot tone="success" pulse />
-            <span className="shrink-0 text-success">
+            <span className="shrink-0 text-fg">
               {t("projects.running")}
             </span>
           </>

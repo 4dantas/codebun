@@ -27,12 +27,14 @@ export function TopBar({
   connection,
   disabled,
   isChat,
+  sessionsFailed,
   onBack,
   onNewSession,
 }: {
   connection: Connection;
   disabled: boolean;
   isChat: boolean;
+  sessionsFailed: boolean;
   onBack: () => void;
   onNewSession: () => void;
 }) {
@@ -64,7 +66,7 @@ export function TopBar({
         <p className="remote-status" role="status">
           <StatusDot
             tone={
-              connection === "revoked"
+              connection === "revoked" || (online && sessionsFailed)
                 ? "error"
                 : !online
                   ? "warning"
@@ -73,12 +75,17 @@ export function TopBar({
                     : failed ? "error" : "success"
             }
             pulse={
-              connection === "connecting" || (online && snapshot.principal.busy)
+              connection === "connecting" || (online && !sessionsFailed && snapshot.principal.busy)
             }
           />
           <span className="truncate">
-            {online
-              ? [failed && t("remote.failed"), snapshot.notice].filter(Boolean).join(" · ")
+            {online && sessionsFailed
+              ? t("remote.sessionsUnavailable")
+              : online
+              ? [
+                  failed && t("remote.failed"),
+                  snapshot.principal.busy ? t("remote.activity.running") : snapshot.notice,
+                ].filter(Boolean).join(" · ")
               : t(
                   connection === "connecting"
                     ? "remote.connecting"

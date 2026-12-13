@@ -292,6 +292,7 @@ impl Board {
                 let anchor = geometry::center(&self.scene.elements[self.selection_without_bound_labels()[0]]);
                 self.begin_text_edit_at(anchor, window, cx);
             }
+            "escape" if self.compact_style_open => self.compact_style_open = false,
             "escape" => {
                 if self.selection.is_empty() && self.tool == Tool::Select {
                     return;

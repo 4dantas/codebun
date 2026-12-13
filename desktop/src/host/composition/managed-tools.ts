@@ -29,19 +29,12 @@ export function createHostManagedTools(
   const statePath = options.statePath;
   const managedDirectory = (id: string) =>
     statePath ? { dir: join(dirname(statePath), id) } : {};
-  const rtkByStore = new WeakMap<Preferences, Rtk>();
 
   return {
-    [Rtk.id]: {
-      getTool(store = currentStore()) {
-        const existing = rtkByStore.get(store);
-        if (existing) return existing;
-        const rtk = new Rtk(store, options.rtk, onRtkEnabledChange);
-        rtkByStore.set(store, rtk);
-        return rtk;
-      },
-      installHomepage: "https://www.rtk-ai.app/",
-    },
+    [Rtk.id]: createSharedTool(() => new Rtk(preferences, {
+      ...managedDirectory(Rtk.id),
+      ...options.rtk,
+    }, onRtkEnabledChange)),
     [Lightpanda.id]: createSharedTool(() => new Lightpanda(preferences, {
       ...managedDirectory(Lightpanda.id),
       ...options.browser,

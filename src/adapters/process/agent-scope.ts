@@ -1,11 +1,14 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { join } from "node:path";
 import { trackAgentProcess } from "../../ports/agent-processes";
 
 const AGENT_SLICE = "app-codebun.slice";
 const AGENT_UNIT_PREFIX = "codebun-agent-";
+const SHORT_DIRECTORY_PREFIX = "cb-";
+const MAX_TEMPORARY_PATH_BYTES = 52;
+const TEMPORARY_SUFFIX_LENGTH = 6;
 const AGENT_CPU_WEIGHT = 10;
 const STOP_TIMEOUT_SECONDS = 5;
 const SYSTEMCTL_TIMEOUT_MS = 5000;
@@ -38,6 +41,25 @@ export function agentTemporaryRoot() {
   return join(cacheHome, "codebun", "agent-tmp");
 }
 
+function shortTemporaryRoot() {
+  return join("/tmp", `codebun-${process.getuid!()}-agents`);
+}
+
+function isPrivateDirectory(path: string) {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  return entry?.isDirectory() && entry.uid === process.getuid!() && (entry.mode & 0o077) === 0;
+}
+
+export function createAgentTemporaryDirectory(root = agentTemporaryRoot()) {
+  const prefix = `${SHORT_DIRECTORY_PREFIX}${process.pid}-`;
+  const needsShortPath = Buffer.byteLength(join(root, prefix)) + TEMPORARY_SUFFIX_LENGTH > MAX_TEMPORARY_PATH_BYTES;
+  const directory = needsShortPath ? shortTemporaryRoot() : root;
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (needsShortPath && !isPrivateDirectory(directory))
+    return mkdtempSync(join("/tmp", prefix));
+  return mkdtempSync(join(directory, prefix));
+}
+
 export function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
   return {
     high: hasSwap
@@ -48,7 +70,7 @@ export function agentSliceMemoryLimits(totalBytes: number, hasSwap: boolean) {
 }
 
 export function ownerOfAgentScope(scopeName: string): number | undefined {
-  const owner = scopeName.match(/^codebun-agent-(\d+)-/)?.[1];
+  const owner = scopeName.match(/^(?:codebun-agent|cb)-(\d+)-/)?.[1];
   return owner === undefined ? undefined : Number(owner);
 }
 
@@ -103,10 +125,14 @@ function removeTemporaryDirectory(directory: string) {
 function stopAbandonedAgentScopes() {
   const abandonedUnits = listAgentUnits().filter(isOwnerGone);
   if (abandonedUnits.length) runSystemctl(["stop", "--no-block", ...abandonedUnits]);
-  const temporaryRoot = agentTemporaryRoot();
-  const leftoverDirectories = existsSync(temporaryRoot) ? readdirSync(temporaryRoot) : [];
-  for (const scopeName of leftoverDirectories.filter(isOwnerGone))
-    removeTemporaryDirectory(join(temporaryRoot, scopeName));
+  const shortRoot = shortTemporaryRoot();
+  const roots = [agentTemporaryRoot()];
+  if (isPrivateDirectory(shortRoot)) roots.push(shortRoot);
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    for (const scopeName of readdirSync(root).filter(isOwnerGone))
+      removeTemporaryDirectory(join(root, scopeName));
+  }
 }
 
 function stopUnfinishedAgentScopes() {
@@ -176,8 +202,7 @@ export function scopeAgentCommand(
   if (!agentScopesAvailable()) return { command, args, env, release: () => {} };
   const scopeName = uniqueScopeName();
   const unit = `${scopeName}.scope`;
-  const temporaryDirectory = join(agentTemporaryRoot(), scopeName);
-  mkdirSync(temporaryDirectory, { recursive: true, mode: 0o700 });
+  const temporaryDirectory = createAgentTemporaryDirectory();
   unfinishedScopes.set(unit, temporaryDirectory);
   let isReleased = false;
   return {

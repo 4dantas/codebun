@@ -49,6 +49,8 @@ impl ConfirmationDialog {
             Verb::Install => self.installation_notice(theme),
             Verb::Disable => div().text_color(theme.muted).child(match self.locale.as_str() {
                 "pt" => format!("Desconectar {name}? A CLI e a conta serão mantidas."),
+                "es" => format!("¿Desconectar {name}? Se conservarán la CLI y la cuenta."),
+                "fr" => format!("Déconnecter {name} ? La CLI et le compte seront conservés."),
                 _ => format!("Disconnect {name}? The CLI and account will be kept."),
             }),
             Verb::Uninstall if self.item.kind == Kind::Mcp => div().text_color(theme.muted).child(pick(

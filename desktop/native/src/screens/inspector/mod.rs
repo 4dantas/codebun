@@ -1,3 +1,4 @@
+mod avatar;
 mod board;
 mod detail;
 mod findings;
@@ -8,7 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use self::detail::{Tab, TaskDetail};
+use self::avatar::AvatarPalette;
+use self::detail::{SelectedTask, Tab, TaskDetail};
 use super::orchestrator::model::{self, Mark};
 use super::orchestrator::parts::{self, col, mono_xs, row, text_sm};
 use super::orchestrator::compare;
@@ -26,6 +28,7 @@ pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView 
 pub(crate) struct Inspector {
     model: Entity<Model>,
     detail: Option<(String, Entity<TaskDetail>)>,
+    palette: AvatarPalette,
     initial_tab: Option<Tab>,
     plan_open: bool,
     prose_plan: Option<(String, Entity<MarkdownView>)>,
@@ -69,6 +72,7 @@ impl Inspector {
         let mut this = Self {
             model,
             detail: None,
+            palette: AvatarPalette::default(),
             initial_tab: None,
             plan_open: true,
             prose_plan: None,
@@ -88,12 +92,15 @@ impl Inspector {
         let store = &self.model.read(cx).store;
         let conversation = store.conversation_id().map(str::to_owned);
         let tasks: Vec<model::Task> = model::read_snapshot_list(&store.snapshot, "/tasks");
-        let wanted = store.ui.task_id.clone().and_then(|id| tasks.into_iter().find(|task| task.id == id));
+        let natives = model::read_snapshot_list(&store.snapshot, "/nativeAgents");
         let plan = store.snapshot["plan"].as_str().unwrap_or_default().trim().to_owned();
         if conversation != self.conversation {
+            self.palette = AvatarPalette::default();
             self.conversation = conversation;
             self.choosing = None;
         }
+        self.palette.assign_agents(&tasks, &natives);
+        let wanted = store.ui.task_id.as_ref().and_then(|id| tasks.into_iter().find(|task| task.id == *id));
         self.sync_prose_plan(plan, cx);
         self.sync_detail(wanted, window, cx);
     }
@@ -108,15 +115,16 @@ impl Inspector {
     }
 
     fn sync_detail(&mut self, wanted: Option<model::Task>, window: &mut Window, cx: &mut Context<Self>) {
-        match wanted {
+        let selected = wanted.map(|task| SelectedTask { avatar: self.palette.avatar(&task.id, &task.state), task });
+        match selected {
             None => self.detail = None,
-            Some(task) => match &self.detail {
-                Some((id, detail)) if *id == task.id => detail.update(cx, |detail, cx| detail.update_task(task, cx)),
+            Some(selection) => match &self.detail {
+                Some((id, detail)) if *id == selection.task.id => detail.update(cx, |detail, cx| detail.update_task(selection, cx)),
                 _ => {
                     let initial_tab = self.initial_tab.take();
-                    let id = task.id.clone();
+                    let id = selection.task.id.clone();
                     let model = self.model.clone();
-                    let detail = cx.new(|cx| TaskDetail::new(model, task, initial_tab, window, cx));
+                    let detail = cx.new(|cx| TaskDetail::new(model, selection, initial_tab, window, cx));
                     self.detail = Some((id, detail));
                     self.focus.focus(window, cx);
                 }
@@ -198,7 +206,7 @@ impl Inspector {
             .flex_shrink_0()
             .border_t_1()
             .border_color(theme.line_subtle)
-            .text_size(theme.text_sm.size)
+            .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .child(
                 row()
                     .h(theme.control.md)
@@ -221,9 +229,11 @@ impl Inspector {
     fn more_agents_button(&self, free: usize, connected: bool, locale: &str, theme: &Theme) -> impl IntoElement {
         let enabled = connected && free >= 1;
         let host = self.model.clone();
-        let prompt = match locale == "pt" {
-            true => format!("Quero mais agentes. Reavalie o que já foi feito e o que falta: divida em partes independentes tudo o que puder e delegue em paralelo, até {free} agentes ao mesmo tempo, informando task em cada spawn_agent. Fique com o caminho crítico e a integração, e mantenha a qualidade (revisão e testes). Diga em uma frase o que dividiu ou por que não dá para dividir mais."),
-            false => format!("I want more agents. Re-evaluate what is done and what is left: split everything you can into independent parts and delegate them in parallel, up to {free} agents at once, setting task on each spawn_agent. Keep the critical path and the integration, and keep the quality (review and tests). Say in one sentence what you split, or why it cannot be split further."),
+        let prompt = match locale {
+            "es" => format!("Quiero más agentes. Reevalúa lo hecho y lo pendiente. Divide el trabajo en partes independientes y delégalas en paralelo, hasta {free} agentes simultáneos. Define task en cada spawn_agent. Conserva la ruta crítica y la integración, con revisión y pruebas. Resume en una frase qué dividiste o por qué no se puede dividir más."),
+            "fr" => format!("Je veux plus d’agents. Réévaluez ce qui est fait et ce qui reste à faire. Répartissez les tâches indépendantes en parallèle entre {free} agents au maximum. Spécifiez task dans chaque appel à spawn_agent. Gardez le chemin critique et l’intégration, avec révision et tests. Résumez en une phrase la répartition ou pourquoi elle est impossible."),
+            "pt" => format!("Quero mais agentes. Reavalie o que já foi feito e o que falta: divida em partes independentes tudo o que puder e delegue em paralelo, até {free} agentes ao mesmo tempo, informando task em cada spawn_agent. Fique com o caminho crítico e a integração, e mantenha a qualidade (revisão e testes). Diga em uma frase o que dividiu ou por que não dá para dividir mais."),
+            _ => format!("I want more agents. Re-evaluate what is done and what is left: split everything you can into independent parts and delegate them in parallel, up to {free} agents at once, setting task on each spawn_agent. Keep the critical path and the integration, and keep the quality (review and tests). Say in one sentence what you split, or why it cannot be split further."),
         };
         parts::tinted_icon_button(
             "more-agents",
@@ -249,7 +259,7 @@ fn plan_checklist(items: Vec<(Mark, String)>, theme: &Theme) -> Div {
             Mark::Done => kit::icon("Check", theme.icon.sm, theme.success).into_any_element(),
             Mark::Doing => parts::dot(theme.accent).into_any_element(),
             Mark::Todo => {
-                div().size(px(10.)).rounded_full().border_1().border_color(theme.subtle).into_any_element()
+                div().size(theme.icon.xs).rounded_full().border_1().border_color(theme.subtle).into_any_element()
             }
         };
         row()
@@ -393,7 +403,7 @@ impl Render for Inspector {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let snapshot = &self.model.read(cx).store.snapshot;
-        let locale = if snapshot["locale"] == "pt" { "pt" } else { "en" };
+        let locale = crate::design::i18n::detect_locale(snapshot["locale"].as_str().unwrap_or_default());
         let plan = snapshot["plan"].as_str().unwrap_or_default().trim().to_owned();
         let tasks: Vec<model::Task> = model::read_snapshot_list(snapshot, "/tasks");
         let natives: Vec<model::NativeAgent> = model::read_snapshot_list(snapshot, "/nativeAgents");

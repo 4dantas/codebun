@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { systemLocale } from "./i18n";
+import { setCoreLocale, t } from "./i18n/core";
 import { runNativeLogin } from "./adapters/auth/native";
 import { nameProcess, namedTool } from "./adapters/process/process-name";
 import { fileURLToPath } from "node:url";
@@ -12,13 +14,14 @@ export function invocation() {
     ? { command: executable, args: [fileURLToPath(import.meta.url)] }
     : { command: executable, args: [] };
 }
-const usage = `CodeBun ${VERSION}
+const usage = () => `CodeBun ${VERSION}
 
-Uso: cb doctor [--json]
+${t("cli.usage")}: cb doctor [--json]
      cb login <codex|claude|antigravity|cursor>
 
-A interface é o app desktop do CodeBun.`;
+${t("cli.desktop")}`;
 async function main() {
+  setCoreLocale(systemLocale(Bun.env));
   const argumentsList = process.argv.slice(2);
   const [subcommand, engineArgument] = argumentsList;
   await nameProcess(
@@ -50,19 +53,19 @@ async function main() {
     return;
   }
   if (argumentsList.includes("--help") || subcommand === "help") {
-    console.log(usage);
+    console.log(usage());
     return;
   }
   if (subcommand === "login") {
     const engine = engineArgument;
     if (!engine || !isEngine(engine))
-      throw new Error("Use cb login codex, claude, antigravity ou cursor.");
+      throw new Error(t("cli.loginHelp"));
     await runNativeLogin(engine);
-    console.log(`Login do ${engine} concluído.`);
+    console.log(t("cli.loggedIn", { engine }));
     return;
   }
   if (subcommand === "doctor") return diagnoseAgents(argumentsList.includes("--json"));
-  console.log(usage);
+  console.log(usage());
   if (argumentsList.length) process.exitCode = 1;
 }
 
@@ -91,7 +94,7 @@ async function diagnoseAgents(asJson: boolean) {
     );
     for (const probe of probes)
       console.log(
-        `${probe.available ? "✓" : "✕"} ${probe.engine}: ${probe.version || "ausente"}\n  ${probe.error || probe.auth}`,
+        `${probe.available ? "✓" : "✕"} ${probe.engine}: ${probe.version || t("cli.missing")}\n  ${probe.error || probe.auth}`,
       );
   }
 }

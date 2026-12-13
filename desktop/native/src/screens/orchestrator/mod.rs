@@ -130,9 +130,9 @@ impl Configuration {
         } else {
             None
         };
-        let line = || row().min_h(px(48.)).justify_between().gap(px(24.)).px(px(12.)).py(px(8.));
+        let line = || row().min_h(theme.control.lg).justify_between().gap(px(24.)).px(px(12.)).py(px(4.));
         panel(theme)
-            .child(panel_title(pick(locale, "Capacidade", "Capacity"), theme))
+            .child(kit::panel_header(pick(locale, "Capacidade", "Capacity"), None, theme))
             .child(
                 line()
                     .border_b_1()
@@ -171,13 +171,13 @@ impl Configuration {
             None => "…".into(),
         };
         panel(theme)
-            .child(panel_title(pick(locale, "Cópias de trabalho dos agentes", "Agent working copies"), theme))
+            .child(kit::panel_header(pick(locale, "Cópias de trabalho dos agentes", "Agent working copies"), None, theme))
             .child(
                 row()
-                    .min_h(px(48.))
+                    .min_h(theme.control.lg)
                     .gap(px(24.))
                     .px(px(12.))
-                    .py(px(8.))
+                    .py(px(4.))
                     .child(
                         parts::hinted("worktrees-usage", pick(locale, "Em disco. As concluídas saem sozinhas.", "On disk. Finished ones go on their own."))
                             .child(kit::icon("Folder", theme.icon.sm, theme.subtle))
@@ -210,29 +210,14 @@ fn panel(theme: &Theme) -> Div {
     col().min_w_0().rounded(theme.radius_xl).border_1().border_color(theme.line_subtle).bg(theme.surface)
 }
 
-fn panel_title(title: &'static str, theme: &Theme) -> Div {
-    row()
-        .min_h(theme.control.lg)
-        .justify_between()
-        .px(px(12.))
-        .py(px(4.))
-        .border_b_1()
-        .border_color(theme.line_subtle)
-        .child(div().font_weight(FontWeight::MEDIUM).child(title))
-}
-
 fn delegation_layout(delegation: Div, availability: Div, is_wide: bool, theme: &Theme) -> Div {
-    div()
-        .flex()
+    kit::panel(theme)
         .items_start()
         .gap(px(24.))
         .p(px(24.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(theme.line)
-        .bg(theme.surface)
         .map(|graph| match is_wide {
             true => graph
+                .flex_row()
                 .child(delegation.w(relative(0.42)).flex_shrink_0())
                 .child(availability.flex_1()),
             false => graph.flex_col().items_stretch().child(delegation).child(availability),

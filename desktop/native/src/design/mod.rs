@@ -1,3 +1,4 @@
+pub(crate) mod symbols;
 pub(crate) mod assets;
 pub(crate) mod glyph;
 pub(crate) mod icon_pack;

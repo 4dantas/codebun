@@ -159,7 +159,7 @@ fn paint_removed_lines(block: &Block, frame: Bounds<Pixels>, text_left: Pixels, 
 fn paint_button(button: &HunkButton, is_hovered: bool, theme: &Theme, window: &mut Window, cx: &mut App) {
     let (bounds, shaped, keys_offset, _) = button;
     let (bounds, keys_offset) = (*bounds, *keys_offset);
-                            window.paint_quad(fill(bounds, if is_hovered { theme.active } else { theme.hover }).corner_radii(theme.radius_sm));
+    window.paint_quad(fill(bounds, if is_hovered { theme.hover } else { theme.raised }).corner_radii(theme.radius_sm));
     let y = bounds.top() + (bounds.size.height - theme.text_xs.line) / 2.;
     let badge = Bounds::new(
         point(bounds.left() + px(6.) + keys_offset - px(3.), bounds.top() + px(1.)),

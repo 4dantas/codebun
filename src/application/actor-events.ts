@@ -4,6 +4,8 @@ import { t } from "../i18n/core";
 import type { Actor } from "./actor";
 import { agentName, normalizeAgentName } from "../domain/agent-identity";
 import type { ChangedKeys } from "../domain/changed-keys";
+import { isToolFailed, isToolRunning, isToolTerminal } from "../domain/tool-step";
+import { toolFailureDetail } from "../domain/tool-diagnostics";
 import type { OrderedWrites } from "./ordered-writes";
 import type { CoordinatorStore } from "../ports/persistence";
 import type {
@@ -15,10 +17,13 @@ import type {
   Message,
   NativeAgent,
   Task,
+  ToolActivity,
   ToolStep,
+  TurnResult,
   Usage,
   UsageRecord,
 } from "../domain/types";
+import { addReplyUsage, markFirstText } from "./reply-metrics";
 import { normalizeUsage } from "../domain/usage";
 
 const lastLine = (text?: string) =>
@@ -29,6 +34,9 @@ const lastLine = (text?: string) =>
     .at(-1)
     ?.slice(0, 200);
 const keptFinishedNativeAgents = 50;
+const MAX_RECENT_TOOL_STEPS = 200;
+const STREAM_FLUSH_INTERVAL_MS = 80;
+type ToolEvent = Extract<EngineEvent, { type: "tool" }>;
 
 export interface ActorEventsContext {
   saveTask: (task: Task) => void;
@@ -86,6 +94,7 @@ export function event(
   coordinator: ActorEventsContext,
   actor: Actor,
   event: EngineEvent,
+  receivedAt: number,
 ): void {
   if (event.type === "session") {
     if (actor.metrics) actor.metrics.nativeId = event.id;
@@ -95,6 +104,7 @@ export function event(
     }
     coordinator.recordSession(actor, event.id);
   } else if (event.type === "text") {
+    markFirstText(actor, event.text, receivedAt);
     actor.text += event.text;
     stream(coordinator, actor, "assistant", event.text);
   } else if (event.type === "image") {
@@ -104,7 +114,7 @@ export function event(
   } else if (event.type === "reasoning") {
     stream(coordinator, actor, "reasoning", event.text);
   } else if (event.type === "tool") {
-    recordToolActivity(coordinator, actor, event);
+    recordToolActivity(coordinator, actor, event, receivedAt);
   } else if (event.type === "subagent") {
     recordNativeAgent(coordinator, actor, event);
   } else if (event.type === "plan") {
@@ -137,25 +147,19 @@ export function event(
 function recordToolActivity(
   coordinator: ActorEventsContext,
   actor: Actor,
-  event: Extract<EngineEvent, { type: "tool" }>,
+  event: ToolEvent,
+  receivedAt: number,
 ): void {
   if (actor === coordinator.main) coordinator.turnHadSignal = true;
   const key = `${actor.id}:${event.id}`;
   const previous = coordinator.tools.get(key);
   const { targetIsAgent, ...toolEvent } = event;
   const target = targetIsAgent ? resolveAgentName(coordinator, event.target) : event.target;
-  const step: ToolStep = {
-    title: event.title || previous?.title || t("tool.generic"),
-    state: event.state,
-    kind: event.kind ?? previous?.kind,
-    target: target ?? previous?.target,
-    detail: event.detail ?? previous?.detail,
-    server: event.server ?? previous?.server,
-    progress: event.progress ?? previous?.progress,
-  };
+  const resolvedEvent = { ...toolEvent, target };
+  const step = { ...describeToolStep(resolvedEvent, previous), detail: event.detail ?? previous?.detail };
   coordinator.tools.delete(key);
   coordinator.tools.set(key, step);
-  while (coordinator.tools.size > 200)
+  while (coordinator.tools.size > MAX_RECENT_TOOL_STEPS)
     coordinator.tools.delete(coordinator.tools.keys().next().value!);
   coordinator.store.event(coordinator.conversation.id, actor.id, "tool", {
     ...toolEvent,
@@ -163,8 +167,22 @@ function recordToolActivity(
     engine: actor.engine,
     projectId: actor.metrics?.projectId,
   });
-  updateToolActivityRow(coordinator, actor, event.id, step);
+  const diagnostic = isToolFailed(event.state) && previous && /^in[_ -]?progress$/i.test(previous.state)
+    ? event.detail ?? previous.detail
+    : event.detail;
+  updateToolActivityRow(coordinator, actor, { ...resolvedEvent, detail: diagnostic }, receivedAt);
   coordinator.notify();
+}
+
+function describeToolStep(event: ToolEvent, previous?: ToolStep): ToolStep {
+  return {
+    title: event.title || previous?.title || t("tool.generic"),
+    state: event.state,
+    kind: event.kind ?? previous?.kind,
+    target: event.target ?? previous?.target,
+    server: event.server ?? previous?.server,
+    progress: event.progress ?? previous?.progress,
+  };
 }
 
 function resolveAgentName(
@@ -177,33 +195,67 @@ function resolveAgentName(
 function updateToolActivityRow(
   coordinator: ActorEventsContext,
   actor: Actor,
-  toolEventId: string,
-  step: ToolStep,
+  event: ToolEvent,
+  receivedAt: number,
 ): void {
-  const displayedStep: ToolStep = {
+  const activities = (actor.toolActivityRows ??= new Map());
+  const previous = activities.get(event.id);
+  const isTerminal = isToolTerminal(event.state);
+  if (previous && isToolTerminal(previous.step.state) && !isTerminal) return;
+
+  const startedAt = previous?.startedAt ?? (isToolRunning(event.state) ? receivedAt : undefined);
+  const durationMs = previous?.step.durationMs ?? (isTerminal && startedAt !== undefined
+    ? Math.round(receivedAt - startedAt)
+    : undefined);
+  const step = describeToolStep(event, previous?.step);
+  const detail = isToolFailed(event.state) ? activityFailureDetail(event, previous?.step) : undefined;
+  const path = event.path ?? previous?.step.path;
+  const activity: ToolActivity = {
     ...step,
-    detail: /fail|error/i.test(step.state)
-      ? lastLine(step.detail)
-      : undefined,
+    detail,
+    durationMs,
+    path,
+    line: event.line ?? (path === previous?.step.path ? previous?.step.line : undefined),
   };
-  const activityText = JSON.stringify(displayedStep);
-  if (actor.busy) coordinator.activity.set(actor.id, { ...displayedStep, at: Date.now() });
-  const activityRows = (actor.steps ??= new Map());
-  const existingRowId = activityRows.get(toolEventId);
-  if (existingRowId) coordinator.store.updateMessage(existingRowId, activityText);
-  else {
-    closeSegment(coordinator, actor);
-    activityRows.set(
-      toolEventId,
-      coordinator.store.addMessage(
-        coordinator.conversation.id,
-        actor.id,
-        "activity",
-        activityText,
-        actor.engine,
-        coordinator.identity(actor),
-      ),
-    );
+  if (previous && isDeepStrictEqual(previous.step, activity)) return;
+  const activityText = JSON.stringify(activity);
+  if (actor.busy)
+    coordinator.activity.set(actor.id, { ...step, detail: lastLine(detail), at: Date.now() });
+  if (previous) coordinator.store.updateMessage(previous.messageId, activityText);
+  const messageId = previous?.messageId ?? addToolActivityRow(coordinator, actor, activityText);
+  activities.set(event.id, { messageId, startedAt, step: activity });
+}
+
+function activityFailureDetail(event: ToolEvent, previous?: ToolStep): string | undefined {
+  return event.detail === undefined ? previous?.detail : toolFailureDetail(event.detail);
+}
+
+function addToolActivityRow(coordinator: ActorEventsContext, actor: Actor, text: string): number {
+  closeSegment(coordinator, actor);
+  return coordinator.store.addMessage(coordinator.conversation.id, actor.id, "activity", text, actor.engine, coordinator.identity(actor));
+}
+
+export function endToolActivities(coordinator: ActorEventsContext, actor: Actor): void {
+  if (coordinator.writes.pending || Array.from(actor.toolActivityRows?.values() ?? []).some(({ step }) => !isToolTerminal(step.state)))
+    coordinator.writes.run(() => cancelOpenToolActivities(coordinator, actor), true);
+}
+
+function cancelOpenToolActivities(coordinator: ActorEventsContext, actor: Actor): void {
+  let didCancel = false;
+  for (const activity of actor.toolActivityRows?.values() ?? []) {
+    if (isToolTerminal(activity.step.state)) continue;
+    activity.step = { ...activity.step, state: "cancelled" };
+    coordinator.store.updateMessage(activity.messageId, JSON.stringify(activity.step));
+    didCancel = true;
+  }
+  if (didCancel) coordinator.notify();
+}
+
+export async function runActorTurn(coordinator: ActorEventsContext, actor: Actor, prompt: string): Promise<TurnResult> {
+  try {
+    return await actor.session!.turn(prompt);
+  } finally {
+    endToolActivities(coordinator, actor);
   }
 }
 
@@ -285,6 +337,7 @@ function recordUsage(
     model: actor.session?.capabilities.selectedModel ?? actor.metrics?.model,
     effort: actor.session?.capabilities.effort ?? actor.metrics?.effort,
   });
+  addReplyUsage(actor, record);
   coordinator.usageStreams.set(key, { actorId: actor.id, record });
   if (nativeId && previousUsageStream && previousUsageStream.actorId !== actor.id) {
     const staleUsage = coordinator.usage.get(previousUsageStream.actorId);
@@ -365,7 +418,7 @@ export function flushAvailable(coordinator: ActorEventsContext): boolean {
 function scheduleFlush(coordinator: ActorEventsContext): void {
   coordinator.flushTimer ??= setTimeout(
     () => void (flushAvailable(coordinator) || scheduleFlush(coordinator)),
-    80,
+    STREAM_FLUSH_INTERVAL_MS,
   );
 }
 
@@ -375,31 +428,33 @@ function stream(
   role: "assistant" | "reasoning",
   text: string,
 ): void {
+  if (!text) return;
   const sender = coordinator.identity(actor);
   if (
     actor.segment?.role === role &&
     actor.segment.sender.model === sender.model &&
     actor.segment.sender.effort === sender.effort
-  )
+  ) {
     actor.segment.text += text;
-  else {
-    closeSegment(coordinator, actor);
-    actor.segment = {
+    scheduleFlush(coordinator);
+    return;
+  }
+  closeSegment(coordinator, actor);
+  actor.segment = {
+    role,
+    text,
+    savedLength: text.length,
+    sender,
+    id: coordinator.store.addMessage(
+      coordinator.conversation.id,
+      actor.id,
       role,
       text,
-      savedLength: text.length,
+      actor.engine,
       sender,
-      id: coordinator.store.addMessage(
-        coordinator.conversation.id,
-        actor.id,
-        role,
-        text,
-        actor.engine,
-        sender,
-      ),
-    };
-  }
-  scheduleFlush(coordinator);
+    ),
+  };
+  coordinator.notify();
 }
 
 export function closeSegment(coordinator: ActorEventsContext, actor: Actor): void {
@@ -411,7 +466,8 @@ export function closeSegment(coordinator: ActorEventsContext, actor: Actor): voi
 
 export function resetTurn(coordinator: ActorEventsContext, actor: Actor): void {
   closeSegment(coordinator, actor);
+  cancelOpenToolActivities(coordinator, actor);
   actor.text = "";
-  actor.steps = new Map();
+  actor.toolActivityRows = new Map();
   actor.startedAt = Date.now();
 }

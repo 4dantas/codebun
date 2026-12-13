@@ -9,8 +9,15 @@ pub struct DocumentRef {
     pub reveal: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileLink {
+    pub path: String,
+    pub line: Option<u32>,
+}
+
 pub(crate) enum ScreenRequest {
     OpenDocument(DocumentRef),
+    FileMenu(FileLink),
     OpenWhiteboard,
 }
 

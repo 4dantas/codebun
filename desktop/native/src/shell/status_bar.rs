@@ -1,6 +1,8 @@
 use gpui_kit::*;
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 use gpui_kit::component::menu::PopupMenuItem;
 use serde_json::Value;
 use serde_json::json;
@@ -19,7 +21,7 @@ use super::widgets::{focus_control, menu_trigger, badged, icon, icon_colors, squ
 
 #[derive(PartialEq)]
 pub(super) struct StatusState {
-    is_portuguese: bool,
+    ui_locale: &'static str,
     delegates: usize,
     busy: bool,
     limit: u64,
@@ -64,7 +66,7 @@ impl PluginData {
 }
 
 pub(super) fn plugin_items(state: &StatusState, data: &PluginData) -> Vec<(&'static str, String)> {
-    let locale = if state.is_portuguese { "pt" } else { "en" };
+    let locale = state.ui_locale;
     let git = data.branches.get(state.root.as_ref()).filter(|branch| state.git && !branch.is_empty());
     let hello = data.greetings.filter(|_| state.hello);
     [
@@ -94,7 +96,7 @@ pub(super) fn status_state(store: &Store) -> StatusState {
     let scm_icon = git_manifest.and_then(|manifest| manifest["icon"].as_str())
         .map_or_else(|| "GitBranch".into(), Into::into);
     StatusState {
-        is_portuguese: store.locale() == "pt",
+        ui_locale: store.locale(),
         delegates: active_tasks(store),
         busy: store.busy(),
         limit: store.snapshot.pointer("/limits/maxActors").and_then(Value::as_u64).unwrap_or(0),
@@ -147,8 +149,20 @@ pub(super) fn background_label(count: usize, waiting: usize, locale: &str) -> St
     }
 }
 
+const RELOAD_ROTATION: Duration = Duration::from_millis(600);
+const RELOAD_CONFIRMATION: Duration = Duration::from_millis(1600);
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReloadFeedback {
+    Idle,
+    Pending(Instant),
+    Confirmed,
+}
+
 pub struct StatusBar {
     state: StatusState,
+    reload_feedback: ReloadFeedback,
+    reload_timer: Option<Task<()>>,
     open_branches: fn(&Entity<Model>, &mut App),
     open: Option<Popup>,
     model: Entity<Model>,
@@ -163,12 +177,16 @@ impl StatusBar {
         let _changes = watch(&model, cx, false, status_state, |view: &mut Self| &mut view.state);
         let _plugins = cx.subscribe(&model, |view, model, event: &ModelEvent, cx| match event {
             ModelEvent::Changed(changed) if changed.snapshot => view.ask_greetings(&model, cx),
+            ModelEvent::Other(name, _) if name == "$ready" => view.confirm_reload(cx),
+            ModelEvent::Other(name, _) if name == "$readyFailed" => view.clear_reload(cx),
             ModelEvent::Other(name, payload) if name == "plugin" && view.data.apply(payload) => cx.notify(),
             _ => {}
         });
         let state = status_state(&model.read(cx).store);
         let mut this = Self {
             state,
+            reload_feedback: ReloadFeedback::Idle,
+            reload_timer: None,
             open_branches,
             open: None,
             model: model.clone(),
@@ -201,7 +219,7 @@ impl StatusBar {
 
 impl StatusBar {
     fn background_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = if self.state.is_portuguese { "pt" } else { "en" };
+        let locale = self.state.ui_locale;
         let (model, sessions) = (self.model.clone(), self.state.background.clone());
         toggle_menu(self, |view| &mut view.open, "background", window, cx, |mut menu, _, cx| {
             let icon_size = Theme::global(cx).icon.md;
@@ -227,7 +245,7 @@ impl StatusBar {
     }
 
     fn updates_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = if self.state.is_portuguese { "pt" } else { "en" };
+        let locale = self.state.ui_locale;
         let (model, updates, app_update) = (self.model.clone(), self.state.updates.clone(), self.state.app_update.clone());
         toggle_menu(self, |view| &mut view.open, "updates", window, cx, |mut menu, _, cx| {
             let icon_size = Theme::global(cx).icon.md;
@@ -286,7 +304,7 @@ pub(super) fn chip(id: &'static str, theme: &Theme) -> Stateful<Div> {
 
 impl StatusBar {
     fn locale(&self) -> &'static str {
-        if self.state.is_portuguese { "pt" } else { "en" }
+        self.state.ui_locale
     }
 
     fn agents_summary(&self) -> String {
@@ -371,10 +389,10 @@ impl StatusBar {
                 .h(theme.control.xs.min(theme.status_bar_height))
                 .max_w(px(192.))
                 .flex_shrink_0()
-                .px(px(4.))
+                .px(px(6.))
                 .flex()
                 .items_center()
-                .rounded(theme.radius_sm)
+                .rounded_full()
                 .hover(move |style| style.bg(hover).text_color(fg))
                 .child(div().truncate().child(text));
             focus_control(control, theme)
@@ -416,11 +434,75 @@ impl StatusBar {
     }
 }
 
+impl StatusBar {
+    fn start_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.reload_feedback, ReloadFeedback::Pending(_)) {
+            return;
+        }
+        self.reload_timer = None;
+        self.reload_feedback = ReloadFeedback::Pending(Instant::now());
+        cx.notify();
+        reload(&self.model, window, cx);
+    }
+
+    fn clear_reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_timer = None;
+        self.reload_feedback = ReloadFeedback::Idle;
+        cx.notify();
+    }
+
+    fn confirm_reload(&mut self, cx: &mut Context<Self>) {
+        let ReloadFeedback::Pending(started) = self.reload_feedback else { return };
+        let remaining = RELOAD_ROTATION.saturating_sub(started.elapsed());
+        self.reload_timer = Some(cx.spawn(async move |bar, cx| {
+            cx.background_executor().timer(remaining).await;
+            let _ = bar.update(cx, |bar, cx| {
+                bar.reload_feedback = ReloadFeedback::Confirmed;
+                cx.notify();
+            });
+            cx.background_executor().timer(RELOAD_CONFIRMATION).await;
+            let _ = bar.update(cx, |bar, cx| {
+                bar.reload_feedback = ReloadFeedback::Idle;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn reload_control(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let action = pick(self.locale(), "Recarregar a interface", "Reload the interface");
+        let (message, color) = match self.reload_feedback {
+            ReloadFeedback::Idle => ("", theme.muted),
+            ReloadFeedback::Pending(_) => (pick(self.locale(), "Recarregando…", "Reloading…"), theme.accent),
+            ReloadFeedback::Confirmed => (pick(self.locale(), "Interface recarregada", "Interface reloaded"), theme.success),
+        };
+        let is_pending = matches!(self.reload_feedback, ReloadFeedback::Pending(_));
+        let size = theme.control.xs.min(theme.status_bar_height);
+        let button = focus_control(square_button("reload", size, false, theme), theme)
+            .aria_label(action)
+            .tooltip(tooltip(action))
+            .when(!is_pending, |button| button.cursor_pointer().on_click(cx.listener(|bar, _, window, cx| bar.start_reload(window, cx))));
+        let glyph = if self.reload_feedback == ReloadFeedback::Confirmed { "Check" } else { "RefreshCw" };
+        let hover = if self.reload_feedback == ReloadFeedback::Idle { theme.fg } else { color };
+        let icon = icon(glyph, false, theme.icon.sm, color, hover);
+        let button = if is_pending && !cx.reduce_motion() {
+            button.child(icon.with_animation("reload-rotation", Animation::new(RELOAD_ROTATION).repeat(), |icon, phase| {
+                icon.with_transformation(Transformation::rotate(radians(phase * std::f32::consts::TAU)))
+            }))
+        } else {
+            button.child(icon)
+        };
+        div().flex().min_w(size).items_center().gap(px(4.))
+            .when(!message.is_empty(), |control| control.child(
+                div().id("reload-status").role(Role::Status).aria_label(message).truncate().text_color(color).child(message)
+            ))
+            .child(button.a11y_disabled(is_pending))
+    }
+}
+
 impl Render for StatusBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let muted = theme.muted;
-        let reload_model = self.model.clone();
         div()
             .w_full()
             .h(theme.status_bar_height)
@@ -443,12 +525,7 @@ impl Render for StatusBar {
             .child(self.source_control_group(&theme))
             .child(div().flex_1())
             .when(updates_count(&self.state) > 0, |this| this.child(self.agent_updates(&theme, cx)))
-            .child(
-                kit::icon_button("reload", "RefreshCw", pick(self.locale(), "Recarregar a interface", "Reload the interface"), &theme)
-                    .size(theme.control.xs.min(theme.status_bar_height))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, cx| reload(&reload_model, window, cx)),
-            )
+            .child(self.reload_control(&theme, cx))
     }
 }
 

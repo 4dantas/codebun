@@ -69,7 +69,7 @@ pub fn ask(window: &mut Window, cx: &mut App) {
             .w(px(520.))
             .centered()
             .bg(theme.overlay)
-            .border_color(theme.line_strong)
+            .border_color(theme.line)
             .text_color(theme.fg)
             .title(pick(&locale, "Alterações não salvas", "Unsaved changes"))
             .child(div().text_color(theme.muted).child(text))

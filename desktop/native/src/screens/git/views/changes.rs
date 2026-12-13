@@ -1,7 +1,5 @@
 use super::*;
 
-const SELECTED_CHANGE_BAR_WIDTH: Pixels = px(2.);
-
 fn change_tone(kind: &str, theme: &Theme) -> Hsla {
     match kind {
         "added" | "untracked" => theme.success,
@@ -36,9 +34,9 @@ impl GitView {
             .gap(px(2.))
             .pl(px(8.))
             .pr(px(2.))
-            .rounded(theme.radius)
+            .rounded(theme.radius_md)
             .when(is_selected, |row| {
-                row.bg(theme.chrome).child(div().absolute().left(SELECTED_CHANGE_BAR_WIDTH).top(px(6.)).bottom(px(6.)).w(SELECTED_CHANGE_BAR_WIDTH).rounded_full().bg(theme.accent))
+                row.bg(theme.chrome).child(kit::selection_marker(theme))
             })
             .hover(move |style| style.bg(hover))
             .child(name_cell.child(self.change_mark(element_index, change, is_staged, theme)).child(change_name(change, theme)))
@@ -56,18 +54,17 @@ impl GitView {
             "!" => "conflict",
             _ => "modified",
         };
-        let tone = change_tone(kind, theme);
         hinted(("git-mark", element_index), self.translate(kind))
-            .size(theme.icon.md)
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(tone.opacity(0.15))
-            .text_color(tone)
-            .text_size(theme.text_xs.size)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(mark.to_owned())
+            .child(
+                ui::badge(mark.to_owned(), change_tone(kind, theme), theme)
+                    .size(theme.icon.md)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_0()
+                    .font_family(theme.mono.clone())
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
     }
 
     fn stage_toggle(&self, element_index: usize, change: &Change, is_staged: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -186,6 +183,6 @@ fn change_name(change: &Change, theme: &Theme) -> Div {
         .font_family(theme.sans.clone())
         .child(div().truncate().text_color(theme.fg).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(file_name.to_owned()))
         .when_some(directory, |name, directory| {
-            name.child(div().truncate().text_color(theme.subtle).text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(directory.to_owned()))
+            name.child(div().truncate().font_family(theme.mono.clone()).text_color(theme.subtle).text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(directory.to_owned()))
         })
 }

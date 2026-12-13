@@ -43,7 +43,11 @@ impl MarkdownPlugin for ImageFrame {
         let [Node::Image(image)] = paragraph.children.as_slice() else {
             return None;
         };
-        let path = parse_file_link(&image.url)?.path;
+        let target = match &self.0.document {
+            Some(document) => super::document::link_target(&document.folder, &image.url)?,
+            None => image.url.clone(),
+        };
+        let path = parse_file_link(&target)?.path;
         if !is_image(&path) {
             return None;
         }
@@ -155,10 +159,11 @@ impl Render for Thumbnail {
             ImageStatus::Ready(path) => {
                 let path = path.clone();
                 let label = self.label.clone();
-                panel
+                let media = crate::conversation::media::Media::new(&self.model, &path);
+                let thumbnail = panel
                     .id("open-chat-image")
                     .cursor_pointer()
-                    .tooltip(crate::design::key_badge::plain_tooltip(label))
+                    .aria_label(label)
                     .child(
                         img(PathBuf::from(&path))
                             .size_full()
@@ -171,8 +176,8 @@ impl Render for Thumbnail {
                             json!({ "path": path }),
                             cx,
                         );
-                    }))
-                    .into_any_element()
+                    }));
+                media.with_menu(thumbnail)
             }
         }
     }

@@ -40,20 +40,20 @@ impl DashboardPainter<'_> {
         div()
             .grid()
             .grid_cols(4)
-            .gap(px(10.))
+            .gap(px(12.))
             .child(self.stat_card(
                 StatCard::new("Hash", theme.accent, self.translate("Tokens totais", "Total tokens"), compact_through_trillions(totals.total, locale))
                     .hint(format!("{}: {}", self.translate("Tokens totais", "Total tokens"), format_integer(totals.total, locale))),
             ))
             .child(self.estimated_cost_stat(usage))
             .child(self.stat_card(
-                StatCard::new("ArrowDownUp", theme.info, self.translate("Entrada · saída", "Input · output"), pair(totals.input, totals.output))
+                StatCard::new("ArrowDownUp", theme.muted, self.translate("Entrada · saída", "Input · output"), pair(totals.input, totals.output))
                     .hint(exact(self.translate("Entrada · saída", "Input · output"), totals.input, totals.output)),
             ))
             .child(self.stat_card(
                 StatCard::new(
                     "Database",
-                    theme.warning,
+                    theme.muted,
                     self.translate("Cache lido · criado", "Cache read · write"),
                     pair(usage.cache_read, usage.cache_creation),
                 )
@@ -63,7 +63,7 @@ impl DashboardPainter<'_> {
 
     fn estimated_cost_stat(&self, usage: &Usage) -> Stateful<Div> {
         let Some(cost) = display_cost(&usage.totals, self.locale) else {
-            return self.stat_card(StatCard::new("CircleDollarSign", self.theme.success,
+            return self.stat_card(StatCard::new("CircleDollarSign", self.theme.muted,
                 self.translate("Custo não informado", "Cost not reported"), "—"));
         };
         let label = self.translate("Custo estimado", "Estimated cost");
@@ -73,7 +73,7 @@ impl DashboardPainter<'_> {
             label
         };
         let hint = format!("{hint_label}: {cost}");
-        self.stat_card(StatCard::new("CircleDollarSign", self.theme.success, label, cost).hint(hint))
+        self.stat_card(StatCard::new("CircleDollarSign", self.theme.muted, label, cost).hint(hint))
     }
 
     fn usage_chart(&self, usage: &Usage) -> Div {
@@ -154,6 +154,6 @@ impl DashboardPainter<'_> {
                 self.segmented_bar(6., [(row.ratio, engine_color(&row.engine, theme))]),
             )
         });
-        div().pt(px(10.)).border_t_1().border_color(theme.line_subtle).flex().flex_col().gap(px(8.)).children(rows)
+        div().pt(px(12.)).border_t_1().border_color(theme.line_subtle).flex().flex_col().gap(px(8.)).children(rows)
     }
 }

@@ -123,7 +123,7 @@ export interface Message {
   role: "user" | "assistant" | "system" | "tool" | "reasoning" | "activity";
   text: string;
   engine?: EngineId;
-  sender?: { id: string; name: string; engine: EngineId; model?: string; effort?: string };
+  sender?: { id: string; name: string; engine: EngineId; model?: string; effort?: string; reply?: import("./reply-metrics").ReplyMetrics };
   recordedAt: string;
 }
 export interface Task {
@@ -417,6 +417,7 @@ export interface SessionOptions {
   readOnly?: boolean;
   canReadWorkspace?: boolean;
   rtk?: string;
+  rtkDirectory?: string;
 }
 export interface TurnResult {
   text: string;
@@ -469,6 +470,11 @@ export interface ToolStep {
   detail?: string;
   server?: string;
   progress?: string;
+}
+export interface ToolActivity extends ToolStep {
+  durationMs?: number;
+  path?: string;
+  line?: number;
 }
 export type Attachment =
   | { id: string; kind: "text"; name: string; text: string }

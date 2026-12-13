@@ -335,7 +335,7 @@ impl BarsView {
 
 fn question_option(position: usize, label: &str, checked: bool, multiple: bool, theme: &Theme) -> Stateful<Div> {
     let control = row()
-        .size(px(16.))
+        .size(theme.icon.md)
         .justify_center()
         .border_1()
         .flex_shrink_0()
@@ -356,19 +356,12 @@ fn question_option(position: usize, label: &str, checked: bool, multiple: bool, 
         .cursor_pointer()
         .rounded(theme.radius)
         .border_1()
-        .border_color(if checked { theme.accent } else { theme.line_subtle })
+        .border_color(if checked { theme.accent } else { theme.line })
         .bg(if checked { theme.chrome } else { theme.raised.opacity(0.5) })
         .hover(move |el| el.bg(hover))
-        .px(px(10.))
+        .px(px(8.))
         .py(px(6.))
         .child(control)
         .child(div().flex_1().child(label.to_owned()))
-        .when(position < 9, |el| {
-            el.child(
-                div()
-                    .font_family(theme.mono.clone())
-                    .text_color(theme.subtle)
-                    .child((position + 1).to_string()),
-            )
-        })
+        .when(position < 9, |el| el.child(crate::design::key_badge::keys(&(position + 1).to_string(), theme)))
 }

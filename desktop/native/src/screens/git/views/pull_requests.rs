@@ -23,6 +23,7 @@ impl GitView {
     }
 
     fn pull_request_creation(&self, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::global(cx).clone();
         let is_ready = !self.fields.pr_title.read(cx).value().trim().is_empty() && !self.fields.pr_base.read(cx).value().trim().is_empty();
         let toggle = Button::new("git-pr-form")
             .ghost()
@@ -41,9 +42,9 @@ impl GitView {
                 .gap(px(8.))
                 .p(px(12.))
                 .border_t_1()
-                .border_color(Theme::global(cx).line_subtle)
-                .child(Input::new(&self.fields.pr_title))
-                .child(Input::new(&self.fields.pr_base))
+                .border_color(theme.line_subtle)
+                .child(Styled::h(Input::new(&self.fields.pr_title), theme.control.md))
+                .child(Styled::h(Input::new(&self.fields.pr_base), theme.control.md))
                 .child(div().w_full().child(Textarea::new(&self.fields.pr_body)))
                 .child(
                     ui::primary("git-create-pr", self.translate("createPr"))
@@ -52,7 +53,7 @@ impl GitView {
                         .on_click(cx.listener(|this, _, window, cx| this.create_pr(window, cx))),
                 )
         });
-        ui::panel(Theme::global(cx)).child(div().p(px(6.)).flex().child(toggle)).children(form)
+        ui::panel(&theme).child(div().p(px(8.)).flex().child(toggle)).children(form)
     }
 
     fn pull_request_row(&self, pull_request: &PullRequest, cx: &mut Context<Self>) -> Div {
@@ -82,7 +83,7 @@ impl GitView {
                     .items_center()
                     .gap(px(8.))
                     .child(mono_text(theme).text_color(theme.subtle).child(format!("#{number}")))
-                    .child(truncated(pull_request.title.clone()).text_size(theme.text_sm.size))
+                    .child(truncated(pull_request.title.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
                     .children(buttons),
             )
             .child(mono_text(theme).py(px(4.)).text_color(theme.subtle).child(format!("{} → {}", pull_request.head_ref_name, pull_request.base_ref_name)))
@@ -101,7 +102,7 @@ impl GitView {
                 .flex()
                 .gap(px(8.))
                 .py(px(4.))
-                .text_size(theme.text_sm.size)
+                .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
                 .child(truncated(check.name))
                 .child(hint_icon(("git-check", row), glyph, theme.icon.sm, tone, check.state))
         }))

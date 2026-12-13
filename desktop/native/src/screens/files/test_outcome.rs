@@ -86,18 +86,38 @@ pub fn tooltip_text(outcome: Option<&Outcome>, is_suite: bool, locale: &str) -> 
 
 #[derive(Default)]
 pub struct TestRuns {
-    outcomes: HashMap<(String, String), Outcome>,
+    next_run: u64,
+    outcomes: HashMap<String, HashMap<String, (u64, Outcome)>>,
 }
 
 impl Global for TestRuns {}
 
 impl TestRuns {
     pub fn outcome(&self, path: &str, name: &str) -> Option<&Outcome> {
-        self.outcomes.get(&(path.to_owned(), name.to_owned()))
+        self.outcomes.get(path)?.get(name).map(|(_, outcome)| outcome)
     }
 
-    pub fn record(cx: &mut App, path: &str, name: &str, outcome: Outcome) {
-        cx.global_mut::<TestRuns>().outcomes.insert((path.to_owned(), name.to_owned()), outcome);
+    pub fn start(&mut self, path: &str, name: &str) -> u64 {
+        self.next_run += 1;
+        self.outcomes.entry(path.to_owned()).or_default().insert(name.to_owned(), (self.next_run, Outcome::Running));
+        self.next_run
+    }
+
+    pub fn finish(&mut self, path: &str, name: &str, run: u64, outcome: Outcome) {
+        let Some((current_run, status)) = self.outcomes.get_mut(path).and_then(|tests| tests.get_mut(name)) else { return };
+        if *current_run == run {
+            *status = outcome;
+        }
+    }
+
+    fn invalidate_file(&mut self, path: &str) {
+        self.outcomes.remove(path);
+    }
+
+    pub fn invalidate(cx: &mut App, path: &str) {
+        if cx.try_global::<TestRuns>().is_some_and(|runs| runs.outcomes.contains_key(path)) {
+            cx.global_mut::<TestRuns>().invalidate_file(path);
+        }
     }
 
     pub fn clear(cx: &mut App) {
@@ -110,6 +130,25 @@ mod tests {
     use std::time::Duration;
 
     use super::{MAX_EXCERPT_CHARS, Look, Outcome, Tone, failure_excerpt, look_of, outcome_of_run, tooltip_text};
+
+    #[test]
+    fn an_edit_invalidates_the_file_and_late_results_cannot_replace_a_new_run() {
+        let mut runs = super::TestRuns::default();
+        let earlier = runs.start("a", "login");
+        runs.start("a", "logout");
+        runs.start("b", "login");
+        runs.invalidate_file("a");
+        let passed = Outcome::Passed { elapsed: Duration::ZERO };
+        runs.finish("a", "login", earlier, passed.clone());
+        assert_eq!(runs.outcome("a", "login"), None);
+        assert_eq!(runs.outcome("a", "logout"), None);
+        assert_eq!(runs.outcome("b", "login"), Some(&Outcome::Running));
+        let latest = runs.start("a", "login");
+        runs.finish("a", "login", earlier, passed.clone());
+        assert_eq!(runs.outcome("a", "login"), Some(&Outcome::Running));
+        runs.finish("a", "login", latest, passed.clone());
+        assert_eq!(runs.outcome("a", "login"), Some(&passed));
+    }
 
     #[test]
     fn each_outcome_has_its_own_icon_and_tone() {

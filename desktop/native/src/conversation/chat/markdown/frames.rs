@@ -1,4 +1,3 @@
-use crate::design::kit;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,14 +6,18 @@ use gpui_kit::base::text::{
 };
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Icon, WindowExt as _, clipboard::Clipboard};
+use gpui_kit::component::scroll::{ScrollableMask, Scrollbar};
+use gpui_kit::component::{Icon, WindowExt as _};
+use serde_json::{Value, json};
 use gpui_kit::*;
 
 use crate::design::i18n::pick;
+use crate::design::kit;
+use crate::conversation::media::Media;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
-use super::{with_message_link_handling, style};
+use super::{document::Navigation, style, with_link_handling};
 
 const COPY_CONFIRMATION_DURATION: Duration = Duration::from_millis(1500);
 const MAX_TABLE_HEIGHT: Pixels = px(320.);
@@ -23,6 +26,7 @@ const MAX_TABLE_HEIGHT: Pixels = px(320.);
 pub(super) struct Host {
     pub view: EntityId,
     pub model: Option<WeakEntity<Model>>,
+    pub document: Option<Navigation>,
 }
 
 impl Host {
@@ -34,15 +38,38 @@ impl Host {
     pub(super) fn locale(&self, cx: &App) -> &'static str {
         let model = self.model.as_ref().and_then(WeakEntity::upgrade);
         match model {
-            Some(model) if model.read(cx).store.locale() == "pt" => "pt",
+            Some(model) => model.read(cx).store.locale(),
             _ => "en",
         }
     }
 
     fn body(&self, id: SharedString, source: SharedString, style: TextViewStyle) -> TextView {
-        with_message_link_handling(TextView::markdown(id, source), self.model.clone())
+        self.linked_view(TextView::markdown(id, source))
             .style(style)
             .markdown_extensions(super::plain_extensions().clone())
+    }
+
+    pub(super) fn linked_view(&self, view: TextView) -> TextView {
+        with_link_handling(view, self.model.clone(), self.document.clone())
+    }
+
+    fn panel_button(
+        &self,
+        node: &MarkdownNode,
+        label: &'static str,
+        content: impl Fn() -> Value + 'static,
+        cx: &App,
+    ) -> Option<Button> {
+        let model = self.model.as_ref()?.upgrade()?;
+        let store = &model.read(cx).store;
+        if store.ui.view != "agent" { return None; }
+        let conversation = store.conversation_id()?.to_owned();
+        Some(frame_button(self.id("side", node), "PanelRight", label, cx)
+            .on_click(move |_, _, cx| {
+                let mut payload = content();
+                payload["conversationId"] = json!(conversation);
+                crate::conversation::agent::signal(&model, "snippet", payload, cx);
+            }))
     }
 
     fn table_body(
@@ -56,13 +83,45 @@ impl Host {
     ) -> impl IntoElement {
         let (style, min_cell_width) = style::table_body(theme, window);
         let min_width = min_cell_width * columns as f32 + px(columns.saturating_sub(1) as f32);
+        TableViewport {
+            body: self.body(id.clone(), source, style).min_w(min_width),
+            id,
+            max_height,
+        }
+    }
+}
+
+#[derive(IntoElement)]
+struct TableViewport {
+    id: SharedString,
+    body: TextView,
+    max_height: Pixels,
+}
+
+impl RenderOnce for TableViewport {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
+        let viewport = div()
+            .id("table-viewport")
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_h(self.max_height)
+            .overflow_hidden()
+            .track_scroll(&scroll)
+            .child(self.body.flex_none());
         div()
-            .id(id.clone())
+            .id(self.id)
+            .relative()
             .w_full()
             .min_w_0()
-            .max_h(max_height)
-            .overflow_scroll()
-            .child(self.body(id, source, style).min_w(min_width))
+            .child(viewport)
+            .child(ScrollableMask::new(Axis::Vertical, &scroll))
+            .child(ScrollableMask::new(Axis::Horizontal, &scroll))
+            .child(Scrollbar::new(&scroll))
     }
 }
 
@@ -104,81 +163,173 @@ impl MarkdownPlugin for CodeFrame {
         let Some(code_block) = node.data::<Code>() else {
             return div().into_any_element();
         };
+        if is_mermaid(&code_block.lang) {
+            return self.diagram(node, code_block, window, cx).into_any_element();
+        }
+        let locale = self.0.locale(cx);
+        let code = code_block.code.clone();
+        let syntax = code_block.lang.clone();
+        let open = if syntax.eq_ignore_ascii_case("json") {
+            pick(locale, "Explorar JSON no painel", "Explore JSON in panel")
+        } else {
+            pick(locale, "Abrir no editor lateral", "Open in side editor")
+        };
+        let panel = self.0.panel_button(node, open, move || json!({
+            "kind":"code", "source":code.as_ref(), "language":syntax.as_ref()
+        }), cx);
+        let copy = copy_button(self.0.id("copy-code", node), "Copy", pick(locale, "Copiar código", "Copy code"),
+            code_block.code.clone(), locale, window, cx);
         let theme = Theme::global(cx);
         let label = if code_block.lang.is_empty() {
             pick(self.0.locale(cx), "Texto", "Text").into()
         } else {
             code_block.lang.clone()
         };
-        let header_label = label.clone();
-        let header = header_of(theme, label, self.0.id("copy-code", node), code_block.code.clone());
-        let theme = theme.clone();
-        let theme = &theme;
-        if code_block.lang.as_ref() == "mermaid"
-            && let Some((image, width)) = diagram(&code_block.code, window, cx)
-        {
-            return frame(theme, theme.radius)
-                .child(header_of(theme, header_label, self.0.id("copy-code", node), code_block.code.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .p(px(12.))
-                        .bg(white())
-                        .child(img(ImageSource::Render(image)).w(width).max_w_full().object_fit(ObjectFit::ScaleDown)),
-                )
-                .into_any_element();
-        }
-        let body = self
-            .0
-            .body(
-                self.0.id("code", node),
-                code_block.fenced.clone(),
-                style::code_body(theme, window.rem_size()),
-            )
-            .code_block_actions(|_, _, _| Empty);
+        let header = bar(theme, theme.control.md, theme.radius)
+            .gap(px(6.))
+            .child(div().flex_1().min_w_0().truncate().font_family(theme.mono.clone()).child(label))
+            .children(panel)
+            .child(copy);
         frame(theme, theme.radius)
             .child(header)
-            .child(body)
+            .child(self.source(node, code_block, theme, window))
             .into_any_element()
     }
 }
 
-fn header_of(theme: &Theme, label: SharedString, id: SharedString, code: SharedString) -> Div {
-    bar(theme, px(28.), theme.radius)
-        .gap(px(8.))
-        .child(div().flex_1().min_w_0().truncate().font_family(theme.mono.clone()).child(label))
-        .child(Clipboard::new(id).value(code))
+fn is_mermaid(language: &str) -> bool {
+    language.eq_ignore_ascii_case("mermaid") || language.eq_ignore_ascii_case("mmd")
+}
+
+impl CodeFrame {
+    fn source(&self, node: &MarkdownNode, block: &Code, theme: &Theme, window: &Window) -> TextView {
+        self.0.body(
+            self.0.id("code", node),
+            block.fenced.clone(),
+            style::code_body(theme, window.rem_size()),
+        ).code_block_actions(|_, _, _| Empty)
+    }
+
+    fn diagram(&self, node: &MarkdownNode, block: &Code, window: &mut Window, cx: &mut App) -> Div {
+        let locale = self.0.locale(cx);
+        let drawing = diagram(&block.code, window, cx);
+        let source_mode = window.use_keyed_state(self.0.id("diagram-mode", node), cx, |_, _| false);
+        let is_source = *source_mode.read(cx);
+        let copy = copy_button(
+            self.0.id("copy-mermaid", node), "Copy", pick(locale, "Copiar código", "Copy source"),
+            block.code.clone(), locale, window, cx,
+        );
+        let theme = Theme::global(cx);
+        let mut header = bar(theme, theme.control.md, theme.radius)
+            .gap(px(6.))
+            .child(frame_icon("Network", theme).text_color(theme.subtle))
+            .child(div().flex_1().min_w_0().truncate().text_size(theme.text_sm.size).child("Mermaid"));
+        let Some(drawing) = drawing else {
+            let error = pick(locale, "Não foi possível exibir o diagrama.", "Could not display the diagram.");
+            return frame(theme, theme.radius)
+                .child(header.child(copy))
+                .child(div().px(px(12.)).pt(px(8.)).text_color(theme.warning).text_size(theme.text_sm.size).child(error))
+                .child(self.source(node, block, theme, window));
+        };
+        let toggle = self.source_toggle(node, source_mode, cx);
+        let source = block.code.clone();
+        let side = self.0.panel_button(node, pick(locale, "Abrir diagrama no painel", "Open diagram in panel"),
+            move || json!({"kind":"diagram", "source":source.as_ref()}), cx);
+        header = header.child(toggle).child(copy).children(side);
+        let media = self.0.model.as_ref().and_then(WeakEntity::upgrade)
+            .map(|model| Media::diagram(&model, drawing.image.clone(), None));
+        if let Some(viewer) = media.clone() {
+            let label = pick(locale, "Ampliar diagrama", "Enlarge diagram");
+            header = header.child(frame_button(self.0.id("enlarge", node), "Maximize2", label, cx)
+                .on_click(move |_, window, cx| viewer.open_image(window, cx)));
+        }
+        let frame = frame(theme, theme.radius).child(header);
+        if is_source {
+            frame.child(self.source(node, block, theme, window))
+        } else {
+            frame.child(drawing.paper(self.0.id("diagram", node), media))
+        }
+    }
+
+    fn source_toggle(&self, node: &MarkdownNode, source_mode: Entity<bool>, cx: &App) -> Button {
+        let locale = self.0.locale(cx);
+        let (icon, label) = if *source_mode.read(cx) {
+            ("Network", pick(locale, "Ver diagrama", "Show diagram"))
+        } else {
+            ("Code2", pick(locale, "Ver código", "Show source"))
+        };
+        frame_button(self.0.id("toggle-mermaid", node), icon, label, cx)
+            .on_click(move |_, _, cx| source_mode.update(cx, |is_source, cx| {
+                *is_source = !*is_source;
+                cx.notify();
+            }))
+    }
+}
+
+#[derive(Clone)]
+struct Drawing {
+    image: Arc<RenderImage>,
+    width: Pixels,
+}
+
+impl Drawing {
+    fn paper(self, id: SharedString, media: Option<Media>) -> AnyElement {
+        let paper = div().id(id).flex().justify_center().overflow_hidden()
+            .child(img(self.image).w(self.width).max_w_full().object_fit(ObjectFit::ScaleDown));
+        let Some(media) = media else { return paper.into_any_element() };
+        let viewer = media.clone();
+        media.with_menu(paper.cursor_pointer().on_click(move |_, window, cx| viewer.open_image(window, cx)))
+    }
 }
 
 #[derive(Default)]
-struct Diagrams(std::collections::HashMap<SharedString, Option<(Arc<RenderImage>, Pixels)>>);
+struct Diagrams {
+    cached: std::collections::HashMap<(SharedString, bool, u32), Option<Drawing>>,
+}
 
 impl Global for Diagrams {}
 
-fn diagram(code: &SharedString, window: &Window, cx: &mut App) -> Option<(Arc<RenderImage>, Pixels)> {
-    use crate::design::mermaid::{picture, to_svg};
-    if let Some(drawn) = cx.try_global::<Diagrams>().and_then(|all| all.0.get(code)) {
-        return drawn.clone();
+fn diagram(code: &SharedString, window: &Window, cx: &mut App) -> Option<Drawing> {
+    use crate::design::mermaid::{MIN_DIAGRAM_RESOLUTION, picture, to_svg};
+    const MAX_CACHED_DIAGRAMS: usize = 16;
+    let is_dark = Theme::global(cx).mode.is_dark();
+    let scale = window.scale_factor().max(MIN_DIAGRAM_RESOLUTION);
+    let key = (code.clone(), is_dark, scale.to_bits());
+    if let Some(drawing) = cx.try_global::<Diagrams>().and_then(|all| all.cached.get(&key)) {
+        return drawing.clone();
     }
-    let scale = window.scale_factor();
-    let drawn = to_svg(code)
+    let drawing = to_svg(code, is_dark)
         .and_then(|svg| picture(&svg, scale))
         .ok()
-        .map(|(pixels, (width, _))| (pixels.image(), px(width)));
+        .map(|(pixels, (width, _))| Drawing { image: pixels.image(), width: px(width) });
     if !cx.has_global::<Diagrams>() {
         cx.set_global(Diagrams::default());
     }
-    let all = &mut cx.global_mut::<Diagrams>().0;
-    if all.len() > 64 {
-        all.clear();
+    let cache = &mut cx.global_mut::<Diagrams>().cached;
+    if cache.len() >= MAX_CACHED_DIAGRAMS {
+        cache.clear();
     }
-    all.insert(code.clone(), drawn.clone());
-    drawn
+    cache.insert(key, drawing.clone());
+    drawing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_mermaid;
+
+    #[test]
+    fn mermaid_fences_are_case_insensitive_and_leave_other_code_alone() {
+        for language in ["mermaid", "Mermaid", "MMD"] {
+            assert!(is_mermaid(language));
+        }
+        for language in ["", "md", "markdown", "rust", "mermaid-example"] {
+            assert!(!is_mermaid(language));
+        }
+    }
 }
 
 struct Table {
-    rows: Vec<Vec<String>>,
+    rows: Arc<Vec<Vec<String>>>,
     source: SharedString,
     markdown: SharedString,
     csv: SharedString,
@@ -226,7 +377,7 @@ impl MarkdownPlugin for TableFrame {
             source: unquoted_lines.join("\n").into(),
             markdown: to_markdown(&rows).into(),
             csv: to_csv(&rows).into(),
-            rows,
+            rows: Arc::new(rows),
         };
         Some(
             MarkdownNode::new(self.name(), table_content)
@@ -242,7 +393,7 @@ impl MarkdownPlugin for TableFrame {
         let locale = self.0.locale(cx);
         let rows = table_content.rows.len().saturating_sub(1);
         let columns = table_content.rows.first().map_or(0, Vec::len);
-        let size = if locale == "pt" {
+        let size = if locale != "en" {
             format!("{rows} linhas × {columns} colunas")
         } else {
             format!("{rows} rows × {columns} columns")
@@ -251,7 +402,10 @@ impl MarkdownPlugin for TableFrame {
         let host = self.0.clone();
         let expanded_id = host.id("expanded-table", node);
         let expanded_source = table_content.source.clone();
-        let copy_markdown = copy_table_button(
+        let cells = table_content.rows.clone();
+        let explore = host.panel_button(node, pick(locale, "Filtrar, ordenar e gerar gráfico", "Filter, sort and chart"),
+            move || json!({"kind":"table", "rows":cells.as_ref()}), cx);
+        let copy_markdown = copy_button(
             self.0.id("copy-md", node),
             "Code2",
             pick(locale, "Copiar Markdown", "Copy Markdown"),
@@ -260,7 +414,7 @@ impl MarkdownPlugin for TableFrame {
             window,
             cx,
         );
-        let copy_csv = copy_table_button(
+        let copy_csv = copy_button(
             self.0.id("copy-csv", node),
             "Copy",
             pick(locale, "Copiar CSV", "Copy CSV"),
@@ -270,9 +424,9 @@ impl MarkdownPlugin for TableFrame {
             cx,
         );
         let theme = Theme::global(cx);
-        let header = bar(theme, px(32.), theme.radius_xl)
+        let header = bar(theme, theme.control.md, theme.radius)
             .gap(px(6.))
-            .child(table_icon("Table", theme).text_color(theme.subtle))
+            .child(frame_icon("Table", theme).text_color(theme.subtle))
             .child(
                 div()
                     .flex_1()
@@ -281,10 +435,11 @@ impl MarkdownPlugin for TableFrame {
                     .font_family(theme.mono.clone())
                     .child(size),
             )
+            .children(explore)
             .child(copy_markdown)
             .child(copy_csv)
             .child(
-                table_button(
+                frame_button(
                     self.0.id("download", node),
                     "Download",
                     pick(locale, "Baixar CSV", "Download CSV"),
@@ -293,7 +448,7 @@ impl MarkdownPlugin for TableFrame {
                 .on_click(move |_, window, cx| save_csv(csv.clone(), locale, window, cx)),
             )
             .child(
-                table_button(
+                frame_button(
                     self.0.id("expand", node),
                     "Maximize2",
                     pick(locale, "Expandir tabela", "Expand table"),
@@ -314,8 +469,7 @@ impl MarkdownPlugin for TableFrame {
                             .border_color(theme.line)
                             .text_color(theme.fg)
                             .child(
-                                frame(theme, theme.radius_xl)
-                                    .border_color(theme.line_subtle)
+                                frame(theme, theme.radius)
                                     .child(host.table_body(
                                         id.clone(),
                                         source.clone(),
@@ -336,8 +490,7 @@ impl MarkdownPlugin for TableFrame {
             theme,
             window,
         );
-        frame(theme, theme.radius_xl)
-            .border_color(theme.line_subtle)
+        frame(theme, theme.radius)
             .text_size(theme.text_sm.size)
             .child(header)
             .child(body)
@@ -345,11 +498,11 @@ impl MarkdownPlugin for TableFrame {
     }
 }
 
-fn table_icon(name: &str, theme: &Theme) -> Icon {
+fn frame_icon(name: &str, theme: &Theme) -> Icon {
     Icon::default().path(kit::icon_path(name)).size(theme.icon.sm)
 }
 
-fn table_button(id: SharedString, icon: &str, label: &'static str, cx: &App) -> Button {
+pub(super) fn frame_button(id: SharedString, icon: &str, label: &'static str, cx: &App) -> Button {
     let theme = Theme::global(cx);
     Button::new(id)
         .custom(
@@ -362,13 +515,13 @@ fn table_button(id: SharedString, icon: &str, label: &'static str, cx: &App) -> 
         )
         .size(theme.control.xs)
         .p_0()
-        .rounded(theme.radius)
+        .rounded(theme.radius_md)
         .accessibility_label(label)
         .tooltip(label)
-        .child(table_icon(icon, theme))
+        .child(frame_icon(icon, theme))
 }
 
-fn copy_table_button(
+fn copy_button(
     id: SharedString,
     icon: &str,
     label: &'static str,
@@ -379,10 +532,10 @@ fn copy_table_button(
 ) -> Button {
     let copy_confirmation = window.use_keyed_state(id.clone(), cx, |_, _| false);
     if *copy_confirmation.read(cx) {
-        table_button(id, "Check", pick(locale, "Copiado", "Copied"), cx)
+        frame_button(id, "Check", pick(locale, "Copiado", "Copied"), cx)
             .text_color(Theme::global(cx).success)
     } else {
-        table_button(id, icon, label, cx).on_click(move |_, _, cx| {
+        frame_button(id, icon, label, cx).on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             copy_confirmation.update(cx, |copied, cx| {
                 *copied = true;

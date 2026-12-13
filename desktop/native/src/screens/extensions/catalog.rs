@@ -171,7 +171,11 @@ fn managed_tool(id: &str, name: &str, publisher: &str, homepage: &str, status: O
     let mut extension = Extension::new(id.into(), Kind::Tool, name, publisher, description(id, locale));
     extension.homepage = Some(homepage.into());
     let Some(status) = status else { return extension };
-    let kind = text(status, "state").unwrap_or_default();
+    let kind = text(status, "state").unwrap_or_else(|| match status["available"].as_bool() {
+        Some(true) => "ready".into(),
+        Some(false) => "absent".into(),
+        None => String::new(),
+    });
     let error = status.get("error").filter(|failure| failure.is_object());
     let is_enabled = flag(status, "enabled");
     let is_ready = kind == "ready";
@@ -200,22 +204,7 @@ fn managed_tool(id: &str, name: &str, publisher: &str, homepage: &str, status: O
 }
 
 fn rtk_tool(rtk: Option<&Value>, locale: &str) -> Extension {
-    let mut extension = Extension::new("tool:rtk".into(), Kind::Tool, "RTK", "rtk-ai", description("tool:rtk", locale));
-    extension.homepage = Some("https://www.rtk-ai.app/".into());
-    let Some(rtk) = rtk else { return extension };
-    extension.state = match () {
-        _ if !flag(rtk, "available") => State::NotInstalled,
-        _ if flag(rtk, "enabled") => State::Enabled,
-        _ => State::Disabled,
-    };
-    extension.version = text(rtk, "version");
-    extension.actions = Actions {
-        install: extension.state == State::NotInstalled,
-        uninstall: false,
-        enable: extension.state == State::Disabled,
-        disable: extension.state == State::Enabled,
-    };
-    extension
+    managed_tool("tool:rtk", "RTK", "rtk-ai", "https://www.rtk-ai.app/", rtk, locale)
 }
 
 fn feature(manifest: &Value, features: &Value, locale: &str) -> Option<Extension> {
@@ -505,6 +494,20 @@ mod tests {
         assert!(!list.iter().any(|item| item.id == "feature:hello" || item.id == "theme:codebun"));
         assert_eq!(of(&list, "theme:dracula").state, State::Enabled);
         assert_eq!(of(&list, "icons:solar").state, State::NotInstalled);
+    }
+
+    #[test]
+    fn rtk_catalogue_actions_follow_installation_state_and_source() {
+        let installed = super::rtk_tool(Some(&json!({"state": "ready", "source": "managed", "enabled": true})), "en");
+        assert_eq!(header_verbs(&installed), [(Verb::Disable, false), (Verb::Uninstall, false)]);
+        let on_path = super::rtk_tool(Some(&json!({"available": true, "source": "path", "enabled": true})), "en");
+        assert_eq!(header_verbs(&on_path), [(Verb::Disable, false)]);
+        let installing = super::rtk_tool(Some(&json!({"state": "installing", "progress": {"received": 5, "total": 10}})), "en");
+        assert_eq!(header_verbs(&installing), [(Verb::Cancel, false)]);
+        assert_eq!(installing.progress, Some((5., Some(10.))));
+        let failed = super::rtk_tool(Some(&json!({"state": "error", "error": {"code": "checksum"}})), "en");
+        assert_eq!(header_verbs(&failed), [(Verb::Install, true)]);
+        assert_eq!(failed.problem.as_deref(), Some("checksum"));
     }
 
     fn language_server(overrides: Value) -> Value {

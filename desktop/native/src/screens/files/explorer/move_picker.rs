@@ -44,10 +44,10 @@ impl MovePicker {
 impl Render for MovePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
+        let ui_locale = self.model.read(cx).store.locale();
         let root = self.roots.iter().find(|root| root.path == self.folder || is_inside(&self.folder, &root.path)).cloned();
         let is_at_root = root.as_ref().is_some_and(|root| root.path == self.folder);
-        let list = self.folder_list(is_portuguese, &theme, cx);
+        let list = self.folder_list(ui_locale, &theme, cx);
         let roots = self.roots.iter().filter(|root| root.available).enumerate().map(|(index, root)| {
             let path = root.path.clone();
             let chosen = self.folder == root.path;
@@ -60,6 +60,7 @@ impl Render for MovePicker {
             .flex_col()
             .gap(px(12.))
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .child(div().flex().flex_wrap().gap(px(6.)).children(roots))
             .child(
                 div()
@@ -68,7 +69,7 @@ impl Render for MovePicker {
                     .gap(px(8.))
                     .child(
                         kit::disabled_icon_button(
-                            kit::IconButton::new("move-up", "ArrowUp", text::up(is_portuguese), &theme).stop_mouse_down_propagation(),
+                            kit::IconButton::new("move-up", "ArrowUp", text::up(ui_locale), &theme).stop_mouse_down_propagation(),
                             is_at_root,
                             cx.listener(move |this, _, _, cx| this.go(up.clone(), cx)),
                         ),
@@ -81,8 +82,8 @@ impl Render for MovePicker {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("move-cancel", text::cancel(is_portuguese), Tone::Ghost, false, &theme).on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(button("move-here", text::move_here(is_portuguese), Tone::Primary, false, &theme).on_click(cx.listener(
+                    .child(button("move-cancel", text::cancel(ui_locale), Tone::Ghost, false, &theme).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(button("move-here", text::move_here(ui_locale), Tone::Primary, false, &theme).on_click(cx.listener(
                         |this, _, window, cx| {
                             let (paths, folder) = (this.paths.clone(), this.folder.clone());
                             window.close_dialog(cx);
@@ -94,11 +95,11 @@ impl Render for MovePicker {
 }
 
 impl MovePicker {
-    fn folder_list(&self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn folder_list(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         match &self.folders {
-            None => div().text_color(theme.muted).child(text::loading(is_portuguese)).into_any_element(),
+            None => div().text_color(theme.muted).child(text::loading(ui_locale)).into_any_element(),
             Some(Err(error)) => div().text_color(theme.error).child(error.clone()).into_any_element(),
-            Some(Ok(folders)) if folders.is_empty() => div().text_color(theme.muted).child(text::empty_folders(is_portuguese)).into_any_element(),
+            Some(Ok(folders)) if folders.is_empty() => div().text_color(theme.muted).child(text::empty_folders(ui_locale)).into_any_element(),
             Some(Ok(folders)) => div()
                 .id("move-folders")
                 .flex()
