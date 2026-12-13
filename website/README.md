@@ -14,8 +14,10 @@ For Git integration, connect the GitHub repository to a Pages project and use th
 With branch previews enabled, a pull request from this repository gets its own preview URL.
 Merging into `main` publishes the production site. Desktop releases use a separate tag workflow.
 
-The build minifies the page scripts and styles, copies referenced assets and license notices,
-and compresses the 3D mesh with gzip. The browser unpacks the mesh when the mascot is visible.
+The build embeds the minified main stylesheet in the homepage so a cached stylesheet
+cannot override a new layout. The 404 page still uses the separate `styles.css` file.
+The build also minifies scripts, copies assets and license notices, and compresses the
+3D mesh with gzip. The browser unpacks the mesh when the mascot is visible.
 The poster, turn sequence and texture ship as WebP. Cloudflare can negotiate HTTP compression
 for HTML, CSS, JavaScript and SVG when serving the site.
 

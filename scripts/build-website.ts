@@ -9,6 +9,14 @@ const packedMesh = "assets/mascot.mesh.gz";
 const sourceMesh = "assets/mascot.mesh";
 const staging = await mkdtemp(join(website, ".build-"));
 
+async function writeHomepage(html: string, origin: string | undefined) {
+  const styles = await Bun.file(join(staging, "styles.css")).text();
+  const stylesheet = '<link rel="stylesheet" href="styles.css">';
+  if (!html.includes(stylesheet)) throw new Error("Homepage stylesheet link is missing.");
+  const homepage = html.replace(stylesheet, () => `<style>${styles}</style>`);
+  await Bun.write(join(staging, "index.html"), addIndexingMetadata(homepage, origin));
+}
+
 async function buildWebsite() {
   const html = await Bun.file(join(website, "index.html")).text();
   const entrypoints = Array.from(
@@ -23,7 +31,6 @@ async function buildWebsite() {
   });
   const sources = [html];
   const origin = productionOrigin();
-  await Bun.write(join(staging, "index.html"), addIndexingMetadata(html, origin));
   await writeCrawlerFiles(staging, origin);
   for (const filename of ["llms.txt", "404.html"])
     await cp(join(website, filename), join(staging, filename));
@@ -32,6 +39,11 @@ async function buildWebsite() {
     sources.push(await output.text());
   }
 
+  await writeHomepage(html, origin);
+  await copyAssets(sources);
+}
+
+async function copyAssets(sources: string[]) {
   const assets = new Set([
     "assets/share-card.png",
     "assets/dm-sans-LICENSE.txt",
