@@ -1,3 +1,5 @@
+import type { Locale } from "../../../../src/i18n";
+import type { RtkStatus } from "../../../../src/domain/rtk";
 import type { HostManagedTools } from "../composition/managed-tools";
 import type { EditorSnapshot } from "../../../../src/ports/editor-access";
 import type {
@@ -112,10 +114,10 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly isInstallationStateRequested: boolean;
   readonly login: (engine: EngineId) => Promise<TerminalInfo>;
   readonly project: (id?: string) => RootFolder;
-  locale: "pt" | "en";
-  setLocale(locale: "pt" | "en"): void;
+  locale: Locale;
+  setLocale(locale: Locale): void;
   readonly activeRootPath: () => string;
-  readonly refreshRtk: () => Promise<void>;
+  readonly refreshRtk: () => Promise<RtkStatus>;
   readonly workspaceFiles: WorkspaceFiles;
   readonly sessionList: (workspaceId?: string) => SessionSummary[];
   readonly openWorkspace: (

@@ -135,6 +135,7 @@ fn render_count(id: &'static str, icon_name: &str, count: usize, label: &'static
         .flex()
         .items_center()
         .gap(px(4.))
+        .font_family(theme.mono.clone())
         .tooltip(crate::design::key_badge::tooltip(label))
         .child(kit::icon(icon_name, theme.icon.sm, theme.muted))
         .child(count.to_string())

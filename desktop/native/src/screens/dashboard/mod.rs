@@ -12,7 +12,7 @@ use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
 use self::model::{Dashboard, DashboardData, compact_through_trillions, format_rounded_duration, format_integer, format_percent, format_short_day, usd_with_adaptive_precision};
-use self::ui::{SectionHeading, TextStepStyle as _, panel, segmented};
+use self::ui::{SectionHeading, TextStepStyle as _, panel};
 use crate::design::art::{self, Art};
 use crate::design::art::engine_mark;
 use crate::design::kit::{self, icon};
@@ -30,7 +30,7 @@ pub fn view(model: Entity<Model>, _window: &mut Window, cx: &mut App) -> AnyView
 
 #[derive(Clone, PartialEq)]
 struct ViewInputs {
-    is_portuguese: bool,
+    ui_locale: &'static str,
     is_visible: bool,
     root_id: Value,
     conversation_id: Value,
@@ -40,7 +40,7 @@ struct ViewInputs {
 fn view_inputs(store: &Store) -> ViewInputs {
     let read_snapshot_value = |pointer| store.snapshot.pointer(pointer).cloned().unwrap_or_default();
     ViewInputs {
-        is_portuguese: store.locale() == "pt",
+        ui_locale: store.locale(),
         is_visible: store.ui.view == "dashboard",
         root_id: read_snapshot_value("/conversation/workspace/activeRootId"),
         conversation_id: read_snapshot_value("/conversation/id"),
@@ -48,7 +48,7 @@ fn view_inputs(store: &Store) -> ViewInputs {
     }
 }
 
-const PERIODS: [u32; 3] = [7, 30, 90];
+const PERIODS: [(u32, &str); 3] = [(7, "7 d"), (30, "30 d"), (90, "90 d")];
 const SCOPES: [&str; 2] = ["project", "all"];
 
 struct DashboardView {
@@ -235,7 +235,8 @@ impl DashboardPainter<'_> {
             .child(caption_row)
             .child(
                 div()
-                    .truncate()
+                    .min_w_0()
+                    .font_family(theme.mono.clone())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_step(theme.text_xl)
                     .text_color(card.value_tone.unwrap_or(theme.fg))
@@ -252,6 +253,7 @@ impl DashboardPainter<'_> {
             .items_center()
             .gap(px(4.))
             .whitespace_nowrap()
+            .font_family(self.theme.mono.clone())
             .child(icon(name, self.theme.icon.xs, color))
             .child(value)
     }
@@ -274,7 +276,7 @@ fn loading_placeholders(theme: &Theme) -> Div {
 impl DashboardView {
     fn header(&self, painter: &DashboardPainter, cx: &mut Context<Self>) -> Div {
         let theme = painter.theme;
-        let period = self.period_picker(cx);
+        let period = self.period_picker(theme, cx);
         let scope = self.scope_picker(painter, cx);
         let project = self
             .metrics
@@ -316,32 +318,35 @@ impl DashboardView {
             .into_any_element()
     }
 
-    fn period_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn period_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
-        segmented(
+        kit::segmented(
             "dashboard-days",
-            PERIODS.map(|days| SharedString::from(format!("{days} d"))),
-            PERIODS.iter().position(|days| *days == self.days).unwrap_or(1),
-            move |index, _, cx| {
+            &PERIODS,
+            Some(PERIODS.iter().find(|(days, _)| *days == self.days).unwrap_or(&PERIODS[1]).0),
+            theme,
+            move |days, _, cx| {
                 view.update(cx, |view, cx| {
                     let mut query = view.metrics_query();
-                    query.insert("days".into(), json!(PERIODS[index]));
+                    query.insert("days".into(), json!(days));
                     view.load_metrics(query, cx);
                 })
             },
         )
     }
 
-    fn scope_picker(&self, painter: &DashboardPainter, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn scope_picker(&self, painter: &DashboardPainter, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
-        segmented(
+        let [project, all] = SCOPES;
+        kit::segmented(
             "dashboard-scope",
-            [painter.translate("Este projeto", "This project").into(), painter.translate("Todos", "All").into()],
-            SCOPES.iter().position(|scope| *scope == self.scope).unwrap_or(0),
-            move |index, _, cx| {
+            &[(project, painter.translate("Este projeto", "This project")), (all, painter.translate("Todos", "All"))],
+            Some(if self.scope == all { all } else { project }),
+            painter.theme,
+            move |scope, _, cx| {
                 view.update(cx, |view, cx| {
                     let mut query = view.metrics_query();
-                    query.insert("scope".into(), json!(SCOPES[index]));
+                    query.insert("scope".into(), json!(scope));
                     view.load_metrics(query, cx);
                 })
             },
@@ -380,7 +385,7 @@ impl DashboardView {
 impl Render for DashboardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let view = DashboardPainter { theme: &theme, locale: if self.inputs.is_portuguese { "pt" } else { "en" } };
+        let view = DashboardPainter { theme: &theme, locale: self.inputs.ui_locale };
         let header = self.header(&view, cx);
 
         let sections = div()

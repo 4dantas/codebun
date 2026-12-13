@@ -7,6 +7,7 @@ import { registerAgentIcons } from "./design/agents";
 import { boot } from "./host/store";
 import { useRemoteConnection } from "./host/remote-bridge";
 import { i18n, t } from "./i18n";
+import { localeTag } from "../../../src/presentation/format";
 import { detectLocale } from "../../../src/i18n";
 import { Button, EmptyState, ErrorArt, Logo, Spinner } from "./design";
 import { RemoteApp } from "./root/RemoteApp";
@@ -21,6 +22,7 @@ registerAgentIcons(
 const root = createRoot(document.getElementById("root")!);
 document.documentElement.classList.add("remote-client");
 i18n.setLocale(detectLocale(navigator.language));
+document.documentElement.lang = localeTag(i18n.locale);
 await i18n.ready();
 function Retry({ error }: { error: unknown }) {
   const [busy, setBusy] = useState(false);

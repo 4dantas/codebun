@@ -412,7 +412,7 @@ fn participant_card(
 
     col()
         .gap(px(8.))
-        .p(px(10.))
+        .p(px(12.))
         .rounded(theme.radius_xl)
         .border_1()
         .border_color(line)
@@ -456,7 +456,7 @@ pub fn comparison_board<V: 'static>(
     if groups.is_empty() {
         return None;
     }
-    let locale = if snapshot["locale"] == "pt" { "pt" } else { "en" };
+    let locale = crate::design::i18n::detect_locale(snapshot["locale"].as_str().unwrap_or_default());
     let mut board = col().gap(px(12.));
     for group in &groups {
         let mut cards = col().gap(px(6.)).child(

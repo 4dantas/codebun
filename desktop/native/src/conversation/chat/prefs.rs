@@ -71,6 +71,16 @@ mod tests {
     use super::Prefs;
 
     #[test]
+    fn legacy_display_preferences_preserve_reasoning_and_pins() {
+        let prefs: Prefs = serde_json::from_str(r#"{"compact":true,"reasoning":true,"pins":{"a":[2]}}"#).unwrap();
+        let stored = serde_json::to_value(&prefs).unwrap();
+        assert!(stored.get("compact").is_none());
+        let restored: Prefs = serde_json::from_value(stored).unwrap();
+        assert!(restored.reasoning);
+        assert_eq!(restored.pins("a"), &[2]);
+    }
+
+    #[test]
     fn a_pin_toggles_in_its_conversation() {
         let mut prefs = Prefs::default();
         prefs.toggle_pin("a", 1);

@@ -26,7 +26,7 @@ pub(crate) fn feature_manifests(snapshot: &Value) -> impl Iterator<Item = (&str,
 }
 
 pub(crate) fn localized_feature_text<'a>(text: &'a Value, locale: &str) -> Option<&'a str> {
-    text[if locale == "pt" { "pt" } else { "en" }].as_str().or_else(|| text["en"].as_str())
+    text[locale].as_str().or_else(|| text["en"].as_str())
 }
 
 fn feature_view(id: &str, manifest: &Value, locale: &str) -> Option<ViewItem> {

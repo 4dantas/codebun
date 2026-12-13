@@ -191,6 +191,39 @@ test("the phone can only open projects saved, not archived and still on disk", a
   expect(opened).toEqual(["/work/saved"]);
 });
 
+test("the phone opens only a visible background session in its saved project", async () => {
+  const opened: string[] = [];
+  const context = {
+    swapQueue: Promise.resolve(),
+    core: {
+      conversation: { id: "current", workspace: { id: "here", activeRootId: "root" } },
+      store: {
+        conversations: () => [],
+        conversation: (id: string) => ({ workspace: { id: id === "moved" ? "other" : "project" } }),
+      },
+    },
+    locale: "en",
+    snapshot: () => ({
+      projects: [{ workspaceId: "project" }, { workspaceId: "gone", missing: true }, { workspaceId: "archived", archived: true }],
+      background: [
+        { id: "first", workspaceId: "project" },
+        { id: "second", workspaceId: "project" },
+        { id: "moved", workspaceId: "project" },
+        { id: "missing", workspaceId: "gone" },
+        { id: "hidden", workspaceId: "archived" },
+      ],
+    }),
+    handlers: { sessionOpen: ({ id }: { id: string }) => opened.push(id) },
+  } as unknown as RemoteDispatchContext;
+  const openSession = (id: string) => remoteCall(context, {
+    name: "sessionOpen", input: { id }, conversationId: "current", rootId: "root",
+  });
+  for (const id of ["unknown", "moved", "missing", "hidden"]) await expect(openSession(id)).rejects.toThrow();
+  await openSession("second");
+  await openSession("first");
+  expect(opened).toEqual(["second", "first"]);
+});
+
 test("the phone cannot see or answer a private secret request", async () => {
   const permissions = [{ id: "normal" }, { id: "private", kind: "secret" }];
   const answers: unknown[] = [];

@@ -1,100 +1,125 @@
+use super::prompt_adapter::{context_hints, encode_updates, load_context};
 use super::prompt_model::PromptModel;
+use super::prompt_model::{ContextHints, learning::Learning};
 use super::{Composer, Theme};
 use crate::design::key_badge::keys;
 use gpui_kit::component::input::PrepaintCaretGeometry;
 use gpui_kit::*;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
-
-const INITIAL_MIN_SHARE: f32 = 0.4;
-const MIN_SHARE_RANGE: (f32, f32) = (0.25, 0.8);
-const ACCEPTED_SHARE_STEP: f32 = 0.03;
-const IGNORED_SHARE_STEP: f32 = 0.01;
-const IGNORES_BEFORE_SUPPRESSION: u8 = 3;
 
 #[derive(Default)]
 pub(super) struct LearnedPrompts {
     model: PromptModel,
-    feedback: RefCell<SuggestionFeedback>,
-}
-
-struct SuggestionFeedback {
-    min_share: f32,
-    ignored: HashMap<String, u8>,
-    last_shown: Option<(String, String)>,
-}
-
-impl Default for SuggestionFeedback {
-    fn default() -> Self {
-        Self { min_share: INITIAL_MIN_SHARE, ignored: HashMap::new(), last_shown: None }
-    }
-}
-
-impl SuggestionFeedback {
-    fn observe_typing(&mut self, typed: &str) {
-        let Some((shown_for, suggestion)) = &self.last_shown else { return };
-        let Some(added) = typed.strip_prefix(shown_for.as_str()).filter(|added| !added.is_empty()) else { return };
-        if added == suggestion {
-            self.accept();
-        } else if !suggestion.starts_with(added) {
-            *self.ignored.entry(suggestion.clone()).or_default() += 1;
-            self.min_share = (self.min_share + IGNORED_SHARE_STEP).min(MIN_SHARE_RANGE.1);
-            self.last_shown = None;
-        }
-    }
-
-    fn accept(&mut self) {
-        self.min_share = (self.min_share - ACCEPTED_SHARE_STEP).max(MIN_SHARE_RANGE.0);
-        self.last_shown = None;
-    }
-
-    fn is_suppressed(&self, suggestion: &str) -> bool {
-        self.ignored.get(suggestion).is_some_and(|count| *count >= IGNORES_BEFORE_SUPPRESSION)
-    }
+    feedback: RefCell<Learning>,
+    during_load: Vec<String>,
+    last_miss: RefCell<Option<String>>,
 }
 
 impl LearnedPrompts {
-    pub(super) fn learn(&mut self, prompt: &str) {
-        if is_learnable(prompt) {
-            self.model.learn_sent(prompt);
+    pub(super) fn clear_draft(&mut self) {
+        self.last_miss.get_mut().take();
+        self.feedback.get_mut().clear_draft();
+    }
+
+    pub(super) fn invalidate_offer(&mut self) {
+        self.last_miss.get_mut().take();
+        self.feedback.get_mut().invalidate_offer();
+    }
+
+    fn complete(&self, typed: &str, hints: impl FnOnce() -> ContextHints) -> Option<String> {
+        if self.last_miss.borrow().as_deref() == Some(typed) {
+            return None;
         }
-    }
-
-    fn complete(&self, typed: &str) -> Option<String> {
-        let mut feedback = self.feedback.borrow_mut();
-        if let Some((shown_for, suggestion)) = &feedback.last_shown
-            && shown_for == typed
-        {
-            return Some(suggestion.clone());
+        let mut learning = self.feedback.borrow_mut();
+        if let Some(cached) = learning.cached(typed) {
+            return Some(cached);
         }
-        feedback.observe_typing(typed);
-        let suggestion = complete_prompt(typed, &self.model, feedback.min_share).filter(|suggestion| !feedback.is_suppressed(suggestion));
-        feedback.last_shown = suggestion.clone().map(|suggestion| (typed.to_owned(), suggestion));
-        suggestion
+        let prediction = self.model.predict(typed, &hints(), &learning.ranker);
+        *self.last_miss.borrow_mut() = prediction.is_none().then(|| typed.to_owned());
+        learning.offer(typed, prediction)
     }
-
-    fn accept(&self) {
-        self.feedback.borrow_mut().accept();
-    }
-}
-
-fn is_learnable(prompt: &str) -> bool {
-    let prompt = prompt.trim();
-    !prompt.is_empty() && !prompt.starts_with('/')
-}
-
-fn complete_prompt(typed: &str, model: &PromptModel, min_share: f32) -> Option<String> {
-    if typed.trim().is_empty() || typed.starts_with('/') {
-        return None;
-    }
-    model.continuation(typed.rsplit('\n').next().unwrap_or(typed), min_share)
 }
 
 impl Composer {
+    pub(super) fn observe_prompt_edit(&mut self, cx: &App) {
+        self.learned_prompts.last_miss.get_mut().take();
+        let learning = self.learned_prompts.feedback.get_mut();
+        if Theme::global(cx).shows_prompt_suggestions {
+            learning.edited(&self.input.read(cx).value());
+        } else {
+            learning.clear_draft();
+        }
+    }
+
+    pub(super) fn dismiss_prompt(&mut self, cx: &App) {
+        self.learned_prompts.feedback.get_mut().dismiss();
+        self.flush_prompt_learning(cx);
+    }
+
+    pub(super) fn correct_dictation(&mut self, transcript: &str, cx: &App) -> String {
+        if !Theme::global(cx).shows_prompt_suggestions || self.prompt_read.is_some() {
+            return transcript.to_owned();
+        }
+        let input = self.input.read(cx);
+        let draft = input.value();
+        let selection = input.selected_range();
+        let Some(before) = draft.get(..selection.start) else { return transcript.to_owned() };
+        let Some(after) = draft.get(selection.end..) else { return transcript.to_owned() };
+        let prefix = if !before.is_empty() && !before.ends_with(char::is_whitespace) { format!("{before} ") } else { before.to_owned() };
+        self.learned_prompts.feedback.get_mut().dictate(transcript, &prefix, after)
+    }
+
+    pub(super) fn learn_prompt(&mut self, draft: &str, cx: &mut Context<Self>) {
+        if draft.trim_start().starts_with('/') || !Theme::global(cx).shows_prompt_suggestions {
+            return;
+        }
+        self.learned_prompts.feedback.get_mut().submitted(draft);
+        self.flush_prompt_learning(cx);
+        self.learned_prompts.during_load.push(draft.to_owned());
+        self.index_pending_prompts(cx);
+    }
+
+    fn index_pending_prompts(&mut self, cx: &mut Context<Self>) {
+        if self.prompt_read.is_some() || self.learned_prompts.during_load.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.learned_prompts.during_load);
+        let mut model = std::mem::take(&mut self.learned_prompts.model);
+        self.prompt_read = Some(cx.spawn(async move |this, cx| {
+            let model = cx
+                .background_spawn(async move {
+                    for prompt in pending {
+                        model.learn_sent(&prompt);
+                    }
+                    model
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| this.install_prompt_index(model, cx));
+        }));
+    }
+
+    fn install_prompt_index(&mut self, model: PromptModel, cx: &mut Context<Self>) {
+        self.learned_prompts.invalidate_offer();
+        self.learned_prompts.model = model;
+        self.prompt_read = None;
+        self.index_pending_prompts(cx);
+        cx.notify();
+    }
+
+    pub(super) fn flush_prompt_learning(&mut self, cx: &App) {
+        let updates = self.learned_prompts.feedback.get_mut().take_updates();
+        if updates.is_empty() || self.view.root_id.is_empty() {
+            return;
+        }
+        let payload = encode_updates(&self.view.root_id, updates);
+        self.model.read(cx).call("recordPromptLearning", payload, cx).detach();
+    }
+
     pub(super) fn prompt_suffix(&self, window: &Window, cx: &App) -> Option<String> {
         let input = self.input.read(cx);
         if self.prompt_dismissed
+            || self.prompt_read.is_some()
             || !Theme::global(cx).shows_prompt_suggestions
             || !self.view.connected
             || self.view.dictation.is_some()
@@ -107,25 +132,31 @@ impl Composer {
         {
             return None;
         }
-        self.learned_prompts.complete(&input.value())
+        self.learned_prompts.complete(&input.value(), || context_hints(&self.model.read(cx).store, &self.attachments))
     }
 
-    pub(super) fn load_learned_prompts(&self, cx: &mut Context<Self>) {
-        let history = self.model.read(cx).call("promptHistory", Value::Null, cx);
-        cx.spawn(async move |this, cx| {
-            let sent: Vec<String> = match history.await {
-                Ok(Value::Array(prompts)) => prompts.into_iter().filter_map(|prompt| prompt.as_str().map(str::to_owned)).filter(|prompt| is_learnable(prompt)).collect(),
-                _ => Vec::new(),
-            };
-            let model = cx.background_spawn(async move { PromptModel::trained(&sent) }).await;
-            let _ = this.update(cx, |this, _| this.learned_prompts = LearnedPrompts { model, ..LearnedPrompts::default() });
-        })
-        .detach();
+    pub(super) fn load_learned_prompts(&mut self, cx: &mut Context<Self>) {
+        self.prompt_read = None;
+        self.learned_prompts = LearnedPrompts::default();
+        if self.view.conversation.is_empty() || self.view.welcome {
+            return;
+        }
+        let history = self.model.read(cx).call("promptContext", Value::Null, cx);
+        let conversation = self.view.conversation.clone();
+        let root = self.view.root_id.clone();
+        self.prompt_read = Some(cx.spawn(async move |this, cx| {
+            let reply = history.await.unwrap_or_default();
+            let (model, learning) = cx.background_spawn(async move { load_context(reply, &conversation, &root) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.learned_prompts.feedback = RefCell::new(learning);
+                this.install_prompt_index(model, cx);
+            });
+        }));
     }
 
     pub(super) fn accept_prompt_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(suffix) = self.prompt_suffix(window, cx) else { return };
-        self.learned_prompts.accept();
+        self.learned_prompts.feedback.get_mut().accept();
         self.input.update(cx, |input, cx| input.replace(&suffix, window, cx));
         cx.stop_propagation();
     }
@@ -159,12 +190,7 @@ impl Composer {
         .inset_0()
     }
 
-    fn layout_prompt_preview(
-        suffix: String,
-        caret: PrepaintCaretGeometry,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (AnyElement, Pixels) {
+    fn layout_prompt_preview(suffix: String, caret: PrepaintCaretGeometry, window: &mut Window, cx: &mut App) -> (AnyElement, Pixels) {
         let field = caret.input_bounds();
         let line_height = caret.line_height();
         let cursor = caret.cursor_bounds();
@@ -193,7 +219,7 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Composer, LearnedPrompts, PromptModel, Theme, complete_prompt};
+    use super::{Composer, ContextHints, LearnedPrompts, PromptModel, Theme};
     use crate::host::{bridge::Bridge, model::Model};
     use gpui_kit::{AppContext as _, Keystroke, WindowOptions, platform};
     use serde_json::{Value, json};
@@ -208,26 +234,64 @@ mod tests {
     fn commands_and_blank_drafts_get_no_suggestion() {
         let model = PromptModel::trained(&["/model opus".to_owned()]);
         for typed in ["", " ", "\n", "/mo", "/model "] {
-            assert_eq!(complete_prompt(typed, &model, 0.), None);
+            assert_eq!(model.continuation(typed, 0.), None);
         }
-        assert!(complete_prompt("primeira linha\nEscreva testes ", &model, 0.).is_some());
+        assert!(model.continuation("primeira linha\nEscreva testes ", 0.).is_some());
     }
 
     #[test]
     fn ignored_suggestions_raise_the_bar_and_are_dropped_after_three_misses() {
         let learned = learned_from(&["zarpe o navio rumo ao porto norte"]);
-        let starting_share = learned.feedback.borrow().min_share;
+        let starting_share = learned.feedback.borrow().ranker.min_share;
         for _ in 0..3 {
-            assert_eq!(learned.complete("zarpe o navio ").as_deref(), Some("rumo ao porto norte"));
-            assert_eq!(learned.complete("zarpe o navio x"), None);
+            assert_eq!(learned.complete("zarpe o navio ", ContextHints::default).as_deref(), Some("rumo ao porto norte"));
+            learned.feedback.borrow_mut().edited("zarpe o navio x");
         }
-        assert_eq!(learned.complete("zarpe o navio "), None);
-        assert!(learned.feedback.borrow().min_share > starting_share);
+        assert_eq!(learned.complete("zarpe o navio ", ContextHints::default), None);
+        assert!(learned.feedback.borrow().ranker.min_share > starting_share);
         let fresh = learned_from(&["zarpe o navio rumo ao porto norte"]);
-        assert!(fresh.complete("zarpe o navio ").is_some());
-        assert!(fresh.complete("zarpe o navio r").is_some());
-        fresh.accept();
-        assert!(fresh.feedback.borrow().min_share < starting_share);
+        assert!(fresh.complete("zarpe o navio ", ContextHints::default).is_some());
+        assert!(fresh.complete("zarpe o navio r", ContextHints::default).is_some());
+        fresh.feedback.borrow_mut().accept();
+        fresh.feedback.borrow_mut().submitted("zarpe o navio rumo ao porto norte");
+        assert!(fresh.feedback.borrow().ranker.min_share < starting_share);
+    }
+
+    #[test]
+    fn steering_keeps_accepted_characters_and_records_only_the_project_signal() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, requests) = Bridge::record_requests();
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let (handle, composer) =
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Composer::new(model, window, cx))).unwrap();
+            handle
+                .update(cx, |_, window, cx| {
+                    composer.update(cx, |composer, cx| {
+                        composer.learned_prompts = learned_from(&["zarpe o navio amanhã"]);
+                        composer.view.connected = true;
+                        composer.view.is_principal_connected = true;
+                        composer.view.busy = true;
+                        composer.view.can_steer = true;
+                        composer.view.root_id = "project".into();
+                        composer.focus(window, cx);
+                    });
+                    composer.read(cx).input.clone().update(cx, |input, cx| input.replace("zarpe o navio ", window, cx));
+                    window.draw(cx).clear(cx);
+                    window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+                    composer.update(cx, |composer, cx| composer.send_now(window, cx));
+                })
+                .unwrap();
+            let calls: Vec<Value> = requests.try_iter().map(|line| serde_json::from_str(&line).unwrap()).collect();
+            assert!(calls.iter().any(|call| call["command"] == "steer"));
+            let record = calls.iter().find(|call| call["command"] == "recordPromptLearning").unwrap();
+            assert_eq!(record["input"]["rootId"], "project");
+            assert_eq!(record["input"]["feedback"][0]["saved"], 6);
+            assert!(!record.to_string().contains("navio"));
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 
     #[test]
@@ -238,16 +302,15 @@ mod tests {
             let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
             let (_events, inbound) = futures::channel::mpsc::unbounded();
             let model = cx.new(|cx| Model::new(bridge, inbound, cx));
-            let (handle, composer) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Composer::new(model, window, cx))
-            })
-            .unwrap();
+            let (handle, composer) =
+                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Composer::new(model, window, cx))).unwrap();
             handle
                 .update(cx, |_, window, cx| {
                     let prefix = "Gere um site de ";
                     let input = composer.read(cx).input.clone();
                     composer.update(cx, |composer, cx| {
-                        composer.learned_prompts = learned_from(&["Gere um site de vendas de roupas", "Review this diff and flag potential regressions"]);
+                        composer.learned_prompts =
+                            learned_from(&["Gere um site de vendas de roupas", "Review this diff and flag potential regressions"]);
                         composer.view.connected = true;
                         composer.focus(window, cx);
                     });

@@ -189,7 +189,7 @@ test("managed tools: uninstall only the managed copy; progress while installing;
   ]);
 });
 
-test("rtk: install when missing, the switch otherwise, never uninstalled", () => {
+test("RTK manages installs and preserves legacy status compatibility", () => {
   const engines = {
     codex: { configured: false },
     claude: { configured: false },
@@ -211,6 +211,21 @@ test("rtk: install when missing, the switch otherwise, never uninstalled", () =>
     actions(false, false, true, false),
     "0.43",
   ]);
+  const installing = findExtension(
+    { rtk: { available: false, enabled: false, state: "installing", progress: { received: 5, total: 10 }, engines } },
+    "tool:rtk",
+  );
+  expect(installing).toMatchObject({ state: "installing", progress: { received: 5, total: 10 } });
+  const managed = findExtension(
+    { rtk: { available: true, enabled: true, state: "ready", source: "managed", engines } },
+    "tool:rtk",
+  );
+  expect(managed.actions).toEqual(actions(false, true, false, true));
+  const failed = findExtension(
+    { rtk: { available: false, enabled: false, state: "error", error: { code: "checksum" }, engines } },
+    "tool:rtk",
+  );
+  expect(failed).toMatchObject({ state: "notInstalled", problem: "checksum" });
 });
 
 test("features: installed means enabled; install and uninstall are the only verbs; names follow the locale", () => {

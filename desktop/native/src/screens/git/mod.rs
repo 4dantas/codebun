@@ -5,6 +5,8 @@ mod translations;
 mod tests;
 mod views;
 
+pub(crate) use views::section_label;
+
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::WindowExt as _;
@@ -87,7 +89,7 @@ struct FormFields {
 }
 
 impl FormFields {
-    fn new(is_portuguese: bool, window: &mut Window, cx: &mut App) -> Self {
+    fn new(ui_locale: &'static str, window: &mut Window, cx: &mut App) -> Self {
         let single_line = |window: &mut Window, cx: &mut App| cx.new(|cx| InputState::new(window, cx));
         let multi_line = |window: &mut Window, cx: &mut App| cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
         let fields = Self {
@@ -100,12 +102,12 @@ impl FormFields {
             pr_body: multi_line(window, cx),
             ai_prompt: multi_line(window, cx),
         };
-        fields.set_placeholders(is_portuguese, window, cx);
+        fields.set_placeholders(ui_locale, window, cx);
         fields
     }
 
-    fn set_placeholders(&self, is_portuguese: bool, window: &mut Window, cx: &mut App) {
-        let placeholder = |key| translations::translate(is_portuguese, key);
+    fn set_placeholders(&self, ui_locale: &'static str, window: &mut Window, cx: &mut App) {
+        let placeholder = |key| translations::translate(ui_locale, key);
         for (field, key) in [
             (&self.branch_name, "branchName"),
             (&self.history_path, "file"),
@@ -173,7 +175,7 @@ struct Folder {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct WorkspaceScope {
-    is_portuguese: bool,
+    ui_locale: &'static str,
     workspace: String,
     active_root: String,
     folders: Vec<Folder>,
@@ -184,7 +186,7 @@ fn workspace_scope(snapshot: &Value, locale: &str) -> WorkspaceScope {
     let workspace = crate::host::store::WorkspaceScope::read(snapshot);
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     WorkspaceScope {
-        is_portuguese: locale == "pt",
+        ui_locale: crate::design::i18n::detect_locale(locale),
         workspace: workspace.id().to_owned(),
         active_root: workspace.active_root_id().to_owned(),
         folders: workspace.folders()
@@ -232,12 +234,12 @@ pub struct GitView {
 
 impl GitView {
     fn translate(&self, key: &str) -> &'static str {
-        translations::translate(self.scope.is_portuguese, key)
+        translations::translate(self.scope.ui_locale, key)
     }
 
     fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scope = workspace_scope(&model.read(cx).store.snapshot, model.read(cx).store.locale());
-        let fields = FormFields::new(scope.is_portuguese, window, cx);
+        let fields = FormFields::new(scope.ui_locale, window, cx);
         let subscriptions = Self::subscriptions(&model, &fields, window, cx);
         let root = scope
             .folders
@@ -336,10 +338,10 @@ impl GitView {
         let has_ai_finished = self.repository.is_ai_running && !is_running;
         self.repository.is_ai_running = is_running;
         let has_changed_workspace = next.workspace != self.scope.workspace;
-        let has_changed_locale = next.is_portuguese != self.scope.is_portuguese;
+        let has_changed_locale = next.ui_locale != self.scope.ui_locale;
         self.scope = next;
         if has_changed_locale {
-            self.fields.set_placeholders(self.scope.is_portuguese, window, cx);
+            self.fields.set_placeholders(self.scope.ui_locale, window, cx);
         }
         if has_changed_workspace || !self.scope.folders.iter().any(|folder| folder.id == self.root) {
             self.root = self.scope.active_root.clone();
@@ -553,7 +555,7 @@ impl GitView {
             FollowUp::OpenComparison(title) => return self.open_comparison(title.into(), &text, window, cx),
             FollowUp::ConfirmDiscard(path) => {
                 let expected = value["patch"].as_str().unwrap_or_default().to_owned();
-                let title = translations::translate(self.scope.is_portuguese, "discardQuestion").replace("{path}", &path);
+                let title = translations::translate(self.scope.ui_locale, "discardQuestion").replace("{path}", &path);
                 let input = json!({"path": path, "action": "discard", "expected": expected, "confirmed": true});
                 return self.confirm(title, "change", input, FollowUp::ShowOutput, window, cx);
             }
@@ -639,7 +641,7 @@ impl GitView {
         let amend = self.repository.is_amending;
         let input = json!({"message": message, "amend": amend, "confirmed": amend});
         if amend {
-            let title = translations::translate(self.scope.is_portuguese, "amendQuestion").to_owned();
+            let title = translations::translate(self.scope.ui_locale, "amendQuestion").to_owned();
             self.confirm(title, "commit", input, FollowUp::ClearCommitFields, window, cx);
         } else {
             self.run_exclusive_request("commit", input, FollowUp::ClearCommitFields, window, cx);

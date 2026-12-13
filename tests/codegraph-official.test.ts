@@ -80,7 +80,7 @@ const supported = process.platform === "linux" && process.arch === "x64";
         state: "ready",
         version: "1.6.2",
         source: "managed",
-        enabled: false,
+        enabled: true,
       });
       expect((await service.status(root)).project!.state).toBe("absent");
       expect(await service.initialize(root)).toMatchObject({

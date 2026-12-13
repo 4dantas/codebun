@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::pdf::{Zoom, wanted};
-use crate::design::mermaid::{picture, to_svg};
+use crate::design::mermaid::{MIN_DIAGRAM_RESOLUTION, picture, to_svg};
 use crate::design::raster::tree;
 use super::{Status, bar, measure, tool};
 use crate::design::i18n::pick;
@@ -20,14 +20,22 @@ const MAX_MANUAL_SCALE: f32 = 8.;
 const ZOOM_FACTOR: f32 = 1.25;
 const COPY_CONFIRMATION_DURATION: std::time::Duration = std::time::Duration::from_millis(2500);
 
+#[derive(Clone)]
+enum DiagramSource {
+    File(std::path::PathBuf),
+    Chat(Arc<str>),
+}
+
 pub struct MermaidPreview {
-    path: std::path::PathBuf,
+    model: Entity<Model>,
+    origin: DiagramSource,
     locale: String,
     source: Option<String>,
     svg: Option<Arc<String>>,
     error: Option<String>,
     is_showing_source: bool,
     zoom: Zoom,
+    is_dark: bool,
     diagram_dimensions: (f32, f32),
     viewport: Size<gpui_kit::Pixels>,
     device_scale_factor: f32,
@@ -39,15 +47,25 @@ pub struct MermaidPreview {
 
 impl MermaidPreview {
     pub fn new(path: std::path::PathBuf, model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        Self::from_origin(DiagramSource::File(path), model, cx)
+    }
+
+    pub fn from_chat(source: &str, model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        Self::from_origin(DiagramSource::Chat(source.into()), model, cx)
+    }
+
+    fn from_origin(origin: DiagramSource, model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let locale = model.read(cx).store.locale().to_owned();
         let mut this = Self {
-            path,
+            model,
+            origin,
             locale,
             source: None,
             svg: None,
             error: None,
             is_showing_source: false,
-            zoom: Zoom::Page,
+            zoom: Zoom::Width,
+            is_dark: Theme::global(cx).mode.is_dark(),
             diagram_dimensions: (0., 0.),
             viewport: size(px(600.), px(400.)),
             device_scale_factor: 1.,
@@ -61,10 +79,15 @@ impl MermaidPreview {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let path = self.path.clone();
+        let origin = self.origin.clone();
+        let is_dark = self.is_dark;
+        self.svg = None;
         let background_task = cx.background_spawn(async move {
-            let source = std::fs::read_to_string(&path).map_err(|error| (String::new(), error.to_string()))?;
-            match to_svg(&source) {
+            let source = match origin {
+                DiagramSource::File(path) => std::fs::read_to_string(path).map_err(|error| (String::new(), error.to_string()))?,
+                DiagramSource::Chat(source) => source.to_string(),
+            };
+            match to_svg(&source, is_dark) {
                 Ok(svg) => {
                     let diagram_dimensions = tree(&svg).map(|tree| (tree.size().width(), tree.size().height())).map_err(|error| (source.clone(), error))?;
                     Ok((source, svg, diagram_dimensions))
@@ -99,7 +122,8 @@ impl MermaidPreview {
         let Some(svg) = self.svg.clone() else { return };
         self.render_generation += 1;
         let (render_generation, scale, device_scale_factor) = (self.render_generation, self.scale(), self.device_scale_factor);
-        let background_task = cx.background_spawn(async move { picture(&svg, scale * device_scale_factor) });
+        let resolution = (scale * device_scale_factor).max(MIN_DIAGRAM_RESOLUTION);
+        let background_task = cx.background_spawn(async move { picture(&svg, resolution) });
         self._preview_task = Some(cx.spawn(async move |this, cx| {
             let result = background_task.await;
             let _ = this.update(cx, |this, cx| {
@@ -182,6 +206,35 @@ impl MermaidPreview {
             .on_click(cx.listener(|this, _, _, cx| this.copy_source(cx))))
     }
 
+    fn paper(&self, theme: &Theme) -> Option<AnyElement> {
+        let (image, scale) = self.rendered_diagram.as_ref()?;
+        let path = match &self.origin {
+            DiagramSource::File(path) => path.to_str().map(str::to_owned),
+            DiagramSource::Chat(_) => None,
+        };
+        let media = crate::conversation::media::Media::diagram(&self.model, image.clone(), path);
+        let viewer = media.clone();
+        let width = px(self.diagram_dimensions.0 * scale);
+        let height = px(self.diagram_dimensions.1 * scale);
+        let margin = px(DIAGRAM_PADDING * 2.);
+        let paper = div()
+            .id("diagram-paper")
+            .rounded(theme.radius)
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| viewer.open_image(window, cx))
+            .child(img(image.clone()).w(width).h(height));
+        Some(div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w((self.viewport.width - margin).max(width + margin))
+            .h((self.viewport.height - margin).max(height + margin))
+            .child(media.with_menu(paper))
+            .into_any_element())
+    }
+
     fn copy_source(&mut self, cx: &mut Context<Self>) {
         let Some(source) = &self.source else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
@@ -200,13 +253,18 @@ impl MermaidPreview {
 
 impl Render for MermaidPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if window.scale_factor() != self.device_scale_factor {
+        let is_dark = Theme::global(cx).mode.is_dark();
+        if self.is_dark != is_dark {
+            self.is_dark = is_dark;
+            self.device_scale_factor = window.scale_factor();
+            self.load(cx);
+        } else if window.scale_factor() != self.device_scale_factor {
             self.device_scale_factor = window.scale_factor();
             self.render_diagram(cx);
         }
         let theme = Theme::global(cx).clone();
         let locale = self.locale.as_str();
-        let has_diagram = self.svg.is_some();
+        let has_diagram = self.svg.is_some() && self.error.is_none();
         let scale = self.rendered_diagram.as_ref().map_or(self.scale(), |(_, scale)| *scale);
         let should_show_source = self.is_showing_source || self.error.is_some();
         let entity = cx.entity().downgrade();
@@ -221,16 +279,7 @@ impl Render for MermaidPreview {
                 .p(px(16.))
                 .child(TextView::markdown("mmd-source-text", fence).selectable(true).link(|_, _| None))
         } else {
-            let paper = self.rendered_diagram.as_ref().map(|(image, scale)| {
-                div()
-                    .m_auto()
-                    .flex_shrink_0()
-                    .p(px(DIAGRAM_PADDING))
-                    .rounded(theme.radius)
-                    .bg(gpui_kit::white())
-                    .child(img(image.clone()).w(px(self.diagram_dimensions.0 * scale)).h(px(self.diagram_dimensions.1 * scale)))
-            });
-            div().id("mmd-scroll").size_full().overflow_scroll().p(px(DIAGRAM_PADDING)).flex().children(paper)
+            div().id("mmd-scroll").size_full().overflow_scroll().p(px(DIAGRAM_PADDING)).flex().children(self.paper(&theme))
         };
 
         div()

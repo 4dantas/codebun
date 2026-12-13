@@ -13,9 +13,9 @@ use crate::screens::files::ui::{Tone, button, fill, toggle_icon_button};
 impl Render for Explorer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         if self.roots.is_empty() {
-            return self.without_folders(is_portuguese, &theme, cx);
+            return self.without_folders(ui_locale, &theme, cx);
         }
         if self.is_replacing {
             return div()
@@ -24,8 +24,8 @@ impl Render for Explorer {
                 .flex()
                 .flex_col()
                 .size_full()
-                .child(self.title_bar(is_portuguese, &theme, cx))
-                .child(self.filter_bar(is_portuguese, &theme, cx))
+                .child(self.title_bar(ui_locale, &theme, cx))
+                .child(self.filter_bar(ui_locale, &theme, cx))
                 .child(self.project_search.clone())
                 .into_any_element();
         }
@@ -48,28 +48,29 @@ impl Render for Explorer {
                     cx.notify();
                 }
             }))
-            .child(self.title_bar(is_portuguese, &theme, cx))
-            .child(self.filter_bar(is_portuguese, &theme, cx))
-            .when_some(self.empty_notice(is_portuguese, cx), |this, (message, error)| {
+            .child(self.title_bar(ui_locale, &theme, cx))
+            .child(self.filter_bar(ui_locale, &theme, cx))
+            .when_some(self.empty_notice(ui_locale, cx), |this, (message, error)| {
                 this.child(
                     div()
                         .px(px(12.))
                         .py(px(12.))
                         .text_size(theme.text_sm.size)
+                        .line_height(theme.text_sm.line)
                         .text_color(if error { theme.error } else { theme.muted })
                         .child(message),
                 )
             })
             .child(self.row_uniform_list(cx))
-            .children(self.status_footer(is_portuguese, &theme, cx))
+            .children(self.status_footer(ui_locale, &theme, cx))
             .into_any_element()
     }
 }
 
 impl Explorer {
-    fn options_menu(&self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn options_menu(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
-        let label = text::options(is_portuguese);
+        let label = text::options(ui_locale);
         Button::new("explorer-options")
             .ghost()
             .small()
@@ -79,29 +80,29 @@ impl Explorer {
             .tooltip(label)
             .child(kit::icon("ChevronDown", theme.icon.sm, theme.muted))
             .dropdown_menu(move |menu, _, cx| {
-                let is_portuguese = view.upgrade().is_some_and(|view| view.read(cx).is_portuguese(cx));
+                let ui_locale = view.upgrade().map_or("en", |view| view.read(cx).ui_locale(cx));
                 let act = |label: &str, run: fn(&mut Explorer, &mut Window, &mut Context<Explorer>)| {
                     let view = view.clone();
                     PopupMenuItem::new(label.to_owned()).on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| run(this, window, cx)).ok();
                     })
                 };
-                menu.item(act(text::refresh(is_portuguese), |_, _, cx| cx.emit(ExplorerEvent::Refresh)))
-                    .item(act(text::collapse(is_portuguese), |this, _, cx| {
+                menu.item(act(text::refresh(ui_locale), |_, _, cx| cx.emit(ExplorerEvent::Refresh)))
+                    .item(act(text::collapse(ui_locale), |this, _, cx| {
                         let folders: Vec<String> =
                             this.expanded.iter().filter(|path| !this.roots.iter().any(|root| root.path == **path)).cloned().collect();
                         this.expand(&folders, false, cx);
                     }))
                     .separator()
-                    .item(act(text::navigation(is_portuguese), |this, window, cx| this.open_navigation(window, cx)))
+                    .item(act(text::navigation(ui_locale), |this, window, cx| this.open_navigation(window, cx)))
                     .separator()
-                    .item(act(text::width_narrow(is_portuguese), |_, _, cx| cx.emit(ExplorerEvent::Width(0.))))
-                    .item(act(text::width_default(is_portuguese), |_, _, cx| cx.emit(ExplorerEvent::Width(EXPLORER_DEFAULT))))
-                    .item(act(text::width_wide(is_portuguese), |_, _, cx| cx.emit(ExplorerEvent::Width(f32::MAX))))
+                    .item(act(text::width_narrow(ui_locale), |_, _, cx| cx.emit(ExplorerEvent::Width(0.))))
+                    .item(act(text::width_default(ui_locale), |_, _, cx| cx.emit(ExplorerEvent::Width(EXPLORER_DEFAULT))))
+                    .item(act(text::width_wide(ui_locale), |_, _, cx| cx.emit(ExplorerEvent::Width(f32::MAX))))
             })
     }
 
-    fn title_bar(&self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn title_bar(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let have_roots = !self.roots.is_empty();
         let active_available = self.active_root().is_some_and(|root| root.available);
         div()
@@ -121,23 +122,23 @@ impl Explorer {
                     .text_size(theme.text_sm.size)
                     .line_height(theme.text_sm.line)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(text::explorer(is_portuguese)),
+                    .child(text::explorer(ui_locale)),
             )
             .when(have_roots, |this| {
                 let is_disabled = !active_available || self.busy;
                 this.children([
-                    self.create_entry_button(false, is_portuguese, is_disabled, theme, cx),
-                    self.create_entry_button(true, is_portuguese, is_disabled, theme, cx),
+                    self.create_entry_button(false, ui_locale, is_disabled, theme, cx),
+                    self.create_entry_button(true, ui_locale, is_disabled, theme, cx),
                 ])
             })
-            .child(self.options_menu(is_portuguese, theme, cx))
+            .child(self.options_menu(ui_locale, theme, cx))
     }
 
-    fn create_entry_button(&self, is_folder: bool, is_portuguese: bool, is_disabled: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn create_entry_button(&self, is_folder: bool, ui_locale: &'static str, is_disabled: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (id, icon, label) = if is_folder {
-            ("explorer-new-folder", "FolderPlus", text::new_folder(is_portuguese))
+            ("explorer-new-folder", "FolderPlus", text::new_folder(ui_locale))
         } else {
-            ("explorer-new-file", "FilePlus", text::new_file(is_portuguese))
+            ("explorer-new-file", "FilePlus", text::new_file(ui_locale))
         };
         kit::disabled_icon_button(
             kit::IconButton::new(id, icon, label, theme).stop_mouse_down_propagation(),
@@ -147,12 +148,12 @@ impl Explorer {
         .into_any_element()
     }
 
-    fn without_folders(&self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn without_folders(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .size_full()
-            .child(self.title_bar(is_portuguese, theme, cx))
+            .child(self.title_bar(ui_locale, theme, cx))
             .child(
                 div()
                     .flex()
@@ -161,20 +162,20 @@ impl Explorer {
                     .px(px(12.))
                     .py(px(16.))
                     .child(crate::design::art::spot(crate::design::art::Art::OpenFolder, true, theme).self_center())
-                    .child(div().mb(px(8.)).font_weight(FontWeight::MEDIUM).child(text::none_title(is_portuguese)))
-                    .child(button("open-folder", text::open_folder(is_portuguese), Tone::Primary, false, theme).on_click(cx.listener(
+                    .child(div().mb(px(8.)).font_weight(FontWeight::MEDIUM).child(text::none_title(ui_locale)))
+                    .child(button("open-folder", text::open_folder(ui_locale), Tone::Primary, false, theme).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.model.read(cx).call("workspacePick", json!({}), cx).detach();
                         },
                     )))
-                    .child(button("open-file", text::open_file(is_portuguese), Tone::Default, false, theme).on_click(cx.listener(
+                    .child(button("open-file", text::open_file(ui_locale), Tone::Default, false, theme).on_click(cx.listener(
                         |_, _, window, cx| pick_files(window, cx),
                     ))),
             )
             .into_any_element()
     }
 
-    fn filter_bar(&self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn filter_bar(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let root_name = self.active_root().map(|root| root.name.clone()).unwrap_or_default();
         div()
             .flex()
@@ -186,20 +187,20 @@ impl Explorer {
             .border_b_1()
             .border_color(theme.line_subtle)
             .when(self.is_replacing, |this| {
-                this.child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.muted).child(root_name.clone()))
+                this.child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.muted).child(root_name.clone()))
             })
             .when(!self.is_replacing, |this| this.child(
                 div().flex_1().min_w_0().child(
                     kit::search_input(&self.query, theme)
-                        .aria_label(fill(text::filter_label(is_portuguese), &[("root", &root_name)])),
+                        .aria_label(fill(text::filter_label(ui_locale), &[("root", &root_name)])),
                 ),
             ))
             .when(self.git && !self.is_replacing, |this| {
-                this.child(toggle_icon_button("explorer-changed", "FileDiff", text::changed_toggle(is_portuguese), self.changed_only, theme).on_click(cx.listener(
+                this.child(toggle_icon_button("explorer-changed", "FileDiff", text::changed_toggle(ui_locale), self.changed_only, theme).on_click(cx.listener(
                     |this, _, window, cx| this.toggle_changed_only(window, cx),
                 )))
                 .child(
-                    toggle_icon_button("explorer-ignored", if self.show_ignored { "Eye" } else { "EyeOff" }, text::ignored_toggle(is_portuguese), self.show_ignored, theme)
+                    toggle_icon_button("explorer-ignored", if self.show_ignored { "Eye" } else { "EyeOff" }, text::ignored_toggle(ui_locale), self.show_ignored, theme)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_ignored = !this.show_ignored;
                             this.rebuild(cx);
@@ -207,7 +208,7 @@ impl Explorer {
                 )
             })
             .child(
-                toggle_icon_button("explorer-search", "TextSearch", text::replace_toggle(is_portuguese), self.is_replacing, theme)
+                toggle_icon_button("explorer-search", "TextSearch", text::replace_toggle(ui_locale), self.is_replacing, theme)
                     .on_click(cx.listener(|this, _, window, cx| this.replace(!this.is_replacing, window, cx))),
             )
     }
@@ -220,16 +221,16 @@ impl Explorer {
         self.rebuild(cx);
     }
 
-    fn empty_notice(&self, is_portuguese: bool, cx: &App) -> Option<(&'static str, bool)> {
+    fn empty_notice(&self, ui_locale: &'static str, cx: &App) -> Option<(&'static str, bool)> {
         if self.filtering(cx) {
             match &self.results {
-                None => Some((text::search_loading(is_portuguese), false)),
-                Some(Err(_)) => Some((text::search_error(is_portuguese), true)),
-                Some(Ok(paths)) if paths.is_empty() => Some((text::filter_empty(is_portuguese), false)),
+                None => Some((text::search_loading(ui_locale), false)),
+                Some(Err(_)) => Some((text::search_error(ui_locale), true)),
+                Some(Ok(paths)) if paths.is_empty() => Some((text::filter_empty(ui_locale), false)),
                 _ => None,
             }
         } else if self.changed_only && self.lines.is_empty() {
-            Some((text::changed_empty(is_portuguese), false))
+            Some((text::changed_empty(ui_locale), false))
         } else {
             None
         }
@@ -250,17 +251,17 @@ impl Explorer {
         .px(px(6.))
     }
 
-    fn status_footer(&self, is_portuguese: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    fn status_footer(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         (self.selection.len() > 1 || self.clipboard.as_ref().is_some_and(|(paths, _)| !paths.is_empty()) || self.busy)
             .then(|| {
                 let message = if self.busy {
-                    text::busy(is_portuguese).to_owned()
+                    text::busy(ui_locale).to_owned()
                 } else if self.selection.len() > 1 {
-                    fill(text::selection(is_portuguese), &[("count", &self.selection.len().to_string())])
+                    fill(text::selection(ui_locale), &[("count", &self.selection.len().to_string())])
                 } else {
                     let (paths, cut) = self.clipboard.as_ref().unwrap();
-                    let action = if *cut { text::cut(is_portuguese) } else { text::copy(is_portuguese) }.to_lowercase();
-                    fill(text::clipboard(is_portuguese), &[("count", &paths.len().to_string()), ("action", &action)])
+                    let action = if *cut { text::cut(ui_locale) } else { text::copy(ui_locale) }.to_lowercase();
+                    fill(text::clipboard(ui_locale), &[("count", &paths.len().to_string()), ("action", &action)])
                 };
                 div()
                     .flex()
@@ -272,11 +273,12 @@ impl Explorer {
                     .border_t_1()
                     .border_color(theme.line_subtle)
                     .text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line)
                     .text_color(theme.muted)
                     .child(message)
                     .when(self.selection.len() > 1, |this| {
                         this.child(
-                            kit::icon_button("clear-selection", "X", text::clear_selection(is_portuguese), theme)
+                            kit::icon_button("clear-selection", "X", text::clear_selection(ui_locale), theme)
                                 .ml_auto()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, _, cx| {

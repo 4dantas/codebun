@@ -1,5 +1,7 @@
+import { Rtk } from "../src/adapters/rtk";
+import { fakeRtk } from "./rtk-stand-in";
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CodexAdapter } from "../src/adapters/engines/codex";
@@ -774,3 +776,31 @@ test("Cursor and Claude worktrees inherit native rule files that the worktree la
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test.each(["codex", "claude", "antigravity"] as const)(
+  "%s finds managed RTK in the spawned process",
+  async (engine) => {
+    const harness = await fixture("rtk-path");
+    let session: NativeSession | undefined;
+    try {
+      const directory = join(harness.dir, "managed-rtk");
+      await mkdir(directory);
+      const executable = await fakeRtk(directory);
+      const rtk = new Rtk(
+        { preference: () => "1", setPreference: () => {} },
+        { dir: directory, home: harness.dir, executable: null },
+      );
+      const sessionOptions = options(harness.dir);
+      const originalPath = process.env.PATH;
+      await rtk.prepare(sessionOptions, engine);
+      session = await harness.adapters[engine].open(sessionOptions, sink);
+      await session.turn("Check the injected PATH");
+      const launches = (await harness.records()).filter((row) => row.args);
+      expect(launches.some((launch) => launch.rtk === executable)).toBe(true);
+      expect(process.env.PATH).toBe(originalPath);
+    } finally {
+      await session?.close();
+      await harness.cleanup();
+    }
+  },
+);

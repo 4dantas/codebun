@@ -34,19 +34,19 @@ impl DashboardPainter<'_> {
         div()
             .grid()
             .grid_cols(4)
-            .gap(px(10.))
+            .gap(px(12.))
             .child(self.stat_card(
                 StatCard::new("Zap", theme.success, self.translate("Tokens economizados", "Tokens saved"), compact_through_trillions(rtk.saved, locale))
                     .hint(saved),
             ))
             .child(self.stat_card(
-                StatCard::new("Percent", theme.info, self.translate("Redução média", "Average reduction"), format_percent(rtk.percent))
+                StatCard::new("Percent", theme.muted, self.translate("Redução média", "Average reduction"), format_percent(rtk.percent))
                     .hint(reduction),
             ))
             .child(self.stat_card(
                 StatCard::new(
                     "SquareTerminal",
-                    theme.warning,
+                    theme.muted,
                     self.translate("Comandos", "Commands"),
                     if rtk.commands > 0. { format_integer(rtk.commands, locale) } else { "—".into() },
                 )
@@ -116,14 +116,7 @@ impl DashboardPainter<'_> {
                 .into_any_element()
         } else if rtk.saved > 0. {
             let share = (rtk.percent.clamp(0., 100.) / 100.).max(6. / 640.);
-            div()
-                .h(px(12.))
-                .w_full()
-                .rounded(px(3.))
-                .overflow_hidden()
-                .bg(theme.raised)
-                .child(div().h_full().w(relative(share as f32)).bg(theme.teal))
-                .into_any_element()
+            self.segmented_bar(12., [(share, theme.teal)]).into_any_element()
         } else {
             self.note(self.translate("Nenhum comando compactado neste período", "No compacted commands in this period"))
                 .into_any_element()

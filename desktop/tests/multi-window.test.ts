@@ -250,15 +250,23 @@ for (const order of ["A", "B"] as const) {
         ),
       ).toHaveProperty("result");
 
-      first.host.handlers.setLocale({ locale: "en" });
-      expect(other.host.snapshot().locale).toBe("en");
-      await until(() =>
-        other.events.some(
-          ({ name, payload }) =>
-            name === "snapshot" &&
-            (payload as { locale?: string }).locale === "en",
-        ),
-      );
+      for (const locale of ["es", "fr", "en"] as const) {
+        first.host.handlers.setLocale({ locale });
+        expect(other.host.snapshot().locale).toBe(locale);
+        const preferences = new Store(join(windows.f.directory, "state/db"));
+        try {
+          expect(preferences.preference("locale")).toBe(locale);
+        } finally {
+          preferences.close();
+        }
+        await until(() =>
+          other.events.some(
+            ({ name, payload }) =>
+              name === "snapshot" &&
+              (payload as { locale?: string }).locale === locale,
+          ),
+        );
+      }
       first.host.handlers.setUnsavedFileCount({ count: 1 });
       expect(first.host.closeRequest()).toBe(false);
       expect(

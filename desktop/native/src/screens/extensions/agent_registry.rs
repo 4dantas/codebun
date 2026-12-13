@@ -259,7 +259,7 @@ impl AgentRegistry {
             .gap(px(4.))
             .py(px(8.))
             .border_b_1()
-            .border_color(theme.line)
+            .border_color(theme.line_subtle)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(text(agent, "name")))
             .child(ui::line(details.join(" · "), theme.muted, theme))
             .child(ui::line(text(agent, "description"), theme.fg, theme))

@@ -6,8 +6,7 @@ import type { Handlers } from "../ports/host-ports";
 import type { HostCommandsContext } from "../ports/host-command-context";
 import { ConversationResources } from "../sessions/conversation-resources";
 import { requireEngine } from "./host-command-validation";
-
-const PROMPT_HISTORY_LIMIT = 500;
+import { promptCommands } from "./prompt-commands";
 
 export function chatCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
@@ -108,7 +107,7 @@ export function chatCommands<Session extends DesktopSession>(
         store.setPreference(`attachments:${draftConversationId}`, JSON.stringify(attachments));
       });
     },
-    promptHistory: () => context.core.store.userMessages(PROMPT_HISTORY_LIMIT),
+    ...promptCommands(() => context.core),
     answerPermission: ({ id, answer }) => context.core.answer(id, answer),
     queueRemove: ({ id }) => !!context.core.removeQueuedMessage(id),
     queueSendNow: ({ id }) =>

@@ -1,5 +1,4 @@
 use crate::design::kit;
-use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -56,7 +55,7 @@ pub fn open_restore(model: &Entity<Model>, message: Option<i64>, window: &mut Wi
 
 fn show(model: &Entity<Model>, message: Option<i64>, restore_only: bool, window: &mut Window, cx: &mut App) {
     let model = model.clone();
-    let locale: &'static str = if model.read(cx).store.locale() == "pt" { "pt" } else { "en" };
+    let locale: &'static str = model.read(cx).store.locale();
     let view = cx.new(|cx| {
         let mut review = Review {
             model,
@@ -266,7 +265,9 @@ impl Review {
         cx: &mut Context<Self>,
     ) -> Div {
         if let Some(error) = &self.error {
-            body = body.child(div().mt(px(8.)).text_size(theme.text_sm.size).text_color(theme.error).child(error.clone()));
+            body = body.child(
+                div().mt(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.error).child(error.clone()),
+            );
         } else if self.items.is_none() || (!self.restore_only && has_checkpoints && self.patch.is_none()) {
             body = body.child(review_note(pick(locale, "Carregando alterações…", "Loading changes…"), theme));
         } else if !has_checkpoints {
@@ -318,11 +319,7 @@ impl Review {
             )
             .when(!self.confirming && !restored, |footer| {
                 footer.child(
-                    Button::new("checkpoint-refresh")
-                        .small()
-                        .ghost()
-                        .icon(Icon::default().path(kit::icon_path("RefreshCw")).text_color(theme.muted))
-                        .tooltip(pick(locale, "Atualizar comparação", "Refresh comparison"))
+                    kit::icon_button("checkpoint-refresh", "RefreshCw", pick(locale, "Atualizar comparação", "Refresh comparison"), theme)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.load(cx);
                             cx.notify();
@@ -357,11 +354,11 @@ impl Review {
 }
 
 fn review_note(text: &'static str, theme: &Theme) -> Div {
-    div().mt(px(8.)).text_size(theme.text_sm.size).text_color(theme.muted).child(text)
+    div().mt(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(text)
 }
 
 fn render_checkpoint_patch(compared: &Compared, theme: &Theme, cx: &mut App) -> Div {
-    let frame = div().mt(px(12.)).h(CHECKPOINT_PATCH_HEIGHT).rounded(theme.radius).border_1().border_color(theme.line_subtle).overflow_hidden();
+    let frame = div().mt(px(12.)).h(CHECKPOINT_PATCH_HEIGHT).rounded(theme.radius).border_1().border_color(theme.line).overflow_hidden();
     match compared {
         Compared::Parsed(state, comments) => {
             frame.child(LineComments::wire(comments, Diff::new(state), Vec::new(), |_, _, _| div().into_any_element(), cx).size_full())
@@ -375,6 +372,7 @@ fn render_checkpoint_patch(compared: &Compared, theme: &Theme, cx: &mut App) -> 
                 .bg(theme.surface)
                 .font_family(theme.mono.clone())
                 .text_size(theme.text_code.size)
+                .line_height(theme.text_code.line)
                 .text_color(theme.muted)
                 .child(text.clone()),
         ),

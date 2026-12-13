@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/core";
+import type { OrderedWrites } from "./ordered-writes";
 import type { Actor } from "./actor";
 import type { LoginConnection } from "../domain/authentication";
 import type { ChangeIntegration } from "../ports/change-integration";
@@ -29,6 +30,7 @@ import type {
   SessionOptions,
   Task,
   ToolStep,
+  TurnResult,
 } from "../domain/types";
 import { settledStates } from "../domain/types";
 
@@ -40,6 +42,7 @@ export interface GoalTurnsContext {
   readonly main: Actor;
   turnHadSignal: boolean;
   readonly store: CoordinatorStore;
+  readonly writes: OrderedWrites;
   notify: () => void;
   readonly tasks: Task[];
   stopMain: (options?: { keepTasks?: boolean }) => Promise<void>;
@@ -72,6 +75,7 @@ export interface GoalTurnsContext {
     sender?: Message["sender"],
   ) => void;
   resetTurn: (actor: Actor) => void;
+  runActorTurn: (actor: Actor, prompt: string) => Promise<TurnResult>;
   readonly changes: ChangeIntegration;
   requestedModel: () => string | undefined;
   open: (

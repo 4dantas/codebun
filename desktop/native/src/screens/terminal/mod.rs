@@ -57,7 +57,7 @@ pub struct Folder {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct PanelState {
-    is_portuguese: bool,
+    ui_locale: &'static str,
     ready: bool,
     terminals: Vec<TerminalInfo>,
     folders: Vec<Folder>,
@@ -75,7 +75,7 @@ fn list<T: for<'de> Deserialize<'de>>(store: &Store, pointer: &str) -> Vec<T> {
 fn read_panel_state(store: &Store, ready: bool) -> PanelState {
     let workspace = store.workspace_scope();
     PanelState {
-        is_portuguese: store.locale() == "pt",
+        ui_locale: store.locale(),
         ready,
         terminals: list(store, "/terminals"),
         folders: workspace.folders_value().cloned().and_then(|folders| serde_json::from_value(folders).ok()).unwrap_or_default(),
@@ -432,9 +432,13 @@ impl TerminalPanel {
     }
 }
 
-fn login_notice(terminal: &TerminalInfo, is_portuguese: bool, theme: &Theme) -> Stateful<Div> {
+fn login_notice(terminal: &TerminalInfo, ui_locale: &'static str, theme: &Theme) -> Stateful<Div> {
     let name = terminal.engine.as_deref().map(|engine| theme.agents.name(engine)).unwrap_or(&terminal.title).to_owned();
-    let (text, hint) = if is_portuguese {
+    let (text, hint) = if ui_locale == "es" {
+        (format!("Inicio de sesión oficial de {name}"), "CodeBun no lee ni guarda lo que escribes aquí.")
+    } else if ui_locale == "fr" {
+        (format!("Connexion officielle à {name}"), "CodeBun ne lit ni ne conserve ce que vous saisissez ici.")
+    } else if ui_locale == "pt" {
         (
             format!("Login oficial do {name}"),
             "O CodeBun não lê nem guarda o que você digita aqui.",
@@ -464,7 +468,7 @@ fn login_notice(terminal: &TerminalInfo, is_portuguese: bool, theme: &Theme) -> 
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let is_portuguese = self.state.is_portuguese;
+        let ui_locale = self.state.ui_locale;
         let tab = self.state.tab.clone();
         let fixed_tab = tab.as_ref().map(|tab| {
             let model = self.model.clone();
@@ -488,8 +492,8 @@ impl Render for TerminalPanel {
         let shown_terminal_id = active_terminal_info.as_ref().filter(|_| !shows_fixed_tab).map(|terminal| terminal.id.clone());
         self.reveal_terminal_tab(shown_terminal_id.as_deref());
         let header = self.header(shows_fixed_tab, shown_terminal_id.as_deref(), &theme, cx);
-        let notice = active_terminal_info.as_ref().filter(|terminal| terminal.kind == "login").map(|terminal| login_notice(terminal, is_portuguese, &theme));
-        let new_label = if is_portuguese { "Novo terminal" } else { "New terminal" };
+        let notice = active_terminal_info.as_ref().filter(|terminal| terminal.kind == "login").map(|terminal| login_notice(terminal, ui_locale, &theme));
+        let new_label = crate::design::i18n::pick(ui_locale, "Novo terminal", "New terminal");
         let body = match (fixed_tab, screen) {
             (Some(fixed_tab), _) => div().flex_1().min_h_0().overflow_hidden().child(fixed_tab),
             (None, Some(screen)) => div()
@@ -500,7 +504,7 @@ impl Render for TerminalPanel {
                 .children(notice)
                 .child(div().flex_1().min_h_0().pt(px(8.)).pb(px(4.)).pl(px(12.)).child(screen)),
             (None, None) if self.is_opening_shell => div().flex_1(),
-            (None, None) => empty_panel(is_portuguese, &theme).child(
+            (None, None) => empty_panel(ui_locale, &theme).child(
                 ui::primary("terminal-empty-new", new_label).icon(Icon::default().path(kit::icon_path("Plus"))).on_click(cx.listener(|this, _, _, cx| {
                     let root = this.new_terminal_root_id();
                     this.open_shell(true, Some(root), cx);
@@ -511,7 +515,7 @@ impl Render for TerminalPanel {
     }
 }
 
-fn empty_panel(is_portuguese: bool, theme: &Theme) -> Div {
+fn empty_panel(ui_locale: &'static str, theme: &Theme) -> Div {
     div()
         .flex_1()
         .min_h_0()
@@ -522,7 +526,7 @@ fn empty_panel(is_portuguese: bool, theme: &Theme) -> Div {
         .gap(px(12.))
         .p(px(16.))
         .child(kit::icon("SquareTerminal", theme.icon.lg, theme.subtle))
-        .child(div().text_color(theme.muted).child(if is_portuguese { "Nenhum terminal aberto" } else { "No terminal open" }))
+        .child(div().text_color(theme.muted).child(crate::design::i18n::pick(ui_locale, "Nenhum terminal aberto", "No terminal open")))
 }
 
 #[cfg(test)]
@@ -554,7 +558,7 @@ mod tests {
         assert_eq!(state.terminals[1].exit_code, Some(1));
         assert_eq!(state.terminals[1].engine.as_deref(), Some("codex"));
         assert_eq!(state.terminals[0].cwd.as_deref(), Some("/w"));
-        assert_eq!((state.active_root.as_str(), state.folders[0].name.as_str(), state.feature_tabs.is_empty(), state.is_portuguese), ("r1", "a", true, true));
+        assert_eq!((state.active_root.as_str(), state.folders[0].name.as_str(), state.feature_tabs.is_empty(), state.ui_locale), ("r1", "a", true, "pt"));
     }
 
     #[test]

@@ -3,6 +3,8 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { coreLocale, setCoreLocale, t } from "../src/i18n/core";
 import { en } from "../src/i18n/core.en";
+import { es } from "../src/i18n/core.es";
+import { fr } from "../src/i18n/core.fr";
 import { pt } from "../src/i18n/core.pt";
 import { Store } from "../src/adapters/storage/store";
 import { stepLabel } from "../src/presentation/activity";
@@ -39,6 +41,21 @@ test("every core text has an English version with the same placeholders", () => 
   ] as const)
     expect(en[key], key).not.toBe(pt[key]);
 });
+
+for (const [language, messages] of Object.entries({ es, fr })) {
+  test(`the ${language} catalog preserves every variable and command`, () => {
+    expect(Object.keys(messages).sort()).toEqual([...translationKeys].sort());
+    for (const key of translationKeys) {
+      expect(messages[key].trim(), key).not.toBe("");
+      expect(placeholders(messages[key]), key).toEqual(placeholders(pt[key]));
+      expect(messages[key], key).not.toMatch(/<unk>|▁/);
+      for (const identifier of en[key].match(/\b\w+_\w+(?:=\w+)?\b/g) ?? [])
+        expect(messages[key], key).toContain(identifier);
+    }
+    expect(messages["cmd.help"].match(/\/[-a-z]+/g)).toEqual(en["cmd.help"].match(/\/[-a-z]+/g));
+    expect(messages["cmd.help"]).not.toBe(en["cmd.help"]);
+  });
+}
 
 test("English texts keep the words that error handling matches on", () => {
   for (const key of ["rpc.timeout", "settings.timeout"] as const)

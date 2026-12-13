@@ -223,6 +223,7 @@ impl Composer {
             cx.stop_propagation();
             cx.notify();
         } else if self.prompt_suffix(window, cx).is_some() {
+            self.dismiss_prompt(cx);
             self.prompt_dismissed = true;
             cx.stop_propagation();
             cx.notify();
@@ -356,15 +357,17 @@ impl Composer {
             }))
             .enumerate()
             .map(|(index, (glyph, label, hint, description, origin))| {
-                let small = |text: String| div().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.muted).child(text);
+                let small = |text: String| {
+                    div().min_w_0().truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.muted).child(text)
+                };
                 option(("slash", index), index == active, theme)
                     .children(glyph.map(|glyph| kit::icon(glyph, theme.icon.sm, theme.subtle)))
-                    .child(div().min_w_0().truncate().text_size(theme.text_sm.size).text_color(theme.accent).child(label.clone()))
+                    .child(div().min_w_0().truncate().text_color(theme.accent).child(label.clone()))
                     .tooltip(crate::design::key_badge::plain_tooltip(label))
                     .when(!hint.is_empty(), |row| row.child(small(hint)))
                     .child(
                         div().flex_1().min_w_0().truncate().text_right().font_family(theme.sans.clone())
-                            .text_size(theme.text_sm.size).text_color(theme.muted).child(description),
+                            .text_color(theme.muted).child(description),
                     )
                     .when(!origin.is_empty(), |row| row.child(small(origin)))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
@@ -401,20 +404,26 @@ impl Composer {
                 ),
                 Choice::File(path) => file_mention_row(path, roots),
             };
+            let mark = match choice {
+                Choice::File(path) if !path.ends_with('/') => kit::file_icon(&label, theme.icon.sm, theme),
+                _ => kit::icon(glyph, theme.icon.sm, theme.subtle),
+            };
             option(("mention", index), index == active, theme)
                 .when_some(match choice { Choice::File(path) => Some(path.clone()), _ => None }, |row, path| {
                     row.tooltip(crate::design::key_badge::tooltip(path))
                 })
-                .child(kit::icon(glyph, theme.icon.sm, theme.subtle))
-                .child(div().min_w_0().max_w(relative(MENTION_LABEL_WIDTH_SHARE)).truncate().text_size(theme.text_sm.size).child(label))
-                .child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).text_color(theme.muted).child(detail))
+                .child(mark)
+                .child(div().min_w_0().max_w(relative(MENTION_LABEL_WIDTH_SHARE)).truncate().child(label))
+                .child(div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line)
+                    .text_color(theme.muted).child(detail))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
                     this.popup_choose(Some(index), false, window, cx);
                 }))
         });
         let searching = mention.files.is_none().then(|| {
-            div().h(theme.control.sm).px(px(8.)).flex().items_center().text_size(theme.text_xs.size).text_color(theme.subtle)
+            div().h(theme.control.sm).px(px(8.)).flex().items_center().text_size(theme.text_xs.size).line_height(theme.text_xs.line)
+                .text_color(theme.subtle)
                 .child(pick(&self.view.locale, "Buscando arquivos…", "Searching files…"))
         });
         let mut rows: Vec<AnyElement> = rows.map(IntoElement::into_any_element).collect();
@@ -460,10 +469,12 @@ fn option(id: (&'static str, usize), active: bool, theme: &Theme) -> Stateful<Di
         .items_center()
         .gap(px(8.))
         .px(px(8.))
-        .rounded(theme.radius_sm)
+        .rounded(theme.radius_md)
         .when(active, |row| row.bg(hover))
         .hover(move |style| style.bg(hover))
         .font_family(theme.mono.clone())
+        .text_size(theme.text_sm.size)
+        .line_height(theme.text_sm.line)
 }
 
 fn floating(rows: Vec<Stateful<Div>>, scroll: &ScrollHandle, theme: &Theme) -> Deferred {

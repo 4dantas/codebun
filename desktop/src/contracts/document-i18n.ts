@@ -223,7 +223,229 @@ export const en: Record<keyof typeof pt, string> = {
   "documents.saveAs.invalid":
     "Enter a name of up to 255 bytes, without slashes or control characters. The name cannot be . or ..",
 };
-const documentMessagesByLocale = { pt, en };
+export const es: Record<keyof typeof pt, string> = {
+  "documents.history.title": "Historial local",
+  "documents.diagnostics.title": "Diagnósticos",
+  "documents.diagnostics.invalid": "Sintaxis no válida",
+  "documents.diagnostics.incomplete": "Sintaxis incompleta",
+  "documents.diagnostics.empty": "Sin diagnósticos",
+  "documents.code": "Código",
+  "documents.preview": "Vista previa",
+  "documents.table.title": "Tabla",
+  "documents.table.expand": "Ampliar tabla",
+  "documents.table.filter": "Filtrar filas",
+  "documents.table.empty": "Sin filas coincidentes",
+  "documents.table.size": "Filas: {rows} · Columnas: {columns}",
+  "documents.split": "Dividir",
+  "documents.diagram.title": "Diagrama de Mermaid",
+  "documents.diagram.source": "Fuente del diagrama",
+  "documents.diagram.error": "Compruebe la sintaxis del diagrama de Mermaid.",
+  "documents.diagram.expand": "Ampliar diagrama",
+  "documents.diagram.fit": "Ajustar a la vista",
+  "documents.diagram.fitWidth": "Ajustar al ancho",
+  "documents.diagram.reset": "Restablecer zoom",
+  "documents.diagram.zoomIn": "Ampliar",
+  "documents.diagram.zoomOut": "Alejar",
+  "documents.diagram.zoomPreset": "Elegir el nivel de zoom",
+  "documents.diagram.visual": "Mostrar diagrama",
+  "documents.diagram.code": "Mostrar fuente",
+  "documents.diagram.copy": "Copiar fuente",
+  "documents.diagram.copied": "Copiado",
+  "documents.diagram.export": "Exportar diagrama",
+  "documents.diagram.downloadSvg": "Descargar SVG",
+  "documents.diagram.downloadPng": "Descargar PNG (alta resolución)",
+  "documents.diagram.copySvg": "Copiar SVG",
+  "documents.diagram.hintInline":
+    "Ctrl+Scroll zoom · Arrastrar a la bandeja · Zooms de doble clic",
+  "documents.diagram.hintInteractive":
+    "Desplazar el zoom · Arrastrar a la bandeja · F ajuste · Ancho de W · 0 100% · Esc cerrar",
+  "documents.diagram.hintStandalone":
+    "Desplazar el zoom · Arrastrar a la bandeja · F ajuste · Ancho de W · 0 100%",
+  "documents.diagram.light": "Fondo de luz",
+  "documents.diagram.dark": "Fondo oscuro",
+  "documents.image.expand": "Ampliar imagen",
+  "documents.image.title": "Imagen",
+  "documents.image.hintInline":
+    "Ctrl+Scroll zoom · Arrastrar a la bandeja · Zooms de doble clic",
+  "documents.image.hintInteractive":
+    "Desplazar el zoom · Arrastrar a la bandeja · F ajuste · Ancho de W · 0 100%",
+  "documents.pdf.fitPage": "Ajustar a la página",
+  "documents.breadcrumbs": "Ruta de archivo",
+  "documents.reveal": "{name} en el árbol",
+  "documents.loading": "Cargando el documento…",
+  "documents.retry": "Inténtalo de nuevo",
+  "documents.pdf.title": "Documento PDF",
+  "documents.pdf.previous": "Página anterior",
+  "documents.pdf.next": "Siguiente página",
+  "documents.pdf.page": "Página",
+  "documents.pdf.count": "de {count}",
+  "documents.pdf.zoom": "Zoom",
+  "documents.pdf.out": "Alejar",
+  "documents.pdf.in": "Ampliar",
+  "documents.pdf.fit": "Ajustar al ancho",
+  "documents.pdf.copy": "Copiar texto del documento",
+  "documents.pdf.copied": "Texto copiado",
+  "documents.pdf.copyError":
+    "No se pudo copiar texto. Seleccione texto en la página y utilice el comando Copiar.",
+  "documents.pdf.extracting": "Extracción de texto…",
+  "documents.pdf.empty":
+    "Este PDF no contiene ningún texto seleccionable. Puede ser un escaneo; OCR no está disponible.",
+  "documents.pdf.error":
+    "No se pudo abrir este PDF. Vuelve a intentarlo o elige otro archivo.",
+  "documents.pdf.invalid":
+    "PDF no válido o incompleto. Revisa el archivo o elige otro PDF.",
+  "documents.pdf.password":
+    "Este PDF requiere una contraseña. Abre una copia sin protección para verlo aquí.",
+  "documents.pdf.large": "Este PDF supera el límite de 20 MB de vista previa.",
+  "documents.pdf.textLimit":
+    "El texto del documento excede el límite de extracción. Copie una selección o utilice un documento más pequeño.",
+  "documents.open": "Abrir otro archivo…",
+  "documents.read.changed": "El documento cambió mientras lo leía. Inténtelo de nuevo.",
+  "documents.read.invalid":
+    "No se pudo leer el texto de este documento. Compruebe el archivo y su formato.",
+  "documents.read.large": "El documento supera el límite de lectura de 20 MB.",
+  "documents.read.header": "Documento {name}\nRuta: {path}\n\n{text}",
+  "documents.read.fallback":
+    "{name} se adjunta como un archivo, sin extracción de texto. {reason}",
+  "documents.html.title": "Vista previa de HTML aislado",
+  "documents.html.notice":
+    "Vista previa estática: se bloquean los scripts, los enlaces, la red y los activos locales. Estilos y datos incrustados: se muestran las imágenes.",
+  "documents.html.error":
+    "No se pudo compilar la vista previa. Vuelva al código para revisar el HTML.",
+  "documents.draft.found":
+    "Hay un borrador local del {date}. Restáuralo o descártalo para continuar.",
+  "documents.draft.changed":
+    "El archivo en el disco ha cambiado desde este borrador. Recuperación conserva ambas versiones; guardar requiere resolver el conflicto.",
+  "documents.draft.restore": "Restaurar borrador",
+  "documents.draft.discard": "Descartar borrador",
+  "documents.draft.storage":
+    "No se pudo almacenar el borrador local. Mantenga esta pestaña abierta y guarde el archivo para conservar los cambios.",
+  "documents.draft.missing":
+    "El archivo original no está disponible. El texto se conserva; guarde una copia en otra ruta.",
+  "documents.draft.saveAs": "Guardar como…",
+  "documents.draft.savedAs": "Copia guardada en {path}.",
+  "documents.draft.pending": "Restaura o descarta el borrador antes de guardar.",
+  "documents.saveAs.title": "Guardar una copia",
+  "documents.saveAs.name": "Nombre del archivo",
+  "documents.saveAs.help":
+    "Elija el nombre del archivo. A continuación, seleccione una carpeta en el cuadro de diálogo del sistema. Los archivos existentes no serán reemplazados.",
+  "documents.saveAs.folder": "Elija la carpeta…",
+  "documents.saveAs.cancel": "Cancelar",
+  "documents.saveAs.invalid":
+    "Introduzca un nombre de hasta 255 bytes, sin barras ni caracteres de control. El nombre no puede ser . o ..",
+};
+export const fr: Record<keyof typeof pt, string> = {
+  "documents.history.title": "Historique local",
+  "documents.diagnostics.title": "Diagnostics",
+  "documents.diagnostics.invalid": "Syntaxe non valide",
+  "documents.diagnostics.incomplete": "Syntaxe incomplète",
+  "documents.diagnostics.empty": "Pas de diagnostic",
+  "documents.code": "Code",
+  "documents.preview": "Aperçu",
+  "documents.table.title": "Tableau",
+  "documents.table.expand": "Agrandir le tableau",
+  "documents.table.filter": "Filtrer les lignes",
+  "documents.table.empty": "Aucune ligne correspondante",
+  "documents.table.size": "Rangées: {rows} · Colonnes : {columns}",
+  "documents.split": "Scinder",
+  "documents.diagram.title": "Schéma de Mermaid",
+  "documents.diagram.source": "Source du diagramme",
+  "documents.diagram.error": "Vérifiez la syntaxe du diagramme de Mermaid.",
+  "documents.diagram.expand": "Agrandir le diagramme",
+  "documents.diagram.fit": "Adapter à la vue",
+  "documents.diagram.fitWidth": "Adapter à la largeur",
+  "documents.diagram.reset": "Réinitialiser le zoom",
+  "documents.diagram.zoomIn": "Zoom avant",
+  "documents.diagram.zoomOut": "Zoom arrière",
+  "documents.diagram.zoomPreset": "Choisissez le niveau de zoom",
+  "documents.diagram.visual": "Afficher le diagramme",
+  "documents.diagram.code": "Afficher la source",
+  "documents.diagram.copy": "Copier la source",
+  "documents.diagram.copied": "Copié",
+  "documents.diagram.export": "Exporter le diagramme",
+  "documents.diagram.downloadSvg": "Télécharger SVG",
+  "documents.diagram.downloadPng": "Télécharger PNG (haute résolution)",
+  "documents.diagram.copySvg": "Copier SVG",
+  "documents.diagram.hintInline":
+    "Zoom Ctrl+Scroll · Faites glisser vers le pan · Double-cliquez sur les zooms",
+  "documents.diagram.hintInteractive":
+    "Zoom de défilement · Faites glisser vers le pan · F fit · Largeur W · 0 100% · Esc fermer",
+  "documents.diagram.hintStandalone":
+    "Zoom de défilement · Faites glisser vers le pan · F fit · Largeur W · 0 100%",
+  "documents.diagram.light": "Fond clair",
+  "documents.diagram.dark": "Fond sombre",
+  "documents.image.expand": "Développez l'image",
+  "documents.image.title": "Image",
+  "documents.image.hintInline":
+    "Zoom Ctrl+Scroll · Faites glisser vers le pan · Double-cliquez sur les zooms",
+  "documents.image.hintInteractive":
+    "Zoom de défilement · Faites glisser vers le pan · F fit · Largeur W · 0 100%",
+  "documents.pdf.fitPage": "Adapter à la page",
+  "documents.breadcrumbs": "Chemin du fichier",
+  "documents.reveal": "Révéler {name} dans l'arbre",
+  "documents.loading": "Chargement du document…",
+  "documents.retry": "Réessayez",
+  "documents.pdf.title": "Document PDF",
+  "documents.pdf.previous": "Page précédente",
+  "documents.pdf.next": "Page suivante",
+  "documents.pdf.page": "Page",
+  "documents.pdf.count": "de {count}",
+  "documents.pdf.zoom": "Zoom",
+  "documents.pdf.out": "Zoom arrière",
+  "documents.pdf.in": "Zoom avant",
+  "documents.pdf.fit": "Adapter à la largeur",
+  "documents.pdf.copy": "Copier le texte du document",
+  "documents.pdf.copied": "Texte copié",
+  "documents.pdf.copyError":
+    "Impossible de copier du texte. Sélectionnez du texte sur la page et utilisez la commande Copier.",
+  "documents.pdf.extracting": "Extraire du texte…",
+  "documents.pdf.empty":
+    "Ce PDF ne contient aucun texte sélectionnable. Il peut s'agir d'un scan ; OCR n'est pas disponible.",
+  "documents.pdf.error":
+    "Impossible d’ouvrir ce PDF. Réessayez ou sélectionnez un autre fichier.",
+  "documents.pdf.invalid":
+    "PDF non valide ou incomplet. Vérifiez le fichier ou choisissez un autre PDF.",
+  "documents.pdf.password":
+    "Ce PDF nécessite un mot de passe. Ouvrez une copie non protégée pour l’afficher ici.",
+  "documents.pdf.large": "Ce PDF dépasse la limite de 20 Mo.",
+  "documents.pdf.textLimit":
+    "Le texte du document dépasse la limite d'extraction. Copiez une sélection ou utilisez un document plus petit.",
+  "documents.open": "Ouvrir un autre fichier…",
+  "documents.read.changed": "Le document a changé en le lisant. Réessayez.",
+  "documents.read.invalid":
+    "Impossible de lire le texte de ce document. Vérifiez le fichier et son format.",
+  "documents.read.large": "Le document dépasse la limite de lecture de 20 Mo.",
+  "documents.read.header": "Document {name}\nChemin : {path}\n\n{text}",
+  "documents.read.fallback":
+    "{name} était attaché comme un fichier, sans extraction de texte. {reason}",
+  "documents.html.title": "Prévisualisation HTML isolée",
+  "documents.html.notice":
+    "Aperçu statique : les scripts, les liens, les ressources réseau et locales sont bloqués. Styles et données intégrés : les images sont affichées.",
+  "documents.html.error":
+    "Impossible de créer l'aperçu. Retournez au code pour consulter le code HTML.",
+  "documents.draft.found":
+    "Un brouillon local datant du {date} est disponible. Restaurez-le ou supprimez-le pour continuer.",
+  "documents.draft.changed":
+    "Le fichier sur le disque a changé depuis ce brouillon. La récupération conserve les deux versions ; la sauvegarde nécessite la résolution du conflit.",
+  "documents.draft.restore": "Restaurer le brouillon",
+  "documents.draft.discard": "Supprimer le brouillon",
+  "documents.draft.storage":
+    "Impossible de stocker le brouillon local. Gardez cet onglet ouvert et enregistrez le fichier pour préserver vos modifications.",
+  "documents.draft.missing":
+    "Le fichier d'origine n'est pas disponible. Votre texte est conservé ; enregistrez une copie sur un autre chemin.",
+  "documents.draft.saveAs": "Enregistrer sous…",
+  "documents.draft.savedAs": "Copie sauvegardée à {path}.",
+  "documents.draft.pending": "Restaurez ou supprimez le brouillon avant d’enregistrer.",
+  "documents.saveAs.title": "Enregistrer une copie",
+  "documents.saveAs.name": "Nom du fichier",
+  "documents.saveAs.help":
+    "Choisissez le nom du fichier. Ensuite, sélectionnez un dossier dans la boîte de dialogue du système. Les fichiers existants ne seront pas remplacés.",
+  "documents.saveAs.folder": "Choisissez le dossier…",
+  "documents.saveAs.cancel": "Annuler",
+  "documents.saveAs.invalid":
+    "Entrez un nom de 255 octets maximum, sans barres obliques ni caractères de contrôle. Le nom ne peut pas être . ou ..",
+};
+const documentMessagesByLocale = { pt, en, es, fr };
 export const documentT =
   (locale: Locale) => (key: keyof typeof pt, interpolations?: Vars) =>
     fill(documentMessagesByLocale[locale][key], interpolations);

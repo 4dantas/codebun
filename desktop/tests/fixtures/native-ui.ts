@@ -1,9 +1,12 @@
 import { existsSync, writeFileSync } from "node:fs";
+import type { TranscriptDelta } from "../../src/contracts/protocol";
 
 const send = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const themeCatalogs: unknown[] = [];
 const slashCatalogs: unknown[] = [];
 const seen: Record<string, unknown> = { themeCatalogs, slashCatalogs };
+const assistantTexts = new Map<number, string>();
+let replySequence: number | undefined;
 const done = () => {
   writeFileSync(process.argv[2]!, JSON.stringify(seen));
   process.exit(0);
@@ -31,12 +34,26 @@ for await (const line of console) {
     send({ id: 2, command: "submit", input: { text: "oi" } });
   } else if (message.id === 2) {
     seen.submit = message.error ?? "ok";
-  } else if (message.event === "transcript" && !seen.reply) {
-    const reply = message.payload.rows.find(
-      (row: { role: string; text: string }) => row.role === "assistant" && row.text.startsWith("Reply"),
-    );
+  } else if (message.event === "transcript") {
+    const delta: TranscriptDelta = message.payload;
+    if (delta.reset) assistantTexts.clear();
+    for (const row of delta.rows)
+      if (row.role === "assistant") assistantTexts.set(row.id, row.text);
+    for (const append of delta.appends ?? [])
+      assistantTexts.set(append.id, (assistantTexts.get(append.id) ?? "") + append.text);
+    if (seen.reply) {
+      if (delta.reset && delta.sequence !== undefined && replySequence !== undefined &&
+          delta.sequence > replySequence && !delta.appends?.length)
+        seen.resyncedReply = delta.rows.find((row) => row.text === seen.reply)?.text;
+      continue;
+    }
+    const reply = [...assistantTexts.values()].find((text) => text.startsWith("Reply "));
     if (!reply) continue;
-    seen.reply = reply.text;
+    seen.reply = reply;
+    replySequence = delta.sequence;
+    send({ id: 9, command: "$resyncTranscript" });
+  } else if (message.id === 9) {
+    seen.resync = message.error ?? "ok";
     send({ id: 3, command: "fileRead", input: { path: "main.txt" } });
   } else if (message.id === 3) {
     seen.document = message.error ?? typeof message.result;

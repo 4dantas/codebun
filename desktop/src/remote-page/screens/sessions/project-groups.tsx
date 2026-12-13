@@ -79,10 +79,12 @@ function OtherProject({
   project,
   disabled,
   onOpenProject,
+  onOpenSession,
 }: {
   project: ProjectSummary;
   disabled: boolean;
   onOpenProject: (path: string) => void;
+  onOpenSession: (sessionId: string) => void;
 }) {
   const t = useT();
   const background = useSnapshot((snapshot) => snapshot.background);
@@ -108,7 +110,7 @@ function OtherProject({
           label={project.name}
           sessions={sessions.map(rowFromBackground)}
           disabled={disabled}
-          onSelect={() => onOpenProject(project.path)}
+          onSelect={onOpenSession}
         />
       )}
       <Button
@@ -125,10 +127,12 @@ function OtherProject({
 export function ProjectGroups({
   disabled,
   onOpenProject,
+  onOpenSession,
   currentSessions,
 }: {
   disabled: boolean;
   onOpenProject: (path: string) => void;
+  onOpenSession: (sessionId: string) => void;
   currentSessions: ReactNode;
 }) {
   const t = useT();
@@ -156,6 +160,7 @@ export function ProjectGroups({
             project={project}
             disabled={disabled}
             onOpenProject={onOpenProject}
+            onOpenSession={onOpenSession}
           />
         ),
       )}

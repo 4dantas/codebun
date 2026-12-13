@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
   agentScopesAvailable,
   agentSliceMemoryLimits,
+  createAgentTemporaryDirectory,
   ownerOfAgentScope,
   scopeAgentCommand,
   spawnScopedProcess,
@@ -38,6 +39,17 @@ test("agent scope names carry the owner pid so a later start can tell abandoned 
   expect(ownerOfAgentScope("app-gnome-codebun-4242.scope")).toBeUndefined();
 });
 
+test.skipIf(process.platform !== "linux")("agent directories leave room for browser sockets even with a long cache path", () => {
+  const directory = createAgentTemporaryDirectory("/tmp/" + "á".repeat(60));
+  try {
+    expect(ownerOfAgentScope(directory.split("/").at(-1)!)).toBe(process.pid);
+    expect(Buffer.byteLength(directory + "/com.google.Chrome.XXXXXX/SingletonSocket")).toBeLessThan(108);
+    expect(statSync(directory).mode & 0o777).toBe(0o700);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
 test("scoped command keeps arguments verbatim and gives the agent its own temporary directory", async () => {
   const scoped = scopeAgentCommand("agent", ["--prompt", "$HOME costs $$"], { KEEP: "1" });
   try {
@@ -51,6 +63,8 @@ test("scoped command keeps arguments verbatim and gives the agent its own tempor
     expect(scoped.args.slice(-3)).toEqual(["agent", "--prompt", "$HOME costs $$"]);
     expect(scoped.env.KEEP).toBe("1");
     expect(existsSync(scoped.env.TMPDIR!)).toBe(true);
+    expect(Buffer.byteLength(scoped.env.TMPDIR! + "/codebun-display-XXXXXXXX/wayland-codebun")).toBeLessThan(108);
+    expect(ownerOfAgentScope(scoped.env.TMPDIR!.split("/").at(-1)!)).toBe(process.pid);
   } finally {
     scoped.release();
   }

@@ -34,7 +34,6 @@ pub struct Recording {
     model: Entity<Model>,
     state: Option<String>,
     history: [f32; BARS],
-    preview: String,
     since: Option<Instant>,
     clock: Option<Task<()>>,
     _events: Subscription,
@@ -51,19 +50,10 @@ impl Recording {
                 this.history[0] = level(payload);
                 cx.notify();
             }
-            ModelEvent::Other(name, payload) if name == "dictationTextChunk" && this.active() => {
-                if let Some(piece) = payload.as_str().map(str::trim).filter(|piece| !piece.is_empty()) {
-                    if !this.preview.is_empty() {
-                        this.preview.push(' ');
-                    }
-                    this.preview.push_str(piece);
-                    cx.notify();
-                }
-            }
             ModelEvent::Changed(changed) if changed.snapshot => this.sync(cx),
             _ => {}
         });
-        let mut this = Self { model, state: None, history: [0.; BARS], preview: String::new(), since: None, clock: None, _events };
+        let mut this = Self { model, state: None, history: [0.; BARS], since: None, clock: None, _events };
         this.sync(cx);
         this
     }
@@ -74,9 +64,6 @@ impl Recording {
             return;
         }
         let recording = next.as_deref() == Some("recording");
-        if next.is_none() || next.as_deref() == Some("starting") {
-            self.preview.clear();
-        }
         self.state = next;
         self.history = [0.; BARS];
         self.since = recording.then(Instant::now);
@@ -117,12 +104,12 @@ impl Render for Recording {
             .m(px(6.))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .rounded(theme.radius)
             .border_1()
             .border_color(tint.opacity(0.18))
             .bg(glow(tint, if recording { self.history[0] } else { 0. }))
-            .pl(px(10.))
+            .pl(px(8.))
             .pr(px(4.))
             .py(px(4.))
             .child(
@@ -160,6 +147,7 @@ impl Render for Recording {
                         .bg(theme.hover)
                         .font_family(theme.mono.clone())
                         .text_size(theme.text_xs.size)
+                        .line_height(theme.text_xs.line)
                         .text_color(theme.fg)
                         .child(format!("{:02}:{:02}", seconds / 60, seconds % 60)),
                 )
@@ -169,11 +157,9 @@ impl Render for Recording {
                     .flex_1()
                     .min_w_0()
                     .text_size(theme.text_sm.size)
+                    .line_height(theme.text_sm.line)
                     .text_color(if recording { theme.fg } else { theme.muted })
-                    .child(label)
-                    .when(!self.preview.is_empty(), |status| {
-                        status.child(div().truncate().text_color(theme.muted).child(self.preview.clone()))
-                    }),
+                    .child(label),
             )
             .child(
                 kit::icon_button("dictation-discard", "X", pick(locale, "Descartar gravação (Esc)", "Discard recording (Esc)"), &theme)
@@ -212,7 +198,7 @@ struct Setup {
 
 pub fn open_setup(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let model = model.clone();
-    let locale: &'static str = if model.read(cx).store.locale() == "pt" { "pt" } else { "en" };
+    let locale: &'static str = model.read(cx).store.locale();
     let view = cx.new(|cx| {
         let _changes = cx.subscribe(&model, |_, _, _: &ModelEvent, cx| cx.notify());
         Setup { model: model.clone(), _changes }
@@ -242,7 +228,7 @@ impl Render for Setup {
                 "Recognition and speech run on this computer: nothing you say leaves it. The download happens once.",
             ))
             .when(!installed, |body| {
-                body.child(div().mt(px(8.)).font_family(theme.mono.clone()).text_size(theme.text_sm.size).child(format!(
+                body.child(div().mt(px(8.)).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(format!(
                     "{} {size}",
                     pick(locale, "Download de", "Download:")
                 )))

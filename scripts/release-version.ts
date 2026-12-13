@@ -43,12 +43,14 @@ export async function writeVersion(version: string, projectRoot = root) {
   for (const { file, contents } of updatedFiles) await Bun.write(file, contents);
 }
 
-async function checkVersion(expected: string) {
+export async function assertMatchingVersions(expected: string, projectRoot = root) {
   assertSemanticVersion(expected);
-  const mismatched = (await readVersions()).filter(({ version }) => version !== expected);
-  for (const { path, version } of mismatched)
-    console.error(`${path}: ${version ?? "no version"} (expected ${expected})`);
-  return mismatched.length === 0;
+  const mismatched = (await readVersions(projectRoot)).filter(({ version }) => version !== expected);
+  if (!mismatched.length) return;
+  const differences = mismatched.map(({ path, version }) =>
+    `${path}: ${version ?? "no version"} (expected ${expected})`,
+  );
+  throw new Error(differences.join("\n"));
 }
 
 if (import.meta.main) {
@@ -59,7 +61,10 @@ if (import.meta.main) {
     console.error("Usage: bun scripts/release-version.ts [--check] <version>");
     process.exit(2);
   }
-  if (isCheck) process.exit((await checkVersion(requested)) ? 0 : 1);
+  if (isCheck) {
+    await assertMatchingVersions(requested);
+    process.exit(0);
+  }
   await writeVersion(requested);
   console.log(`Version set to ${requested} in ${versionedFiles.map(({ path }) => path).join(", ")}`);
 }

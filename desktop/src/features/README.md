@@ -57,7 +57,7 @@ and uses `Snapshot.features` for each feature's enabled state.
 
    ```ts
    const service: FeatureService<Requests, Notices> = (context) => ({
-     handlers: { greet: ({ name }) => ({ text: `Olá, ${name}!` }) },
+     handlers: { greet: ({ name }) => ({ text: `Hello, ${name}!` }) },
      dispose() {},
    });
    export default service;
@@ -109,7 +109,7 @@ a drawing command in a chat message or in call speech and plans the shapes in a 
   only in `registry.host.ts`. The service imports nothing of the interface.
 - **Agents keep their autonomy**: no feature adds an approval or a review step to their work.
 - **Text**: pt and en, minimal; an icon or a word, not both.
-- **On and off**: the Extensions screen lists features under "Funcionalidades"; off, the
+- **On and off**: the Extensions screen lists features under "Features"; off, the
   feature's screens leave the shell and its requests are refused (`featureEnable` command,
   `Snapshot.features`).
 
@@ -127,5 +127,5 @@ do not mark context as delivered.
 Version control uses the same path for **Manage with AI**: a request is scoped to the selected
 repository and opens a native conversation the user can follow. It does not bypass native agent
 permissions or add a separate approval workflow. **Review changes** is the exception: it starts CodeBun's independent
-review of the folder's uncommitted changes (`reviewStart`, see "Independent review" in the root
-`README.md`) instead of a conversation, and its findings are listed above the tabs, as in a task's Review tab. Findings are advisory: nothing waits on them.
+review of the folder's uncommitted changes (`reviewStart`, see
+[Independent review](../../../docs/reference.md#independent-review)) instead of a conversation, and its findings are listed above the tabs, as in a task's Review tab. Findings are advisory: nothing waits on them.

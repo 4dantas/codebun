@@ -22,14 +22,14 @@ impl Files {
         let theme = Theme::global(cx).clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             let this = files.read(cx);
-            let is_portuguese = this.is_portuguese(cx);
+            let ui_locale = this.ui_locale(cx);
             let Some(trash) = &this.trash else { return dialog };
             let unsaved: Vec<String> = tabs_under(this.dirty.iter(), &trash.paths);
             let busy = trash.busy;
-            frame(dialog, fill(text::trash_title(is_portuguese), &[("count", &trash.paths.len().to_string())]), 480., &theme)
+            frame(dialog, fill(text::trash_title(ui_locale), &[("count", &trash.paths.len().to_string())]), 480., &theme)
                 .overlay_closable(!busy)
-                .child(trash_body(trash, &unsaved, is_portuguese, &theme))
-                .footer(trash_footer(&files, busy, !unsaved.is_empty(), is_portuguese, &theme))
+                .child(trash_body(trash, &unsaved, ui_locale, &theme))
+                .footer(trash_footer(&files, busy, !unsaved.is_empty(), ui_locale, &theme))
         });
     }
 
@@ -41,7 +41,7 @@ impl Files {
         trash.busy = true;
         trash.error = None;
         let paths = trash.paths.clone();
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let affected: Vec<String> = tabs_under(self.dirty.iter(), &paths);
         let saves: Vec<Task<bool>> = if save_first {
             affected
@@ -57,7 +57,7 @@ impl Files {
         cx.spawn_in(window, async move |this, cx| {
             for task in saves {
                 if !task.await {
-                    this.update(cx, |this, cx| this.fail_trash(text::trash_failed_save(is_portuguese).to_owned(), cx)).ok();
+                    this.update(cx, |this, cx| this.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx)).ok();
                     return;
                 }
             }
@@ -95,25 +95,25 @@ impl Files {
     }
 }
 
-fn trash_body(trash: &Trash, unsaved: &[String], is_portuguese: bool, theme: &Theme) -> Div {
+fn trash_body(trash: &Trash, unsaved: &[String], ui_locale: &'static str, theme: &Theme) -> Div {
     let message = if trash.busy {
-        text::trash_busy(is_portuguese).to_owned()
+        text::trash_busy(ui_locale).to_owned()
     } else if unsaved.is_empty() {
-        text::trash_clean(is_portuguese).to_owned()
+        text::trash_clean(ui_locale).to_owned()
     } else {
-        fill(text::trash_dirty(is_portuguese), &[("count", &unsaved.len().to_string())])
+        fill(text::trash_dirty(ui_locale), &[("count", &unsaved.len().to_string())])
     };
     div()
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(message))
+        .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(message))
         .child(path_list(&trash.paths, theme))
         .when(!unsaved.is_empty(), |this| {
-            this.child(div().text_size(theme.text_sm.size).font_weight(FontWeight::MEDIUM).child(text::unsaved_files(is_portuguese)))
+            this.child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).font_weight(FontWeight::MEDIUM).child(text::unsaved_files(ui_locale)))
                 .child(path_list(unsaved, theme))
         })
-        .when_some(trash.error.clone(), |this, error| this.child(div().text_size(theme.text_sm.size).text_color(theme.error).child(error)))
+        .when_some(trash.error.clone(), |this, error| this.child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.error).child(error)))
 }
 
 fn path_list(paths: &[String], theme: &Theme) -> Stateful<Div> {
@@ -123,10 +123,11 @@ fn path_list(paths: &[String], theme: &Theme) -> Stateful<Div> {
         .overflow_y_scroll()
         .font_family(theme.mono.clone())
         .text_size(theme.text_sm.size)
+        .line_height(theme.text_sm.line)
         .children(paths.iter().map(|path| div().py(px(4.)).child(abbreviate_home(path))))
 }
 
-fn trash_footer(files: &Entity<Files>, busy: bool, has_unsaved: bool, is_portuguese: bool, theme: &Theme) -> Div {
+fn trash_footer(files: &Entity<Files>, busy: bool, has_unsaved: bool, ui_locale: &'static str, theme: &Theme) -> Div {
     let run = |save_first: bool| {
         let files = files.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -147,11 +148,11 @@ fn trash_footer(files: &Entity<Files>, busy: bool, has_unsaved: bool, is_portugu
         .flex_wrap()
         .justify_end()
         .gap(px(8.))
-        .child(button("trash-cancel", text::cancel(is_portuguese), Tone::Ghost, false, theme).when(!busy, |this| this.on_click(cancel)));
+        .child(button("trash-cancel", text::cancel(ui_locale), Tone::Ghost, false, theme).when(!busy, |this| this.on_click(cancel)));
     if !has_unsaved {
-        return footer.child(button("trash-do", text::trash_do(is_portuguese), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(true))));
+        return footer.child(button("trash-do", text::trash_do(ui_locale), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(true))));
     }
     footer
-        .child(button("trash-save", text::trash_save(is_portuguese), Tone::Default, false, theme).when(!busy, |this| this.on_click(run(true))))
-        .child(button("trash-discard", text::trash_discard(is_portuguese), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(false))))
+        .child(button("trash-save", text::trash_save(ui_locale), Tone::Default, false, theme).when(!busy, |this| this.on_click(run(true))))
+        .child(button("trash-discard", text::trash_discard(ui_locale), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(false))))
 }

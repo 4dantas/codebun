@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { t, variants } from "../i18n/core";
+import { beginReply, finishReply } from "./reply-metrics";
 import type { Actor } from "./actor";
 import { authenticationError } from "./authentication";
 import {
@@ -322,12 +323,14 @@ async function runPrincipalTurns(
         break;
       }
       const delivery = preparePrincipalDelivery(coordinator, principal, turnContext.promptPrefix, prompt, isNativeCommand);
-      const turnResult = await principal.session!.turn(delivery.prompt);
+      beginReply(principal, coordinator.lastRow());
+      const turnResult = await coordinator.runActorTurn(principal, delivery.prompt);
       await coordinator.flush();
       const keptPromptContext = rememberDeliveredContext(coordinator, principal, delivery, turnResult, isNativeCommand);
       batch.didReceiveTurnResult = true;
       if (!isNativeCommand && keptPromptContext) principal.needsHandoff = false;
       const didWork = settlePrincipalResult(coordinator, principal, root, turnContext, turnResult, questionId, isNativeCommand);
+      await finishReply(coordinator, principal, turnResult.status === "cancelled");
       consecutiveTurnsWithoutWork = didWork ? 0 : consecutiveTurnsWithoutWork + 1;
 
       if (turnResult.status === "cancelled" || coordinator.closing || coordinator.switching) break;
@@ -364,6 +367,7 @@ async function runPrincipalTurns(
   } finally {
     await firstCheckpoint;
     await coordinator.flush();
+    await finishReply(coordinator, principal, true);
     principal.busy = undefined;
     coordinator.activity.delete(principal.id);
     coordinator.endNativeAgents(principal);

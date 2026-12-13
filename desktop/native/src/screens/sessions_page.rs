@@ -252,11 +252,11 @@ impl SessionsPage {
             .flex_1()
             .min_w_0()
             .min_h(theme.control.md)
-            .px(px(10.))
+            .px(px(8.))
             .py(px(8.))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .when(!held && !busy, |el| {
                 el.tab_index(0).focus_visible(|style| style.bg(theme.active)).on_click(cx.listener(move |this, _, window, cx| {
                     if current {
@@ -284,7 +284,8 @@ impl SessionsPage {
 
     fn row(&self, index: usize, session: &ResolvedSession, subproject: Option<String>, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx);
-        let (current, hover) = (session.current, theme.hover);
+        let (current, hover, chrome, radius) = (session.current, theme.hover, theme.chrome, theme.radius);
+        let marker = current.then(|| kit::selection_marker(theme));
         let workspace_id = self.model.read(cx).current_workspace_id();
         let target = SessionMenuTarget::current(&self.model, session, workspace_id, cx);
         div()
@@ -292,11 +293,13 @@ impl SessionsPage {
             .items_center()
             .gap(px(4.))
             .pr(px(4.))
-            .rounded(theme.radius)
-            .when(current, |el| el.bg(theme.chrome).border_l_2().border_color(theme.accent))
+            .rounded(radius)
+            .relative()
+            .when(current, |el| el.bg(chrome))
             .hover(move |style| style.bg(hover))
             .child(self.open_area(index, session, subproject, busy, locale, cx))
             .child(session_menu_button(("session-menu", index), target, busy, cx))
+            .children(marker)
     }
 
     fn group_header(&self, index: usize, group: &SessionGroup<ResolvedSession>, locale: &str, cx: &mut Context<Self>) -> Div {
@@ -306,7 +309,7 @@ impl SessionsPage {
             .flex()
             .items_center()
             .gap(px(6.))
-            .px(px(10.))
+            .px(px(8.))
             .pt(px(6.))
             .pb(px(2.))
             .when(group.folder, |header| header.child(kit::icon("Layers", theme.icon.sm, theme.subtle)))
@@ -477,11 +480,11 @@ impl SessionsPage {
 fn workspace_line(theme: &Theme, glyph: &str, color: Hsla, name: String, path: String) -> Div {
     div()
         .w_full()
-        .px(px(10.))
+        .px(px(8.))
         .py(px(6.))
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(8.))
         .rounded(theme.radius)
         .child(kit::icon(glyph, theme.icon.md, color))
         .child(
@@ -502,6 +505,7 @@ fn actions_dropdown(id: impl Into<ElementId>, label: impl Into<SharedString>, th
         .small()
         .p_0()
         .size(theme.control.xs)
+        .rounded(theme.radius_md)
         .accessibility_label(label.clone())
         .tooltip(label)
         .child(Icon::default().path(kit::icon_path("Ellipsis")).with_size(theme.icon.sm))
@@ -749,7 +753,7 @@ impl SessionsPage {
         let target = SessionMenuTarget::background(&self.model, session, cx);
         let tip = target.snooze_tooltip(locale);
         let open = div().id("open-background-session")
-            .flex().flex_1().min_w_0().items_center().gap(theme.icon.sm)
+            .flex().flex_1().min_w_0().min_h(theme.control.md).px(px(8.)).py(px(8.)).items_center().gap(px(8.))
             .when_some(tip, |row, tip| row.tooltip(crate::shell::tooltip(tip)))
             .when(!busy, |row| row.tab_index(0).on_click(cx.listener(move |this, _, window, cx| {
                 this.act("sessionOpen", json!({ "id": session_id }), true, window, cx);
@@ -759,7 +763,7 @@ impl SessionsPage {
                 .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title))
                 .child(ui::mono(session.workspace.clone(), theme).truncate()))
             .child(status_badges(index, state, false, session.started_at.as_deref(), now, locale, theme));
-        div().id(("elsewhere", index)).mx(theme.icon.xs).p(theme.icon.xs).flex().items_center().gap(theme.icon.xs)
+        div().id(("elsewhere", index)).mx(px(6.)).flex().items_center().gap(px(4.)).pr(px(4.))
             .rounded(theme.radius).hover(|style| style.bg(theme.hover))
             .child(open)
             .child(session_menu_button("actions", target, busy, cx))
@@ -768,7 +772,7 @@ impl SessionsPage {
     fn manage_workspaces(&self, slice: &SidebarSnapshot, busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let open = self.workspaces_open;
         let hover = theme.hover;
-        let disclosure = div().id("workspaces-toggle").tab_index(0).w_full().px(px(12.)).py(px(10.)).flex().items_center().gap(px(8.)).rounded(theme.radius_xl)
+        let disclosure = div().id("workspaces-toggle").tab_index(0).w_full().px(px(12.)).py(px(8.)).flex().items_center().gap(px(8.)).rounded(theme.radius_xl)
             .text_color(theme.muted).font_weight(FontWeight::MEDIUM)
             .hover(move |style| style.bg(hover))
             .child(kit::icon("Layers", theme.icon.md, theme.subtle))

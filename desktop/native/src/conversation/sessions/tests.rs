@@ -512,7 +512,7 @@ fn sidebar_snapshot_ignores_tool_activity_and_usage_churn() {
             "snapshot": {
                 "version": "1",
                 "locale": "pt",
-                "conversation": { "id": "c1", "workspace": { "id": "w1", "name": "foxcli" } },
+                "conversation": { "id": "c1", "workspace": { "id": "w1", "name": "codebun" } },
                 "principal": { "busy": true, "state": "running", "startedAt": 1_796_212_705_000_i64 },
                 "tasks": [{ "id": "t1", "state": "running", "startedAt": "2026-12-02T11:58:30Z" }],
                 "usage": { "main": { "tokens": 100 } }

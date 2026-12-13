@@ -123,14 +123,10 @@ test("helper text stays legible on reading surfaces and selected suggestions", (
   }
 });
 
-test("default theme subtle color matches the native and remote page defaults", () => {
+test("default theme subtle color matches the native theme and fallback", () => {
   const defaultTheme = themeById(defaultThemeId);
   const nativeThemes = JSON.parse(
     readFileSync(new URL("../../native/assets/themes/codebun.json", import.meta.url), "utf8"),
-  );
-  const remotePageCss = readFileSync(
-    new URL("../remote-page/design/index.css", import.meta.url),
-    "utf8",
   );
   const nativeThemeSource = readFileSync(
     new URL("../../native/src/design/theme.rs", import.meta.url),
@@ -139,6 +135,5 @@ test("default theme subtle color matches the native and remote page defaults", (
   const subtleHex = defaultTheme.colors.subtle;
   expect(nativeThemes[defaultTheme.scheme].subtle).toBe(subtleHex);
   expect(nativeThemes.light.subtle).toBe(themeById("codebun-light").colors.subtle);
-  expect(remotePageCss).toContain(`--color-subtle: ${subtleHex};`);
   expect(nativeThemeSource).toContain(`subtle: color(0x${subtleHex.slice(1)})`);
 });

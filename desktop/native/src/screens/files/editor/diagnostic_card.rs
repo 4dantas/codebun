@@ -222,7 +222,7 @@ impl FileTab {
         let card = self.diagnostic_card.as_ref()?;
         let bounds = self.editor.as_ref()?.read(cx).range_to_bounds(&card.entry.range)?;
         let theme = Theme::global(cx).clone();
-        let locale = if self.is_portuguese(cx) { "pt" } else { "en" };
+        let locale = self.ui_locale(cx);
         let footer = footer_links(card.entry.severity, self.editable(), card.search)
             .map(|links| self.footer(links, card.entry.range.clone(), locale, &theme, cx));
         let body = self.message_block(&card.entry, &theme).children(footer);
@@ -247,7 +247,7 @@ impl FileTab {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .px(px(10.))
+            .px(px(12.))
             .py(px(8.))
             .rounded(theme.radius_xl)
             .border_1()
@@ -255,6 +255,7 @@ impl FileTab {
             .bg(theme.overlay)
             .shadow_lg()
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .text_color(theme.fg)
             .child(div().flex().gap(px(8.)).child(div().w(px(3.)).flex_shrink_0().rounded_full().bg(severity_color)).child(entry.message.to_string()))
     }
@@ -268,7 +269,7 @@ impl FileTab {
             .pt(px(6.))
             .border_t_1()
             .border_color(theme.line_subtle)
-            .text_size(theme.text_xs.size);
+            .text_size(theme.text_xs.size).line_height(theme.text_xs.line);
         if links.view_problem {
             let label = pick(locale, "Ver problema", "View problem");
             footer = footer.child(link("diagnostic-view-problem", label, label, theme).on_click(cx.listener(|this, _, _, cx| this.open_problems_panel(cx))));

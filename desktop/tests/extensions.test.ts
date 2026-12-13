@@ -9,6 +9,7 @@ import { engines } from "../../src/domain/types";
 import { agentManifests } from "../../src/adapters/engines/manifest";
 import { Store } from "../../src/adapters/storage/store";
 import { t } from "../../src/i18n/core";
+import { fakeRtkRelease } from "../../tests/rtk-release-fixture";
 import { fixture, fakeAdapters, until } from "../../tests/helpers";
 import { agentInstallCommand, extensionHandlers } from "../src/host/services/extensions";
 import { Host, type HostOptions } from "../src/host/host";
@@ -20,6 +21,7 @@ import type { ThemeId } from "../src/contracts/themes";
 async function setup(
   emit: HostOptions["emit"] = () => {},
   registryUrl?: string,
+  rtkOptions?: HostOptions["rtk"],
 ) {
   const harness = await fixture();
   const native = fakeAdapters();
@@ -36,7 +38,7 @@ async function setup(
     statePath: join(harness.directory, "state/db"),
     workspace: harness.repo,
     native,
-    rtk: { executable: null, home: join(harness.directory, "home") },
+    rtk: { executable: null, home: join(harness.directory, "home"), ...rtkOptions },
     browser: { executable: null, dir: join(harness.directory, "browser") },
     codegraph: {
       executable: null,
@@ -275,8 +277,9 @@ test("all vendor commands are passed as shell text without executing them; fallb
   }
 });
 
-test("tools dispatch install, cancel, enable and uninstall; RTK returns its homepage", async () => {
-  const testHost = await setup();
+test("tools dispatch install, cancel, enable and uninstall", async () => {
+  const release = fakeRtkRelease();
+  const testHost = await setup(undefined, undefined, { fetch: release.fetcher, platform: "linux", arch: "x64" });
   const preparers = testHost.host.core.infrastructure.sessionTools;
   const browser = preparers.find((tool) => tool instanceof Lightpanda)!;
   const graph = preparers.find((tool) => tool instanceof Codegraph)!;
@@ -322,16 +325,20 @@ test("tools dispatch install, cancel, enable and uninstall; RTK returns its home
     expect(browserCancel).toHaveBeenCalledTimes(1);
     expect(graphInstall).toHaveBeenCalledTimes(1);
     expect(graphCancel).toHaveBeenCalledTimes(1);
-    expect(
-      await testHost.host.handlers.extensionInstall({ id: "tool:rtk" }),
-    ).toEqual({ homepage: "https://www.rtk-ai.app/" });
-    for (const command of ["extensionCancelInstall", "extensionUninstall"] as const) {
-      const verb = command === "extensionCancelInstall"
-        ? "extensions.verb.cancelInstall"
-        : "extensions.verb.uninstall";
-      await expect(testHost.host.handlers[command]({ id: "tool:rtk" }))
-        .rejects.toThrow(t("extensions.unsupported", { id: "tool:rtk", verb: t(verb) }));
-    }
+    const rtkId = "tool:rtk";
+    expect(await testHost.host.handlers.extensionInstall({ id: rtkId })).toEqual({});
+    expect(await testHost.host.handlers.rtkStatus(undefined)).toMatchObject({
+      state: "ready", source: "managed", enabled: true,
+    });
+    expect(await Bun.file(join(testHost.directory, "state/rtk/rtk")).exists()).toBe(true);
+    await expect(testHost.host.handlers.rtkConfigure({ engine: "claude" }))
+      .rejects.toThrow(t("rtk.configureRequiresPath"));
+    await testHost.host.handlers.extensionCancelInstall({ id: rtkId });
+    await testHost.host.handlers.extensionUninstall({ id: rtkId });
+    expect(await testHost.host.handlers.rtkStatus(undefined)).toMatchObject({
+      state: "absent", enabled: false,
+    });
+    expect(release.requests).toEqual([release.releaseUrl, release.downloadUrl]);
     await testHost.host.handlers.extensionEnable({
       id: "tool:rtk",
       enabled: false,
@@ -837,18 +844,10 @@ test("unknown ids and unsupported verbs fail clearly", async () => {
         testHost.host.handlers.extensionEnable({ id, enabled: true }),
       ).rejects.toThrow(t("extensions.unknown", { id }));
     }
-    for (const id of ["agent:codex", "tool:rtk"] as const)
-      await expect(
-        testHost.host.handlers.extensionUninstall({ id }),
-      ).rejects.toThrow(
-        t("extensions.unsupported", {
-          id,
-          verb: t("extensions.verb.uninstall"),
-        }),
-      );
+    await expect(testHost.host.handlers.extensionUninstall({ id: "agent:codex" }))
+      .rejects.toThrow(t("extensions.unsupported", { id: "agent:codex", verb: t("extensions.verb.uninstall") }));
     for (const id of [
       "agent:codex",
-      "tool:rtk",
       "feature:example",
       "theme:dracula",
     ] as const)

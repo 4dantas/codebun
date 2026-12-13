@@ -55,7 +55,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Codex CLI",
     vendor: "OpenAI",
     display: {
-      description: { pt: "Agente de código da OpenAI.", en: "OpenAI's coding agent." },
+      description: { pt: "Agente de código da OpenAI.", en: "OpenAI's coding agent.", es: "Agente de codificación de OpenAI.", fr: "Agent de codage de OpenAI." },
       brandColor: { light: 0x1f2328, dark: 0xd0d3d8 },
       icon: "openai.svg",
     },
@@ -94,7 +94,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Claude Code",
     vendor: "Anthropic",
     display: {
-      description: { pt: "Agente de código da Anthropic.", en: "Anthropic's coding agent." },
+      description: { pt: "Agente de código da Anthropic.", en: "Anthropic's coding agent.", es: "Agente de codificación de Anthropic.", fr: "Agent codant d'Anthropic." },
       brandColor: { light: 0xc25735, dark: 0xd97757 },
       icon: "claude.svg",
       dashboardOrder: 0,
@@ -134,7 +134,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Antigravity CLI",
     vendor: "Google",
     display: {
-      description: { pt: "Agente de código do Google.", en: "Google's coding agent." },
+      description: { pt: "Agente de código do Google.", en: "Google's coding agent.", es: "Agente de codificación de Google.", fr: "Agent de codage de Google." },
       brandColor: { light: 0x2563eb, dark: 0x5c9dff },
       icon: "antigravity.svg",
       preservesIconColors: true,
@@ -179,7 +179,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Cursor CLI",
     vendor: "Anysphere",
     display: {
-      description: { pt: "Agente do Cursor, com os modelos do Cursor.", en: "Cursor's agent, with Cursor's models." },
+      description: { pt: "Agente do Cursor, com os modelos do Cursor.", en: "Cursor's agent, with Cursor's models.", es: "El agente de Cursor, con los modelos de Cursor.", fr: "Agent de Cursor, avec les modèles de Cursor." },
       brandColor: { light: 0x1f2328, dark: 0xedecec },
       icon: "cursor.svg",
     },
@@ -262,7 +262,7 @@ export function registryAgentManifest(profile: RegistryAgentProfile): AgentManif
     cliName: profile.name,
     vendor: profile.vendor,
     display: {
-      description: { pt: profile.description, en: profile.description },
+      description: { pt: profile.description, en: profile.description, es: profile.description, fr: profile.description },
       brandColor: genericRegistryBrandColor,
       icon: "acp.svg",
     },

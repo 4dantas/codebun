@@ -8,7 +8,7 @@ const tarBlockBytes = 512;
 export async function extractBundle(
   archive: string,
   destination: string,
-  root: string,
+  root: string | undefined,
   signal: AbortSignal,
   maxBytes = 512 * 1024 * 1024,
   maxEntries = 20_000,
@@ -86,7 +86,7 @@ export async function extractBundle(
       const name = (prefix ? `${prefix}/` : "") + text(header, 0, 100);
       const parts = name.replace(/\/$/, "").split("/");
       if (
-        parts[0] !== root ||
+        (root !== undefined && parts[0] !== root) ||
         parts.some(
           (part) =>
             !part ||
@@ -104,9 +104,9 @@ export async function extractBundle(
         throw new Error(
           "Unsupported tar entry (links and extensions are not accepted)",
         );
-      if (parts.length === 1 && kind !== 53)
+      if (root !== undefined && parts.length === 1 && kind !== 53)
         throw new Error("Invalid bundle root");
-      const path = join(destination, ...parts.slice(1));
+      const path = join(destination, ...(root === undefined ? parts : parts.slice(1)));
       if (kind === 53) {
         if (size) throw new Error("Invalid tar directory size");
         await mkdir(path, { recursive: true, mode: 0o755 });

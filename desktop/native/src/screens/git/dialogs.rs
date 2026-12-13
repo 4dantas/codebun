@@ -11,7 +11,7 @@ use super::{FollowUp, AiDialog, DiffView, GitView, PendingConflictResolution, re
 use crate::design::theme::Theme;
 
 fn muted_line(text: SharedString, theme: &Theme) -> Div {
-    div().text_color(theme.muted).text_size(theme.text_sm.size).child(text)
+    div().text_color(theme.muted).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(text)
 }
 
 enum AiSessionRequest {
@@ -22,7 +22,7 @@ enum AiSessionRequest {
 impl GitView {
     pub(super) fn confirm(&mut self, title: String, name: &'static str, input: Value, after: FollowUp, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let is_portuguese = self.scope.is_portuguese;
+        let ui_locale = self.scope.ui_locale;
         let title = SharedString::from(title);
         let target_when_asked = request_target(&self.scope, &self.root);
         window.open_dialog(cx, move |dialog, _, _| {
@@ -31,12 +31,12 @@ impl GitView {
                 .flex()
                 .justify_end()
                 .gap(px(8.))
-                .child(Button::new("git-cancel").small().label(translate(is_portuguese, "cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(Button::new("git-confirm").small().danger().label(translate(is_portuguese, "confirm")).on_click(move |_, window, cx| {
+                .child(Button::new("git-cancel").small().label(translate(ui_locale, "cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                .child(Button::new("git-confirm").small().danger().label(translate(ui_locale, "confirm")).on_click(move |_, window, cx| {
                     window.close_dialog(cx);
                     let _ = view.update(cx, |this, cx| {
                         if request_target(&this.scope, &this.root) != target_when_asked {
-                            this.repository.error = translate(is_portuguese, "targetChanged").into();
+                            this.repository.error = translate(ui_locale, "targetChanged").into();
                             return cx.notify();
                         }
                         this.run_exclusive_request(name, input.clone(), after.clone(), window, cx)
@@ -74,10 +74,10 @@ impl GitView {
         window.open_dialog(cx, move |dialog, _, cx| {
             let Some(entity) = view.upgrade() else { return dialog };
             let this = entity.read(cx);
-            let is_portuguese = this.scope.is_portuguese;
+            let ui_locale = this.scope.ui_locale;
             let (body, footer) = this.ai_body(&view, cx);
             let closed = view.clone();
-            dialog.title(translate(is_portuguese, "aiManage")).child(body).footer(footer).on_close(move |_, _, cx| {
+            dialog.title(translate(ui_locale, "aiManage")).child(body).footer(footer).on_close(move |_, _, cx| {
                 let _ = closed.update(cx, |this, _| this.drop_ai_dialog_and_pending_answer());
             })
         });
@@ -89,7 +89,7 @@ impl GitView {
 
     fn ai_body(&self, view: &WeakEntity<Self>, cx: &App) -> (Div, Div) {
         let theme = Theme::global(cx);
-        let is_portuguese = self.scope.is_portuguese;
+        let ui_locale = self.scope.ui_locale;
         let (Some(status), Some(ai)) = (&self.repository.status, &self.ai) else { return (div(), div()) };
         let snapshot = &self.model.read(cx).store.snapshot;
         let session = status.ai_session.as_ref();
@@ -104,12 +104,12 @@ impl GitView {
             .gap(px(16.))
             .child(
                 div()
-                    .child(muted(translate(is_portuguese, "aiRepository").into()))
-                    .child(div().font_family(theme.mono.clone()).text_size(theme.text_sm.size).child(status.root.clone()))
+                    .child(muted(translate(ui_locale, "aiRepository").into()))
+                    .child(div().font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(status.root.clone()))
                     .child(muted(status.branch.clone().into())),
             )
-            .child(muted(translate(is_portuguese, "aiSessionHint").into()))
-            .when(mode != "auto", |body| body.child(muted(translate(is_portuguese, if is_plan { "aiPlanMode" } else { "aiGoalMode" }).into())))
+            .child(muted(translate(ui_locale, "aiSessionHint").into()))
+            .when(mode != "auto", |body| body.child(muted(translate(ui_locale, if is_plan { "aiPlanMode" } else { "aiGoalMode" }).into())))
             .when_some(session.filter(|_| is_running), |body, session| body.child(self.ai_notice(session, view, cx)))
             .child(self.ai_action_list(status, ai, disabled, is_plan, view, theme))
             .child(
@@ -117,16 +117,16 @@ impl GitView {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_size(theme.text_sm.size).child(translate(is_portuguese, "aiRequest")))
+                    .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(translate(ui_locale, "aiRequest")))
                     .child(Textarea::new(&self.fields.ai_prompt).disabled(ai.pending_action.is_some())),
             )
-            .when(ai.pending_action.is_some(), |body| body.child(muted(translate(is_portuguese, "aiStarting").into())))
+            .when(ai.pending_action.is_some(), |body| body.child(muted(translate(ui_locale, "aiStarting").into())))
             .when(!ai.error.is_empty(), |body| body.child(div().text_color(theme.error).child(ai.error.clone())));
         (body, self.ai_footer(ai, disabled, view, cx))
     }
 
     fn ai_action_list(&self, status: &Status, ai: &AiDialog, disabled: bool, is_plan: bool, view: &WeakEntity<Self>, theme: &Theme) -> Div {
-        let is_portuguese = self.scope.is_portuguese;
+        let ui_locale = self.scope.ui_locale;
         let actions = ["review", "prepare", "resolve"].into_iter().filter(|&action| match action {
             "resolve" => status.changes.iter().any(|change| change.conflict),
             _ => !status.changes.is_empty(),
@@ -148,26 +148,26 @@ impl GitView {
                     Button::new(action)
                         .small()
                         .flex_shrink_0()
-                        .label(translate(is_portuguese, label))
+                        .label(translate(ui_locale, label))
                         .disabled(disabled)
                         .loading(ai.pending_action == Some(action))
                         .on_click(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| this.start_ai(action, window, cx));
                         }),
                 )
-                .child(muted_line(translate(is_portuguese, hint).into(), theme).flex_1().min_w_0())
+                .child(muted_line(translate(ui_locale, hint).into(), theme).flex_1().min_w_0())
         }))
     }
 
     fn ai_footer(&self, ai: &AiDialog, disabled: bool, view: &WeakEntity<Self>, cx: &App) -> Div {
-        let is_portuguese = self.scope.is_portuguese;
+        let ui_locale = self.scope.ui_locale;
         let has_empty_prompt = self.fields.ai_prompt.read(cx).value().trim().is_empty();
         let view = view.clone();
         div()
             .flex()
             .justify_end()
             .gap(px(8.))
-            .child(Button::new("git-ai-close").small().label(translate(is_portuguese, "close")).on_click({
+            .child(Button::new("git-ai-close").small().label(translate(ui_locale, "close")).on_click({
                 let view = view.clone();
                 move |_, window, cx| {
                     let _ = view.update(cx, |this, _| this.drop_ai_dialog_and_pending_answer());
@@ -178,7 +178,7 @@ impl GitView {
                 Button::new("git-ai-custom")
                     .small()
                     .primary()
-                    .label(translate(is_portuguese, "aiStartRequest"))
+                    .label(translate(ui_locale, "aiStartRequest"))
                     .disabled(disabled || has_empty_prompt)
                     .loading(ai.pending_action == Some("custom"))
                     .on_click(move |_, window, cx| {
@@ -189,7 +189,7 @@ impl GitView {
 
     pub(super) fn ai_notice(&self, session: &AiSession, view: &WeakEntity<Self>, cx: &App) -> Div {
         let theme = Theme::global(cx);
-        let is_portuguese = self.scope.is_portuguese;
+        let ui_locale = self.scope.ui_locale;
         let state = repository::ai_session_state(&self.model.read(cx).store.snapshot, Some(&session.id));
         let action = match session.action.as_str() {
             "prepare" => "aiPrepare",
@@ -202,9 +202,9 @@ impl GitView {
             .flex()
             .items_center()
             .gap(px(12.))
-            .text_size(theme.text_sm.size)
-            .child(div().flex_1().min_w_0().text_color(theme.muted).child(format!("{} · {}", translate(is_portuguese, state), translate(is_portuguese, action))))
-            .child(Button::new("git-ai-open").small().label(translate(is_portuguese, "aiOpenSession")).on_click(move |_, window, cx| {
+            .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
+            .child(div().flex_1().min_w_0().text_color(theme.muted).child(format!("{} · {}", translate(ui_locale, state), translate(ui_locale, action))))
+            .child(Button::new("git-ai-open").small().label(translate(ui_locale, "aiOpenSession")).on_click(move |_, window, cx| {
                 window.close_all_dialogs(cx);
                 let _ = view.update(cx, |this, cx| {
                     this.ai = None;

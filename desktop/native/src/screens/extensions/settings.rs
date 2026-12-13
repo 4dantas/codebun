@@ -16,8 +16,9 @@ fn setting_row(label: &'static str, text: Option<SharedString>, control: impl In
         .flex()
         .items_center()
         .gap(px(16.))
+        .min_h(theme.control.lg)
         .px(px(12.))
-        .py(px(10.))
+        .py(px(8.))
         .child(
             div()
                 .flex_1()
@@ -29,7 +30,7 @@ fn setting_row(label: &'static str, text: Option<SharedString>, control: impl In
 }
 
 fn boxed(theme: &Theme) -> Div {
-    div().flex().flex_col().rounded(theme.radius_md).border_1().border_color(theme.line_subtle)
+    div().flex().flex_col().rounded(theme.radius).border_1().border_color(theme.line_subtle)
 }
 
 fn state_name(state: &str, locale: &str) -> &'static str {
@@ -51,12 +52,18 @@ fn state_tone(state: &str) -> Tone {
     }
 }
 
-fn error_text(graph: bool, code: &str, locale: &str) -> &'static str {
+fn error_text(which: ManagedToolKind, code: &str, locale: &str) -> &'static str {
+    let graph = which == ManagedToolKind::Graph;
     match code {
         "unsupported" if graph => pick(
             locale,
             "A instalação automática do CodeGraph não está disponível neste sistema.",
             "Automatic CodeGraph installation is not available on this system.",
+        ),
+        "unsupported" if which == ManagedToolKind::Rtk => pick(
+            locale,
+            "A instalação automática do RTK não está disponível neste sistema.",
+            "Automatic RTK installation is not available on this system.",
         ),
         "unsupported" => pick(
             locale,
@@ -88,6 +95,11 @@ fn error_text(graph: bool, code: &str, locale: &str) -> &'static str {
             locale,
             "O executável do CodeGraph não funcionou neste sistema.",
             "The CodeGraph executable did not run on this system.",
+        ),
+        "version" if which == ManagedToolKind::Rtk => pick(
+            locale,
+            "O executável do RTK não funcionou neste sistema.",
+            "The RTK executable did not run on this system.",
         ),
         "version" => pick(
             locale,
@@ -130,7 +142,7 @@ impl ExtensionsScreen {
             }
             (_, "tool:lightpanda") => self.lightpanda(theme, cx),
             (_, "tool:codegraph") => self.codegraph(theme, cx),
-            (_, "tool:rtk") => self.rtk(theme),
+            (_, "tool:rtk") => self.rtk(theme, cx),
             (Kind::Mcp, _) => self.mcp_settings(extension, theme, cx),
             (Kind::Theme | Kind::Icons, _) => {
                 let locale = &self.shown.locale;
@@ -235,6 +247,8 @@ impl ExtensionsScreen {
         }
         let message = match locale.as_str() {
             "pt" => format!("Entre em {name} pelo terminal."),
+            "es" => format!("Inicia sesión en {name} desde la terminal."),
+            "fr" => format!("Connectez-vous à {name} dans le terminal."),
             _ => format!("Sign in to {name} in the terminal."),
         };
         let sign_in = ui::button(
@@ -294,7 +308,7 @@ impl ExtensionsScreen {
 
     fn failure(&self, which: ManagedToolKind, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let locale = &self.shown.locale;
-        let tool = if which == ManagedToolKind::Browser { &self.browser } else { &self.graph };
+        let tool = self.tool(which);
         if tool.failure.is_empty() {
             return None;
         }
@@ -323,12 +337,16 @@ impl ExtensionsScreen {
     fn installation(&self, which: ManagedToolKind, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let locale = self.shown.locale.clone();
         let graph = which == ManagedToolKind::Graph;
-        let tool = if graph { &self.graph } else { &self.browser };
+        let tool = self.tool(which);
         let status = tool.status.clone()?;
         let state = tool.state().to_owned();
         let busy = tool.pending.is_some() || tool.index_pending.is_some();
-        let text = installation_summary(&status, &state, graph, &locale);
-        let name = if graph { "CodeGraph" } else { "Lightpanda" };
+        let text = installation_summary(&status, &state, which, &locale);
+        let name = match which {
+            ManagedToolKind::Browser => "Lightpanda",
+            ManagedToolKind::Graph => "CodeGraph",
+            ManagedToolKind::Rtk => "RTK",
+        };
         let control = div()
             .flex()
             .items_center()
@@ -354,19 +372,22 @@ impl ExtensionsScreen {
 
     fn use_in_sessions_row(&self, which: ManagedToolKind, status: &Value, busy: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = self.shown.locale.clone();
-        let graph = which == ManagedToolKind::Graph;
-        let hint = if graph {
-            pick(
+        let hint = match which {
+            ManagedToolKind::Graph => pick(
                 &locale,
                 "Vale para novas sessões em pastas indexadas. Um servidor CodeGraph já configurado tem precedência.",
                 "Applies to new sessions in indexed folders. A CodeGraph server you already set up takes precedence.",
-            )
-        } else {
-            pick(
+            ),
+            ManagedToolKind::Browser => pick(
                 &locale,
                 "Vale para as próximas sessões. Um servidor lightpanda que você já configurou tem precedência.",
                 "Applies to new sessions. A lightpanda server you already set up takes precedence.",
-            )
+            ),
+            ManagedToolKind::Rtk => pick(
+                &locale,
+                "Vale para novas sessões. Configurar os hooks do agente requer o RTK no PATH do usuário.",
+                "Applies to new sessions. Configuring agent hooks requires RTK on your PATH.",
+            ),
         };
         let toggle = Switch::new("tool-use")
             .accessibility_label(pick(&locale, "Usar nas sessões", "Use in sessions"))
@@ -402,7 +423,7 @@ impl ExtensionsScreen {
                     "Lightpanda telemetry stays off in CodeBun sessions.",
                 ), theme)));
             if let Some(code) = status.pointer("/error/code").and_then(Value::as_str) {
-                body = body.child(ui::line(error_text(false, code, &locale), theme.error, theme));
+                body = body.child(ui::line(error_text(ManagedToolKind::Browser, code, &locale), theme.error, theme));
             }
         }
         body.children(status.pointer("/error/detail").and_then(Value::as_str).map(|detail| {
@@ -552,73 +573,44 @@ impl ExtensionsScreen {
         ).into_any_element())
     }
 
-    fn rtk(&mut self, theme: &Theme) -> Div {
+    fn rtk(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let which = ManagedToolKind::Rtk;
         let locale = self.shown.locale.clone();
-        let rtk = self.shown.rtk.clone();
-        let model = self.model.clone();
-        if !rtk.is_object() {
-            return div().child(ui::skeleton(Some(256.), 12.));
+        let mut body = div().flex().flex_col().gap(px(12.)).children(self.failure(which, theme, cx));
+        match self.installation(which, theme, cx) {
+            Some(rows) => body = body.child(rows),
+            None if self.rtk.failure.is_empty() => return body.child(ui::skeleton(None, 64.)),
+            None => return body,
         }
-        if rtk["available"] != true {
-            return missing_rtk_notice(model, &locale, theme);
+        let mut status = self.rtk.status.clone().unwrap_or_default();
+        if self.rtk.state() == "ready" {
+            if let Some(code) = status.pointer("/error/code").and_then(Value::as_str) {
+                body = body.child(ui::line(error_text(which, code, &locale), theme.error, theme));
+            }
+            if let Some(engines) = self.shown.rtk.get("engines") {
+                status["engines"] = engines.clone();
+            }
+            body = body.child(self.rtk_savings_and_engines(&status, &locale, theme));
         }
-        let engines = self.shown.plugins.as_array().cloned().unwrap_or_default();
-        let rows = engines
-            .iter()
-            .enumerate()
-            .map(|(position, plugin)| rtk_engine_row(position, plugin, &rtk, &model, &locale, theme));
-        let savings = rtk.pointer("/savings/tokens").and_then(Value::as_f64).map(|tokens| {
-            let percent = rtk.pointer("/savings/percent").and_then(Value::as_f64).unwrap_or(0.);
-            let tail = pick(&locale, "neste computador", "on this computer");
-            format!("{} tokens ({percent}%) {tail}", catalog::compact_with_regular_spaces(tokens, &locale))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(rtk_toggle_row(model.clone(), rtk["enabled"] == true, &locale, theme))
-            .child(div().flex().flex_col().children(rows))
-            .children(rtk["version"].as_str().map(|version| labeled_value(pick(&locale, "Versão", "Version"), version.to_owned(), theme)))
-            .children(savings.map(|savings| labeled_value(pick(&locale, "Economia", "Savings"), savings, theme)))
+        body.children(status.pointer("/error/detail").and_then(Value::as_str).map(|detail| {
+            ui::line(detail.to_owned(), theme.subtle, theme).font_family(theme.mono.clone())
+        }))
     }
-}
 
-fn missing_rtk_notice(model: Entity<crate::host::model::Model>, locale: &str, theme: &Theme) -> Div {
-    let text = pick(locale, "Instale o RTK para economizar tokens.", "Install RTK to save tokens.");
-    div()
-        .flex()
-        .items_center()
-        .gap(px(12.))
-        .child(div().flex_1().text_color(theme.muted).child(text))
-        .child(ui::icon_button(
-            "rtk-refresh",
-            "RefreshCw",
-            pick(locale, "Atualizar", "Refresh"),
-            false,
-            theme,
-            move |_, window, cx| run_host_command(&model, "pluginsRefresh", Value::Null, window, cx).detach(),
-        ))
-}
-
-fn rtk_toggle_row(model: Entity<crate::host::model::Model>, is_enabled: bool, locale: &str, theme: &Theme) -> Div {
-    let switch = Switch::new("rtk-use")
-        .accessibility_label(pick(locale, "Usar RTK", "Use RTK"))
-        .checked(is_enabled)
-        .on_change(move |is_checked: &bool, window, cx| {
-            run_host_command(&model, "setRtk", json!({ "enabled": is_checked }), window, cx).detach()
+    fn rtk_savings_and_engines(&self, status: &Value, locale: &str, theme: &Theme) -> Div {
+        let plugins = self.shown.plugins.as_array().into_iter().flatten();
+        let rows = plugins.enumerate().map(|(position, plugin)| {
+            rtk_engine_row(position, plugin, status, &self.model, locale, theme)
         });
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(pick(locale, "Usar RTK", "Use RTK"))
-        .child(ui::info_hint("rtk-use-hint", pick(
-            locale,
-            "Vale para novas sessões, sem alterar a configuração dos agentes. Configurar roda rtk init no terminal e altera a configuração do agente: global para Claude Code, Codex e Cursor, neste projeto para Antigravity.",
-            "Applies to new sessions without changing agent settings. Configure runs rtk init in the terminal and changes agent settings: globally for Claude Code, Codex and Cursor, in this project for Antigravity.",
-        ), theme))
-        .child(div().flex_1())
-        .child(switch)
+        let savings = status.pointer("/savings/tokens").and_then(Value::as_f64).map(|tokens| {
+            let percent = status.pointer("/savings/percent").and_then(Value::as_f64).unwrap_or(0.);
+            let tail = pick(locale, "neste computador", "on this computer");
+            format!("{} tokens ({percent}%) {tail}", catalog::compact_with_regular_spaces(tokens, locale))
+        });
+        div().flex().flex_col().gap(px(12.))
+            .child(div().flex().flex_col().children(rows))
+            .children(savings.map(|savings| labeled_value(pick(locale, "Economia", "Savings"), savings, theme)))
+    }
 }
 
 fn graph_issue(issue: &Value, locale: &str, theme: &Theme) -> Option<Div> {
@@ -626,7 +618,7 @@ fn graph_issue(issue: &Value, locale: &str, theme: &Theme) -> Option<Div> {
     let color = if code == "cancelled" { theme.muted } else { theme.error };
     Some(
         div()
-            .child(div().text_color(color).child(error_text(true, code, locale)))
+            .child(div().text_color(color).child(error_text(ManagedToolKind::Graph, code, locale)))
             .children(issue["detail"].as_str().map(|detail| {
                 ui::line(detail.to_owned(), theme.muted, theme).font_family(theme.mono.clone())
             })),
@@ -651,7 +643,7 @@ fn rtk_engine_row(
         .items_center()
         .gap(px(8.))
         .min_h(theme.control.sm)
-        .child(ui::engine_mark(&id, 14., theme))
+        .child(ui::engine_mark(&id, f32::from(theme.icon.sm), theme))
         .child(div().w(px(96.)).flex_shrink_0().truncate().child(name))
         .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(if configured || enabled {
             theme.success
@@ -659,7 +651,7 @@ fn rtk_engine_row(
             theme.subtle
         }))
         .child(div().flex_1().min_w_0().child(ui::line(catalog::rtk_agent_status_text(rtk, &id, locale), theme.muted, theme)))
-        .when(!configured, |this| {
+        .when(!configured && rtk["source"] != "managed", |this| {
             this.child(ui::button(
                 ("rtk-configure", position),
                 pick(locale, "Configurar", "Configure"),
@@ -684,8 +676,12 @@ fn rtk_engine_row(
 fn unavailable_agent_message(binary: &str, name: &str, is_connected: bool, locale: &str) -> String {
     match (is_connected, locale) {
         (true, "pt") => format!("{binary} não encontrado no PATH. Reinstale o agente e atualize."),
+        (true, "es") => format!("No se encontró {binary} en PATH. Reinstala el agente y actualiza."),
+        (true, "fr") => format!("{binary} est introuvable dans PATH. Réinstallez l’agent et actualisez."),
         (true, _) => format!("{binary} not found on PATH. Reinstall the agent and refresh."),
         (false, "pt") => format!("{binary} não encontrado no PATH. Instale {name} e atualize."),
+        (false, "es") => format!("No se encontró {binary} en PATH. Instala {name} y actualiza."),
+        (false, "fr") => format!("{binary} est introuvable dans PATH. Installez {name} et actualisez."),
         (false, _) => format!("{binary} not found on PATH. Install {name} and refresh."),
     }
 }
@@ -713,7 +709,8 @@ fn agent_facts(probe: &Value, binary: &str, signed_out: bool, locale: &str, them
         .children(value("version").map(|v| labeled_value(pick(locale, "Versão", "Version"), v, theme)))
 }
 
-fn installation_summary(status: &Value, state: &str, graph: bool, locale: &str) -> String {
+fn installation_summary(status: &Value, state: &str, which: ManagedToolKind, locale: &str) -> String {
+    let graph = which == ManagedToolKind::Graph;
     let progress = |key: &str| {
         catalog::megabytes(status.pointer(&format!("/progress/{key}")).and_then(Value::as_f64).unwrap_or(0.))
     };
@@ -731,7 +728,7 @@ fn installation_summary(status: &Value, state: &str, graph: bool, locale: &str) 
             _ => format!("{} MB", progress("received")),
         },
         _ => match code.filter(|_| !graph) {
-            Some(code) => error_text(false, code, locale).into(),
+            Some(code) => error_text(which, code, locale).into(),
             None if graph => pick(
                 &locale,
                 "Instale o CodeGraph e indexe a pasta que os agentes vão explorar.",

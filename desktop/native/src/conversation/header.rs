@@ -23,8 +23,6 @@ const CRITICAL_CONTEXT_PERCENT: f64 = 90.;
 const CENTS_PER_DOLLAR: u64 = 100;
 const CALL_MENU_MAX_HEIGHT: f32 = 420.;
 
-pub(crate) const AGENT_HEADER_HEIGHT: f32 = 40.;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ContextPressure {
     Normal,
@@ -36,13 +34,14 @@ enum ContextPressure {
 struct ContextMeter {
     percent: f32,
     level: ContextPressure,
+    remaining: SharedString,
     hint: SharedString,
 }
 
-fn context_meter(usage: &Value, is_portuguese: bool) -> Option<ContextMeter> {
-    let used_tokens = usage["contextTokens"].as_f64()?;
-    let context_capacity = usage["contextWindow"].as_f64().filter(|window| *window > 0.)?;
-    let used_percent = used_tokens * 100. / context_capacity;
+fn context_meter(usage: &Value, ui_locale: &'static str) -> Option<ContextMeter> {
+    let used_tokens = reported_tokens(usage, "contextTokens")?;
+    let context_capacity = reported_tokens(usage, "contextWindow").filter(|capacity| *capacity > 0.)?;
+    let used_percent = (used_tokens / context_capacity * 100.).min(100.);
     let level = if used_percent > CRITICAL_CONTEXT_PERCENT {
         ContextPressure::Critical
     } else if used_percent >= WARNING_CONTEXT_PERCENT {
@@ -50,17 +49,31 @@ fn context_meter(usage: &Value, is_portuguese: bool) -> Option<ContextMeter> {
     } else {
         ContextPressure::Normal
     };
-    let (label, separator) = if is_portuguese { ("Contexto", "de") } else { ("Context", "of") };
-    let mut hint = format!("{label}: {} {separator} {} ({used_percent:.0}%)", compact_rounded_tokens(used_tokens, is_portuguese), compact_rounded_tokens(context_capacity, is_portuguese));
+    let used = compact_rounded_tokens(used_tokens, ui_locale);
+    let capacity = compact_rounded_tokens(context_capacity, ui_locale);
+    let remaining = compact_rounded_tokens((context_capacity - used_tokens).max(0.), ui_locale);
+    let (remaining, mut hint) = if ui_locale == "es" {
+        (format!("{remaining} libres"), format!("Contexto · {used} de {capacity} tokens usados ({used_percent:.0}%) · {remaining} libres"))
+    } else if ui_locale == "fr" {
+        (format!("{remaining} restants"), format!("Contexte · {used} tokens sur {capacity} utilisés ({used_percent:.0} %) · {remaining} restants"))
+    } else if ui_locale == "pt" {
+        (format!("{remaining} livres"), format!("Contexto · {used} de {capacity} tokens usados ({used_percent:.0}%) · {remaining} livres"))
+    } else {
+        (format!("{remaining} left"), format!("Context · {used} of {capacity} tokens used ({used_percent:.0}%) · {remaining} left"))
+    };
     if usage["estimated"] == true {
-        hint += if is_portuguese { ", estimativa" } else { ", estimate" };
+        hint += crate::design::i18n::pick(ui_locale, " (estimativa)", " (estimate)");
     }
-    Some(ContextMeter { percent: used_percent.clamp(0., 100.) as f32, level, hint: hint.into() })
+    Some(ContextMeter { percent: used_percent as f32, level, remaining: remaining.into(), hint: hint.into() })
+}
+
+fn reported_tokens(usage: &Value, field: &str) -> Option<f64> {
+    usage[field].as_f64().filter(|count| *count >= 0.)
 }
 
 #[derive(PartialEq)]
 struct HeaderState {
-    is_portuguese: bool,
+    ui_locale: &'static str,
     conversation: SharedString,
     title: SharedString,
     usage: Option<(SharedString, SharedString)>,
@@ -73,7 +86,7 @@ struct HeaderState {
 }
 
 fn header_state(store: &Store) -> HeaderState {
-    let is_portuguese = store.locale() == "pt";
+    let ui_locale = store.locale();
     let conversation = store.conversation_id().unwrap_or_default();
     let session = store
         .sessions
@@ -87,11 +100,11 @@ fn header_state(store: &Store) -> HeaderState {
     let title: SharedString = title.split_whitespace().collect::<Vec<_>>().join(" ").into();
     let principal_id = text_at(store, "/principal/id");
     let principal_usage = store.snapshot.get("usage").and_then(|usage| usage.get(principal_id.as_ref()));
-    let usage = principal_usage.and_then(|usage| format_header_usage(usage, is_portuguese));
-    let context = principal_usage.and_then(|usage| context_meter(usage, is_portuguese));
+    let usage = principal_usage.and_then(|usage| format_header_usage(usage, ui_locale));
+    let context = principal_usage.and_then(|usage| context_meter(usage, ui_locale));
     HeaderState {
         context,
-        is_portuguese,
+        ui_locale,
         conversation: conversation.to_owned().into(),
         title,
         usage,
@@ -103,14 +116,17 @@ fn header_state(store: &Store) -> HeaderState {
     }
 }
 
-fn format_header_usage(usage: &Value, is_portuguese: bool) -> Option<(SharedString, SharedString)> {
-    let (input_tokens, output_tokens) = (usage["inputTokens"].as_f64(), usage["outputTokens"].as_f64());
-    if input_tokens.is_none() && output_tokens.is_none() {
+fn format_header_usage(usage: &Value, ui_locale: &'static str) -> Option<(SharedString, SharedString)> {
+    let input = reported_tokens(usage, "inputTokens")
+        .map(|count| format!("↑{}", compact_rounded_tokens(count, ui_locale)));
+    let output = reported_tokens(usage, "outputTokens")
+        .map(|count| format!("↓{}", compact_rounded_tokens(count, ui_locale)));
+    if input.is_none() && output.is_none() {
         return None;
     }
-    let tokens = format!("↑{} ↓{}", compact_rounded_tokens(input_tokens.unwrap_or(0.), is_portuguese), compact_rounded_tokens(output_tokens.unwrap_or(0.), is_portuguese));
-    let displayed_usage = usage["costUsd"].as_f64().map_or_else(|| tokens.clone(), |cost| usd_from_rounded_cents(cost, is_portuguese));
-    let locale = if is_portuguese { "pt" } else { "en" };
+    let tokens = [input, output].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let displayed_usage = usage["costUsd"].as_f64().map_or_else(|| tokens.clone(), |cost| usd_from_rounded_cents(cost, ui_locale));
+    let locale = ui_locale;
     let hint = if usage["estimated"] == true {
         pick(locale, "Tokens enviados e recebidos nesta sessão (estimativa)", "Tokens sent and received in this session (estimate)")
     } else {
@@ -119,10 +135,10 @@ fn format_header_usage(usage: &Value, is_portuguese: bool) -> Option<(SharedStri
     Some((displayed_usage.into(), format!("{hint}: {tokens}").into()))
 }
 
-fn compact_rounded_tokens(value: f64, is_portuguese: bool) -> String {
+fn compact_rounded_tokens(value: f64, ui_locale: &'static str) -> String {
     use crate::design::format::{COMPACT_UNIT_PROMOTION_THRESHOLD, compact_unit, decimal_tenth, format_compact_suffix};
 
-    let locale = if is_portuguese { "pt" } else { "en" };
+    let locale = ui_locale;
     match compact_unit(value, COMPACT_UNIT_PROMOTION_THRESHOLD, false) {
         Some((scale, english, portuguese)) => {
             let scaled = decimal_tenth(value / scale, locale);
@@ -132,14 +148,9 @@ fn compact_rounded_tokens(value: f64, is_portuguese: bool) -> String {
     }
 }
 
-fn usd_from_rounded_cents(value: f64, is_portuguese: bool) -> String {
+fn usd_from_rounded_cents(value: f64, ui_locale: &'static str) -> String {
     let cents = (value.max(0.) * CENTS_PER_DOLLAR as f64).round() as u64;
-    let mut whole = (cents / CENTS_PER_DOLLAR).to_string();
-    let (group, point, symbol) = if is_portuguese { ('.', ',', "US$\u{a0}") } else { (',', '.', "$") };
-    for at in (1..whole.len()).rev().skip(2).step_by(3) {
-        whole.insert(at, group);
-    }
-    format!("{symbol}{whole}{point}{:02}", cents % CENTS_PER_DOLLAR)
+    crate::design::format::usd(cents as f64 / CENTS_PER_DOLLAR as f64, ui_locale, 2)
 }
 
 pub struct AgentHeader {
@@ -233,6 +244,7 @@ fn usage_label(displayed_usage: SharedString, hint: SharedString, theme: &Theme)
         .flex_shrink_0()
         .font_family(theme.mono.clone())
         .text_size(theme.text_xs.size)
+        .line_height(theme.text_xs.line)
         .text_color(theme.subtle)
         .tooltip(tooltip(hint))
         .child(displayed_usage)
@@ -244,20 +256,25 @@ fn context_ring(meter: ContextMeter, theme: &Theme) -> Stateful<Div> {
         ContextPressure::Warning => theme.warning,
         ContextPressure::Critical => theme.error,
     };
+    let caption = format!("{:.0}% · {}", meter.percent, meter.remaining);
     div()
         .id("context-meter")
         .flex_shrink_0()
-        .size(theme.control.xs)
+        .h(theme.control.xs)
+        .px(px(4.))
+        .gap(px(4.))
+        .rounded(theme.radius_md)
+        .bg(theme.raised)
         .flex()
         .items_center()
-        .justify_center()
         .tooltip(tooltip(meter.hint.clone()))
         .child(ProgressCircle::new("context-ring").value(meter.percent).color(color).accessibility_label(meter.hint).size(theme.icon.sm))
+        .child(div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.muted).child(caption))
 }
 
 impl AgentHeader {
     fn locale(&self) -> &'static str {
-        if self.state.is_portuguese { "pt" } else { "en" }
+        self.state.ui_locale
     }
 
     fn sidebar_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -306,7 +323,7 @@ impl AgentHeader {
         let call_menu_label = pick(locale, "Quem atende a ligação", "Who answers the call");
         let ring = crate::design::kit::focus_ring(theme);
         let engine_chip = Chip::new("call-who", theme, theme.muted)
-            .w(px(16.))
+            .w(theme.icon.md)
             .ml(px(-2.))
             .px(px(0.))
             .justify_center()
@@ -444,7 +461,7 @@ impl Render for AgentHeader {
         let preview = cx.try_global::<PreviewState>().copied().unwrap_or_default();
         div()
             .w_full()
-            .h(px(AGENT_HEADER_HEIGHT))
+            .h(theme.control.lg)
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -467,38 +484,50 @@ impl Render for AgentHeader {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextPressure, compact_rounded_tokens, context_meter, usd_from_rounded_cents};
+    use super::{ContextPressure, compact_rounded_tokens, context_meter, format_header_usage, usd_from_rounded_cents};
     use serde_json::json;
 
     #[test]
     fn context_meter_needs_both_numbers_and_colours_by_range() {
-        let meter = |used_tokens: u32, is_portuguese| context_meter(&json!({"contextTokens": used_tokens, "contextWindow": 200_000}), is_portuguese).unwrap();
-        let normal = meter(124_000, true);
+        let meter = |used_tokens: u32, ui_locale| context_meter(&json!({"contextTokens": used_tokens, "contextWindow": 200_000}), ui_locale).unwrap();
+        let normal = meter(124_000, "pt");
         assert_eq!((normal.percent, normal.level), (62., ContextPressure::Normal));
-        assert_eq!(normal.hint.as_ref(), "Contexto: 124\u{a0}mil de 200\u{a0}mil (62%)");
-        assert_eq!(meter(124_000, false).hint.as_ref(), "Context: 124K of 200K (62%)");
-        assert_eq!(meter(139_999, false).level, ContextPressure::Normal);
-        assert_eq!(meter(140_000, false).level, ContextPressure::Warning);
-        assert_eq!(meter(180_000, false).level, ContextPressure::Warning);
-        assert_eq!(meter(180_001, false).level, ContextPressure::Critical);
-        assert_eq!(meter(250_000, false).percent, 100.);
+        assert_eq!(normal.hint.as_ref(), "Contexto · 124\u{a0}mil de 200\u{a0}mil tokens usados (62%) · 76\u{a0}mil livres");
+        assert_eq!(meter(124_000, "en").hint.as_ref(), "Context · 124K of 200K tokens used (62%) · 76K left");
+        assert_eq!(meter(139_999, "en").level, ContextPressure::Normal);
+        assert_eq!(meter(140_000, "en").level, ContextPressure::Warning);
+        assert_eq!(meter(180_000, "en").level, ContextPressure::Warning);
+        assert_eq!(meter(180_001, "en").level, ContextPressure::Critical);
+        let over = meter(250_000, "en");
+        assert_eq!(over.percent, 100.);
+        assert_eq!(over.remaining.as_ref(), "0 left");
+        assert_eq!(normal.remaining.as_ref(), "76\u{a0}mil livres");
+        assert_eq!(meter(0, "en").remaining.as_ref(), "200K left");
         let estimate = json!({"contextTokens": 1000, "contextWindow": 2000, "estimated": true});
-        assert!(context_meter(&estimate, true).unwrap().hint.ends_with(", estimativa"));
-        assert!(context_meter(&estimate, false).unwrap().hint.ends_with(", estimate"));
-        for missing in [json!({"contextTokens": 1}), json!({"contextWindow": 1}), json!({"contextTokens": 1, "contextWindow": 0})] {
-            assert!(context_meter(&missing, false).is_none(), "{missing}");
+        assert!(context_meter(&estimate, "pt").unwrap().hint.ends_with(" (estimativa)"));
+        assert!(context_meter(&estimate, "en").unwrap().hint.ends_with(" (estimate)"));
+        for missing in [json!({"contextTokens": 1}), json!({"contextWindow": 1}), json!({"contextTokens": 1, "contextWindow": 0}), json!({"contextTokens": -1, "contextWindow": 200_000})] {
+            assert!(context_meter(&missing, "en").is_none(), "{missing}");
         }
     }
 
     #[test]
+    fn partial_usage_displays_only_reported_counts() {
+        let (displayed, hint) = format_header_usage(&json!({"outputTokens": 12}), "en").unwrap();
+        assert_eq!(displayed.as_ref(), "↓12");
+        assert!(hint.ends_with("↓12"));
+        assert!(format_header_usage(&json!({"inputTokens": -1, "contextWindow": 200}), "en").is_none());
+    }
+
+    #[test]
     fn formats_token_counts_and_us_dollars_in_both_locales() {
-        assert_eq!(compact_rounded_tokens(48_210., false), "48.2K");
-        assert_eq!(compact_rounded_tokens(48_210., true), "48,2\u{a0}mil");
-        assert_eq!(compact_rounded_tokens(6_000., false), "6K");
-        assert_eq!(compact_rounded_tokens(999., false), "999");
-        assert_eq!(compact_rounded_tokens(999_999., false), "1M");
-        assert_eq!(usd_from_rounded_cents(0.94, false), "$0.94");
-        assert_eq!(usd_from_rounded_cents(1_234_567.5, true), "US$\u{a0}1.234.567,50");
-        assert_eq!(usd_from_rounded_cents(100., false), "$100.00");
+        assert_eq!(compact_rounded_tokens(48_210., "en"), "48.2K");
+        assert_eq!(compact_rounded_tokens(48_210., "pt"), "48,2\u{a0}mil");
+        assert_eq!(compact_rounded_tokens(6_000., "en"), "6K");
+        assert_eq!(compact_rounded_tokens(999., "en"), "999");
+        assert_eq!(compact_rounded_tokens(999_999., "en"), "1M");
+        assert_eq!(usd_from_rounded_cents(0.94, "en"), "$0.94");
+        assert_eq!(usd_from_rounded_cents(1_234_567.5, "pt"), "US$\u{a0}1.234.567,50");
+        assert_eq!(usd_from_rounded_cents(100., "en"), "$100.00");
     }
 }

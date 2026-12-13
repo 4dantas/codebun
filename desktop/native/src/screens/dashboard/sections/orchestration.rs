@@ -11,14 +11,14 @@ impl DashboardPainter<'_> {
                 .child(self.note(self.translate("Nenhuma tarefa delegada neste período", "No delegated tasks in this period")));
         } else {
             let rows = orchestration.by_engine.iter().map(|engine_row| self.delegation_engine_row(engine_row));
-            body = body.child(div().flex().flex_col().gap(px(10.)).children(rows));
+            body = body.child(div().flex().flex_col().gap(px(12.)).children(rows));
         }
         let extra = self.session_metrics(snapshot);
         if !extra.is_empty() {
             body = body.child(
                 div()
                     .text_step(theme.text_xs)
-                    .pt(px(10.))
+                    .pt(px(12.))
                     .border_t_1()
                     .border_color(theme.line_subtle)
                     .flex()
@@ -45,7 +45,7 @@ impl DashboardPainter<'_> {
         div()
             .grid()
             .grid_cols(5)
-            .gap(px(10.))
+            .gap(px(12.))
             .child(self.stat_card(StatCard::new(
                 "Network",
                 theme.accent,
@@ -61,13 +61,13 @@ impl DashboardPainter<'_> {
             )
             .hint(self.translate("Taxa de conclusão", "Completion rate"))))
             .child(self.stat_card(
-                StatCard::new("Clock", theme.info, self.translate("Duração", "Duration"), format_rounded_duration(delegates.average_ms()))
+                StatCard::new("Clock", theme.muted, self.translate("Duração", "Duration"), format_rounded_duration(delegates.average_ms()))
                     .hint(self.translate("Duração média", "Average duration"))
                     .detail(Some(self.translate("em média", "on average").to_owned())),
             ))
             .child(self.stat_card(StatCard::new(
                 "Pencil",
-                theme.warning,
+                theme.muted,
                 self.translate("Com edição", "With edits"),
                 format_integer(delegates.editing as f64, locale),
             )))
@@ -118,7 +118,7 @@ impl DashboardPainter<'_> {
         let mut figures = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(figure("total", "Network", "Total", total, theme.subtle))
             .child(figure("done", "CheckCircle2", done, outcomes.completed.to_string(), theme.success));
         for (count, key, name, label, color) in [

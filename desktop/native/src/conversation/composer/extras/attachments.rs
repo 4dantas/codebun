@@ -1,5 +1,6 @@
 use crate::shell::screen_requests::ScreenRequest;
 use crate::design::kit;
+use crate::conversation::media::Media;
 use super::*;
 
 const PICTURE_CORNER_BUTTON_GAP: f32 = 8.;
@@ -131,7 +132,7 @@ impl Composer {
     }
 
     fn snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale: &'static str = if self.view.locale == "pt" { "pt" } else { "en" };
+        let locale: &'static str = crate::design::i18n::detect_locale(&self.view.locale);
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(8, 14));
         let composer = cx.entity().downgrade();
         let origin = self.view.conversation.clone();
@@ -319,8 +320,8 @@ impl Composer {
         let preview = self.open_attachment_preview(theme);
         Some(
             div()
-                .px(px(10.))
-                .pt(px(10.))
+                .px(px(8.))
+                .pt(px(8.))
                 .child(
                     div()
                         .id("context-count")
@@ -328,7 +329,9 @@ impl Composer {
                         .flex()
                         .items_center()
                         .gap(px(4.))
+                        .font_family(theme.mono.clone())
                         .text_size(theme.text_xs.size)
+                        .line_height(theme.text_xs.line)
                         .text_color(theme.subtle)
                         .child(icon("Paperclip", theme.icon.xs))
                         .child(count.to_string())
@@ -365,19 +368,30 @@ impl Composer {
             .on_click(cx.listener(move |this, _, window, cx| this.preview(&open, window, cx)));
         face = if picture {
             face.px(px(0.)).justify_center().size_full().child(
-                img(std::path::PathBuf::from(path)).size(picture_size - px(2.)).rounded(theme.radius).object_fit(ObjectFit::Cover),
+                img(std::path::PathBuf::from(&path)).size(picture_size - px(2.)).rounded(theme.radius).object_fit(ObjectFit::Cover),
             )
         } else {
             let mut label = div().flex().flex_col().min_w_0().max_w(px(200.)).child(
-                div().truncate().font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.fg).child(name),
+                div().truncate().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line)
+                    .text_color(theme.fg).child(name.clone()),
             );
             if excerpt {
                 label = label.child(
-                    div().text_size(theme.text_xs.size).child(file_size(field(item, "text").len(), locale)),
+                    div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line)
+                        .child(file_size(field(item, "text").len(), locale)),
                 );
             }
-            let glyph = if folder { "Folder" } else if excerpt { "ClipboardList" } else { "FileText" };
-            face.child(icon(glyph, theme.icon.sm)).child(label)
+            let glyph = if folder || excerpt {
+                kit::icon(if folder { "Folder" } else { "ClipboardList" }, theme.icon.sm, theme.muted)
+            } else {
+                kit::file_icon(&name, theme.icon.sm, theme)
+            };
+            face.child(glyph).child(label)
+        };
+        let face = if kind == "file" && !folder {
+            Media::new(&self.model, &path).with_menu(face)
+        } else {
+            face.into_any_element()
         };
         let small = |part: &str, glyph: &str, label: &'static str| {
             kit::icon_button(key(part), glyph, label, theme).rounded_full()
@@ -391,7 +405,7 @@ impl Composer {
             .border_color(theme.line)
             .bg(theme.raised)
             .text_color(theme.muted)
-            .map(|chip| if picture { chip.size(picture_size) } else { chip.h(px(40.)).pr(px(4.)) })
+            .map(|chip| if picture { chip.size(picture_size) } else { chip.h(theme.control.lg).pr(px(4.)) })
             .child(face);
         if excerpt {
             let id = id.clone();
@@ -430,7 +444,9 @@ impl Composer {
         let locale = self.view.locale.as_str();
         let (id, content) = self.extras.open_preview.as_ref()?;
         let item = self.attachments.iter().find(|item| field(item, "id") == id)?;
-        let note = |text: SharedString, color: Hsla| div().text_size(theme.text_sm.size).text_color(color).child(text);
+        let note = |text: SharedString, color: Hsla| {
+            div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(color).child(text)
+        };
         let mut body = div().mt(px(8.)).rounded(theme.radius).bg(theme.app).p(px(12.));
         let name = field(item, "name").to_owned();
         let file = field(item, "kind") == "file";
@@ -441,7 +457,8 @@ impl Composer {
                 .items_center()
                 .gap(px(6.))
                 .child(
-                    div().min_w_0().truncate().font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.muted)
+                    div().min_w_0().truncate().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line)
+                        .text_color(theme.muted)
                         .child(if file { field(item, "path").to_owned() } else { name.clone() }),
                 )
                 .when(file, |head| {
@@ -460,9 +477,15 @@ impl Composer {
                 }),
         );
         Some(match content {
-            Preview::Image => body.child(
-                img(std::path::PathBuf::from(field(item, "path"))).max_h(px(192.)).max_w_full(),
-            ),
+            Preview::Image => {
+                let path = field(item, "path");
+                let media = Media::new(&self.model, path);
+                let zoom = media.clone();
+                let picture = div().id("draft-picture").cursor_pointer().w_full().h(px(192.)).flex().items_center().justify_center()
+                    .child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::ScaleDown))
+                    .on_click(move |_, window, cx| zoom.open_image(window, cx));
+                body.child(media.with_menu(picture))
+            }
             Preview::Loading => body.child(note(pick(locale, "Carregando prévia", "Loading preview").into(), theme.muted)),
             Preview::Binary => body.child(note(
                 pick(locale, "Arquivo binário: prévia de texto indisponível.", "Binary file: text preview unavailable.").into(),
@@ -503,6 +526,7 @@ fn pending_chip(pending: &Pending, theme: &Theme) -> Div {
             .border_color(theme.line)
             .font_family(theme.mono.clone())
             .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
             .text_color(theme.subtle)
             .child(icon("loader-circle", theme.icon.xs))
             .child(truncated(pending.name.clone()))

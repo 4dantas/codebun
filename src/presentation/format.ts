@@ -1,7 +1,8 @@
 import { coreLocale } from "../i18n/core";
 import type { Locale } from "../i18n";
 
-export const localeTag = (locale: Locale = coreLocale()) => (locale === "pt" ? "pt-BR" : "en-US");
+const localeTags: Record<Locale, string> = { pt: "pt-BR", en: "en-US", es: "es-ES", fr: "fr-FR" };
+export const localeTag = (locale: Locale = coreLocale()) => localeTags[locale];
 
 const cache = new Map<string, Intl.DateTimeFormat | Intl.NumberFormat | Intl.RelativeTimeFormat>();
 function cachedFormatter<T>(kind: string, locale: Locale, options: object, createFormatter: (tag: string) => T): T {

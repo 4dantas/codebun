@@ -7,7 +7,7 @@ export const voiceDefaults: VoiceSettings = {
   tones: true,
   toneLevel: 0.12,
   sensitivity: 0.004,
-  silenceMs: 1100,
+  silenceMs: 800,
   language: "auto",
   detail: "short",
 };

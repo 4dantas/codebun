@@ -15,18 +15,18 @@ import { localeTag } from "../../../../src/presentation/format";
 
 let bridge: Bridge;
 let snapshot: Snapshot;
-let workspaceId: string | undefined;
 let rows: Message[] = [];
 const snapshotListeners = new Set<() => void>();
 const transcriptListeners = new Set<() => void>();
 
 function applySnapshot(next: SnapshotDelta, replace = false) {
   if (!snapshot && !next.version) return;
+  const previousConversation = snapshot?.conversation;
   snapshot = mergeSnapshot(replace ? undefined : snapshot, next);
-  const nextWorkspace = snapshot.conversation?.workspace?.id;
-  const changedWorkspace = !!workspaceId && workspaceId !== nextWorkspace;
-  workspaceId = nextWorkspace;
-  if (changedWorkspace) {
+  const conversation = snapshot.conversation;
+  if (previousConversation &&
+      (previousConversation.id !== conversation?.id ||
+        previousConversation.workspace?.id !== conversation?.workspace?.id)) {
     rows = [];
     for (const listener of transcriptListeners) listener();
   }
@@ -51,6 +51,17 @@ function lowerBound(sortedRows: readonly Message[], id: number) {
   return low;
 }
 
+function isSameMessage(previous: Message | undefined, next: Message) {
+  return previous?.id === next.id &&
+    previous.text === next.text &&
+    previous.conversationId === next.conversationId &&
+    previous.actorId === next.actorId &&
+    previous.role === next.role &&
+    previous.engine === next.engine &&
+    previous.recordedAt === next.recordedAt &&
+    JSON.stringify(previous.sender) === JSON.stringify(next.sender);
+}
+
 export function mergeTranscript(
   heldRows: readonly Message[],
   delta: TranscriptDelta,
@@ -66,11 +77,7 @@ export function mergeTranscript(
     if (row.id < firstVisibleMessageId) continue;
     const current = next ?? heldRows;
     const position = lowerBound(current, row.id);
-    if (
-      current[position]?.id === row.id &&
-      current[position]?.text === row.text
-    )
-      continue;
+    if (isSameMessage(current[position], row)) continue;
     next ??= heldRows.slice();
     if (next[position]?.id === row.id) next[position] = row;
     else next.splice(position, 0, row);

@@ -1,5 +1,5 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ use crate::design::kit;
 pub(crate) use crate::design::kit::segmented;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
+use crate::screens::{git::section_label, settings::ui};
 
 pub fn tone(tone: Tone, theme: &Theme) -> Hsla {
     match tone {
@@ -48,10 +49,8 @@ pub fn mono_xs(theme: &Theme) -> Div {
 
 pub fn badge(label: impl Into<SharedString>, kind: Tone, theme: &Theme) -> Div {
     let color = if kind == Tone::Neutral { theme.muted } else { tone(kind, theme) };
-    kit::badge_pill(color, color.opacity(0.14), theme)
+    ui::badge(label, color, theme)
         .font_family(theme.mono.clone())
-        .line_height(theme.text_xs.line)
-        .child(label.into())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,7 +68,7 @@ pub fn button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let button = Button::new(id).label(label.into()).small().flex_shrink_0().disabled(!enabled).on_click(on_click);
+    let button = kit::small_button(id, label).flex_shrink_0().disabled(!enabled).on_click(on_click);
     let button = match variant {
         Variant::Primary => button.primary(),
         Variant::Secondary => button,
@@ -162,14 +161,7 @@ pub fn disclosure(
 }
 
 pub fn section_header(title: &'static str, count: Option<usize>, theme: &Theme) -> Div {
-    row()
-        .min_h(theme.control.sm)
-        .px(px(4.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(title)
-        .children(count.map(|count| {
-            text_sm(theme).font_family(theme.mono.clone()).text_color(theme.muted).child(count.to_string())
-        }))
+    section_label(title, count, theme).min_h(theme.control.sm).px(px(4.))
 }
 
 pub fn run<V: 'static>(
@@ -207,26 +199,12 @@ pub fn limit_stepper(
     let value = number(format!("/limits/{limit}"));
     let min = number(format!("/limitRange/{limit}/min"));
     let max = number(format!("/limitRange/{limit}/max"));
-    let (control_size, glyph_size) = (theme.control.xs, theme.icon.xs);
-    let step = |index: usize, glyph: &str, label: &'static str, next: i64| {
+    let step = |index: usize, glyph: &'static str, label: &'static str, next: i64| {
         let model = model.clone();
         let enabled = next >= min && next <= max;
-        let hover = theme.active;
-        div()
-            .id((limit, index))
-            .size(control_size)
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .tooltip(crate::design::key_badge::tooltip(label))
-            .map(|this| match enabled {
-                true => this.cursor_pointer().hover(move |style| style.bg(hover)).on_click(move |_, window, cx| {
-                    fire(&model, "setLimits", json!({ limit: next }), window, cx)
-                }),
-                false => this.opacity(0.4),
-            })
-            .child(kit::icon(glyph, glyph_size, theme.fg))
+        kit::disabled_icon_button(kit::IconButton::new((limit, index), glyph, label, theme), !enabled, move |_, window, cx| {
+            fire(&model, "setLimits", json!({ limit: next }), window, cx)
+        })
     };
     div()
         .flex()
@@ -235,6 +213,6 @@ pub fn limit_stepper(
         .rounded_full()
         .bg(theme.hover)
         .child(step(0, "Minus", pick(locale, "Diminuir", "Decrease"), value - 1))
-        .child(div().w(theme.control.sm).flex().justify_center().font_family(theme.mono.clone()).child(value.to_string()))
+        .child(text_sm(theme).w(theme.control.sm).flex().justify_center().font_family(theme.mono.clone()).child(value.to_string()))
         .child(step(1, "Plus", pick(locale, "Aumentar", "Increase"), value + 1))
 }

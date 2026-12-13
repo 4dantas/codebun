@@ -1,9 +1,10 @@
 mod annotation;
 mod file_recovery;
 mod resources;
+mod snippets;
 
 use crate::design::kit;
-use std::path::PathBuf;
+use crate::conversation::media::{ImageViewer, Media};
 use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,7 +16,7 @@ use crate::conversation::composer::{AttachmentAnnotationEvent, Composer};
 use crate::conversation::chat::browser::BrowserView;
 use crate::conversation::chat::changes::{ChangesEvent, SessionChanges};
 use crate::conversation::chat::links::FileLink;
-use crate::conversation::chat::markdown::document_view;
+use crate::conversation::chat::markdown::{MarkdownDocument, source_view};
 use crate::conversation::agent::context::{basename, field, is_image};
 use crate::conversation::bars::BtwPanel;
 use crate::design::i18n::pick;
@@ -30,7 +31,7 @@ use crate::design::theme::Theme;
 enum Body {
     Loading,
     Document(AnyView),
-    Image,
+    Image(Entity<ImageViewer>),
     Text(SharedString),
     Note(SharedString),
 }
@@ -44,6 +45,7 @@ struct Item {
 }
 
 const MIN_CHAT_WIDTH: Pixels = px(360.);
+const COMPACT_PREVIEW_WIDTH: Pixels = px(440.);
 const STACKED_PANEL_HEIGHT_FRACTION: f32 = 0.44;
 
 fn has_source_view(path: &str) -> bool {
@@ -89,6 +91,7 @@ fn fenced(path: &str, text: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Resources,
+    Snippet,
     Changes,
     Browser,
     Preview,
@@ -102,6 +105,7 @@ pub struct ChatSide {
     changes: Entity<SessionChanges>,
     browser: Entity<BrowserView>,
     section: Option<Section>,
+    snippet: Option<snippets::Snippet>,
     resources: resources::ResourceLibrary,
     composer: Entity<Composer>,
     annotations: Vec<annotation::ImageAnnotation>,
@@ -127,6 +131,7 @@ impl ChatSide {
                     this.resources = resources::ResourceLibrary::default();
                     this.section = Some(Section::Resources);
                     this.items.clear();
+                    this.snippet = None;
                     this.annotations.clear();
                     this.has_changes_tab = false;
                     this.has_browser_tab = false;
@@ -146,6 +151,14 @@ impl ChatSide {
                     this.changed(cx);
                 }
                 this.sync_panel_visibility(cx);
+            }
+            ModelEvent::Other(name, payload) if name == "agent:snippet" => {
+                if field(payload, "conversationId") == this.conversation && model.read(cx).store.ui.view == "agent"
+                    && let Some(snippet) = snippets::Snippet::open(payload, &model, window, cx)
+                {
+                    this.snippet = Some(snippet);
+                    this.activate(Section::Snippet, cx);
+                }
             }
             ModelEvent::Other(name, payload) if name == "agent:file" => this.follow(payload, false, window, cx),
             ModelEvent::Other(name, payload) if name == "whiteboardRequest" => whiteboard::accept_drawing_request(&this.model, payload, cx),
@@ -194,6 +207,7 @@ impl ChatSide {
             annotations: Vec::new(),
             has_changes_tab: false,
             has_browser_tab: false,
+            snippet: None,
             items: Vec::new(),
             active: 0,
             open: false,
@@ -254,6 +268,7 @@ impl ChatSide {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.active = self.active.min(self.items.len().saturating_sub(1));
         let available = [
+            (Section::Snippet, self.snippet.is_some()),
             (Section::Preview, !self.items.is_empty()),
             (Section::Whiteboard, whiteboard::docked(&self.model, cx).is_some()),
             (Section::Changes, self.has_changes_tab),
@@ -353,7 +368,7 @@ impl ChatSide {
             }
             Some(Body::Document(view))
         } else if is_image(&path) {
-            Some(Body::Image)
+            Some(Body::Image(ImageViewer::from_media(Media::new(&self.model, &path), cx)))
         } else {
             None
         };
@@ -378,7 +393,10 @@ impl ChatSide {
                     Ok(file) if file["binary"] == true => Body::Note(
                         pick(&locale, "Arquivo binário: prévia de texto indisponível.", "Binary file: text preview unavailable.").into(),
                     ),
-                    Ok(file) if is_markdown(&path) => Body::Text(field(&file, "text").to_owned().into()),
+                    Ok(file) if is_markdown(&path) => {
+                        let document = MarkdownDocument::open(&path, field(&file, "text"), &this.model, cx);
+                        Body::Document(document.into())
+                    }
                     Ok(file) => Body::Text(fenced(&path, field(&file, "text")).into()),
                     Err(error) => Body::Note(error.into()),
                 };
@@ -460,18 +478,20 @@ impl ChatSide {
         let locale = self.model.read(cx).store.locale().to_owned();
         let locale = locale.as_str();
         let tabs = self.panel_tabs(locale, theme, cx);
+        let wide = BtwPanel::wide(window, theme);
+        let width = self.panel_width(window, cx);
+        let is_compact = wide && !self.maximized && width < COMPACT_PREVIEW_WIDTH;
         let section = match (self.section, self.items.get(self.active)) {
             (Some(Section::Resources), _) => self.resource_home(locale, theme, cx).into_any_element(),
-            (Some(Section::Preview), Some(item)) => self.preview(item, locale, theme, cx).into_any_element(),
+            (Some(Section::Preview), Some(_)) => self.preview(is_compact, locale, theme, cx).into_any_element(),
+            (Some(Section::Snippet), _) => self.snippet.as_ref().map_or_else(|| Empty.into_any_element(), |snippet| snippet.body.clone().into_any_element()),
             (Some(Section::Browser), _) => self.browser.clone().into_any_element(),
             (Some(Section::Whiteboard), _) => whiteboard::docked(&self.model, cx).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element),
             (Some(Section::Annotation(board_id)), _) => self.annotation_panel(board_id, locale, theme, cx).into_any_element(),
             (Some(Section::Changes), _) => self.changes.clone().into_any_element(),
             _ => Empty.into_any_element(),
         };
-        let wide = BtwPanel::wide(window, theme);
         let height = px(self.width).min(window.viewport_size().height * STACKED_PANEL_HEIGHT_FRACTION);
-        let width = self.panel_width(window, cx);
         div()
             .flex_shrink_0()
             .flex()
@@ -483,20 +503,13 @@ impl ChatSide {
                 (false, false) => panel.w_full().h(height).border_b_1().border_color(theme.line_subtle),
             })
             .child(tabs)
-            .child(div().mx(px(10.)).h(px(1.)).flex_shrink_0().bg(theme.line_subtle))
             .child(div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(section))
     }
 
-    fn preview(&self, item: &Item, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let store = &self.model.read(cx).store;
-        let roots: Vec<String> = store
-            .snapshot
-            .pointer("/conversation/workspace/folders")
-            .and_then(Value::as_array)
-            .map(|folders| folders.iter().filter_map(|f| f["path"].as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
-        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
-        let header = self.preview_header(&roots, locale, theme, cx);
+    fn preview(&self, is_compact: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let item = &self.items[self.active];
+        let title = (!is_compact || !has_source_view(&item.path)).then(|| self.preview_title(item, theme, cx));
+        let header = Media::new(&self.model, &item.path).with_menu(self.preview_header(title, locale, theme, cx).id("preview-header"));
         let body = self.preview_body(item, locale, theme);
         div()
             .size_full()
@@ -506,19 +519,24 @@ impl ChatSide {
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))
     }
 
-    fn preview_header(&self, roots: &[&str], locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let item = &self.items[self.active];
-        let name = basename(&item.path).to_owned();
-        let (path, line) = (item.path.clone(), item.line);
-        let button = |id: &'static str, glyph: &str, label: &'static str| kit::icon_button(id, glyph, label, theme);
-
-        let title = div()
+    fn preview_title(&self, item: &Item, theme: &Theme, cx: &App) -> Div {
+        let store = &self.model.read(cx).store;
+        let roots: Vec<&str> = store
+            .snapshot
+            .pointer("/conversation/workspace/folders")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|folder| folder["path"].as_str())
+            .collect();
+        let name = basename(&item.path);
+        div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(10.))
-            .child(file_icon(&name, theme.icon.md, theme))
+            .gap(px(8.))
+            .child(file_icon(name, theme.icon.md, theme))
             .child(
                 div()
                     .flex()
@@ -531,7 +549,7 @@ impl ChatSide {
                             .line_height(theme.text_sm.line)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg)
-                            .child(name.clone()),
+                            .child(name.to_owned()),
                     )
                     .child(
                         div()
@@ -539,9 +557,16 @@ impl ChatSide {
                             .text_size(theme.text_xs.size)
                             .line_height(theme.text_xs.line)
                             .text_color(theme.subtle)
-                            .child(folder(&item.path, roots)),
+                            .child(folder(&item.path, &roots)),
                     ),
-            );
+            )
+    }
+
+    fn preview_header(&self, title: Option<Div>, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let item = &self.items[self.active];
+        let (path, line) = (item.path.clone(), item.line);
+        let button = |id: &'static str, glyph: &str, label: &'static str| kit::icon_button(id, glyph, label, theme);
+        let is_compact = title.is_none();
         let switch = has_source_view(&item.path).then(|| {
             let view = cx.entity();
             segmented(
@@ -552,6 +577,11 @@ impl ChatSide {
                 move |code, _, cx| view.update(cx, |this, cx| this.set_code(code, cx)),
             )
         });
+        let contents = match &item.body {
+            Body::Document(view) if !item.code => view.clone().downcast::<MarkdownDocument>().ok()
+                .map(|document| document.read(cx).contents_button(cx)),
+            _ => None,
+        };
         let attachment_path = item.path.clone();
         let attach = button("preview-attach", "Paperclip", pick(locale, "Anexar ao rascunho", "Attach to draft"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -559,7 +589,7 @@ impl ChatSide {
                     "conversationId": this.conversation, "path": attachment_path,
                 }), cx);
             }));
-        let copy = (!matches!(item.body, Body::Image | Body::Note(_)) && !is_pdf(&item.path)).then(|| {
+        let copy = (!matches!(item.body, Body::Image(_) | Body::Note(_)) && !is_pdf(&item.path)).then(|| {
             let (glyph, label) =
                 if self.copied { ("Check", pick(locale, "Copiado", "Copied")) } else { ("Copy", pick(locale, "Copiar conteúdo", "Copy contents")) };
             button("preview-copy", glyph, label).on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
@@ -569,11 +599,15 @@ impl ChatSide {
             .flex_shrink_0()
             .items_center()
             .gap(px(6.))
-            .h(px(52.))
-            .pl(px(14.))
+            .h(if is_compact { theme.control.lg } else { theme.control.lg + theme.text_xs.line })
+            .border_b_1()
+            .border_color(theme.line_subtle)
+            .pl(px(12.))
             .pr(px(8.))
-            .child(title)
+            .children(title)
             .children(switch)
+            .children(contents)
+            .when(is_compact, |header| header.child(div().flex_1()))
             .child(div().flex().flex_shrink_0().items_center().gap(px(2.)).child(attach).children(copy)
                 .child(button("preview-open", "ExternalLink", pick(locale, "Abrir em Arquivos", "Open in Files")).on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -591,18 +625,20 @@ impl ChatSide {
     }
 
     fn panel_tabs(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let snippet = self.snippet.as_ref().map(|snippet| self.section_tab(Section::Snippet, snippet.icon, snippet.title(locale), theme, cx));
         let changes = self.has_changes_tab.then(|| self.section_tab(Section::Changes, "GitCompareArrows", pick(locale, "Alterações", "Changes"), theme, cx));
         let browser = self.has_browser_tab.then(|| self.section_tab(Section::Browser, "Globe", pick(locale, "Navegador", "Browser"), theme, cx));
         let board = whiteboard::docked(&self.model, cx).is_some().then(|| self.section_tab(Section::Whiteboard, "PenTool", pick(locale, "Quadro", "Whiteboard"), theme, cx));
-        let files: Vec<Stateful<Div>> = (0..self.items.len()).map(|index| self.file_tab(index, locale, theme, cx)).collect();
+        let files: Vec<AnyElement> = (0..self.items.len()).map(|index| self.file_tab(index, locale, theme, cx)).collect();
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap(px(4.))
-            .py(px(8.))
-            .pr(px(8.))
-            .pl(px(8.))
+            .h(theme.control.lg)
+            .px(px(8.))
+            .border_b_1()
+            .border_color(theme.line_subtle)
             .child(kit::focusable_choice(
                 panel_tab("panel-resources".into(), self.section == Some(Section::Resources), theme)
                     .px(px(8.))
@@ -618,8 +654,9 @@ impl ChatSide {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.))
-                    .px(px(10.))
+                    .px(px(8.))
                     .overflow_x_scroll()
+                    .children(snippet)
                     .children(changes)
                     .children(browser)
                     .children(board)
@@ -632,6 +669,7 @@ impl ChatSide {
     fn section_tab(&self, section: Section, glyph: &str, label: impl Into<SharedString>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let id: SharedString = match section {
             Section::Resources => "panel-resources".into(),
+            Section::Snippet => "panel-snippet".into(),
             Section::Changes => "panel-changes".into(),
             Section::Browser => "panel-browser".into(),
             Section::Preview => "panel-preview".into(),
@@ -659,6 +697,7 @@ impl ChatSide {
 
     fn close_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         match section {
+            Section::Snippet => self.snippet = None,
             Section::Changes => self.has_changes_tab = false,
             Section::Browser => {
                 self.has_browser_tab = false;
@@ -671,9 +710,9 @@ impl ChatSide {
         self.changed(cx);
     }
 
-    fn file_tab(&self, index: usize, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn file_tab(&self, index: usize, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let name = basename(&self.items[index].path).to_owned();
-        panel_tab(("preview-tab", index).into(), self.section == Some(Section::Preview) && index == self.active, theme)
+        let tab = panel_tab(("preview-tab", index).into(), self.section == Some(Section::Preview) && index == self.active, theme)
             .pl(px(8.))
             .pr(px(2.))
             .child(file_icon(&name, theme.icon.sm, theme))
@@ -687,7 +726,8 @@ impl ChatSide {
                     cx.stop_propagation();
                     this.close(index, cx);
                 },
-            )))
+            )));
+        Media::new(&self.model, &self.items[index].path).with_menu(tab)
     }
 
     fn panel_controls(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -716,9 +756,9 @@ impl ChatSide {
         let text_view = |text: String| {
             div()
                 .size_full()
-                .p(px(14.))
+                .p(px(12.))
                 .text_size(theme.text_sm.size)
-                .child(document_view(SharedString::from(format!("preview:{}", item.path)), text.into(), &self.model).scrollable(true))
+                .child(source_view(SharedString::from(format!("source:{}", item.path)), text.into(), &self.model).scrollable(true))
                 .into_any_element()
         };
         match (&item.body, item.code, &item.source) {
@@ -726,14 +766,7 @@ impl ChatSide {
             (_, true, None) | (Body::Loading, _, _) => note(pick(locale, "Carregando…", "Loading…").into(), theme).into_any_element(),
             (Body::Note(text), _, _) => note(text.clone(), theme).into_any_element(),
             (Body::Document(view), _, _) => div().size_full().child(view.clone()).into_any_element(),
-            (Body::Image, _, _) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(px(12.))
-                .child(img(PathBuf::from(&item.path)).max_w_full().max_h_full().object_fit(ObjectFit::ScaleDown))
-                .into_any_element(),
+            (Body::Image(viewer), _, _) => viewer.clone().into_any_element(),
             (Body::Text(text), _, _) => text_view(text.to_string()),
         }
     }
@@ -763,7 +796,7 @@ fn panel_tab(id: ElementId, is_active: bool, theme: &Theme) -> Stateful<Div> {
 }
 
 fn note(text: SharedString, theme: &Theme) -> Div {
-    div().p(px(16.)).text_size(theme.text_sm.size).text_color(theme.muted).child(text)
+    div().p(px(16.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(text)
 }
 
 impl Render for ChatSide {

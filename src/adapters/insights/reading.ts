@@ -1,10 +1,11 @@
+import type { Locale } from "../../i18n";
 import { readingSizes, type Reading, type ReadingSize, type Report } from "../../domain/insights";
 import { textIn } from "../../i18n/core";
 
 export const readingInstructions =
   "You are CodeBun's session analyst. Do not use any tools, do not edit or run anything. Answer only with the JSON object asked for, with no text around it.";
 
-export function readingPrompt(report: Report, language: "pt" | "en") {
+export function readingPrompt(report: Report, language: Locale) {
   const reportDigest = {
     title: report.title,
     request: report.request,

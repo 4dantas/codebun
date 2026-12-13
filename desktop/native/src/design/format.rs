@@ -11,6 +11,9 @@ pub(crate) fn date_time_in(date: &chrono::NaiveDateTime, locale: &str) -> String
     use chrono::{Datelike as _, Timelike as _};
     let (year, month, day) = (date.year(), date.month0() as usize, date.day());
     let (hour, minute) = (date.hour(), date.minute());
+    if matches!(locale, "es" | "fr") {
+        return format!("{day:02}/{:02}/{year} {hour:02}:{minute:02}", month + 1);
+    }
     if locale == "pt" {
         let name = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"][month];
         format!("{day} de {name}. de {year}, {hour:02}:{minute:02}")
@@ -21,8 +24,16 @@ pub(crate) fn date_time_in(date: &chrono::NaiveDateTime, locale: &str) -> String
     }
 }
 
+pub fn separators(locale: &str) -> (char, char) {
+    match locale {
+        "pt" | "es" => ('.', ','),
+        "fr" => ('\u{202f}', ','),
+        _ => (',', '.'),
+    }
+}
+
 pub fn number(value: f64, locale: &str, min_fraction_digits: usize, max_fraction_digits: usize) -> String {
-    let (group_separator, decimal_separator) = if locale == "pt" { ('.', ',') } else { (',', '.') };
+    let (group_separator, decimal_separator) = separators(locale);
     let fixed = format!("{:.*}", max_fraction_digits, value.abs());
     let (integer_digits, fraction_digits) = fixed.split_once('.').unwrap_or((&fixed, ""));
     let mut fraction_digits = fraction_digits.to_owned();
@@ -48,7 +59,12 @@ pub fn number(value: f64, locale: &str, min_fraction_digits: usize, max_fraction
 
 pub fn usd(value: f64, locale: &str, max_fraction_digits: usize) -> String {
     let amount = number(value, locale, 2, max_fraction_digits);
-    if locale == "pt" { format!("US$\u{a0}{amount}") } else { format!("${amount}") }
+    match locale {
+        "pt" => format!("US$\u{a0}{amount}"),
+        "es" => format!("{amount}\u{a0}US$"),
+        "fr" => format!("{amount}\u{a0}$US"),
+        _ => format!("${amount}"),
+    }
 }
 
 const COMPACT_UNITS: [(f64, &str, &str); 4] = [
@@ -75,23 +91,39 @@ pub fn compact_unit(magnitude: f64, promotion_threshold: f64, includes_trillions
 }
 
 pub fn format_compact_suffix(scaled: &str, locale: &str, english: &str, portuguese: &str, portuguese_space: char) -> String {
-    if locale == "pt" { format!("{scaled}{portuguese_space}{portuguese}") } else { format!("{scaled}{english}") }
+    let suffix = match (locale, english) {
+        ("pt", _) => portuguese,
+        ("es", "K") => "mil",
+        ("es", "B") => "mil M",
+        ("es", "T") => "B",
+        ("fr", "K") => "k",
+        ("fr", "B") => "Md",
+        ("fr", "T") => "Bn",
+        ("es" | "fr", _) => english,
+        _ => return format!("{scaled}{english}"),
+    };
+    format!("{scaled}{portuguese_space}{suffix}")
 }
 
 pub fn compact_through_millions(value: u64, locale: &str) -> String {
-    let is_portuguese = locale == "pt";
     let value = value as f64;
     if value < 1000. {
         format!("{value}")
     } else if value < 999_950. {
-        format!("{}{}", decimal_tenth(value / 1e3, locale), if is_portuguese { " mil" } else { "K" })
+        format_compact_suffix(&decimal_tenth(value / 1e3, locale), locale, "K", "mil", ' ')
     } else {
-        format!("{}{}", decimal_tenth(value / 1e6, locale), if is_portuguese { " mi" } else { "M" })
+        format_compact_suffix(&decimal_tenth(value / 1e6, locale), locale, "M", "mi", ' ')
     }
 }
 
 pub fn usd_without_grouping(value: f64, locale: &str) -> String {
-    if locale == "pt" { format!("US$ {}", format!("{value:.2}").replace('.', ",")) } else { format!("${value:.2}") }
+    let amount = format!("{value:.2}").replace('.', ",");
+    match locale {
+        "pt" => format!("US$ {amount}"),
+        "es" => format!("{amount} US$"),
+        "fr" => format!("{amount} $US"),
+        _ => format!("${value:.2}"),
+    }
 }
 
 const DECIMAL_BYTE_UNIT_DIGITS: u32 = 3;
@@ -112,7 +144,7 @@ pub fn bytes_from_integer(value: u64, locale: &str) -> String {
 pub fn decimal_tenth(value: f64, locale: &str) -> String {
     let text = format!("{value:.1}");
     let text = text.strip_suffix(".0").unwrap_or(&text);
-    if locale == "pt" { text.replace('.', ",") } else { text.to_owned() }
+    if matches!(locale, "pt" | "es" | "fr") { text.replace('.', ",") } else { text.to_owned() }
 }
 
 const MILLIS_PER_SECOND: i64 = 1_000;
@@ -168,63 +200,47 @@ pub fn format_relative(iso: &str, locale: &str, now_ms: i64) -> String {
     for (unit, limit) in units {
         let rounded = relative_count.round();
         if rounded.abs() < limit {
-            return format_relative_unit(rounded as i64, unit, locale == "pt");
+            return format_relative_unit(rounded as i64, unit, locale);
         }
         relative_count /= limit;
     }
     String::new()
 }
 
-fn format_relative_unit(count: i64, unit: &str, is_portuguese: bool) -> String {
-    let abs = count.unsigned_abs();
-    match (unit, is_portuguese, count) {
-        ("minute", true, -1) => "há 1 minuto".to_owned(),
-        ("minute", true, ..=-2) => format!("há {abs} minutos"),
-        ("minute", true, 1) => "em 1 minuto".to_owned(),
-        ("minute", true, _) => format!("em {abs} minutos"),
-        ("minute", false, -1) => "1 minute ago".to_owned(),
-        ("minute", false, ..=-2) => format!("{abs} minutes ago"),
-        ("minute", false, 1) => "in 1 minute".to_owned(),
-        ("minute", false, _) => format!("in {abs} minutes"),
-
-        ("hour", true, -1) => "há 1 hora".to_owned(),
-        ("hour", true, ..=-2) => format!("há {abs} horas"),
-        ("hour", true, 1) => "em 1 hora".to_owned(),
-        ("hour", true, _) => format!("em {abs} horas"),
-        ("hour", false, -1) => "1 hour ago".to_owned(),
-        ("hour", false, ..=-2) => format!("{abs} hours ago"),
-        ("hour", false, 1) => "in 1 hour".to_owned(),
-        ("hour", false, _) => format!("in {abs} hours"),
-
-        ("day", true, -1) => "ontem".to_owned(),
-        ("day", true, -2) => "anteontem".to_owned(),
-        ("day", true, ..=-3) => format!("há {abs} dias"),
-        ("day", true, 1) => "amanhã".to_owned(),
-        ("day", true, _) => format!("em {abs} dias"),
-        ("day", false, -1) => "yesterday".to_owned(),
-        ("day", false, ..=-2) => format!("{abs} days ago"),
-        ("day", false, 1) => "tomorrow".to_owned(),
-        ("day", false, _) => format!("in {abs} days"),
-
-        ("month", true, -1) => "mês passado".to_owned(),
-        ("month", true, ..=-2) => format!("há {abs} meses"),
-        ("month", true, 1) => "próximo mês".to_owned(),
-        ("month", true, _) => format!("em {abs} meses"),
-        ("month", false, -1) => "last month".to_owned(),
-        ("month", false, ..=-2) => format!("{abs} months ago"),
-        ("month", false, 1) => "next month".to_owned(),
-        ("month", false, _) => format!("in {abs} months"),
-
-        ("year", true, -1) => "ano passado".to_owned(),
-        ("year", true, ..=-2) => format!("há {abs} anos"),
-        ("year", true, 1) => "próximo ano".to_owned(),
-        ("year", true, _) => format!("em {abs} anos"),
-        ("year", false, -1) => "last year".to_owned(),
-        ("year", false, ..=-2) => format!("{abs} years ago"),
-        ("year", false, 1) => "next year".to_owned(),
-        ("year", false, _) => format!("in {abs} years"),
-
-        _ => String::new(),
+fn format_relative_unit(count: i64, unit: &str, locale: &str) -> String {
+    match (unit, count) {
+        ("day", -1) => return pick(locale, "ontem", "yesterday").into(),
+        ("day", -2) if locale != "en" => return pick(locale, "anteontem", "the day before yesterday").into(),
+        ("day", 1) => return pick(locale, "amanhã", "tomorrow").into(),
+        ("month", -1) => return pick(locale, "mês passado", "last month").into(),
+        ("month", 1) => return pick(locale, "próximo mês", "next month").into(),
+        ("year", -1) => return pick(locale, "ano passado", "last year").into(),
+        ("year", 1) => return pick(locale, "próximo ano", "next year").into(),
+        _ => (),
+    }
+    let magnitude = count.unsigned_abs();
+    let label = match (unit, magnitude) {
+        ("minute", 1) => pick(locale, "minuto", "minute"),
+        ("minute", _) => pick(locale, "minutos", "minutes"),
+        ("hour", 1) => pick(locale, "hora", "hour"),
+        ("hour", _) => pick(locale, "horas", "hours"),
+        ("day", 1) => pick(locale, "dia", "day"),
+        ("day", _) => pick(locale, "dias", "days"),
+        ("month", 1) => pick(locale, "mês", "month"),
+        ("month", _) => pick(locale, "meses", "months"),
+        ("year", 1) => pick(locale, "ano", "year"),
+        ("year", _) => pick(locale, "anos", "years"),
+        _ => return String::new(),
+    };
+    match (locale, count < 0) {
+        ("pt", true) => format!("há {magnitude} {label}"),
+        ("pt", false) => format!("em {magnitude} {label}"),
+        ("es", true) => format!("hace {magnitude} {label}"),
+        ("es", false) => format!("dentro de {magnitude} {label}"),
+        ("fr", true) => format!("il y a {magnitude} {label}"),
+        ("fr", false) => format!("dans {magnitude} {label}"),
+        (_, true) => format!("{magnitude} {label} ago"),
+        (_, false) => format!("in {magnitude} {label}"),
     }
 }
 
@@ -371,6 +387,9 @@ pub fn format_past_age(seconds: i64, locale: &str) -> String {
     if count == 1 && unit.2 == "day" {
         return pick(locale, "ontem", "yesterday").into();
     }
+    if matches!(locale, "es" | "fr") {
+        return format_relative_unit(-count, unit.2, locale);
+    }
     match (locale, count == 1) {
         ("pt", one) => format!("há {count} {}", if one { unit.0 } else { unit.1 }),
         (_, one) => format!("{count} {} ago", if one { unit.2 } else { unit.3 }),
@@ -406,6 +425,16 @@ pub fn dirname(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formats_spanish_and_french_amounts_and_elapsed_time() {
+        assert_eq!(super::number(12345.6, "es", 0, 1), "12.345,6");
+        assert_eq!(super::number(12345.6, "fr", 0, 1), "12\u{202f}345,6");
+        assert_eq!(super::format_past_age(120, "es"), "hace 2 minutos");
+        assert_eq!(super::format_past_age(3600, "fr"), "il y a 1 heure");
+        assert_eq!(super::format_relative_unit(-1, "day", "es"), "ayer");
+        assert_eq!(super::format_relative_unit(1, "month", "fr"), "le mois prochain");
+    }
+
     use super::*;
 
     #[test]

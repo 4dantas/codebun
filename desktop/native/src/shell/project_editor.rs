@@ -13,6 +13,8 @@ use crate::host::model::Model;
 
 const FOLDER_ROWS_VISIBLE: f32 = 4.;
 const DIALOG_WIDTH_IN_CONTROLS: f32 = 16.;
+const SECTION_GAP: Pixels = px(12.);
+const ROW_GAP: Pixels = px(8.);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectTarget {
@@ -81,6 +83,7 @@ pub(crate) fn open_project_editor(
             dialog
                 .centered()
                 .w(theme.control.md * DIALOG_WIDTH_IN_CONTROLS)
+                .bg(theme.overlay)
                 .close_button(false)
                 .overlay_closable(false)
                 .title(heading)
@@ -239,8 +242,7 @@ impl ProjectEditor {
             .border_color(theme.line)
             .children(status.map(|status| {
                 div()
-                    .px(theme.icon.sm)
-                    .py(theme.icon.sm)
+                    .p(SECTION_GAP)
                     .text_color(theme.muted)
                     .child(status)
             }))
@@ -256,8 +258,8 @@ impl ProjectEditor {
         div()
             .flex()
             .items_center()
-            .gap(theme.icon.sm)
-            .px(theme.icon.sm)
+            .gap(ROW_GAP)
+            .px(SECTION_GAP)
             .border_b_1()
             .border_color(theme.line_subtle)
             .child(kit::icon("Folder", theme.icon.md, theme.muted))
@@ -335,12 +337,12 @@ impl ProjectEditor {
             .child(button)
     }
 
-    fn render_footer(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+    fn render_footer(&self, cx: &Context<Self>) -> Div {
         let locale = &self.locale;
         div()
             .flex()
             .justify_between()
-            .gap(theme.icon.sm)
+            .gap(ROW_GAP)
             .child(
                 Button::new("project-editor-add")
                     .secondary()
@@ -370,7 +372,7 @@ impl Render for ProjectEditor {
         div()
             .flex()
             .flex_col()
-            .gap(theme.icon.sm)
+            .gap(SECTION_GAP)
             .text_size(theme.text_sm.size)
             .line_height(theme.text_sm.line)
             .child(
@@ -394,7 +396,7 @@ impl Render for ProjectEditor {
                     .as_ref()
                     .map(|error| div().text_color(theme.error).child(error.clone())),
             )
-            .child(self.render_footer(theme, cx))
+            .child(self.render_footer(cx))
     }
 }
 

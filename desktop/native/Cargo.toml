@@ -1,6 +1,6 @@
 [package]
 name = "codebun-ui"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100"
@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 gpui-kit = { version = "0.12", default-features = false, features = ["gpui-pre", "component", "assets", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript", "tree-sitter-rust", "tree-sitter-python", "tree-sitter-bash", "tree-sitter-css", "tree-sitter-html", "tree-sitter-markdown", "tree-sitter-go"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,6 +26,7 @@ similar = "2"
 regex = "1"
 resvg = "0.49"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+latex-rust = "3.0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-kit = { version = "0.12", default-features = false, features = ["x11"] }

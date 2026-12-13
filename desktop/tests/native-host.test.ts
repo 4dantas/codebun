@@ -61,6 +61,8 @@ test("the native interface reaches the real host over its stdin and stdout", asy
     ready: { snapshot: true, transcript: true, themeCatalogReceived: true, slashCatalogReceived: true },
     submit: "ok",
     reply: expect.stringMatching(/^Reply /),
+    resyncedReply: seen.reply,
+    resync: "ok",
     document: "object",
     window: "minimize",
     pick: { pickId: 1, directory: false, multiple: true },

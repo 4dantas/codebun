@@ -39,7 +39,7 @@ export interface ExtensionInfo {
   kind: ExtensionKind;
   name: string;
   publisher: string;
-  description: { pt: string; en: string };
+  description: { pt: string; en: string; es?: string; fr?: string };
   version?: string;
   state: ExtensionState;
   actions: {

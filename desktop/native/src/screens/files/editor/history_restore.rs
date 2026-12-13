@@ -37,7 +37,7 @@ impl FileTab {
 
     pub(super) fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current) = self.text(cx) else { return };
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let blocked = self.dirty || self.recovery.is_some() || self.conflict.is_some() || self.missing;
         let (revision, mtime) = (self.revision, self.base.mtime_ms);
         let tab = cx.entity().downgrade();
@@ -54,7 +54,7 @@ impl FileTab {
         let path = self.path.clone();
         let view = cx.new(|cx| HistoryView::new(model, path, current, blocked, restore, patch, cx));
         let theme = Theme::global(cx).clone();
-        let title = format!("{} · {}", text::history_title(is_portuguese), self.name);
+        let title = format!("{} · {}", text::history_title(ui_locale), self.name);
         window.open_dialog(cx, move |dialog, _, _| frame(dialog, title.clone(), 720., &theme).child(view.clone()));
     }
 }

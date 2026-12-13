@@ -43,6 +43,7 @@ mod time;
 mod types;
 
 pub use dialogs::confirm_delete;
+pub(crate) use dialogs::confirm_goal_removal;
 pub use listing::*;
 pub use navigation::{SessionStep, jump_shortcut_label};
 pub use live_state::*;
@@ -232,6 +233,7 @@ impl SessionsView {
                             this.refresh_expanded_projects(cx);
                         }
                         if ws_changed {
+                            this.schedule_content_search(cx);
                             this.sessions_error = None;
                             this.sessions_requested_for_workspace = None;
                         }

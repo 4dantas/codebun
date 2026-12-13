@@ -202,13 +202,13 @@ async fn read_call_site(path: &str, model: &Entity<Model>, cx: &mut AsyncWindowC
 pub(super) fn add_menu_item(
     menu: NativeMenu,
     editor: &EditorState,
-    is_portuguese: bool,
+    ui_locale: &'static str,
     cx: &App,
 ) -> NativeMenu {
     let menu = spelling_context_menu(menu, editor.context_menu_misspelling(cx).as_ref());
     let menu = default_context_menu(menu, editor.context_menu_capabilities());
     menu.separator().menu(
-        super::text::call_hierarchy(is_portuguese),
+        super::text::call_hierarchy(ui_locale),
         Box::new(ShowCallHierarchy { offset: editor.context_menu_offset() }),
     )
 }

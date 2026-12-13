@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde::de::Error as _;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +31,16 @@ pub struct TranscriptDelta {
     pub rows: Vec<Message>,
     #[serde(default)]
     pub first_visible_message_id: Option<i64>,
+    #[serde(default)]
+    pub sequence: Option<u64>,
+    #[serde(default)]
+    pub appends: Vec<TranscriptAppend>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptAppend {
+    pub id: i64,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -94,6 +105,7 @@ pub struct Changed {
     pub sessions: bool,
     pub ui: bool,
     pub pressure: bool,
+    pub transcript_resync: bool,
 }
 
 impl Changed {
@@ -103,6 +115,7 @@ impl Changed {
         self.sessions |= changes.sessions;
         self.ui |= changes.ui;
         self.pressure |= changes.pressure;
+        self.transcript_resync |= changes.transcript_resync;
     }
 }
 
@@ -116,11 +129,7 @@ fn system_locale(read_environment: impl Fn(&str) -> Option<String>) -> &'static 
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter()
         .filter_map(read_environment)
         .find(|language| !language.is_empty());
-    if language.as_deref().is_some_and(|tag| tag.to_ascii_lowercase().starts_with("pt")) {
-        "pt"
-    } else {
-        "en"
-    }
+    crate::design::i18n::detect_locale(language.as_deref().unwrap_or_default())
 }
 
 #[derive(Default)]
@@ -129,6 +138,8 @@ pub struct Store {
     pub agents: Arc<Agents>,
     pub feature_catalog_revision: u64,
     pub rows: Vec<Arc<Message>>,
+    pub(crate) transcript_sequence: Option<u64>,
+    pub(crate) is_transcript_resync_pending: bool,
     pub sessions: Option<Sessions>,
     pub host_pressure: Option<Arc<HostPressure>>,
     pub ui: Ui,
@@ -200,17 +211,28 @@ impl Store {
         WorkspaceScope::read(&self.snapshot)
     }
 
-    pub fn ready(&mut self, mut ready_reply: Value) -> Result<Changed, serde_json::Error> {
-        let snapshot = match ready_reply.get_mut("snapshot").map(Value::take) {
-            Some(Value::Object(map)) => map,
-            _ => Map::new(),
-        };
-        let mut changed = self.apply_snapshot(snapshot, true);
-        if let Some(transcript) = ready_reply.get_mut("transcript").map(Value::take) {
-            changed.transcript |= self.apply_transcript(serde_json::from_value(transcript)?);
+    pub fn ready(&mut self, ready_reply: Value) -> Result<Changed, serde_json::Error> {
+        #[derive(Deserialize)]
+        struct ReadyReply {
+            snapshot: Map<String, Value>,
+            transcript: Option<TranscriptDelta>,
+            sessions: Option<SessionsDelta>,
         }
-        if let Some(sessions) = ready_reply.get_mut("sessions").map(Value::take).filter(|entry| !entry.is_null()) {
-            self.apply_sessions(serde_json::from_value(sessions)?);
+
+        let ReadyReply { snapshot, transcript, sessions } = serde_json::from_value(ready_reply)?;
+        let conversation_id = snapshot.get("conversation").and_then(|conversation| conversation["id"].as_str());
+        if transcript.as_ref().is_some_and(|delta| {
+            !delta.appends.is_empty() || conversation_id.is_some_and(|id| id != delta.conversation_id)
+        }) {
+            return Err(serde_json::Error::custom("invalid ready transcript"));
+        }
+        let mut changed = self.apply_snapshot(snapshot, true);
+        if let Some(mut transcript) = transcript {
+            transcript.reset = true;
+            changed.transcript |= self.merge_transcript(transcript);
+        }
+        if let Some(sessions) = sessions {
+            self.apply_sessions(sessions);
             changed.sessions = true;
         }
         Ok(changed)
@@ -222,10 +244,7 @@ impl Store {
                 Value::Object(delta) => self.apply_snapshot(delta, false),
                 _ => Changed::default(),
             },
-            "transcript" => Changed {
-                transcript: self.apply_transcript(serde_json::from_value(payload)?),
-                ..Changed::default()
-            },
+            "transcript" => self.apply_transcript(serde_json::from_value(payload)?),
             "sessions" => {
                 self.apply_sessions(serde_json::from_value(payload)?);
                 Changed { sessions: true, ..Changed::default() }
@@ -276,20 +295,62 @@ impl Store {
             merge_snapshot_fields(usage, updates);
         }
         let mut changed = Changed { snapshot: true, ..Changed::default() };
-        if previous_workspace_id.is_some() && previous_workspace_id != workspace_id(&self.snapshot) {
+        if previous_conversation.as_deref().is_some_and(|id| Some(id) != self.conversation_id()) ||
+            (previous_workspace_id.is_some() && previous_workspace_id != workspace_id(&self.snapshot)) {
             self.rows.clear();
             changed.transcript = true;
         }
         changed
     }
 
-    pub fn apply_transcript(&mut self, delta: TranscriptDelta) -> bool {
+    fn apply_transcript(&mut self, delta: TranscriptDelta) -> Changed {
         if self.conversation_id().is_some_and(|id| id != delta.conversation_id) {
-            return false;
+            return Changed::default();
         }
+        if let Some(sequence) = delta.sequence {
+            if self.transcript_sequence.is_some_and(|previous| sequence <= previous) {
+                return Changed::default();
+            }
+            if !delta.reset && (self.is_transcript_resync_pending ||
+                self.transcript_sequence.and_then(|previous| previous.checked_add(1)) != Some(sequence)) {
+                return self.request_transcript_resync();
+            }
+        }
+        if !self.can_apply_transcript_appends(&delta) {
+            return self.request_transcript_resync();
+        }
+        Changed { transcript: self.merge_transcript(delta), ..Changed::default() }
+    }
+
+    fn request_transcript_resync(&mut self) -> Changed {
+        let transcript_resync = !self.is_transcript_resync_pending;
+        self.is_transcript_resync_pending = true;
+        Changed { transcript_resync, ..Changed::default() }
+    }
+
+    fn can_apply_transcript_appends(&self, delta: &TranscriptDelta) -> bool {
+        if delta.appends.is_empty() {
+            return true;
+        }
+        let first_visible_id = delta.first_visible_message_id.unwrap_or(i64::MIN);
+        !delta.reset && delta.sequence.is_some() &&
+            delta.appends.windows(2).all(|pair| pair[0].id < pair[1].id) &&
+            delta.appends.iter().all(|append| {
+                let row_index = self.rows.partition_point(|row| row.id < append.id);
+                self.rows.get(row_index).is_some_and(|row| {
+                    row.id == append.id && row.id >= first_visible_id &&
+                        row.conversation_id == delta.conversation_id &&
+                        matches!(row.role.as_str(), "assistant" | "reasoning")
+                }) && !append.text.is_empty() && !delta.rows.iter().any(|row| row.id == append.id)
+            })
+    }
+
+    fn merge_transcript(&mut self, delta: TranscriptDelta) -> bool {
+        self.transcript_sequence = delta.sequence;
         let first_visible_id = delta.first_visible_message_id.unwrap_or(i64::MIN);
         let mut changed = false;
         if delta.reset {
+            self.is_transcript_resync_pending = false;
             changed = !self.rows.is_empty();
             self.rows.clear();
         } else {
@@ -305,10 +366,15 @@ impl Store {
             }
             let row_index = self.rows.partition_point(|existing_row| existing_row.id < row.id);
             match self.rows.get(row_index) {
-                Some(existing_row) if existing_row.id == row.id && existing_row.text == row.text => continue,
+                Some(existing_row) if **existing_row == row => continue,
                 Some(existing_row) if existing_row.id == row.id => self.rows[row_index] = Arc::new(row),
                 _ => self.rows.insert(row_index, Arc::new(row)),
             }
+            changed = true;
+        }
+        for append in delta.appends {
+            let row_index = self.rows.partition_point(|row| row.id < append.id);
+            Arc::make_mut(&mut self.rows[row_index]).text.push_str(&append.text);
             changed = true;
         }
         changed
@@ -330,11 +396,11 @@ impl Store {
         self.sessions = Some(sessions);
     }
 
-    pub fn locale(&self) -> &str {
+    pub fn locale(&self) -> &'static str {
         if self.snapshot.is_null() {
             return system_locale(|name| std::env::var(name).ok());
         }
-        self.snapshot.get("locale").and_then(Value::as_str).unwrap_or("en")
+        crate::design::i18n::detect_locale(self.snapshot["locale"].as_str().unwrap_or_default())
     }
 
     pub fn conversation_id(&self) -> Option<&str> {
@@ -462,6 +528,91 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_reload_keeps_the_previous_conversation_and_transcript() {
+        let mut store = Store::default();
+        store.ready(json!({
+            "snapshot": {"conversation": {"id": "c1"}},
+            "transcript": {"conversationId": "c1", "reset": true, "rows": [row(1, "original")]}
+        })).unwrap();
+        for invalid_reply in [
+            json!({"snapshot": {"conversation": {"id": "c2"}}, "sessions": false}),
+            json!({"snapshot": {"conversation": {"id": "c2"}}, "transcript": false}),
+            json!({"snapshot": {"conversation": {"id": "c2"}},
+                "transcript": {"conversationId": "c1", "reset": true, "rows": []}}),
+            json!({"snapshot": {"conversation": {"id": "c2"}},
+                "transcript": {"conversationId": "c2", "reset": true, "rows": [],
+                    "sequence": 3, "appends": [{"id": 1, "text": "partial"}]}}),
+            json!({"snapshot": null}),
+        ] {
+            assert!(store.ready(invalid_reply).is_err());
+            assert_eq!(store.conversation_id(), Some("c1"));
+            assert_eq!(store.rows[0].text, "original");
+        }
+    }
+
+    #[test]
+    fn sequenced_appends_keep_unicode_and_preserve_shared_rows() {
+        let mut store = Store::default();
+        let mut reasoning = row(2, "cafe");
+        reasoning["role"] = json!("reasoning");
+        store.ready(json!({"snapshot": {"conversation": {"id": "c1"}},
+            "transcript": {"conversationId": "c1", "reset": true, "sequence": 1,
+                "rows": [row(1, "Olá 🧑"), reasoning, row(3, "unchanged")]}})).unwrap();
+        let previous_reply = store.rows[0].clone();
+        let unchanged = store.rows[2].clone();
+        let delta = json!({"conversationId": "c1", "reset": false, "sequence": 2, "rows": [],
+            "appends": [{"id": 1, "text": "‍💻 世界"}, {"id": 2, "text": "\u{301}"}]});
+        assert!(store.event("transcript", delta.clone()).unwrap().transcript);
+        assert_eq!(store.rows[0].text, "Olá 🧑‍💻 世界");
+        assert_eq!(store.rows[1].text, "cafe\u{301}");
+        assert_eq!(previous_reply.text, "Olá 🧑");
+        assert!(Arc::ptr_eq(&unchanged, &store.rows[2]));
+        assert_eq!(store.event("transcript", delta).unwrap(), Changed::default());
+    }
+
+    #[test]
+    fn a_gap_keeps_the_previous_transcript_until_a_full_reset() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"conversation": {"id": "c1"}},
+            "transcript": {"conversationId": "c1", "reset": true, "sequence": 1,
+                "rows": [row(1, "old"), row(2, "trim me")]}})).unwrap();
+        let gap = json!({"conversationId": "c1", "reset": false, "sequence": 3, "firstVisibleMessageId": 2,
+            "rows": [row(4, "new")], "appends": [{"id": 2, "text": " suffix"}]});
+        let change = store.event("transcript", gap.clone()).unwrap();
+        assert!(change.transcript_resync);
+        assert!(!change.transcript);
+        assert_eq!(store.event("transcript", gap).unwrap(), Changed::default());
+        assert_eq!(store.rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["old", "trim me"]);
+        store.event("transcript", json!({"conversationId": "c1", "reset": true, "sequence": 4,
+            "rows": [row(2, "edited in the missing event suffix"), row(3, "also missed"), row(4, "new")]})).unwrap();
+        assert_eq!(store.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [2, 3, 4]);
+        assert!(!store.is_transcript_resync_pending);
+        let change = store.event("transcript", json!({"conversationId": "c1", "reset": false, "sequence": 5,
+            "firstVisibleMessageId": 3, "rows": [row(3, "shorter")], "appends": [{"id": 4, "text": " ✅"}]})).unwrap();
+        assert!(change.transcript);
+        assert_eq!(store.rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["shorter", "new ✅"]);
+    }
+
+    #[test]
+    fn a_session_change_rejects_old_rows_and_unavailable_append_bases() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot": {"conversation": {"id": "c1", "workspace": {"id": "w"}}},
+            "transcript": {"conversationId": "c1", "reset": true, "sequence": 1, "rows": [row(1, "before")]}})).unwrap();
+        store.event("snapshot", json!({"conversation": {"id": "c2", "workspace": {"id": "w"}}})).unwrap();
+        assert!(store.rows.is_empty());
+        let stale = json!({"conversationId": "c1", "reset": false, "sequence": 2,
+            "rows": [], "appends": [{"id": 1, "text": " stale"}]});
+        assert_eq!(store.event("transcript", stale).unwrap(), Changed::default());
+        let unavailable = json!({"conversationId": "c2", "reset": false, "sequence": 2,
+            "rows": [], "appends": [{"id": 1, "text": " without a base"}]});
+        assert!(store.event("transcript", unavailable).unwrap().transcript_resync);
+        let mut new_row = row(1, "other");
+        new_row["conversationId"] = json!("c2");
+        store.event("transcript", json!({"conversationId": "c2", "reset": true, "sequence": 3, "rows": [new_row]})).unwrap();
+        assert_eq!(store.rows[0].text, "other");
+    }
+
+    #[test]
     fn transcript_patches_rows_in_place() {
         let mut store = Store::default();
         store.ready(json!({"snapshot": {"version": "1", "conversation": {"id": "c1", "workspace": {"id": "w"}}},
@@ -537,6 +688,9 @@ mod locale_tests {
         assert_eq!(locale(Some("C"), Some("pt_BR"), Some("pt_BR")), "en");
         assert_eq!(locale(None, None, Some("pt_BR")), "pt");
         assert_eq!(locale(None, None, None), "en");
+        assert_eq!(locale(None, None, Some("es_MX.UTF-8")), "es");
+        assert_eq!(locale(Some("FR-ca"), None, Some("pt_BR")), "fr");
+        assert_eq!(locale(Some("french"), None, None), "en");
         let mut store = Store::default();
         store.ready(serde_json::json!({"snapshot": {"locale":"pt"}})).unwrap();
         assert_eq!(store.locale(), "pt");

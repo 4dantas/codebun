@@ -30,7 +30,7 @@ impl DashboardPainter<'_> {
         div()
             .grid()
             .grid_cols(3)
-            .gap(px(10.))
+            .gap(px(12.))
             .child(self.stat_card(StatCard::new(
                 "MessagesSquare",
                 theme.accent,
@@ -38,11 +38,11 @@ impl DashboardPainter<'_> {
                 format_integer(models.total_sessions as f64, locale),
             )))
             .child(self.stat_card(
-                StatCard::new("Layers", theme.info, self.translate("Combinações", "Pairs"), format_integer(models.rows.len() as f64, locale))
+                StatCard::new("Layers", theme.muted, self.translate("Combinações", "Pairs"), format_integer(models.rows.len() as f64, locale))
                     .hint(self.translate("Combinações de modelo e esforço", "Model and effort pairs")),
             ))
             .child(self.stat_card(
-                StatCard::new("Star", theme.warning, self.translate("Mais usado", "Most used"), top.clone())
+                StatCard::new("Star", theme.muted, self.translate("Mais usado", "Most used"), top.clone())
                     .hint(format!("{}: {top}", self.translate("Mais usado", "Most used"))),
             ))
     }
@@ -56,7 +56,7 @@ impl DashboardPainter<'_> {
         let sessions = format!("{} · {}", format_integer(row.sessions as f64, locale), format_percent(row.share * 100.));
         let label = self.translate("Sessões", "Sessions");
         let id = format!("model-{index}-sessions");
-        let mut figures = div().flex().items_center().gap(px(10.)).child(self.icon_figure(
+        let mut figures = div().flex().items_center().gap(px(12.)).child(self.icon_figure(
             id,
             "MessagesSquare",
             label,

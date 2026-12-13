@@ -118,8 +118,8 @@ impl ProjectsTab {
             cx.notify();
         })];
         let query = shows_commands.then(|| {
-            let is_portuguese = model.read(cx).store.locale() == "pt";
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(if is_portuguese { "Filtrar comandos" } else { "Filter commands" }));
+            let ui_locale = model.read(cx).store.locale();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::design::i18n::pick(ui_locale, "Filtrar comandos", "Filter commands")));
             subscriptions.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -242,8 +242,8 @@ fn row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
 
 impl ProjectsTab {
     fn toolbar(&self, folders: &[Folder], theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
-        let localized = |portuguese: &'static str, english: &'static str| if is_portuguese { portuguese } else { english };
+        let ui_locale = self.model.read(cx).store.locale();
+        let localized = |portuguese: &'static str, english: &'static str| crate::design::i18n::pick(ui_locale, portuguese, english);
         let selected = folders.iter().find(|f| f.id == self.project).map(|f| f.name.clone());
         let this = cx.entity().downgrade();
         let filter_folders = folders.to_vec();
@@ -281,7 +281,7 @@ impl ProjectsTab {
             .px(px(12.))
             .py(px(8.))
             .border_b_1()
-            .border_color(theme.line)
+            .border_color(theme.line_subtle)
             .child(filter)
             .when_some(self.query.clone(), |el, query| el.child(div().flex_1().min_w(px(128.)).child(kit::search_input(&query, theme))))
             .when(!self.shows_commands, |el| el.child(div().flex_1()))
@@ -289,8 +289,8 @@ impl ProjectsTab {
     }
 
     fn command_sections(&self, mut body: Div, roots: &[ProjectCommands], terminals: &[TerminalInfo], theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
-        let localized = |portuguese: &'static str, english: &'static str| if is_portuguese { portuguese } else { english };
+        let ui_locale = self.model.read(cx).store.locale();
+        let localized = |portuguese: &'static str, english: &'static str| crate::design::i18n::pick(ui_locale, portuguese, english);
         let query = self.query.as_ref().map(|q| q.read(cx).value().to_string()).unwrap_or_default();
         for root in roots.iter().filter(|project| self.project.is_empty() || project.root_id == self.project) {
             let mut section = div()
@@ -318,8 +318,8 @@ impl ProjectsTab {
     }
 
     fn command_row(&self, root: &ProjectCommands, command: &Command, terminals: &[TerminalInfo], theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
-        let localized = |portuguese: &'static str, english: &'static str| if is_portuguese { portuguese } else { english };
+        let ui_locale = self.model.read(cx).store.locale();
+        let localized = |portuguese: &'static str, english: &'static str| crate::design::i18n::pick(ui_locale, portuguese, english);
         let (latest, running) = latest_and_running_terminal(terminals, &root.path, &command.id);
         let key = format!("{}:{}", root.root_id, command.id);
         let mut line = row(SharedString::from(format!("command-{key}")), &theme).child(
@@ -344,13 +344,13 @@ impl ProjectsTab {
             line = line.child(state_icon(id, kit::icon("CircleDashed", theme.icon.sm, theme.success), hint));
         }
         if let Some(code) = latest.and_then(|terminal| terminal.command_exit_code.or(terminal.exit_code)).filter(|_| command.pid.is_none()) {
-            let text = if is_portuguese { format!("saiu com {code}") } else { format!("exited {code}") };
+            let text = format!("{} {code}", crate::design::i18n::pick(ui_locale, "saiu com", "exited"));
             let (name, color) = if code != 0 { ("CircleAlert", theme.error) } else { ("CheckCircle2", theme.muted) };
             line = line.child(state_icon(SharedString::from(format!("exit-{key}")), kit::icon(name, theme.icon.sm, color), text));
         }
         if let Some(latest) = latest {
             let id = latest.id.clone();
-            let label = if is_portuguese { format!("Ver o terminal de {}", command.name) } else { format!("Show the terminal of {}", command.name) };
+            let label = format!("{} {}", localized("Ver o terminal de", "Show the terminal of"), command.name);
             line = line.child(
                 kit::icon_button(SharedString::from(format!("show-{key}")), "SquareTerminal", label, theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_terminal(id.clone(), cx))),
@@ -363,11 +363,11 @@ impl ProjectsTab {
         &self, root: &ProjectCommands, command: &Command, running: Option<&TerminalInfo>, key: &str,
         theme: &Theme, cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
+        let ui_locale = self.model.read(cx).store.locale();
         match running {
             Some(running) => {
                 let id = running.id.clone();
-                let label = if is_portuguese { format!("Parar {}", command.name) } else { format!("Stop {}", command.name) };
+                let label = format!("{} {}", crate::design::i18n::pick(ui_locale, "Parar", "Stop"), command.name);
                 kit::icon_button(SharedString::from(format!("stop-{key}")), "Square", label, theme)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.model.read(cx).call("terminalClose", json!({ "id": id }), cx).detach();
@@ -376,10 +376,11 @@ impl ProjectsTab {
             }
             None => {
                 let label = match command.pid {
-                    Some(pid) if is_portuguese => format!("Já em execução fora do CodeBun (PID {pid})"),
+                    Some(pid) if ui_locale == "es" => format!("Ya se está ejecutando fuera de CodeBun (PID {pid})"),
+                    Some(pid) if ui_locale == "fr" => format!("Déjà en cours d’exécution hors de CodeBun (PID {pid})"),
+                    Some(pid) if ui_locale == "pt" => format!("Já em execução fora do CodeBun (PID {pid})"),
                     Some(pid) => format!("Already running outside CodeBun (PID {pid})"),
-                    None if is_portuguese => format!("Executar {}", command.name),
-                    None => format!("Run {}", command.name),
+                    None => format!("{} {}", crate::design::i18n::pick(ui_locale, "Executar", "Run"), command.name),
                 };
                 let is_disabled = self.busy.is_some() || command.pid.is_some();
                 let (root_id, id) = (root.root_id.clone(), command.id.clone());
@@ -397,8 +398,8 @@ impl ProjectsTab {
     }
 
     fn container_rows(&self, mut body: Div, inventory: &Inventory, folders: &[Folder], theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
-        let localized = |portuguese: &'static str, english: &'static str| if is_portuguese { portuguese } else { english };
+        let ui_locale = self.model.read(cx).store.locale();
+        let localized = |portuguese: &'static str, english: &'static str| crate::design::i18n::pick(ui_locale, portuguese, english);
         for engine in &inventory.engines {
             if let Some(error) = &engine.error {
                 body = body.child(div().mb(px(8.)).text_size(theme.text_sm.size).text_color(theme.error).child(format!("{}: {error}", engine.engine)));
@@ -427,8 +428,8 @@ impl ProjectsTab {
     }
 
     fn container_row(&self, container: &Container, folders: &[Folder], theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let is_portuguese = self.model.read(cx).store.locale() == "pt";
-        let localized = |portuguese: &'static str, english: &'static str| if is_portuguese { portuguese } else { english };
+        let ui_locale = self.model.read(cx).store.locale();
+        let localized = |portuguese: &'static str, english: &'static str| crate::design::i18n::pick(ui_locale, portuguese, english);
         let busy = self.busy.clone();
         let key = format!("{}:{}", container.engine, container.id);
         let project = container
@@ -447,12 +448,8 @@ impl ProjectsTab {
         } else {
             ("CircleStop", localized("Parado", "Stopped"), theme.muted)
         };
-        let label = match (container.running, is_portuguese) {
-            (true, true) => format!("Parar {}", container.name),
-            (true, false) => format!("Stop {}", container.name),
-            (false, true) => format!("Iniciar {}", container.name),
-            (false, false) => format!("Start {}", container.name),
-        };
+        let action = if container.running { localized("Parar", "Stop") } else { localized("Iniciar", "Start") };
+        let label = format!("{action} {}", container.name);
         let input = json!({
             "engine": container.engine,
             "id": container.id,
@@ -496,7 +493,7 @@ impl Render for ProjectsTab {
             body = body.child(div().mb(px(8.)).text_color(theme.error).child(self.error.clone()));
         }
         if self.data.is_none() && self.loading {
-            body = body.child(div().h(px(48.)).w_full().rounded(theme.radius_md).bg(theme.hover));
+            body = body.child(div().h(px(48.)).w_full().rounded(theme.radius_md).bg(theme.raised));
         }
         match &self.data {
             Some(LoadedInventory::Commands(roots)) => body = self.command_sections(body, roots, &terminals, &theme, cx),

@@ -327,7 +327,7 @@ impl Render for Board {
         let overlay = (!busy && self.typing.is_none()).then(|| self.overlay(frame, handles, theme.info, theme.surface));
         let marquee = self.marquee_box(&theme);
         let field = self.text_field();
-        let properties = self.properties(if self.bounds.size.width < px(390.) { px(94.) } else { px(60.) }, cx);
+        let properties = self.properties(window, cx);
         let cursor = match self.tool {
             Tool::Hand => CursorStyle::OpenHand,
             Tool::Select => CursorStyle::Arrow,
@@ -345,9 +345,9 @@ impl Render for Board {
             .children(overlay)
             .children(marquee)
             .children(field)
-            .children(properties)
             .children(self.drawing_tools(&theme, cx))
             .child(self.canvas_controls(&theme, cx))
+            .children(properties)
             .children(conflict)
             .into_any_element()
     }

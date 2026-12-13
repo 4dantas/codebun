@@ -54,7 +54,7 @@ impl GitView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .text_size(theme.text_sm.size)
+            .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .text_color(theme.muted)
             .child(div().flex_1().child(self.translate(summary)))
             .child(again)
@@ -90,7 +90,7 @@ impl GitView {
             .bg(theme.raised)
             .child(self.finding_heading(index, finding, theme))
             .when(!finding.file.is_empty(), |card| card.child(self.finding_location(index, finding, theme)))
-            .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(finding.explanation.clone()))
+            .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(finding.explanation.clone()))
             .when(!buttons.is_empty(), |card| card.child(div().flex().gap(px(8.)).children(buttons)))
     }
 

@@ -102,12 +102,12 @@ impl ChatSide {
         let is_saving = editor.save_request.is_some();
         let swatches = [theme.error, theme.accent, theme.warning, theme.success].into_iter().enumerate().map(|(index, color)| {
             let board = editor.board.clone();
-            div().id(("annotation-color", index)).size(px(20.)).rounded_full().bg(color)
+            div().id(("annotation-color", index)).size(theme.icon.lg).rounded_full().bg(color)
                 .border_1().border_color(theme.line).cursor_pointer()
                 .on_click(move |_, _, cx| board.update(cx, |board, cx| board.choose_stroke_color(hex(color), cx)))
         });
         let actions = div().flex().flex_shrink_0().flex_wrap().items_center().justify_between().gap(px(8.))
-            .px(px(10.)).py(px(7.)).border_t_1().border_color(theme.line_subtle)
+            .px(px(8.)).py(px(8.)).border_t_1().border_color(theme.line_subtle)
             .child(div().flex().items_center().gap(px(6.)).children(swatches))
             .child(div().flex().items_center().gap(px(6.))
                 .child(Button::new("annotation-cancel").small().ghost().disabled(is_saving)

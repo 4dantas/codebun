@@ -1,3 +1,4 @@
+import { sessionEnvironment } from "./session-environment";
 import { t } from "../../i18n/core";
 import type {
   CanUseTool,
@@ -141,6 +142,7 @@ export function claudeQueryOptions(
     projectConfigRoot: options.originCwd,
     pathToClaudeCodeExecutable: executable,
     ...scopedClaudeSpawn(),
+    ...(options.rtkDirectory ? { env: sessionEnvironment(options) } : {}),
     model: options.model,
     ...(settings?.effort ? { effort: settings.effort as EffortLevel } : {}),
     ...(settings?.thinking

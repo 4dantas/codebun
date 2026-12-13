@@ -8,6 +8,7 @@ import type {
   Task,
   UsageRecord,
 } from "../domain/types";
+import type { ReplyMeasurement } from "../domain/reply-metrics";
 import type { OutcomeSample } from "../domain/models/outcomes";
 
 export interface Preferences {
@@ -43,6 +44,7 @@ export interface ConversationStore {
     sender?: Message["sender"],
   ): number;
   updateMessage(id: number, text: string): void;
+  recordReplyMetrics(measurement: ReplyMeasurement): void;
   flushMessages(
     rows: { id: number; text: string }[],
     waitForWriter: boolean,

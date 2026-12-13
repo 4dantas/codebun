@@ -1,6 +1,7 @@
 use serde_json::json;
 
-use super::file_kind::{has_external_preview, is_pdf, picture_format};
+use super::file_kind::{has_external_preview, is_pdf};
+use crate::conversation::media::picture_format;
 use super::*;
 use crate::screens::files::review;
 
@@ -35,7 +36,11 @@ impl FileTab {
                     (Ok(disk), Ok(encoded_image)) => {
                         this.base.mtime_ms = disk.mtime_ms;
                         match encoded_image.as_str().and_then(base64) {
-                            Some(bytes) => Load::Image { image: Arc::new(Image::from_bytes(format, bytes)), size: disk.size },
+                            Some(bytes) => {
+                                let source = std::sync::Arc::new(Image::from_bytes(format, bytes));
+                                let viewer = ImageViewer::new(Media::new(&this.model, &this.path), source.into(), cx);
+                                Load::Image { viewer, size: disk.size }
+                            }
                             None => Load::Binary { size: disk.size },
                         }
                     }

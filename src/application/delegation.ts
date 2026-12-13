@@ -80,6 +80,7 @@ export interface DelegationContext {
     settings?: SessionSettings,
   ) => Promise<SessionOptions>;
   resetTurn: (actor: Actor) => void;
+  runActorTurn: (actor: Actor, prompt: string) => Promise<TurnResult>;
   log: (
     actor: Actor,
     text: string,
@@ -466,7 +467,7 @@ async function runDelegateTurns(
       if (!task.dispatched) coordinator.log(actor, task.prompt, "user");
       task.dispatched = true;
       coordinator.saveTask(task);
-      turnResult = await actor.session!.turn(prompt);
+      turnResult = await coordinator.runActorTurn(actor, prompt);
       await coordinator.flush();
       if (!actor.text && turnResult.text)
         coordinator.log(actor, turnResult.text, "assistant");

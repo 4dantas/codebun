@@ -96,11 +96,7 @@ export function extensionHandlers(host: ExtensionHost) {
         await commands.featureEnable({ id: extension.name, enabled: true });
       else if (extension.kind === "theme") host.installTheme(extension.name);
       else if (extension.kind === "icons") host.setSolarState("active");
-      else {
-        const { entry } = extension;
-        if (entry.installHomepage) return { homepage: entry.installHomepage };
-        await entry.getTool().install?.();
-      }
+      else await extension.entry.getTool().install?.();
       return {};
     },
     async extensionCancelInstall({

@@ -1,19 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::design::kit;
 use crate::host::model::Model;
-use crate::shell::{ghost_button, icon, icon_colors};
+pub(crate) use crate::shell::preview_controls::{bar, measure, tool};
 use crate::design::theme::Theme;
 
-pub(crate) const DISABLED_TOOL_OPACITY: f32 = 0.4;
-
+pub mod chat_data;
 pub mod html;
 pub mod mermaid;
 pub mod pdf;
 pub mod table;
+
+const ALERT_TINT_OPACITY: f32 = 0.12;
+const ALERT_BORDER_OPACITY: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -48,52 +48,6 @@ pub fn document(path: &str, model: Entity<Model>, window: &mut Window, cx: &mut 
         Kind::Table(separator) => cx.new(|cx| table::TablePreview::new(path, separator, model, window, cx)).into(),
         Kind::Scene => super::whiteboard::file(path, model, window, cx),
     })
-}
-
-pub(crate) fn measure<V: 'static>(
-    view: WeakEntity<V>,
-    on_resize: fn(&mut V, Bounds<gpui_kit::Pixels>, &mut Context<V>),
-) -> impl IntoElement {
-    canvas(
-        move |bounds, _, cx| {
-            cx.defer(move |cx| {
-                let _ = view.update(cx, |view, cx| on_resize(view, bounds, cx));
-            })
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
-}
-
-pub(crate) fn bar(theme: &Theme) -> Div {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(6.))
-        .border_b_1()
-        .border_color(theme.line_subtle)
-        .text_size(theme.text_sm.size)
-        .text_color(theme.muted)
-}
-
-pub(crate) fn tool(id: &'static str, name: &str, label: &'static str, is_active: bool, is_enabled: bool, theme: &Theme) -> Stateful<Div> {
-    let (color, hover) = icon_colors(is_active, theme);
-    ghost_button(id, f32::from(theme.control.xs), is_active, label, theme)
-        .role(Role::Button)
-        .aria_label(label)
-        .child(icon(name, is_active, f32::from(theme.icon.sm), color, hover))
-        .map(|button| match is_enabled {
-            true => button.tab_index(0).cursor_pointer().focus_visible(|style| {
-                let style = if is_active { style } else { style.bg(theme.raised) };
-                style.shadow(kit::focus_ring(theme))
-            }),
-            false => button.opacity(DISABLED_TOOL_OPACITY),
-        })
 }
 
 pub(crate) fn button(id: &'static str, label: &'static str, theme: &Theme) -> Stateful<Div> {
@@ -140,8 +94,8 @@ impl Status {
             .gap(px(8.))
             .p(px(12.))
             .border_b_1()
-            .border_color(theme.warning.opacity(0.25))
-            .bg(theme.warning.opacity(0.1))
+            .border_color(theme.warning.opacity(ALERT_BORDER_OPACITY))
+            .bg(theme.warning.opacity(ALERT_TINT_OPACITY))
             .text_size(theme.text_sm.size)
             .text_color(theme.fg)
             .child(div().flex_1().min_w_0().child(text))

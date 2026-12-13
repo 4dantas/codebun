@@ -15,11 +15,12 @@ pub(crate) fn keys(text: &str, theme: &Theme) -> Div {
         .items_center()
         .justify_center()
         .gap(px(3.))
-        .rounded(theme.radius_md)
+        .rounded(theme.radius_sm)
         .bg(theme.hover)
         .border_1()
         .border_color(theme.line)
         .text_size(theme.text_xs.size)
+        .line_height(theme.text_xs.line)
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted)
         .children(text.split([' ', '+']).filter(|key| !key.is_empty()).map(str::to_owned))
@@ -83,13 +84,16 @@ pub(crate) fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mu
 }
 
 pub(crate) fn plain_tooltip(text: impl Into<gpui_kit::component::text::Text> + Clone + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| themed_tooltip(Tooltip::new(text.clone()), cx).build(window, cx)
+}
+
+fn themed_tooltip(tooltip: Tooltip, cx: &App) -> Tooltip {
+    let theme = Theme::global(cx);
+    tooltip.bg(theme.overlay).text_color(theme.fg).border_color(theme.line).text_size(theme.text_sm.size)
 }
 
 pub(crate) fn tooltip_with_shortcut(text: SharedString, shortcut: Option<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
-        let theme = Theme::global(cx);
-        let (bg, fg, line, size) = (theme.overlay, theme.fg, theme.line, theme.text_sm);
         let tooltip = match shortcut.clone() {
             None => Tooltip::new(text.clone()),
             Some(shortcut) => {
@@ -104,7 +108,7 @@ pub(crate) fn tooltip_with_shortcut(text: SharedString, shortcut: Option<SharedS
                 })
             }
         };
-        tooltip.bg(bg).text_color(fg).border_color(line).text_size(size.size).build(window, cx)
+        themed_tooltip(tooltip, cx).build(window, cx)
     }
 }
 

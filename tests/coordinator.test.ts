@@ -6,6 +6,7 @@ import { deferred } from "../src/adapters/engines/rpc";
 import { fixture, fakeAdapters, until } from "./helpers";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { Store } from "../src/adapters/storage/store";
+import { parseStep } from "../src/domain/tool-step";
 import { engines } from "../src/domain/types";
 import type { AgentUsage, EngineAdapter, EngineId } from "../src/domain/types";
 async function setup() {
@@ -16,6 +17,41 @@ async function setup() {
   const core = createCoordinator(store, workspace, adapters);
   return { ...sandbox, workspace, store, adapters, core };
 }
+
+test("the first text fragment is visible in the change notification before later fragments flush", async () => {
+  const harness = await setup();
+  harness.adapters.codex.hold = true;
+  const sending = harness.core.send("Stream a response");
+  try {
+    await until(() => !!harness.adapters.codex.sessions[0]?.wait);
+    const native = harness.adapters.codex.sessions[0]!;
+    const changes: (string | undefined)[] = [];
+    harness.core.on("change", () => changes.push(harness.core.messages().at(-1)?.text));
+    native.sink.emit({ type: "reasoning", text: "Thinking" });
+    native.sink.emit({ type: "text", text: "" });
+    native.sink.emit({ type: "text", text: "First" });
+    expect(changes).toEqual(["Thinking", "First"]);
+    const firstRow = harness.core.messages().at(-1)!;
+    native.sink.emit({ type: "text", text: " and second" });
+    expect(changes).toEqual(["Thinking", "First"]);
+    expect(harness.core.messages().at(-1)).toEqual(firstRow);
+
+    await until(() => changes.at(-1) === "First and second");
+    expect(harness.core.messages().at(-1)).toEqual({ ...firstRow, text: "First and second" });
+    native.sink.emit({ type: "text", text: " and last" });
+    native.wait!.resolve({ text: "First and second and last", status: "completed" });
+    expect(await sending).toBe(true);
+    expect(harness.core.messages().slice(-2).map(({ role, text }) => [role, text])).toEqual([
+      ["reasoning", "Thinking"],
+      ["assistant", "First and second and last"],
+    ]);
+  } finally {
+    harness.adapters.codex.sessions[0]?.wait?.resolve({ text: "", status: "cancelled" });
+    await sending.catch(() => {});
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
 
 test("a streamed response waits for another SQLite writer without blocking the event loop", async () => {
   const harness = await setup();
@@ -45,7 +81,10 @@ test("a streamed response waits for another SQLite writer without blocking the e
     other.exec("ROLLBACK");
     expect(await sending).toBe(true);
     expect(harness.core.messages().at(-1)?.text).toBe("First and second and last");
-    expect(harness.store.writes).toBe(writes + 2);
+    const textWrites = 2;
+    const metadataWrites = 1;
+    expect(harness.core.messages().at(-1)?.sender?.reply?.durationMs).toBeNumber();
+    expect(harness.store.writes).toBe(writes + textWrites + metadataWrites);
   } finally {
     other.close();
     harness.adapters.codex.sessions[0]?.wait?.resolve({ text: "", status: "cancelled" });
@@ -947,6 +986,7 @@ test("a turn is stored as an ordered timeline and its tool steps stay out of sha
           kind: "read",
           target: "SEGREDO_DO_PASSO.ts",
           state: "completed",
+          durationMs: expect.any(Number),
         },
       ],
       ["assistant", "Pronto, corrigido."],
@@ -1386,8 +1426,17 @@ test("tool writes and the final flush wait asynchronously for SQLite while prese
     other.exec("BEGIN IMMEDIATE");
     const release = setTimeout(() => other.exec("ROLLBACK"), 50);
     try {
-      native.sink.emit({ type: "tool", id: "test", title: "Test", kind: "run", target: "bun test", state: "running", detail: "output" });
-      native.sink.emit({ type: "tool", id: "test", title: "", state: "completed" });
+      const clock = spyOn(performance, "now");
+      try {
+        clock.mockReturnValue(100);
+        native.sink.emit({ type: "tool", id: "test", title: "Test", kind: "run", target: "bun test", state: "running", detail: "output" });
+        clock.mockReturnValue(110);
+        native.sink.emit({ type: "tool", id: "test", title: "", state: "in_progress" });
+        clock.mockReturnValue(125);
+        native.sink.emit({ type: "tool", id: "test", title: "", state: "completed" });
+      } finally {
+        clock.mockRestore();
+      }
       native.sink.emit({ type: "text", text: "After tool" });
       expect(harness.core.messages().at(-1)?.text).toBe("Before");
       native.wait!.resolve({ text: "", status: "completed" });
@@ -1395,9 +1444,11 @@ test("tool writes and the final flush wait asynchronously for SQLite while prese
       expect(harness.store.toolEvents(harness.core.conversation.id, harness.core.main.id)).toEqual([]);
       expect(await sending).toBe(true);
       expect(harness.core.messages().slice(-3).map((row) => row.role)).toEqual(["assistant", "activity", "assistant"]);
+      expect(parseStep(harness.core.messages().at(-2)!.text)).toMatchObject({ state: "completed", durationMs: 25 });
+      expect(harness.core.messages().at(-3)?.text).toBe("Before tool");
       expect(harness.core.messages().at(-1)?.text).toBe("After tool");
       expect(harness.store.toolEvents(harness.core.conversation.id, harness.core.main.id).map(({ state, target }) => [state, target]))
-        .toEqual([["running", "bun test"], ["completed", "bun test"]]);
+        .toEqual([["running", "bun test"], ["in_progress", "bun test"], ["completed", "bun test"]]);
     } finally {
       clearTimeout(release);
     }

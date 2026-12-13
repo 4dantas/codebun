@@ -194,7 +194,7 @@ impl Insights {
         let count = |key: &str| number_of(row, key).to_string();
         let tasks = div()
             .flex()
-            .gap(px(10.))
+            .gap(px(8.))
             .text_color(theme.muted)
             .child(figure(("tasks", index), pick(locale, "Tarefas", "Tasks"), count("tasks"), kit::icon("Network", theme.icon.sm, theme.subtle)))
             .child(figure(("done", index), pick(locale, "Concluídas", "Done"), count("completed"), kit::icon("CheckCircle2", theme.icon.sm, theme.success)))
@@ -255,7 +255,14 @@ fn engine_of(row: &Value) -> String {
 }
 
 fn report_section(title: &'static str, theme: &Theme) -> Div {
-    div().flex().flex_col().gap(px(8.)).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(title))
+    div().flex().flex_col().gap(px(8.)).child(
+        div()
+            .text_size(theme.text_base.size)
+            .line_height(theme.text_base.line)
+            .text_color(theme.fg)
+            .font_weight(FontWeight::MEDIUM)
+            .child(title),
+    )
 }
 
 impl Insights {

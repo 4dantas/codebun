@@ -17,7 +17,7 @@ impl GitView {
             .gap(px(6.))
             .text_color(theme.warning)
             .child(kit::icon("TriangleAlert", theme.icon.sm, theme.warning))
-            .child(div().truncate().text_size(theme.text_sm.size).font_weight(FontWeight::SEMIBOLD).child(label));
+            .child(div().truncate().text_size(theme.text_sm.size).line_height(theme.text_sm.line).font_weight(FontWeight::SEMIBOLD).child(label));
         let banner = div()
             .flex()
             .flex_col()
@@ -29,9 +29,9 @@ impl GitView {
             .bg(theme.warning.opacity(0.09))
             .child(div().flex().items_center().justify_between().gap(px(6.)).child(count_label).child(action))
             .when(!self.repository.conflict_error.is_empty(), |banner| {
-                banner.child(div().text_size(theme.text_xs.size).text_color(theme.error).child(self.repository.conflict_error.clone()))
+                banner.child(div().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.error).child(self.repository.conflict_error.clone()))
             });
-        Some(div().flex_shrink_0().pt(px(10.)).px(px(12.)).child(banner))
+        Some(div().flex_shrink_0().pt(px(8.)).px(px(12.)).child(banner))
     }
 
     fn resolve_all_button(&self, cx: &mut Context<Self>) -> Button {

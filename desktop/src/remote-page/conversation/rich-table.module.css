@@ -1,0 +1,112 @@
+.card {
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--color-line);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--spacing) * 2);
+  padding: calc(var(--spacing) * 2);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+
+.toolbar input {
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  font-size: var(--text-lg);
+}
+
+.scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border-radius: inherit;
+}
+
+.scroll:focus-visible,
+.chart > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.scroll table {
+  inline-size: 100%;
+  white-space: pre-wrap;
+}
+
+.scroll th,
+.scroll td {
+  min-inline-size: 7rem;
+  border-inline: 0;
+}
+
+.scroll th:has(.sort) {
+  padding: 0;
+}
+
+.scroll .sort {
+  justify-content: space-between;
+  inline-size: 100%;
+  min-block-size: var(--touch-target);
+  block-size: auto;
+  padding: calc(var(--spacing) * 2);
+  border-radius: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.sort span {
+  color: var(--color-muted);
+}
+
+.scroll .sort:focus-visible {
+  outline-offset: -2px;
+}
+
+.chart {
+  padding-inline: calc(var(--spacing) * 3);
+}
+
+.chart > summary {
+  min-block-size: var(--touch-target);
+  padding-block: calc(var(--spacing) * 3);
+  cursor: pointer;
+}
+
+.chart dl {
+  display: grid;
+  gap: calc(var(--spacing) * 2);
+  padding-block-end: calc(var(--spacing) * 3);
+}
+
+.chart dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--spacing) calc(var(--spacing) * 2);
+}
+
+.chart dd {
+  display: contents;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart .track {
+  grid-column: 1 / -1;
+  min-block-size: var(--spacing);
+  border-radius: var(--radius-control);
+  background: var(--color-line);
+}
+
+.track > span {
+  display: block;
+  min-block-size: inherit;
+  border-radius: inherit;
+  background: var(--color-info);
+}

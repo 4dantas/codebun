@@ -2,11 +2,11 @@ use super::*;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonCustomVariant;
 
-pub(in crate::screens::git) fn commit_button_label(staged_count: usize, is_portuguese: bool) -> String {
+pub(in crate::screens::git) fn commit_button_label(staged_count: usize, ui_locale: &'static str) -> String {
     if staged_count == 0 {
-        translate(is_portuguese, "commit").to_owned()
+        translate(ui_locale, "commit").to_owned()
     } else {
-        translate(is_portuguese, "commitWithCount").replace("{count}", &staged_count.to_string())
+        translate(ui_locale, "commitWithCount").replace("{count}", &staged_count.to_string())
     }
 }
 
@@ -34,7 +34,7 @@ impl GitView {
             .child(actions);
         div().flex_shrink_0().px(px(12.)).py(px(8.)).child(card).when(!self.repository.commit_message_error.is_empty(), |composer| {
             composer.child(
-                div().pt(px(6.)).text_size(theme.text_xs.size).text_color(theme.error).child(self.repository.commit_message_error.clone()),
+                div().pt(px(6.)).text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.error).child(self.repository.commit_message_error.clone()),
             )
         })
     }
@@ -87,7 +87,7 @@ impl GitView {
             .small()
             .h(height)
             .primary()
-            .label(commit_button_label(status.staged_count(), self.scope.is_portuguese))
+            .label(commit_button_label(status.staged_count(), self.scope.ui_locale))
             .disabled(!self.can_commit(cx))
             .on_click(cx.listener(|view, _, window, cx| view.commit(window, cx)));
         let (hint, keys) = if status.has_conflicts() { ("commitConflict", None) } else { ("commit", Some(shortcut.into())) };

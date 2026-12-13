@@ -74,6 +74,7 @@ impl Render for Dragged {
             .border_color(theme.line)
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .text_color(theme.fg)
             .child(self.name.clone())
     }
@@ -205,8 +206,8 @@ impl Explorer {
         }
     }
 
-    fn is_portuguese(&self, cx: &App) -> bool {
-        self.model.read(cx).store.locale() == "pt"
+    fn ui_locale(&self, cx: &App) -> &'static str {
+        self.model.read(cx).store.locale()
     }
 
     fn tree_key(&self) -> String {
@@ -229,8 +230,8 @@ impl Explorer {
         self.active_root = active;
         self.welcome = welcome;
         self.git = git;
-        let is_portuguese = self.is_portuguese(cx);
-        self.query.update(cx, |query, cx| query.set_placeholder(text::filter_placeholder(is_portuguese), window, cx));
+        let ui_locale = self.ui_locale(cx);
+        self.query.update(cx, |query, cx| query.set_placeholder(text::filter_placeholder(ui_locale), window, cx));
         if is_new_workspace {
             self.children.clear();
             self.directories.clear();

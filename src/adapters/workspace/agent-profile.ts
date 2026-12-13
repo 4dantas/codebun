@@ -44,17 +44,19 @@ function describeEngineFeatures(
 
 function ultracodeFeature(
   capabilities: AdapterCapabilities,
-  descriptionSuffix: { pt: string; en: string },
+  descriptionSuffix: { pt: string; en: string; es?: string; fr?: string },
 ): AgentParticularity[] {
   return capabilities.ultracode !== false
     ? [
         {
           id: "ultracode",
           icon: "zap",
-          title: { pt: "Esforço e UltraCode", en: "Effort and UltraCode" },
+          title: { pt: "Esforço e UltraCode", en: "Effort and UltraCode", es: "Esfuerzo y UltraCode", fr: "Effort et UltraCode" },
           description: {
             pt: `Ajuste o esforço de raciocínio do modelo e ative o UltraCode para tarefas difíceis. ${descriptionSuffix.pt}`,
             en: `Tune the model's reasoning effort and turn on UltraCode for hard tasks. ${descriptionSuffix.en}`,
+            es: `Ajusta el esfuerzo de razonamiento del modelo y activa UltraCode para tareas difíciles. ${descriptionSuffix.es ?? descriptionSuffix.en}`,
+            fr: `Réglez l’effort de raisonnement du modèle et activez UltraCode pour les tâches difficiles. ${descriptionSuffix.fr ?? descriptionSuffix.en}`,
           },
           badge: "UltraCode",
         },
@@ -71,11 +73,11 @@ function claudeFeatures(
       icon: "layers",
       title: {
         pt: "Subagentes nativos paralelos",
-        en: "Parallel native subagents",
+        en: "Parallel native subagents", es: "Subagentes nativos paralelos", fr: "Sous-agents natifs parallèles",
       },
       description: {
         pt: "O Claude Code delega com as ferramentas Task/Explore e roda subagentes em paralelo.",
-        en: "Claude Code delegates with the Task/Explore tools and runs subagents in parallel.",
+        en: "Claude Code delegates with the Task/Explore tools and runs subagents in parallel.", es: "Claude Code delega con las herramientas Task/Explore y ejecuta subagentes en paralelo.", fr: "Claude Code délègue avec les outils Task/Explore et exécute des sous-agents en parallèle.",
       },
       badge: capabilities.nativeSubagents ? "Subagentes nativos" : undefined,
       actionText: "Use subagentes em paralelo para explorar o projeto: ",
@@ -85,28 +87,28 @@ function claudeFeatures(
       icon: "brain",
       title: {
         pt: "Memória e regras em CLAUDE.md",
-        en: "Memory and rules in CLAUDE.md",
+        en: "Memory and rules in CLAUDE.md", es: "Memoria y reglas en CLAUDE.md", fr: "Mémoire et règles dans CLAUDE.md",
       },
       description: {
         pt: "Regras do projeto vêm de CLAUDE.md e as skills de .claude/skills.",
-        en: "Project rules come from CLAUDE.md and skills from .claude/skills.",
+        en: "Project rules come from CLAUDE.md and skills from .claude/skills.", es: "Las reglas del proyecto provienen de CLAUDE.md y las habilidades de .claude/skills.", fr: "Les règles de projet proviennent de CLAUDE.md et les compétences de .claude/skills.",
       },
       badge: "CLAUDE.md",
     },
     ...ultracodeFeature(capabilities, {
       pt: "Raciocínio adaptativo no Claude Code.",
-      en: "Adaptive reasoning in Claude Code.",
+      en: "Adaptive reasoning in Claude Code.", es: "Razonamiento adaptativo en el Claude Code.", fr: "Raisonnement adaptatif dans Claude Code.",
     }),
     {
       id: "session-commands",
       icon: "terminal",
       title: {
         pt: "Comandos nativos de sessão",
-        en: "Native session commands",
+        en: "Native session commands", es: "Comandos de sesión nativos", fr: "Commandes de session natives",
       },
       description: {
         pt: "Execute /compact, /context e demais comandos que a sessão anuncia.",
-        en: "Run /compact, /context and the other commands the session announces.",
+        en: "Run /compact, /context and the other commands the session announces.", es: "Ejecuta /compact, /context y los demás comandos que anuncia la sesión.", fr: "Exécutez /compact, /context et les autres commandes annoncées par la session.",
       },
       actionText: "/compact",
       command: "/compact",
@@ -121,10 +123,10 @@ function codexFeatures(
     {
       id: "skills",
       icon: "zap",
-      title: { pt: "Skills com $skill", en: "Skills with $skill" },
+      title: { pt: "Skills com $skill", en: "Skills with $skill", es: "Habilidades con $skill", fr: "Compétences avec $skill" },
       description: {
         pt: "Invoque skills de .codex/skills digitando $nome-da-skill.",
-        en: "Call skills from .codex/skills by typing $skill-name.",
+        en: "Call skills from .codex/skills by typing $skill-name.", es: "Llama a habilidades de .codex/skills escribiendo $skill-name.", fr: "Appelez les compétences de .codex/skills en tapant $skill-name.",
       },
       badge: "$skill",
       actionText: "$",
@@ -132,10 +134,10 @@ function codexFeatures(
     {
       id: "collab",
       icon: "layers",
-      title: { pt: "Subagentes colaborativos", en: "Collaborative subagents" },
+      title: { pt: "Subagentes colaborativos", en: "Collaborative subagents", es: "Subagentes colaborativos", fr: "Sous-agents collaboratifs" },
       description: {
         pt: "O Codex divide o trabalho em subagentes colaborativos (collab).",
-        en: "Codex splits work into collaborative subagents (collab).",
+        en: "Codex splits work into collaborative subagents (collab).", es: "Codex divide el trabajo en subagentes colaborativos (collab).", fr: "Codex divise le travail en sous-agents collaboratifs (collab).",
       },
       badge: capabilities.nativeSubagents ? "Subagentes nativos" : undefined,
     },
@@ -144,28 +146,28 @@ function codexFeatures(
       icon: "brain",
       title: {
         pt: "Instruções hierárquicas AGENTS.md",
-        en: "Hierarchical AGENTS.md instructions",
+        en: "Hierarchical AGENTS.md instructions", es: "Instrucciones jerárquicas de AGENTS.md", fr: "Instructions hiérarchiques AGENTS.md",
       },
       description: {
         pt: "AGENTS.md de cada pasta vale para os arquivos abaixo dela.",
-        en: "Each folder's AGENTS.md applies to the files below it.",
+        en: "Each folder's AGENTS.md applies to the files below it.", es: "El archivo AGENTS.md de cada carpeta se aplica a los archivos que se encuentran debajo.", fr: "Le fichier AGENTS.md de chaque dossier s'applique aux fichiers situés en dessous.",
       },
       badge: "AGENTS.md",
     },
     {
       id: "plugins",
       icon: "plug",
-      title: { pt: "Plugins e servidores MCP", en: "Plugins and MCP servers" },
+      title: { pt: "Plugins e servidores MCP", en: "Plugins and MCP servers", es: "Plugins y servidores de MCP", fr: "Plugins et serveurs MCP" },
       description: {
         pt: "Inspecione plugins e servidores MCP da sessão com /plugins e /mcp.",
-        en: "Inspect session plugins and MCP servers with /plugins and /mcp.",
+        en: "Inspect session plugins and MCP servers with /plugins and /mcp.", es: "Inspeccione los plugins de sesión y los servidores de MCP con /plugins y /mcp.", fr: "Inspectez les plugins de session et les serveurs MCP avec /plugins et /mcp.",
       },
       actionText: "/plugins",
       command: "/plugins",
     },
     ...ultracodeFeature(capabilities, {
       pt: "Resumo de raciocínio e esforço até xhigh.",
-      en: "Reasoning summary and effort up to xhigh.",
+      en: "Reasoning summary and effort up to xhigh.", es: "Resumen de razonamiento y esfuerzo hasta xhigh.", fr: "Raisonnement résumé et effort jusqu'à xhigh.",
     }),
   ];
 }
@@ -179,38 +181,38 @@ function antigravityFeatures(
       icon: "zap",
       title: {
         pt: "Skills e regras do Antigravity",
-        en: "Antigravity skills and rules",
+        en: "Antigravity skills and rules", es: "Habilidades y reglas de Antigravity", fr: "Compétences et règles de Antigravity",
       },
       description: {
         pt: "Skills em .gemini/antigravity-cli/skills e regras em GEMINI.md.",
-        en: "Skills in .gemini/antigravity-cli/skills and rules in GEMINI.md.",
+        en: "Skills in .gemini/antigravity-cli/skills and rules in GEMINI.md.", es: "Habilidades en .gemini/antigravity-cli/skills y reglas en GEMINI.md.", fr: "Compétences en .gemini/antigravity-cli/skills et règles dans GEMINI.md.",
       },
       badge: "GEMINI.md",
     },
     {
       id: "multiroot",
       icon: "layers",
-      title: { pt: "ACP multi-root", en: "Multi-root ACP" },
+      title: { pt: "ACP multi-root", en: "Multi-root ACP", es: "ACP multiraíz", fr: "Multi-racine ACP" },
       description: {
         pt: "Abre todas as pastas do projeto em uma única sessão ACP.",
-        en: "Opens every project folder in a single ACP session.",
+        en: "Opens every project folder in a single ACP session.", es: "Abre cada carpeta de proyecto en una sola sesión de ACP.", fr: "Ouvre chaque dossier de projet dans une seule session ACP.",
       },
       badge: capabilities.multiRoot !== false ? "Multi-root" : undefined,
     },
     {
       id: "flows",
       icon: "brain",
-      title: { pt: "Fluxos /plan e /goal", en: "/plan and /goal flows" },
+      title: { pt: "Fluxos /plan e /goal", en: "/plan and /goal flows", es: "Flujos de /plan y /goal", fr: "Flux de /plan et /goal" },
       description: {
         pt: "Planeje antes de editar com /plan e persiga um objetivo com /goal.",
-        en: "Plan before editing with /plan and pursue an objective with /goal.",
+        en: "Plan before editing with /plan and pursue an objective with /goal.", es: "Planifique antes de editar con /plan y persiga un objetivo con /goal.", fr: "Planifier avant d’éditer avec /plan et poursuivre un objectif avec /goal.",
       },
       actionText: "/mode plan",
       command: "/mode",
     },
     ...ultracodeFeature(capabilities, {
       pt: "Esforço configurável na sessão ACP.",
-      en: "Configurable effort in the ACP session.",
+      en: "Configurable effort in the ACP session.", es: "Esfuerzo configurable en la sesión de ACP.", fr: "Effort configurable lors de la session de ACP.",
     }),
   ];
 }
@@ -220,30 +222,30 @@ function cursorFeatures(): AgentParticularity[] {
     {
       id: "rules",
       icon: "shield",
-      title: { pt: "Regras do Cursor", en: "Cursor rules" },
+      title: { pt: "Regras do Cursor", en: "Cursor rules", es: "Reglas de Cursor", fr: "Règles de Cursor" },
       description: {
         pt: "Regras em .cursor/rules e .cursorrules são lidas pelo agente.",
-        en: "Rules in .cursor/rules and .cursorrules are read by the agent.",
+        en: "Rules in .cursor/rules and .cursorrules are read by the agent.", es: "Las reglas en .cursor/rules y .cursorrules son leídas por el agente.", fr: "Les règles dans .cursor/rules et .cursorrules sont lues par l'agent.",
       },
       badge: ".cursor/rules",
     },
     {
       id: "skills-mcp",
       icon: "plug",
-      title: { pt: "Skills e MCP do Cursor", en: "Cursor skills and MCP" },
+      title: { pt: "Skills e MCP do Cursor", en: "Cursor skills and MCP", es: "Habilidades de Cursor y MCP", fr: "Cursor compétences et MCP" },
       description: {
         pt: "Skills em .cursor/skills e servidores MCP em .cursor/mcp.json.",
-        en: "Skills in .cursor/skills and MCP servers in .cursor/mcp.json.",
+        en: "Skills in .cursor/skills and MCP servers in .cursor/mcp.json.", es: "Habilidades en .cursor/skills y servidores MCP en .cursor/mcp.json.", fr: "Compétences en .cursor/skills et serveurs MCP en .cursor/mcp.json.",
       },
       badge: ".cursor/mcp.json",
     },
     {
       id: "modes",
       icon: "brain",
-      title: { pt: "Modos agent, plan e ask", en: "agent, plan and ask modes" },
+      title: { pt: "Modos agent, plan e ask", en: "agent, plan and ask modes", es: "Modos agent, plan y ask", fr: "Modes agent, plan et ask" },
       description: {
         pt: "Os modos nativos do ACP do Cursor seguem o modo da sessão.",
-        en: "Cursor's native ACP modes follow the session mode.",
+        en: "Cursor's native ACP modes follow the session mode.", es: "Los modos ACP nativos de Cursor siguen el modo de sesión.", fr: "Les modes ACP natifs de Cursor suivent le mode de la session.",
       },
       badge: "agent · plan · ask",
       actionText: "/mode plan",

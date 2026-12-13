@@ -2,12 +2,12 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::component::highlighter::LanguageRegistry;
+pub use crate::design::symbols::parse;
 use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow};
 use gpui_kit::component::input::{EditorState, Escape, Position, RopeExt as _};
 use gpui_kit::*;
 use lsp_types::TextEdit;
-use tree_sitter::{Parser, Tree};
+use tree_sitter::Tree;
 
 use super::model::language;
 
@@ -273,13 +273,6 @@ fn smallest_larger_range(candidates: impl IntoIterator<Item = Range<usize>>, sel
         .into_iter()
         .filter(|c| c.start <= selection.start && c.end >= selection.end && c != selection)
         .min_by_key(|c| c.end - c.start)
-}
-
-pub fn parse(language: &str, text: &str) -> Option<Tree> {
-    let grammar = LanguageRegistry::singleton().language(language).and_then(|config| config.language)?;
-    let mut parser = Parser::new();
-    parser.set_language(&grammar).ok()?;
-    parser.parse(text, None)
 }
 
 pub fn expanded_selection(text: &str, tree: Option<&Tree>, selection: &Range<usize>) -> Option<Range<usize>> {

@@ -38,11 +38,18 @@ pub struct SlashCommand {
 pub struct SlashCommandText {
     pt: String,
     en: String,
+    es: Option<String>,
+    fr: Option<String>,
 }
 
 impl SlashCommandText {
     pub fn for_locale(&self, locale: &str) -> &str {
-        if locale == "pt" { &self.pt } else { &self.en }
+        match locale {
+            "pt" => &self.pt,
+            "es" => self.es.as_deref().unwrap_or(&self.en),
+            "fr" => self.fr.as_deref().unwrap_or(&self.en),
+            _ => &self.en,
+        }
     }
 }
 
@@ -107,13 +114,14 @@ impl Model {
     }
 
     fn apply_ready_reply(&mut self, reply: Result<Value, String>, changes: &mut Changed, cx: &mut Context<Self>) {
-        match reply {
-            Ok(ready_payload) => {
+        let applied = reply.and_then(|payload| self.store.ready(payload).map_err(|error| {
+            eprintln!("codebun-ui: unreadable ready: {error}");
+            crate::design::i18n::pick(self.store.locale(), "O aplicativo recebeu dados inválidos. Tente novamente.", "The app received invalid data. Try again.").to_owned()
+        }));
+        match applied {
+            Ok(initial_changes) => {
                 self.ready = true;
-                match self.store.ready(ready_payload) {
-                    Ok(initial_changes) => changes.add(initial_changes),
-                    Err(error) => eprintln!("codebun-ui: unreadable ready: {error}"),
-                }
+                changes.add(initial_changes);
                 self.select_appearance(cx);
                 cx.emit(ModelEvent::Other("$ready".into(), Value::Null));
             }
@@ -139,7 +147,10 @@ impl Model {
                 Err(error) => eprintln!("codebun-ui: unreadable slash commands: {error}"),
             },
             _ if is_store_event(event_name) => match self.store.event(event_name, payload) {
-                Ok(store_changes) => {
+                Ok(mut store_changes) => {
+                    if std::mem::take(&mut store_changes.transcript_resync) {
+                        self.resync_transcript(cx);
+                    }
                     if store_changes.snapshot {
                         self.select_appearance(cx);
                     }
@@ -150,6 +161,18 @@ impl Model {
             "$window" => cx.emit(ModelEvent::Window(payload.as_str().unwrap_or_default().to_owned())),
             _ => cx.emit(ModelEvent::Other(event_name.to_owned(), payload)),
         }
+    }
+
+    fn resync_transcript(&self, cx: &mut Context<Self>) {
+        let reply = self.bridge.call("$resyncTranscript", Value::Null);
+        cx.spawn(async move |weak_model, cx| {
+            if let Err(error) = reply.await {
+                eprintln!("codebun-ui: transcript resync failed: {error}");
+                let _ = weak_model.update(cx, |model, _| {
+                    model.store.is_transcript_resync_pending = false;
+                });
+            }
+        }).detach();
     }
 
     pub fn set_ui(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut crate::host::store::Ui)) {

@@ -291,8 +291,10 @@ impl BrowserView {
             .flex_shrink_0()
             .items_center()
             .gap(px(2.))
-            .h(px(44.))
+            .h(theme.control.lg)
             .px(px(8.))
+            .border_b_1()
+            .border_color(theme.line_subtle)
             .child(
                 kit::icon_button("browser-back", "ArrowLeft", pick(locale, "Voltar", "Back"), theme)
                     .when(has_page, |button| button.on_click(cx.listener(|this, _, _, _| this.step_history(false)))),
@@ -388,7 +390,7 @@ mod tests {
             let model = cx.new(|cx| Model::new(bridge, inbound, cx));
             let (_, browser) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx|
                 cx.new(|cx| BrowserView::new(model.clone(), window, cx))).unwrap();
-            let placeholder_before_ready = if model.read(cx).store.locale() == "pt" { "Endereço ou busca" } else { "Address or search" };
+            let placeholder_before_ready = super::address_placeholder(model.read(cx).store.locale());
             assert_eq!(browser.read(cx).address.read(cx).presentation().placeholder().as_ref(), placeholder_before_ready);
             model.update(cx, |model, cx| {
                 let changed = model.store.ready(json!({"snapshot": {"version": "1", "locale": "pt"}})).unwrap();

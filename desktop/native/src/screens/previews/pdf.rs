@@ -14,6 +14,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 
 use crate::design::raster::{MAX_PIXELS, Pixels};
 use super::{Status, bar, measure, notice, tool};
+use crate::design::kit;
 use crate::design::i18n::pick;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
@@ -389,7 +390,7 @@ impl Render for PdfPreview {
             .when_some(self.notice, |this, text| this.child(notice(text, &theme)))
             .when_some(self.fault_message(), |this, text| {
                 this.child(Status::alert(text, &theme).child(
-                    super::button("pdf-retry", pick(locale, "Tentar novamente", "Try again"), &theme)
+                    kit::small_button("pdf-retry", pick(locale, "Tentar novamente", "Try again"))
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 ))
             })

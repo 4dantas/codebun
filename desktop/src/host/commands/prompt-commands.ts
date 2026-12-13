@@ -1,0 +1,118 @@
+import { splitReferences } from "../../../../src/adapters/workspace/composer-content";
+import type { PromptCommands, PromptFeedback, PromptLearning } from "../../contracts/prompt-learning";
+import type { DesktopSession } from "../ports/session-port";
+
+const PROMPT_HISTORY_LIMIT = 500;
+const FEEDBACK_LIMIT = 256;
+const CORRECTION_LIMIT = 500;
+const FEATURE_COUNT = 6;
+const MAX_CORRECTION_LENGTH = 150;
+const MAX_SAVED_CHARACTERS = 400;
+type PromptStore = Pick<
+  DesktopSession["store"],
+  "preference" | "setPreference" | "writeSessionChanges" | "userMessages" | "promptMessages"
+>;
+interface PromptSession {
+  conversation: { id: string; workspace: { activeRootId: string } };
+  store: PromptStore;
+}
+
+function validFeedback(signal: PromptFeedback) {
+  return (
+    typeof signal?.fingerprint === "string" &&
+    /^[a-f0-9]{16}$/.test(signal.fingerprint) &&
+    Array.isArray(signal.features) &&
+    signal.features.length === FEATURE_COUNT &&
+    signal.features.every((feature) => Number.isFinite(feature) && feature >= 0 && feature <= 1) &&
+    Number.isFinite(signal.retained) &&
+    signal.retained >= 0 &&
+    signal.retained <= 1 &&
+    Number.isInteger(signal.saved) &&
+    signal.saved >= 0 &&
+    signal.saved <= MAX_SAVED_CHARACTERS
+  );
+}
+
+function validCorrection(pair: [string, string, number]) {
+  return (
+    Array.isArray(pair) &&
+    pair.length === 3 &&
+    Number.isSafeInteger(pair[2]) &&
+    pair[2] >= 0 &&
+    [pair[0], pair[1]].every(
+      (phrase) =>
+        typeof phrase === "string" &&
+        phrase.length > 0 &&
+        phrase.length <= MAX_CORRECTION_LENGTH &&
+        !/[\r\n\0]/.test(phrase),
+    )
+  );
+}
+
+function learningKey(rootId: string) {
+  return `desktop:prompt-learning:v1:${rootId}`;
+}
+
+function readLearning(store: PromptStore, rootId: string): PromptLearning {
+  const saved = store.preference(learningKey(rootId));
+  if (saved) {
+    try {
+      const profile: PromptLearning = JSON.parse(saved);
+      return {
+        feedback: profile.feedback.slice(-FEEDBACK_LIMIT).filter(validFeedback),
+        corrections: profile.corrections.slice(-CORRECTION_LIMIT).filter(validCorrection),
+      };
+    } catch {}
+  }
+  return { feedback: [], corrections: [] };
+}
+
+function appendLearning(store: PromptStore, rootId: string, updates: PromptLearning) {
+  if (!rootId) return;
+  store.writeSessionChanges(() => {
+    const previous = readLearning(store, rootId);
+    const feedback = previous.feedback.concat(updates.feedback.filter(validFeedback)).slice(-FEEDBACK_LIMIT);
+    const dictionary = new Map(previous.corrections.map((entry) => [entry[0], entry]));
+    for (const entry of updates.corrections) {
+      if (entry[1] === "" && entry[2] === 0) dictionary.delete(entry[0]);
+      else if (validCorrection(entry)) dictionary.set(entry[0], entry);
+    }
+    const corrections = [...dictionary.values()].slice(-CORRECTION_LIMIT);
+    store.setPreference(learningKey(rootId), JSON.stringify({ feedback, corrections }));
+  });
+}
+
+function readContext({ conversation, store }: PromptSession): ReturnType<PromptCommands["promptContext"]> {
+  const rootId = conversation.workspace.activeRootId;
+  return {
+    conversationId: conversation.id,
+    rootId,
+    ...readLearning(store, rootId),
+    history: store.promptMessages(PROMPT_HISTORY_LIMIT).map((message) => ({
+      text: splitReferences(message.text).text,
+      scope:
+        message.conversationId === conversation.id
+          ? "session"
+          : message.rootId === rootId
+            ? "project"
+            : "personal",
+    })),
+  };
+}
+
+export function promptCommands(session: () => PromptSession): PromptCommands & { promptHistory(): string[] } {
+  return {
+    promptHistory: () => session().store.userMessages(PROMPT_HISTORY_LIMIT),
+    promptContext: () => readContext(session()),
+    recordPromptLearning: (updates) => appendLearning(session().store, updates.rootId, updates),
+    promptStatistics: () => {
+      const { conversation, store } = session();
+      const { feedback } = readLearning(store, conversation.workspace.activeRootId);
+      return {
+        evaluated: feedback.length,
+        accepted: feedback.filter((signal) => signal.retained === 1).length,
+        saved: feedback.reduce((sum, signal) => sum + signal.saved, 0),
+      };
+    },
+  };
+}

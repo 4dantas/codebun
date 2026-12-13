@@ -114,6 +114,7 @@ pub fn empty_state(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg)
                         .text_size(if is_compact { theme.text_base.size } else { theme.text_md.size })
+                        .line_height(if is_compact { theme.text_base.line } else { theme.text_md.line })
                         .child(title.into()),
                 )
                 .when_some(text, |description, text| description.child(div().mt(px(4.)).text_color(theme.muted).child(text))),

@@ -20,7 +20,7 @@ pub(crate) fn build_workspace_menu(
 ) -> impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let model = model.clone();
     let store = &model.read(cx).store;
-    let locale = if store.locale() == "pt" { "pt" } else { "en" };
+    let locale = store.locale();
     let workspace = &store.snapshot["conversation"]["workspace"];
     let project = ProjectTarget::current(&store.snapshot);
     let active = workspace["activeRootId"].clone();

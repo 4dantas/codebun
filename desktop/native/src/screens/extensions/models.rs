@@ -176,6 +176,8 @@ impl Models {
             let tokens = compact_with_regular_spaces(tokens, locale);
             match locale {
                 "pt" => format!("{tokens} de contexto"),
+                "es" => format!("{tokens} de contexto"),
+                "fr" => format!("{tokens} de contexte"),
                 _ => format!("{tokens} context"),
             }
         });
@@ -231,18 +233,13 @@ div().flex().flex_wrap().gap(px(12.)).text_size(theme.text_sm.size).children(
         let profile = &lead["profile"];
         let head = self.family_head(key, lead, locale, theme, cx);
         let body = self.family_profile(key, head, profile, locale, theme);
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .rounded(theme.radius_xl)
-            .border_1()
-            .border_color(theme.line)
-            .bg(theme.surface)
-            .child(body);
+        let mut card = kit::panel(theme).child(body);
         if !older.is_empty() {
             let count = older.len();
             let label = match locale {
                 "pt" => format!("Versões anteriores ({count})"),
+                "es" => format!("Versiones anteriores ({count})"),
+                "fr" => format!("Versions précédentes ({count})"),
                 _ => format!("Older versions ({count})"),
             };
             card = card.child(
@@ -293,11 +290,7 @@ impl Render for Models {
         if !unprofiled.is_empty() {
             let label = format!("{} {}", pick(&locale, "sem perfil", "no profile"), unprofiled.len());
             body = body.child(
-                div()
-                    .rounded(theme.radius_xl)
-                    .border_1()
-                    .border_color(theme.line)
-                    .bg(theme.surface)
+                kit::panel(theme)
                     .child(self.summary("unprofiled".into(), label, theme, cx))
                     .when(self.open.contains("unprofiled"), |this| this.child(Self::list(&unprofiled, &locale, theme))),
             );

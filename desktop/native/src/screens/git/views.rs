@@ -2,7 +2,7 @@ use crate::screens::files::{DocumentRef, open_document};
 use crate::screens::orchestrator::parts::{fire, hint_icon, hinted};
 use crate::screens::terminal::links;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffAnnotation};
+use gpui_kit::component::diff::{Diff, DiffGutterMarker};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -61,18 +61,18 @@ fn error_line(text: SharedString, theme: &Theme) -> Div {
         .flex()
         .gap(px(8.))
         .py(px(8.))
-        .text_size(theme.text_sm.size)
+        .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
         .text_color(theme.error)
         .child(kit::icon("CircleAlert", theme.icon.sm, theme.error))
         .child(div().min_w_0().flex_1().child(text))
 }
 
 fn mono_text(theme: &Theme) -> Div {
-    div().font_family(theme.mono.clone()).text_size(theme.text_sm.size)
+    div().font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line)
 }
 
 fn list_row(theme: &Theme) -> Div {
-    div().mx(px(6.)).my(px(2.)).px(px(10.)).py(px(6.)).flex().items_center().gap(px(8.)).rounded(theme.radius)
+    div().mx(px(6.)).my(px(2.)).px(px(8.)).py(px(4.)).flex().items_center().gap(px(8.)).rounded(theme.radius_md)
 }
 
 fn titled_list_panel(title: &str, rows: Vec<impl IntoElement>, none: Option<&'static str>, theme: &Theme) -> Div {
@@ -88,19 +88,20 @@ fn field_toolbar(theme: &Theme) -> Div {
 }
 
 fn group_heading(label: &str, count: usize, theme: &Theme) -> Div {
+    section_label(label, Some(count), theme).px(px(12.)).pt(px(8.)).pb(px(4.))
+}
+
+pub(crate) fn section_label(label: &str, count: Option<usize>, theme: &Theme) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(14.))
-        .pt(px(10.))
-        .pb(px(4.))
         .font_family(theme.mono.clone())
         .text_size(theme.text_xs.size)
         .line_height(theme.text_xs.line)
         .text_color(theme.subtle)
-        .child(label.to_owned())
-        .child(div().h(theme.text_xs.line).px(px(6.)).rounded_full().bg(theme.hover.opacity(0.5)).text_color(theme.muted).flex().items_center().child(count.to_string()))
+        .child(label.to_uppercase())
+        .children(count.map(|count| ui::badge(count.to_string(), theme.muted, theme)))
 }
 
 fn truncated(text: impl Into<SharedString>) -> Div {
@@ -138,22 +139,17 @@ impl GitView {
             let text = if diff.raw_patch.trim().is_empty() { self.translate("diffEmpty").into() } else { diff.raw_patch.clone() };
             return mono_text(theme).id("git-raw-diff").size_full().overflow_scroll().text_color(theme.subtle).child(text).into_any_element();
         };
-        let element = Diff::new(state);
-        let hunks = self.repository.patch.as_ref().map(|patch| patch.hunks.as_slice()).unwrap_or_default();
-        let mut annotations = Vec::new();
-        let mut render: Box<dyn Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement> = Box::new(|_, _, _| div().into_any_element());
-        if let (Some((view, path, staged)), Some(file)) = (stage, diff.files.first()) {
-            annotations = hunks
-                .iter()
-                .enumerate()
-                .filter_map(|(index, hunk)| Some(DiffAnnotation::line(("git-hunk", index), repository::hunk_button_position(file, hunk)?)))
-                .collect();
-            render = Box::new(self.hunk_button_renderer(view, path, staged));
+        let mut element = Diff::new(state);
+        if let (Some((view, path, staged)), Some(file), Some(patch)) = (stage, diff.files.first(), &self.repository.patch) {
+            let markers = patch.hunks.iter().enumerate().filter_map(|(index, hunk)| {
+                let position = repository::hunk_button_position(file, hunk)?;
+                Some(DiffGutterMarker::new(("git-hunk", index), position))
+            });
+            element = element.gutter_markers(markers).render_gutter_marker(self.hunk_button_renderer(view, path, staged));
         }
-        let element = match &diff.line_comments {
-            Some(comments) => LineComments::wire(comments, element, annotations, render, cx),
-            None => element.annotations(annotations).render_annotation(render),
-        };
+        if let Some(comments) = &diff.line_comments {
+            element = LineComments::wire(comments, element, Vec::new(), |_, _, _| div().into_any_element(), cx);
+        }
         div().size_full().rounded(theme.radius_md).border_1().border_color(theme.line).overflow_hidden().child(element.size_full()).into_any_element()
     }
 
@@ -162,33 +158,26 @@ impl GitView {
         view: &WeakEntity<Self>,
         path: &str,
         staged: bool,
-    ) -> impl Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement + use<> {
+    ) -> impl Fn(&DiffGutterMarker, &mut Window, &mut App) -> AnyElement + use<> {
         let view = view.clone();
-        let (is_portuguese, is_busy) = (self.scope.is_portuguese, self.repository.is_busy);
+        let (ui_locale, is_busy) = (self.scope.ui_locale, self.repository.is_busy);
         let expected_patch = self.repository.patch.as_ref().map(|patch| patch.patch.clone()).unwrap_or_default();
         let path = path.to_owned();
-        move |annotation, _, cx| {
-            let index = match annotation.id() {
+        move |marker, _, cx| {
+            let index = match marker.id() {
                 ElementId::NamedInteger(_, index) => *index as usize,
                 _ => 0,
             };
             let key = if staged { "unstageHunk" } else { "stageHunk" };
             let (view, input) = (view.clone(), json!({"path": path, "staged": staged, "index": index, "expected": expected_patch}));
-            div()
-                .px(px(8.))
-                .py(px(2.))
-                .child(icon_action(
-                    kit::IconButton::new(
-                        ("git-hunk-button", index),
-                        if staged { "Minus" } else { "Plus" },
-                        translate(is_portuguese, key).replace("{number}", &(index + 1).to_string()),
-                        Theme::global(cx),
-                    ),
-                    is_busy,
-                    move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| this.run_exclusive_request("hunk", input.clone(), FollowUp::ShowOutput, window, cx));
-                    },
-                ))
+            let label = translate(ui_locale, key).replace("{number}", &(index + 1).to_string());
+            let glyph = if staged { "Minus" } else { "Plus" };
+            compact_icon_button(("git-hunk-button", index), glyph, label, Theme::global(cx))
+                .size_full()
+                .disabled(is_busy)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.run_exclusive_request("hunk", input.clone(), FollowUp::ShowOutput, window, cx));
+                })
                 .into_any_element()
         }
     }
@@ -209,10 +198,10 @@ impl GitView {
                 (folder.id.clone(), format!("{}  —  {hint}", folder.name), folder.available, folder.id == self.root)
             })
             .collect();
-        let picker = Button::new("git-repository")
-            .small()
+        let theme = Theme::global(cx);
+        let picker = kit::small_button("git-repository", folder.map(|folder| folder.name.clone()).unwrap_or_default())
+            .h(theme.control.sm)
             .min_w(px(192.))
-            .label(folder.map(|folder| folder.name.clone()).unwrap_or_default())
             .dropdown_caret(true)
             .tooltip(format!("{} · {}", self.translate("repository"), folder.map(|folder| folder.path.clone()).unwrap_or_default()))
             .dropdown_menu(move |menu, _, _| {
@@ -238,17 +227,18 @@ impl GitView {
         let theme = Theme::global(cx);
         let theme_muted = theme.muted;
         div()
+            .h(theme.control.lg)
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(12.))
             .px(px(16.))
-            .py(px(8.))
             .border_b_1()
             .border_color(theme.line_subtle)
             .child(picker)
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_color(theme_muted).when_some(status, |this, status| {
                 this.child(kit::icon("GitBranch", theme.icon.sm, theme_muted))
-                    .child(truncated(status.branch.clone()).font_family(theme.mono.clone()).text_size(theme.text_sm.size))
+                    .child(truncated(status.branch.clone()).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
             }))
             .child(actions)
     }
@@ -288,6 +278,7 @@ impl GitView {
     }
 
     fn tab_bar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+        let theme = Theme::global(cx);
         let status = self.repository.status.as_ref();
         let has_github_cli = status.is_some_and(|status| status.has_github_cli);
         let count = status.map_or(0, |status| status.changes.len());
@@ -301,14 +292,13 @@ impl GitView {
                 (true, None) => Some(name_of.to_owned()),
                 (false, count) => count.clone(),
             };
-            let glyph = hinted(*key, name_of).when(label.is_some(), |this| this.mr(px(6.))).child(svg_icon(name));
+            let glyph = hinted(*key, name_of).when(label.is_some(), |this| this.mr(px(6.))).child(svg_icon(name).size(theme.icon.sm));
             let item = TabItem::new().aria_label(name_of).prefix(glyph);
             bar.child(match label {
                 Some(label) => item.label(label),
                 None => item,
             })
         });
-        let theme = Theme::global(cx);
         div()
             .px(px(16.))
             .border_b_1()
@@ -337,12 +327,12 @@ impl GitView {
     }
 
     fn no_folder_state(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_portuguese = self.scope.is_portuguese;
+        let ui_locale = self.scope.ui_locale;
         let open = Button::new("git-open-workspace")
             .small()
-            .label(if is_portuguese { "Abrir projeto…" } else { "Open project…" })
+            .label(crate::design::i18n::pick(ui_locale, "Abrir projeto…", "Open project…"))
             .on_click(cx.listener(|this, _, window, cx| crate::shell::run_command(&this.model.clone(), "workspacePick", Value::Null, window, cx)));
-        let title = if is_portuguese { "Nenhuma pasta aberta" } else { "No folder open" };
+        let title = crate::design::i18n::pick(ui_locale, "Nenhuma pasta aberta", "No folder open");
         art::empty_state(Art::OpenFolder, title, None, false, theme).child(open)
     }
 
@@ -354,7 +344,7 @@ impl GitView {
             Some(_) => Some("running"),
             None => self.repository.has_completed.then_some("complete"),
         };
-        key.map(|key| div().px(px(16.)).py(px(4.)).text_size(theme.text_sm.size).text_color(theme.muted).child(self.translate(key)))
+        key.map(|key| div().px(px(16.)).py(px(4.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(self.translate(key)))
     }
 
     fn error_banner(&self, theme: &Theme) -> Option<Div> {
@@ -367,7 +357,7 @@ impl GitView {
                 .rounded(theme.radius_md)
                 .border_1()
                 .border_color(theme.error.opacity(0.3))
-                .text_size(theme.text_sm.size)
+                .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
                 .text_color(theme.error)
                 .child(self.repository.error.clone())
         })

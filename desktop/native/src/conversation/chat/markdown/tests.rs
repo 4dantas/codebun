@@ -282,7 +282,7 @@ async fn committed(updates: &mut Updates, end: &str) -> anyhow::Result<()> {
     }
 }
 
-fn run_headless(test: impl AsyncFnOnce(&mut AsyncApp) -> anyhow::Result<()> + 'static) {
+pub(super) fn run_headless(test: impl AsyncFnOnce(&mut AsyncApp) -> anyhow::Result<()> + 'static) {
     let (done, result) = mpsc::channel();
     platform::headless().run(move |cx| {
         let timeout = cx.background_executor().timer(Duration::from_secs(10));

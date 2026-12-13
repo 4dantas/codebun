@@ -349,7 +349,12 @@ export class WorkspaceFiles {
     readFileBase64: async ({ path }) =>
       /\.pdf$/i.test(path)
         ? (await documentBytes(this.inside(path))).toString("base64")
-        : readData((await resolveGeneratedImage(path)) ?? this.inside(path)),
+        : readData(
+            (await resolveGeneratedImage(path)) ?? this.inside(path),
+            /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(path)
+              ? maxAttachmentBytes
+              : undefined,
+          ),
     extractDocumentText: ({ path }) => readDocumentText(this.inside(path)),
     fileSaveAs: async ({ sourcePath, text, suggestedName }) => {
       const {

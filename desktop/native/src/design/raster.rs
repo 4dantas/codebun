@@ -22,9 +22,8 @@ impl Pixels {
         Ok(encoded_png.into_inner())
     }
 
-    pub fn image(mut self) -> Arc<RenderImage> {
+    pub fn straight_rgba(mut self) -> Vec<u8> {
         for pixel in self.rgba.chunks_exact_mut(RGBA_CHANNEL_COUNT) {
-            pixel.swap(0, 2);
             let alpha = u16::from(pixel[3]);
             if alpha > 0 && alpha < OPAQUE_ALPHA_BYTE {
                 for channel in &mut pixel[..3] {
@@ -32,7 +31,16 @@ impl Pixels {
                 }
             }
         }
-        let image_buffer = image::RgbaImage::from_raw(self.width, self.height, self.rgba).unwrap_or_default();
+        self.rgba
+    }
+
+    pub fn image(self) -> Arc<RenderImage> {
+        let (width, height) = (self.width, self.height);
+        let mut bgra = self.straight_rgba();
+        for pixel in bgra.chunks_exact_mut(RGBA_CHANNEL_COUNT) {
+            pixel.swap(0, 2);
+        }
+        let image_buffer = image::RgbaImage::from_raw(width, height, bgra).unwrap_or_default();
         Arc::new(RenderImage::new(vec![image::Frame::new(image_buffer)]))
     }
 }

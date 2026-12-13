@@ -62,6 +62,20 @@ const hostMessages: Record<
     noInstaller: (name) => `No installer is available for ${name}.`,
     installFailed: (name, reason) => `Installing ${name} failed: ${reason}`,
   },
+  es: {
+    notInstalled: (name) => `${name} no está instalado.`,
+    exited: (code) => `salió con el código ${code}`,
+    fileNotOpen: "El archivo no está abierto en el servidor.",
+    noInstaller: (name) => `No hay instalador disponible para ${name}.`,
+    installFailed: (name, reason) => `Error al instalar ${name}: ${reason}`,
+  },
+  fr: {
+    notInstalled: (name) => `${name} n’est pas installé.`,
+    exited: (code) => `arrêt avec le code ${code}`,
+    fileNotOpen: "Le fichier n’est pas ouvert sur le serveur.",
+    noInstaller: (name) => `Aucun programme d’installation disponible pour ${name}.`,
+    installFailed: (name, reason) => `Échec de l’installation de ${name} : ${reason}`,
+  },
 };
 
 const languageIds: Record<string, string> = {

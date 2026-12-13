@@ -1,4 +1,5 @@
 import { CODEBUN_VERSION } from "../../domain/version";
+import { sessionEnvironment } from "./session-environment";
 import {
   cursorPickerCapabilities,
   cursorEffort,
@@ -311,10 +312,10 @@ export async function openAcpSession(
   sink: EventSink,
 ): Promise<NativeSession> {
   const name = agentManifest(agent.engine).name;
-  const rpc = new RpcProcess(agent.executable, agent.args, options.cwd, {
+  const rpc = new RpcProcess(agent.executable, agent.args, options.cwd, sessionEnvironment(options, {
     ...process.env,
     ...agent.env,
-  });
+  }));
   const acpState = new AcpSessionState();
   rpc.handler = acpRequestHandler(agent.engine, name, options, sink, acpState);
   rpc.on("notification", acpUpdateListener(name, sink, acpState));

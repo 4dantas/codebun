@@ -62,6 +62,7 @@ pub(super) fn bar_label(locale: &str, key: &str) -> &'static str {
             "Envie ou limpe o rascunho antes.",
             "Send or clear the draft first.",
         ),
+        "queue.interruptAndSend" => pick(locale, "Interromper e enviar este item", "Interrupt and send this item"),
         "queue.messages" => pick(locale, "na fila", "queued"),
         "queue.paused" => pick(locale, "pausada", "paused"),
         "queue.remove" => pick(locale, "Remover da fila", "Remove from queue"),

@@ -34,6 +34,9 @@ pub struct ToolStep {
     pub detail: Option<String>,
     pub server: Option<String>,
     pub progress: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub path: Option<String>,
+    pub line: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +72,9 @@ pub fn parse_step(text: &str) -> ToolStep {
             detail: step["detail"].as_str().map(str::to_owned),
             server: step["server"].as_str().map(str::to_owned),
             progress: step["progress"].as_str().map(str::to_owned),
+            duration_ms: step["durationMs"].as_u64(),
+            path: step["path"].as_str().map(str::to_owned),
+            line: step["line"].as_u64().and_then(|line| u32::try_from(line).ok()).filter(|line| *line > 0),
         };
     }
     ToolStep {
@@ -81,8 +87,8 @@ pub fn parse_step(text: &str) -> ToolStep {
 pub fn step_status(state: &str) -> ToolState {
     match state.to_ascii_lowercase().as_str() {
         "complete" | "completed" | "success" | "succeeded" | "done" => ToolState::Done,
-        "failed" | "error" | "declined" => ToolState::Failed,
-        "canceled" | "cancelled" | "interrupted" => ToolState::Cancelled,
+        "failed" | "fail" | "failure" | "error" | "declined" | "rejected" => ToolState::Failed,
+        "canceled" | "cancelled" | "interrupted" | "aborted" => ToolState::Cancelled,
         _ => ToolState::Running,
     }
 }

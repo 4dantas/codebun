@@ -1,3 +1,4 @@
+import type { Locale } from "../../../src/i18n";
 import type { AgentConnectionStatus } from "../../../src/domain/agent-connections";
 import type { BrowserStatus, CodegraphStatus } from "../../../src/domain/managed-tools";
 import type { RtkStatus } from "../../../src/domain/rtk";
@@ -26,7 +27,7 @@ export interface ExtensionSources {
   browser?: BrowserStatus;
   codegraph?: CodegraphStatus;
   descriptions: Partial<Record<ExtensionId, LocalizedText>>;
-  locale: "pt" | "en";
+  locale: Locale;
 }
 
 const noExtensionActions = {
@@ -78,8 +79,10 @@ function agentExtension(
   };
 }
 
+type ManagedToolStatus = BrowserStatus | CodegraphStatus | (RtkStatus & { state: BrowserStatus["state"] });
+
 function managedToolState(
-  status: BrowserStatus | CodegraphStatus | undefined,
+  status: ManagedToolStatus | undefined,
 ): ExtensionState {
   if (!status) return "checking";
   if (status.state === "absent" || status.state === "error")
@@ -95,7 +98,7 @@ function managedToolExtension(
   name: string,
   publisher: string,
   homepage: string,
-  status: BrowserStatus | CodegraphStatus | undefined,
+  status: ManagedToolStatus | undefined,
   description: LocalizedText,
 ): ExtensionInfo {
   const isReady = status?.state === "ready";
@@ -135,40 +138,22 @@ function rtkExtension(
   rtkStatus: RtkStatus | undefined,
   description: LocalizedText,
 ): ExtensionInfo {
-  const extensionState: ExtensionState = !rtkStatus
-    ? "checking"
-    : !rtkStatus.available
-      ? "notInstalled"
-      : rtkStatus.enabled
-        ? "enabled"
-        : "disabled";
-  return {
-    id: "tool:rtk",
-    kind: "tool",
-    name: "RTK",
-    publisher: "rtk-ai",
-    description,
-    version: rtkStatus?.version,
-    state: extensionState,
-    actions: {
-      install: extensionState === "notInstalled",
-      uninstall: false,
-      enable: extensionState === "disabled",
-      disable: extensionState === "enabled",
-    },
-    homepage: "https://www.rtk-ai.app/",
+  const status = rtkStatus && {
+    ...rtkStatus,
+    state: rtkStatus.state ?? (rtkStatus.available ? "ready" : "absent"),
   };
+  return managedToolExtension("tool:rtk", "RTK", "rtk-ai", "https://www.rtk-ai.app/", status, description);
 }
 
 function featureExtension(
   manifest: FeatureManifest,
   isEnabled: boolean,
-  locale: "pt" | "en",
+  locale: Locale,
 ): ExtensionInfo {
   return {
     id: `feature:${manifest.id}`,
     kind: "feature",
-    name: manifest.name[locale],
+    name: manifest.name[locale] ?? manifest.name.en,
     publisher: manifest.publisher ?? "CodeBun",
     description: manifest.description ?? emptyDescription,
     version: manifest.version,

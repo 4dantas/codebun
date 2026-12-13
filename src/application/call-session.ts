@@ -113,7 +113,8 @@ export async function callTurn(
       const replyAfterRow = lastRow(coordinator);
       const questionCountBeforeTurn = actor.forwardedQuestionCount ?? 0;
       if (actor.sideQuestion) await coordinator.flush();
-      const turnResult = await actor.session!.turn(
+      const turnResult = await coordinator.runActorTurn(
+        actor,
         [
           actor.sideQuestion ? coordinator.context(actor) : "",
           actor.inbox.splice(0).join("\n"),
@@ -218,6 +219,7 @@ export async function closeCall(coordinator: VoiceHandoffsContext): Promise<void
     }
     coordinator.actors.delete(actor.id);
     coordinator.activity.delete(actor.id);
+    coordinator.endToolActivities(actor);
     coordinator.endNativeAgents(actor, true);
     coordinator.notify();
   }

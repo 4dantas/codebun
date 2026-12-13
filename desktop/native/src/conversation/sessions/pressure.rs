@@ -107,7 +107,7 @@ pub(super) fn format_bytes(bytes: u64, locale: &str) -> String {
     } else {
         format!("{:.0} MB", amount / BYTES_PER_MEGABYTE)
     };
-    if locale.starts_with("pt") { text.replace('.', ",") } else { text }
+    if locale != "en" { text.replace('.', ",") } else { text }
 }
 
 fn pressure_title(kind: PressureKind, locale: &str) -> &'static str {
@@ -211,7 +211,7 @@ impl SessionsView {
                 .flex()
                 .flex_col()
                 .gap(px(NOTICE_GAP))
-                .rounded(theme.radius_md)
+                .rounded(theme.radius)
                 .bg(tint.opacity(NOTICE_TINT_OPACITY))
                 .border_1()
                 .border_color(tint.opacity(NOTICE_BORDER_OPACITY))
@@ -265,7 +265,7 @@ impl SessionsView {
                     .small()
                     .p_0()
                     .size(theme.control.xs)
-                    .rounded(theme.radius)
+                    .rounded(theme.radius_md)
                     .accessibility_label(dismiss_label)
                     .tooltip(dismiss_label)
                     .child(Icon::default().path(kit::icon_path("X")).with_size(theme.icon.sm))

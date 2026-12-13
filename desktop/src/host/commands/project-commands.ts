@@ -1,3 +1,4 @@
+import type { Locale } from "../../../../src/i18n";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { parse } from "@iarna/toml";
@@ -13,7 +14,7 @@ const object = (value: unknown): Record<string, unknown> =>
 
 export async function discoverCommands(
   root: RootFolder,
-  locale: "pt" | "en" = "pt",
+  locale: Locale = "pt",
 ): Promise<ProjectCommands> {
   const commands: ProjectCommands = {
     rootId: root.id,
@@ -25,9 +26,7 @@ export async function discoverCommands(
     return {
       ...commands,
       error:
-        locale === "pt"
-          ? "Pasta do projeto indisponível."
-          : "Project folder unavailable.",
+        textIn(locale, "project.folderUnavailable"),
     };
   const errors: string[] = [];
   const exists = (name: string) => Bun.file(join(root.path, name)).exists();

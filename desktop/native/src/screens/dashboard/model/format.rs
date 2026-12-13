@@ -1,5 +1,5 @@
 fn format_grouped_number(value: f64, locale: &str, min_decimals: usize, max_decimals: usize) -> String {
-    let (group_separator, decimal_separator) = if locale == "pt" { ('.', ',') } else { (',', '.') };
+    let (group_separator, decimal_separator) = crate::design::format::separators(locale);
     let scale = 10f64.powi(max_decimals as i32);
     let rounded_magnitude = (value.abs() * scale).round() / scale;
     let text = format!("{rounded_magnitude:.max_decimals$}");
@@ -41,6 +41,9 @@ pub fn format_integer(value: f64, locale: &str) -> String {
 pub fn usd_with_adaptive_precision(value: f64, locale: &str) -> String {
     let value = if value.is_finite() && value > 0. { value } else { 0. };
     let digits = if value > 0. && value < 0.01 { 4 } else { 2 };
+    if matches!(locale, "es" | "fr") {
+        return crate::design::format::usd(value, locale, digits);
+    }
     let amount = format_grouped_number(value, locale, digits, digits);
     if locale == "pt" { format!("US$\u{a0}{amount}").replace('\u{a0}', " ") } else { format!("${amount}") }
 }
@@ -74,7 +77,7 @@ pub fn format_rounded_duration(milliseconds: f64) -> String {
 pub fn format_short_day(day: &str, locale: &str) -> String {
     let mut month_and_day = day.get(..10).unwrap_or_default().split('-').skip(1);
     match (month_and_day.next(), month_and_day.next()) {
-        (Some(month), Some(date)) if locale == "pt" => format!("{date}/{month}"),
+        (Some(month), Some(date)) if locale != "en" => format!("{date}/{month}"),
         (Some(month), Some(date)) => format!("{month}/{date}"),
         _ => String::new(),
     }

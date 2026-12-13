@@ -26,20 +26,29 @@ pub fn split_middle(text: &str) -> (&str, &str) {
 
 pub fn step_label(step: &ToolStep, state: ToolState, locale: &str) -> String {
     let target = step.target.as_deref().filter(|target| !target.is_empty());
+    let outcome = match state {
+        ToolState::Failed => Some(("Falhou", "Failed")),
+        ToolState::Cancelled => Some(("Cancelado", "Cancelled")),
+        ToolState::Stale => Some(("Sem confirmação", "Unconfirmed")),
+        _ => None,
+    };
+    if let Some((portuguese, english)) = outcome {
+        return format!("{} · {}", crate::design::i18n::pick(locale, portuguese, english), target.unwrap_or(&step.title));
+    }
     if let Some(progress) = &step.progress {
         let verb = if matches!(state, ToolState::Running | ToolState::Stale) { progress } else { &step.title };
         return target.map_or_else(|| verb.clone(), |target| format!("{verb} {target}"));
     }
-    let is_portuguese = locale == "pt";
+    let verb = |portuguese, english| crate::design::i18n::pick(locale, portuguese, english);
     let verbs = match step.kind {
-        Some(ToolKind::Read) => Some(if is_portuguese { ("Lendo", "Leu") } else { ("Reading", "Read") }),
-        Some(ToolKind::Search) => Some(if is_portuguese { ("Buscando", "Buscou") } else { ("Searching", "Searched") }),
-        Some(ToolKind::List) => Some(if is_portuguese { ("Listando", "Listou") } else { ("Listing", "Listed") }),
-        Some(ToolKind::Run) => Some(if is_portuguese { ("Executando", "Executou") } else { ("Running", "Ran") }),
-        Some(ToolKind::Edit) => Some(if is_portuguese { ("Editando", "Editou") } else { ("Editing", "Edited") }),
-        Some(ToolKind::Write) => Some(if is_portuguese { ("Criando", "Criou") } else { ("Creating", "Created") }),
-        Some(ToolKind::Web) => Some(if is_portuguese { ("Pesquisando", "Pesquisou") } else { ("Browsing", "Browsed") }),
-        Some(ToolKind::Delegate) => Some(if is_portuguese { ("Delegando", "Delegou") } else { ("Delegating", "Delegated") }),
+        Some(ToolKind::Read) => Some((verb("Lendo", "Reading"), verb("Leu", "Read"))),
+        Some(ToolKind::Search) => Some((verb("Buscando", "Searching"), verb("Buscou", "Searched"))),
+        Some(ToolKind::List) => Some((verb("Listando", "Listing"), verb("Listou", "Listed"))),
+        Some(ToolKind::Run) => Some((verb("Executando", "Running"), verb("Executou", "Ran"))),
+        Some(ToolKind::Edit) => Some((verb("Editando", "Editing"), verb("Editou", "Edited"))),
+        Some(ToolKind::Write) => Some((verb("Criando", "Creating"), verb("Criou", "Created"))),
+        Some(ToolKind::Web) => Some((verb("Pesquisando", "Browsing"), verb("Pesquisou", "Browsed"))),
+        Some(ToolKind::Delegate) => Some((verb("Delegando", "Delegating"), verb("Delegou", "Delegated"))),
         _ => None,
     };
     match (verbs, target) {
@@ -63,7 +72,7 @@ fn clock_in<Tz: chrono::TimeZone>(at: &str, locale: &str, zone: &Tz) -> String {
     };
     let local = at.with_timezone(zone);
     let (hours, minutes) = (local.hour(), local.minute());
-    if locale == "pt" {
+    if locale != "en" {
         format!("{hours:02}:{minutes:02}")
     } else {
         let twelve = if hours % 12 == 0 { 12 } else { hours % 12 };
@@ -80,7 +89,7 @@ mod tests {
     fn labels_and_times_read_like_the_page() {
         let step = ToolStep { title: "Read a.ts".into(), kind: Some(ToolKind::Read), target: Some("src/a.ts".into()), ..ToolStep::default() };
         assert_eq!(step_label(&step, ToolState::Running, "pt"), "Lendo src/a.ts");
-        assert_eq!(step_label(&step, ToolState::Failed, "en"), "Read src/a.ts");
+        assert_eq!(step_label(&step, ToolState::Failed, "en"), "Failed · src/a.ts");
         let other = ToolStep { title: "mcp".into(), target: Some("x".into()), ..ToolStep::default() };
         assert_eq!(step_label(&other, ToolState::Done, "en"), "mcp · x");
         let codebun = ToolStep {

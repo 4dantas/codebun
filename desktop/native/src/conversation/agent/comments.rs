@@ -170,7 +170,7 @@ impl LineComments {
     }
 
     fn locale(&self, cx: &App) -> &'static str {
-        if self.model.read(cx).store.locale() == "pt" { "pt" } else { "en" }
+        self.model.read(cx).store.locale()
     }
 }
 
@@ -186,6 +186,8 @@ fn chip_name_and_agent_text(l: &str, range: &DiffLineRange, code: &str, comment:
     let origin_note = origin.map(|origin| format!("{}{origin}", pick(l, ", nas alterações de ", ", in the changes of "))).unwrap_or_default();
     let head = match l {
         "pt" => format!("Comentário de revisão em `{path}`, linhas {lines}{side}{origin_note}:"),
+        "es" => format!("Comentario de revisión en `{path}`, líneas {lines}{side}{origin_note}:"),
+        "fr" => format!("Commentaire de révision dans `{path}`, lignes {lines}{side}{origin_note} :"),
         _ => format!("Review comment on `{path}`, lines {lines}{side}{origin_note}:"),
     };
     let fence = if code.contains("```") { "````" } else { "```" };

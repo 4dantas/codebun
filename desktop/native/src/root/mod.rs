@@ -9,7 +9,7 @@ use crate::conversation::chat::PreviewState;
 use crate::screens::conversation_side::ChatSide;
 use crate::conversation::composer::Composer;
 use crate::shell::dialogs::Dialogs;
-use crate::conversation::header::{AGENT_HEADER_HEIGHT, AgentHeader};
+use crate::conversation::header::AgentHeader;
 use crate::design::measured::Measured;
 use crate::host::model::{Model, ModelEvent};
 use crate::screens::close_dialog;
@@ -37,6 +37,8 @@ const BASE_CONTROL_HEIGHT: Pixels = px(24.);
 const ZOOM_WIDTH_ALLOWANCE: f32 = 10.;
 const ZOOM_HEIGHT_ALLOWANCE: f32 = 4.;
 
+struct ReloadFailure;
+
 pub struct Root {
     title_bar: Entity<TitleBarView>,
     shown_feature_catalog_revision: u64,
@@ -57,6 +59,7 @@ pub struct Root {
     panels: HashMap<Option<String>, AnyView>,
     inspector: Option<AnyView>,
     palette: Option<AnyView>,
+    file_menu: Option<crate::conversation::media::LinkMenu>,
     sizes: PanelSizes,
     active_resize: Option<PanelResize>,
     horizontal_resize: Option<FittedHorizontalResize>,
@@ -86,7 +89,10 @@ impl Root {
         let _model_subscription = cx.subscribe_in(&model, window, |this: &mut Self, model, event: &ModelEvent, window, cx| {
             this.on_model_event(model, event, window, cx)
         });
-        let _screen_requests = cx.subscribe(&model, |_, model, request: &ScreenRequest, cx| match request {
+        let _screen_requests = cx.subscribe_in(&model, window, |this: &mut Self, model, request: &ScreenRequest, window, cx| match request {
+            ScreenRequest::FileMenu(file) => {
+                this.file_menu = Some(crate::conversation::media::LinkMenu::open(&model, file, |root: &mut Self| &mut root.file_menu, window, cx));
+            }
             ScreenRequest::OpenDocument(document) => crate::screens::files::open_document(document.clone(), &model, cx),
             ScreenRequest::OpenWhiteboard => crate::screens::whiteboard::open_dock(&model, cx),
         });
@@ -119,6 +125,7 @@ impl Root {
             panels: HashMap::new(),
             inspector: None,
             palette: None,
+            file_menu: None,
             sizes: PanelSizes::load(),
             active_resize: None,
             horizontal_resize: None,
@@ -248,6 +255,7 @@ impl Root {
             },
             ModelEvent::Other(name, _) if name == "closeRequested" => close_dialog::request_close(window, cx),
             ModelEvent::Other(name, _) if name == "$ready" => {
+                window.remove_notification::<ReloadFailure>(cx);
                 if self.failure.is_none() && self.welcome.is_none() {
                     self.title_bar.update(cx, |bar, cx| bar.set_bare(false, cx));
                 }
@@ -258,6 +266,12 @@ impl Root {
                 }
             }
             ModelEvent::Other(name, payload) if name == "$readyFailed" => {
+                if model.read(cx).ready {
+                    let title = crate::design::i18n::pick(model.read(cx).store.locale(), "Falha ao recarregar a interface", "Could not reload the interface");
+                    let detail = payload.as_str().unwrap_or_default().to_owned();
+                    window.push_notification(Notification::error(detail).title(title).id::<ReloadFailure>(), cx);
+                    return;
+                }
                 self.failure = Some(payload.as_str().unwrap_or_default().to_owned());
                 self.title_bar.update(cx, |bar, cx| bar.set_bare(true, cx));
                 cx.notify();
@@ -453,7 +467,7 @@ impl Root {
 }
 
 fn sync_locale(locale: String, cx: &mut App) {
-    let component_locale = if locale == "pt" { "pt-BR" } else { "en" };
+    let component_locale = if locale == "pt" { "pt-BR" } else { locale.as_str() };
     if *gpui_kit::component::locale() != *component_locale {
         gpui_kit::component::set_locale(component_locale);
         cx.refresh_windows();
@@ -474,6 +488,7 @@ impl Root {
         let call = self.chat.read(cx).call.clone();
         let background = self.chat.read(cx).background.clone();
         let minimum_reading_width = theme.read_width;
+        let header_height = theme.control.lg;
         container_query(move |bounds, window, _| {
             let read_width = Theme::read_width_for(minimum_reading_width, bounds.width);
             div()
@@ -481,7 +496,7 @@ impl Root {
                 .flex()
                 .flex_col()
                 .key_context("AgentColumn")
-                .child(header.cached(cached_style().w_full().h(px(AGENT_HEADER_HEIGHT)).flex_shrink_0()))
+                .child(header.cached(cached_style().w_full().h(header_height).flex_shrink_0()))
                 .child(
                     div()
                         .w(bounds.width.min(read_width))
@@ -582,8 +597,6 @@ impl Root {
                         .w(inspector_width)
                         .h_full()
                         .flex_shrink_0()
-                        .border_l_1()
-                        .border_color(theme.line_subtle)
                         .bg(theme.surface)
                         .child(inspector),
                 )
@@ -653,6 +666,7 @@ impl Render for Root {
             .when(is_workbench_visible, |window_column| {
                 window_column.child(self.status_bar.clone().cached(cached_style().w_full().h(theme.status_bar_height).flex_shrink_0()))
             })
+            .children(self.file_menu.as_ref().map(|menu| menu.element()))
             .children(palette.filter(|_| is_workbench_visible).map(|palette| deferred(div().absolute().size_full().child(palette)).with_priority(1)))
     }
 }

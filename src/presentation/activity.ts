@@ -1,4 +1,4 @@
-import { parseStep } from "../domain/tool-step";
+import { isToolFailed, parseStep } from "../domain/tool-step";
 import { t, type CoreKey } from "../i18n/core";
 import type { Message, ToolKind, ToolStep } from "../domain/types";
 
@@ -17,12 +17,14 @@ export type StepStatus = "running" | "done" | "failed" | "cancelled";
 
 export function stepStatus(state: string): StepStatus {
   if (/^(completed?|success|succeeded|done)$/i.test(state)) return "done";
-  if (/^(failed|error|declined)$/i.test(state)) return "failed";
-  if (/^(cancell?ed|interrupted)$/i.test(state)) return "cancelled";
+  if (isToolFailed(state)) return "failed";
+  if (/^(cancell?ed|interrupted|aborted)$/i.test(state)) return "cancelled";
   return "running";
 }
 
 export function stepLabel(step: ToolStep, status = stepStatus(step.state)) {
+  if (status === "failed" || status === "cancelled")
+    return `${t(status === "failed" ? "state.failed" : "state.cancelled")} · ${step.target || step.title}`;
   if (step.progress) {
     const verb = status === "running" ? step.progress : step.title;
     return step.target ? `${verb} ${step.target}` : verb;

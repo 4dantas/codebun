@@ -33,5 +33,35 @@ const english: Record<keyof typeof portuguese, string> = {
   timeout: "Consolidation timed out. It will be retried the next day.",
   cancelled: "Consolidation stopped. Notes were preserved.",
 };
+const es: Record<keyof typeof portuguese, string> = {
+  invalid: "La nota de memoria no es válida. Revise su texto e inténtelo de nuevo.",
+  secret:
+    "La memoria no puede contener claves o tokens. Retire el secreto y vuelva a intentarlo.",
+  unsafe: "La ruta de la memoria no es segura. Utilice una carpeta sin enlaces simbólicos.",
+  full: "La memoria está llena. Elimine una nota antes de guardarla.",
+  missing: "Nota de memoria no encontrada. Actualizar la lista.",
+  changed: "La memoria cambió. Refrescar e intentar de nuevo.",
+  proposal: "La propuesta de consolidación no es válida. Se conservaron las notas.",
+  recent: "La propuesta elimina una nota reciente o en uso. Se conservaron las notas.",
+  readOnly: "La memoria es de solo lectura.",
+  unavailable: "La memoria de este proyecto no está disponible. Abra la carpeta del proyecto.",
+  timeout: "La consolidación se agotará. Se volverá a intentar al día siguiente.",
+  cancelled: "Se detuvo la consolidación. Se conservaron las notas.",
+};
+const fr: Record<keyof typeof portuguese, string> = {
+  invalid: "La note mémoire n'est pas valide. Revoyez son texte et réessayez.",
+  secret:
+    "La mémoire ne peut pas contenir de clés ou de tokens. Retirez le secret et réessayez.",
+  unsafe: "Le chemin de mémoire est dangereux. Utilisez un dossier sans liens symboliques.",
+  full: "La mémoire est pleine. Supprimer une note avant d'enregistrer.",
+  missing: "Note de mémoire non trouvée. Actualiser la liste.",
+  changed: "Mémoire changée. Rafraîchir et réessayer.",
+  proposal: "La proposition de consolidation est invalide. Les notes ont été conservées.",
+  recent: "La proposition supprime une note récente ou en cours d'utilisation. Les notes ont été conservées.",
+  readOnly: "La mémoire est en lecture seule",
+  unavailable: "La mémoire de ce projet est indisponible. Ouvrez le dossier du projet.",
+  timeout: "Le temps de consolidation est écoulé. Il sera rejugé le lendemain.",
+  cancelled: "La consolidation s'est arrêtée. Les notes ont été conservées.",
+};
 export const memoryT = (key: keyof typeof portuguese) =>
-  ({ pt: portuguese, en: english })[coreLocale()][key];
+  ({ pt: portuguese, en: english, es, fr })[coreLocale()][key];

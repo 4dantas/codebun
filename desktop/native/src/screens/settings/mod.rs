@@ -123,7 +123,7 @@ impl SettingsView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .rounded(theme.radius)
+                .rounded(theme.radius_md)
                 .border_l_2()
                 .border_color(if selected { theme.accent } else { transparent_black() })
                 .map(|tab| match selected {

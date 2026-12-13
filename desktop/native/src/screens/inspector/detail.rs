@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::board::avatar;
+use super::avatar::Avatar;
 use crate::design::art::{self, Art};
 use crate::design::format::abbreviate_home;
 use crate::conversation::agent::comments::{LineComments, Target};
@@ -53,9 +53,11 @@ fn default_tab(task: &Task) -> Tab {
 }
 
 fn review_prompt(id: &str, locale: &str) -> String {
-    match locale == "pt" {
-        true => format!("Revise a tarefa CodeBun {id}. Use review_changes, examine o diff e os testes relatados. Se a alteração cumprir o objetivo e as permissões permitirem, incorpore com apply_changes. Preserve mudanças locais e relate conflitos."),
-        false => format!("Review CodeBun task {id}. Use review_changes and examine the diff and the reported tests. If the change meets the goal and permissions allow it, incorporate it with apply_changes. Preserve local changes and report conflicts."),
+    match locale {
+        "es" => format!("Revisa la tarea {id} de CodeBun. Usa review_changes y examina las diferencias y las pruebas indicadas. Si el cambio cumple el objetivo y los permisos lo permiten, incorpóralo con apply_changes. Conserva los cambios locales e informa de los conflictos."),
+        "fr" => format!("Examinez la tâche CodeBun {id}. Utilisez review_changes et vérifiez le diff et les tests signalés. Si la modification répond à l’objectif et que les autorisations le permettent, intégrez-la avec apply_changes. Préservez les modifications locales et signalez les conflits."),
+        "pt" => format!("Revise a tarefa CodeBun {id}. Use review_changes, examine o diff e os testes relatados. Se a alteração cumprir o objetivo e as permissões permitirem, incorpore com apply_changes. Preserve mudanças locais e relate conflitos."),
+        _ => format!("Review CodeBun task {id}. Use review_changes and examine the diff and the reported tests. If the change meets the goal and permissions allow it, incorporate it with apply_changes. Preserve local changes and report conflicts."),
     }
 }
 
@@ -64,13 +66,19 @@ fn engine_summary(task: &Task, theme: &Theme) -> String {
 }
 
 fn clock(iso: &str, locale: &str) -> String {
-    let format = if locale == "pt" { "%H:%M" } else { "%I:%M %p" };
+    let format = if locale != "en" { "%H:%M" } else { "%I:%M %p" };
     chrono::DateTime::parse_from_rfc3339(iso)
         .map(|at| at.with_timezone(&chrono::Local).format(format).to_string())
         .unwrap_or_default()
 }
 
+pub(super) struct SelectedTask {
+    pub(super) task: Task,
+    pub(super) avatar: Avatar,
+}
+
 pub struct TaskDetail {
+    avatar: Avatar,
     pub(super) model: Entity<Model>,
     pub(super) task: Task,
     tab: Tab,
@@ -98,15 +106,17 @@ pub struct TaskDetail {
 impl TaskDetail {
     pub(super) fn new(
         model: Entity<Model>,
-        task: Task,
+        selection: SelectedTask,
         initial_tab: Option<Tab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let SelectedTask { task, avatar } = selection;
         let (composer, composer_subscriptions) = Self::create_composer(&model, &task, window, cx);
         let tab = initial_tab.unwrap_or_else(|| default_tab(&task));
         let mut this = Self {
             model,
+            avatar,
             tab,
             messages: Vec::new(),
             patch: None,
@@ -142,9 +152,11 @@ impl TaskDetail {
     ) -> (Entity<TextareaState>, [Subscription; 2]) {
         let locale = model.read(cx).store.locale().to_owned();
         let agent_name = model::agent_name(&task.id, task.name.as_deref());
-        let placeholder = match locale == "pt" {
-            true => format!("Mensagem para {agent_name}"),
-            false => format!("Message to {agent_name}"),
+        let placeholder = match locale.as_str() {
+            "es" => format!("Mensaje para {agent_name}"),
+            "fr" => format!("Message à {agent_name}"),
+            "pt" => format!("Mensagem para {agent_name}"),
+            _ => format!("Message to {agent_name}"),
         };
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder(placeholder)
@@ -160,7 +172,9 @@ impl TaskDetail {
         (composer, subscriptions)
     }
 
-    pub(super) fn update_task(&mut self, task: Task, cx: &mut Context<Self>) {
+    pub(super) fn update_task(&mut self, selection: SelectedTask, cx: &mut Context<Self>) {
+        let SelectedTask { task, avatar } = selection;
+        self.avatar = avatar;
         let stale = (self.task.state != task.state) || self.task.updated_at != task.updated_at;
         self.task = task;
         if stale {
@@ -237,7 +251,7 @@ impl TaskDetail {
 
     fn rebuild_blocks(&mut self, cx: &mut Context<Self>) {
         let store = &self.model.read(cx).store;
-        let locale = if store.locale() == "pt" { "pt" } else { "en" };
+        let locale = store.locale();
         let engine = Some(self.task.engine.clone());
         self.blocks = blocks::regroup_rows(&self.blocks, &self.messages);
         let mut old = std::mem::take(&mut self.views);
@@ -283,19 +297,23 @@ impl TaskDetail {
     fn composer(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let active = model::is_active(&self.task);
         let name = model::agent_name(&self.task.id, self.task.name.as_deref());
-        let boxed = col().rounded(theme.radius_xl).border_1().border_color(theme.line_strong).bg(theme.surface);
+        let boxed = col().rounded(theme.radius_xl).border_1().border_color(theme.line).bg(theme.surface);
         let body = if !active {
-            let reason = match (self.task.state == "queued", locale == "pt") {
-                (true, true) => format!("{name} ainda está na fila: recebe mensagens quando começar"),
-                (true, false) => format!("{name} is still queued: it takes messages once it starts"),
-                (false, true) => format!("A tarefa de {name} terminou: não recebe mais mensagens"),
-                (false, false) => format!("{name}'s task ended: it takes no more messages"),
+            let reason = match (self.task.state == "queued", locale) {
+                (true, "es") => format!("{name} está en cola y recibirá mensajes cuando empiece"),
+                (true, "fr") => format!("{name} est en attente et recevra les messages au démarrage"),
+                (false, "es") => format!("La tarea de {name} terminó y ya no recibe mensajes"),
+                (false, "fr") => format!("La tâche de {name} est terminée et ne reçoit plus de messages"),
+                (true, "pt") => format!("{name} ainda está na fila: recebe mensagens quando começar"),
+                (true, _) => format!("{name} is still queued: it takes messages once it starts"),
+                (false, "pt") => format!("A tarefa de {name} terminou: não recebe mais mensagens"),
+                (false, _) => format!("{name}'s task ended: it takes no more messages"),
             };
-            boxed.opacity(0.6).px(px(14.)).py(px(12.)).text_color(theme.subtle).child(reason)
+            boxed.opacity(0.6).px(px(12.)).py(px(12.)).text_color(theme.subtle).child(reason)
         } else {
             let can = !self.composer.read(cx).value().trim().is_empty() && !self.is_sending;
             boxed.child(div().px(px(6.)).pt(px(4.)).child(Textarea::new(&self.composer).appearance(false))).child(
-                row().justify_end().min_h(px(40.)).mx(px(8.)).border_t_1().border_color(theme.line_subtle).child(
+                row().justify_end().min_h(theme.control.lg).mx(px(8.)).border_t_1().border_color(theme.line_subtle).child(
                     parts::tinted_icon_button(
                         "task-send",
                         "ArrowUp",
@@ -433,7 +451,7 @@ impl TaskDetail {
 impl Render for TaskDetail {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let locale = if self.model.read(cx).store.locale() == "pt" { "pt" } else { "en" };
+        let locale = self.model.read(cx).store.locale();
         let task = self.task.clone();
         let reviewed = task
             .review

@@ -1,4 +1,5 @@
 use crate::design::kit;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,7 +22,7 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
     let button = |name: &str, glyph: &str, label: &'static str| kit::icon_button(key(name), glyph, label, &theme);
     let text = if user { context::split_references(&row.text).0.to_owned() } else { row.text.trim().to_owned() };
     let conversation = row.conversation_id.clone();
-    let mut bar = div().flex().items_center().gap(px(2.)).invisible().group_hover("chat-row", |style| style.visible());
+    let mut bar = div().flex().items_center().gap(px(2.)).flex_wrap();
     if user && row.actor_id.starts_with("principal:") {
         let model = model.clone();
         bar = bar.child(
@@ -31,9 +32,10 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
     }
     if !text.is_empty() {
         let copy = text.clone();
+        let selection = body.map(Entity::downgrade);
         bar = bar.child(
             button("copy", "Copy", pick(locale, "Copiar", "Copy"))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&selection, &copy, cx)))),
         );
     }
     {
@@ -41,8 +43,7 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
         let body = body.map(Entity::downgrade);
         bar = bar.child(
             button("quote", "ClipboardList", pick(locale, "Citar o texto", "Quote the text")).on_click(move |_, _, cx| {
-                let selected = body.as_ref().and_then(WeakEntity::upgrade).map(|body| body.read(cx).selected_text(cx));
-                let text = selected.filter(|selected| !selected.trim().is_empty()).unwrap_or_else(|| text.clone());
+                let text = selected_text(&body, &text, cx);
                 let draft = context::quote_draft(id, text.trim(), locale);
                 signal(&model, "draft", json!({ "conversationId": conversation, "kind": "quote", "draft": draft }), cx);
             }),
@@ -57,6 +58,35 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
                 .when(pinned, |this| this.bg(theme.hover))
                 .on_click(move |_, _, cx| prefs::change(cx, |prefs| prefs.toggle_pin(&conversation, id))),
         );
+    }
+    if !user && body.is_some() && !text.is_empty() {
+        let selection = body.map(Entity::downgrade);
+        let model = model.clone();
+        let origin = conversation.clone();
+        let interrupted = row.sender.as_ref().is_some_and(|sender| sender["reply"]["interrupted"] == true);
+        let hint = pick(locale, "Usar seleção ou resposta", "Use selection or reply");
+        bar = bar.child(Button::new(key("selection")).ghost().with_size(theme.control.xs)
+            .accessibility_label(hint).tooltip(hint).icon(gpui_kit::component::Icon::default().path(kit::icon_path("Ellipsis")).size(theme.icon.sm))
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu: PopupMenu, _, cx| {
+                let selected = selected_text(&selection, &text, cx);
+                for (label, prompt) in selection_actions(locale) {
+                    let (model, origin) = (model.clone(), origin.clone());
+                    let draft = selection_draft(id, &selected, prompt, locale);
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        signal(&model, "draft", json!({"conversationId": origin, "kind":"edit", "draft":draft}), cx);
+                    }));
+                }
+                if interrupted {
+                    let (model, origin) = (model.clone(), origin.clone());
+                    let prompt = pick(locale,
+                        "Confira o que foi concluído antes da interrupção e continue do ponto em que parou. Evite repetir ações já executadas.",
+                        "Check what completed before the interruption and continue from there. Avoid repeating completed actions.");
+                    menu = menu.item(PopupMenuItem::new(pick(locale, "Retomar resposta", "Resume reply")).on_click(move |_, _, cx| {
+                        signal(&model, "draft", json!({"conversationId": origin, "kind": "append", "draft": {"text": prompt}}), cx);
+                    }));
+                }
+                menu
+            }));
     }
     if user {
         let (model, text, conversation) = (model.clone(), row.text.clone(), conversation.clone());
@@ -81,6 +111,28 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
                 .on_click(move |_, window, cx| super::review::open(&model, Some(request), window, cx)),
         )
     })
+}
+
+fn selected_text(body: &Option<WeakEntity<MarkdownView>>, fallback: &str, cx: &App) -> String {
+    body.as_ref().and_then(WeakEntity::upgrade).map(|body| body.read(cx).selected_text(cx))
+        .filter(|selected| !selected.trim().is_empty()).unwrap_or_else(|| fallback.to_owned())
+}
+
+fn selection_actions(locale: &str) -> [(&'static str, &'static str); 3] {
+    [
+        (pick(locale, "Explicar trecho", "Explain excerpt"), pick(locale, "Explique o trecho citado.", "Explain the quoted excerpt.")),
+        (pick(locale, "Criar tarefa", "Create task"), pick(locale, "Crie uma tarefa com base no trecho citado.", "Create a task from the quoted excerpt.")),
+        (pick(locale, "Perguntar em paralelo", "Ask on the side"), pick(locale, "/btw Explique este trecho", "/btw Explain this excerpt")),
+    ]
+}
+
+fn selection_draft(id: i64, text: &str, prompt: &str, locale: &str) -> serde_json::Value {
+    if prompt.starts_with("/btw ") {
+        return json!({"text":format!("{prompt}\n\n{}", text.trim())});
+    }
+    let mut draft = context::quote_draft(id, text.trim(), locale);
+    draft["text"] = json!(prompt);
+    draft
 }
 
 fn confirm_derive(
@@ -110,6 +162,7 @@ fn confirm_derive(
             .child(
                 div()
                     .text_size(theme.text_sm.size)
+                    .line_height(theme.text_sm.line)
                     .text_color(theme.muted)
                     .child(pick(
                         locale,
@@ -128,6 +181,7 @@ fn confirm_derive(
                     .p(px(12.))
                     .font_family(theme.mono.clone())
                     .text_size(theme.text_code.size)
+                    .line_height(theme.text_code.line)
                     .child(text.clone()),
             )
             .child(

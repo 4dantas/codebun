@@ -18,7 +18,7 @@ impl FileTab {
     }
 
     pub fn save(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         if let Some(board) = self.board.as_ref().map(|(board, _)| board.clone()).filter(|_| self.board_dirty(cx)) {
             return self.save_board(board, cx);
         }
@@ -26,7 +26,7 @@ impl FileTab {
             return Task::ready(false);
         }
         if self.recovery.is_some() {
-            window.push_notification(Notification::info(text::draft_pending(is_portuguese)), cx);
+            window.push_notification(Notification::info(text::draft_pending(ui_locale)), cx);
             return Task::ready(false);
         }
         if self.missing {
@@ -89,7 +89,7 @@ impl FileTab {
     }
 
     fn write(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let Some(editor) = self.editor.clone() else { return Task::ready(false) };
         let current = editor.read(cx).value().to_string();
         let tidied = apply_tidy_rules(&current, self.tidy_rules);
@@ -111,7 +111,7 @@ impl FileTab {
             };
             let Ok(read) = cx.update(|_, cx| model.read(cx).call("fileRead", json!({ "path": path }), cx)) else { return false };
             let disk = read.await.and_then(parse::<Disk>);
-            this.update_in(cx, |this, window, cx| this.report_save_failure(disk, failure, is_portuguese, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.report_save_failure(disk, failure, ui_locale, window, cx)).ok();
             false
         })
     }
@@ -131,14 +131,14 @@ impl FileTab {
         !dirty
     }
 
-    fn report_save_failure(&mut self, disk: Result<Disk, String>, failure: String, is_portuguese: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn report_save_failure(&mut self, disk: Result<Disk, String>, failure: String, ui_locale: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.saving = false;
         match disk {
             Ok(disk) if disk.mtime_ms != self.base.mtime_ms => self.conflict = Some(disk),
             disk => {
                 self.missing = disk.as_ref().is_err_and(|error| is_missing_file_error(error));
                 let message = if self.is_outside_workspace && disk.is_err() {
-                    fill(text::outside_save(is_portuguese), &[("name", basename(&self.path))])
+                    fill(text::outside_save(ui_locale), &[("name", basename(&self.path))])
                 } else {
                     failure
                 };
@@ -152,13 +152,13 @@ impl FileTab {
         if self.editor.is_none() || !self.editable() || self.saving || self.recovery.is_some() {
             return;
         }
-        let is_portuguese = self.is_portuguese(cx);
+        let ui_locale = self.ui_locale(cx);
         let theme = Theme::global(cx).clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(self.name.clone()));
         let enter = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 let name = input.read(cx).value().trim().to_owned();
-                this.choose_copy_name(name, is_portuguese, window, cx);
+                this.choose_copy_name(name, ui_locale, window, cx);
             }
         });
         self._subscriptions.push(enter);
@@ -169,15 +169,15 @@ impl FileTab {
             window.defer(cx, move |window, cx| focused.focus_handle(cx).focus(window, cx));
             let confirmed = chosen.clone();
             let this = this.clone();
-            frame(dialog, text::save_as_title(is_portuguese), 420., &theme)
+            frame(dialog, text::save_as_title(ui_locale), 420., &theme)
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(div().text_size(theme.text_sm.size).child(text::save_as_name(is_portuguese)))
+                        .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(text::save_as_name(ui_locale)))
                         .child(Input::new(&chosen))
-                        .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(text::save_as_help(is_portuguese))),
+                        .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(text::save_as_help(ui_locale))),
                 )
                 .footer(
                     div()
@@ -185,22 +185,22 @@ impl FileTab {
                         .justify_end()
                         .gap(px(8.))
                         .child(
-                            button("save-as-cancel", text::cancel(is_portuguese), Tone::Ghost, false, &theme)
+                            button("save-as-cancel", text::cancel(ui_locale), Tone::Ghost, false, &theme)
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(button("save-as-ok", text::save_as_folder(is_portuguese), Tone::Primary, false, &theme).on_click(
+                        .child(button("save-as-ok", text::save_as_folder(ui_locale), Tone::Primary, false, &theme).on_click(
                             move |_, window, cx| {
                                 let name = confirmed.read(cx).value().trim().to_owned();
-                                this.update(cx, |this, cx| this.choose_copy_name(name, is_portuguese, window, cx)).ok();
+                                this.update(cx, |this, cx| this.choose_copy_name(name, ui_locale, window, cx)).ok();
                             },
                         )),
                 )
         });
     }
 
-    fn choose_copy_name(&mut self, name: String, is_portuguese: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_copy_name(&mut self, name: String, ui_locale: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::screens::files::is_valid_document_name(&name) {
-            window.push_notification(Notification::error(text::save_as_invalid(is_portuguese)), cx);
+            window.push_notification(Notification::error(text::save_as_invalid(ui_locale)), cx);
             return;
         }
         window.close_dialog(cx);

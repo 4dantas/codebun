@@ -1,10 +1,12 @@
 import { fill, locales, translator, type Locale, type Vars } from "./index";
 import { pt } from "./core.pt";
 import { en } from "./core.en";
+import { es } from "./core.es";
+import { fr } from "./core.fr";
 
 export type CoreKey = keyof typeof pt;
 
-const dictionaries = { pt, en };
+const dictionaries = { pt, en, es, fr };
 const coreTranslations = translator(dictionaries);
 
 export const t = coreTranslations.t;

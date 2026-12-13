@@ -23,13 +23,35 @@ export function tone(frequencyHz: number, durationMs: number, peak = configuredT
 }
 const silence = (ms: number) => Buffer.alloc(Math.round((RATE * ms) / 1000) * 2);
 
+function hum(startHz: number, endHz: number, durationMs: number, peak: number) {
+  const sampleCount = Math.round((RATE * durationMs) / 1000);
+  const pcm = Buffer.alloc(sampleCount * 2);
+  let phase = 0;
+  for (let index = 0; index < sampleCount; index++) {
+    const progress = index / (sampleCount - 1);
+    const frequency = startHz + (endHz - startHz) * progress;
+    phase += (2 * Math.PI * frequency) / RATE;
+    const envelope = Math.sin(Math.PI * progress) ** 0.75;
+    const nasal = 0.65 * Math.sin(phase) + 0.25 * Math.sin(2 * phase) + 0.1 * Math.sin(3 * phase);
+    pcm.writeInt16LE(Math.round(nasal * envelope * peak * 32767), index * 2);
+  }
+  return pcm;
+}
+
 export const tones = {
   ring: (peak = configuredToneLevel()) => ({ pcm: tone(425, 1000, peak), pauseMs: 4000 }),
   answer: (peak = configuredToneLevel()) => ({
     pcm: Buffer.concat([tone(660, 90, peak), silence(40), tone(880, 140, peak)]),
     pauseMs: 0,
   }),
-  thinking: (peak = configuredToneLevel()) => ({ pcm: tone(520, 110, peak * 0.6), pauseMs: 0 }),
+  listening: (peak = configuredToneLevel()) => ({
+    pcm: Buffer.concat([hum(190, 174, 105, peak * 0.65), silence(18), hum(200, 238, 150, peak * 0.8)]),
+    pauseMs: 0,
+  }),
+  thinking: (peak = configuredToneLevel()) => ({
+    pcm: Buffer.concat([tone(494, 80, peak * 0.55), silence(36), tone(622, 105, peak * 0.45)]),
+    pauseMs: 0,
+  }),
   hangup: (peak = configuredToneLevel()) => ({
     pcm: Buffer.concat([
       tone(425, 250, peak),

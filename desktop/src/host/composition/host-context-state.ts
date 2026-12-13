@@ -16,7 +16,7 @@ import type { TerminalPort } from "../ports/host-ports";
 import type { Maintenance } from "../services/maintenance";
 import type { RemoteConnection } from "../services/remote";
 import type { SessionOwnership } from "../sessions/session-ownership";
-import type { SentCollections } from "../sessions/session-projection";
+import type { SentCollections, TranscriptRead } from "../sessions/session-projection";
 import type { Voice } from "../voice/voice";
 import type { WorkspaceFiles } from "../workspace/workspace-files";
 import type { Containers } from "../workspace/containers";
@@ -33,12 +33,7 @@ export class HostContextState {
   probes: AgentConnectionStatus[] = [];
   locale: Locale = "pt";
   shouldResetTranscript = true;
-  lastTranscriptRead?: {
-    store: Store;
-    conversationId: string;
-    writes: number;
-    ids: number[];
-  };
+  lastTranscriptRead?: TranscriptRead<Coordinator>;
   sentKeys = new Map<keyof Snapshot, unknown>();
   sentCollections: SentCollections = {};
   sentNativeAgents?: Snapshot["nativeAgents"];

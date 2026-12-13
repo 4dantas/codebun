@@ -1,8 +1,4 @@
-#[derive(Clone, Debug, PartialEq)]
-pub struct FileLink {
-    pub path: String,
-    pub line: Option<u32>,
-}
+pub use crate::shell::screen_requests::FileLink;
 
 const MAX_LINK_LENGTH: usize = 8192;
 
@@ -35,7 +31,7 @@ pub fn file_path(path: &str) -> Option<&str> {
     (!bad && named).then_some(path)
 }
 
-fn decode(value: &str) -> Option<String> {
+pub(super) fn decode(value: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(value.len());
     let mut rest = value.bytes();
     while let Some(byte) = rest.next() {
@@ -246,7 +242,8 @@ pub fn changed_files(rows: &[std::sync::Arc<crate::host::store::Message>], root:
     let mut files: Vec<ChangedFile> = Vec::new();
     for row in rows.iter().filter(|row| row.role == "activity") {
         let step = parse_step(&row.text);
-        let (Some(kind @ (ToolKind::Edit | ToolKind::Write)), Some(target)) = (step.kind, step.target) else { continue };
+        if super::blocks::step_status(&step.state) != super::blocks::ToolState::Done { continue; }
+        let (Some(kind @ (ToolKind::Edit | ToolKind::Write)), Some(target)) = (step.kind, step.path.or(step.target)) else { continue };
         for raw in target.split(", ") {
             let raw = raw.trim();
             if raw.ends_with(['/', '\\']) {

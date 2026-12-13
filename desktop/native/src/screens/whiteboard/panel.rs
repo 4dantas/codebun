@@ -19,6 +19,11 @@ fn color(paint: &str) -> Option<Hsla> {
     u32::from_str_radix(paint.strip_prefix('#')?, 16).ok().map(|value| rgb(value).into())
 }
 
+const TOOLBAR_SINGLE_ROW_WIDTH: Pixels = px(390.);
+const SINGLE_ROW_TOP: Pixels = px(60.);
+const DOUBLE_ROW_TOP: Pixels = px(94.);
+const MAX_POPOVER_HEIGHT: Pixels = px(500.);
+const MIN_STYLE_HEIGHT: Pixels = px(176.);
 const PANEL_WIDTH: Pixels = px(196.);
 const COLLAPSED_PANEL_WIDTH: Pixels = px(108.);
 const PANEL_LEFT: Pixels = px(10.);
@@ -249,36 +254,70 @@ impl Board {
         body
     }
 
+    fn has_compact_style(&self) -> bool {
+        self.bounds.size.height < self.style_top() + PANEL_BOTTOM + MIN_STYLE_HEIGHT
+    }
+
+    fn style_top(&self) -> Pixels {
+        if self.bounds.size.width < TOOLBAR_SINGLE_ROW_WIDTH { DOUBLE_ROW_TOP } else { SINGLE_ROW_TOP }
+    }
+
+    fn is_style_collapsed(&self) -> bool {
+        if self.has_compact_style() { !self.compact_style_open } else { self.style_collapsed }
+    }
+
     fn style_header(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let title = pick(&self.locale, "Estilo", "Style");
         div().id("wb-style-toggle").flex_shrink_0().flex().items_center().gap(px(8.)).py(px(8.))
             .rounded(theme.radius).cursor_pointer()
-            .role(Role::Button).aria_label(title).aria_expanded(!self.style_collapsed).tab_index(0)
+            .role(Role::Button).aria_label(title).aria_expanded(!self.is_style_collapsed()).tab_index(0)
             .focus_visible(|style| style.bg(theme.raised).shadow(kit::focus_ring(theme)))
             .child(kit::icon("SlidersHorizontal", theme.icon.sm, theme.muted))
             .child(div().flex_1().text_size(theme.text_sm.size).font_weight(FontWeight::SEMIBOLD).text_color(theme.fg).child(title))
-            .child(kit::icon(if self.style_collapsed { "ChevronDown" } else { "ChevronUp" }, theme.icon.xs, theme.muted))
+            .child(kit::icon(if self.is_style_collapsed() { "ChevronDown" } else { "ChevronUp" }, theme.icon.xs, theme.muted))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|board, _, _, cx| { board.style_collapsed = !board.style_collapsed; cx.notify(); }))
+            .on_click(cx.listener(|board, _, _, cx| {
+                if board.has_compact_style() {
+                    board.compact_style_open = !board.compact_style_open;
+                } else {
+                    board.style_collapsed = !board.style_collapsed;
+                }
+                cx.notify();
+            }))
     }
 
     fn style_card(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         island(theme)
-            .id("wb-properties-body")
-            .max_h_full()
-            .w_full()
-            .overflow_y_scroll()
+            .id("wb-style-card")
             .flex()
             .flex_col()
             .gap(px(4.))
             .px(CARD_PADDING)
             .pt(COLLAPSED_CARD_PADDING)
-            .pb(if self.style_collapsed { COLLAPSED_CARD_PADDING } else { CARD_PADDING })
+            .pb(if self.is_style_collapsed() { COLLAPSED_CARD_PADDING } else { CARD_PADDING })
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(self.style_header(theme, cx))
     }
 
-    pub(super) fn properties(&self, top: Pixels, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn place_style_card(&self, card: Stateful<Div>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.has_compact_style() && self.compact_style_open {
+            let height = (window.viewport_size().height - PANEL_LEFT * 2.).min(MAX_POPOVER_HEIGHT);
+            let card = card.w(PANEL_WIDTH).max_h(height)
+                .on_mouse_down_out(cx.listener(|board, _, _, cx| {
+                    board.compact_style_open = false;
+                    cx.notify();
+                }));
+            let position = self.bounds.origin + point(PANEL_LEFT, self.style_top());
+            return deferred(anchored().position(position).snap_to_window_with_margin(PANEL_LEFT).child(card))
+                .with_priority(1).into_any_element();
+        }
+        let bottom = if self.has_compact_style() { PANEL_LEFT } else { PANEL_BOTTOM };
+        let width = if self.is_style_collapsed() { COLLAPSED_PANEL_WIDTH } else { PANEL_WIDTH };
+        div().id("wb-properties").absolute().left(PANEL_LEFT).top(self.style_top()).bottom(bottom)
+            .w(width).flex().flex_col().items_start().child(card.w_full().max_h_full()).into_any_element()
+    }
+
+    pub(super) fn properties(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.ai_activity || self.selection.is_empty() && matches!(self.tool, Tool::Select | Tool::Hand | Tool::Eraser) {
             return None;
         }
@@ -289,18 +328,10 @@ impl Board {
         let only_text = if kinds.is_empty() { self.tool == Tool::Text } else { kinds.iter().all(|kind| *kind == "text") };
         let has_fill = matches!(self.tool, Tool::Rectangle | Tool::Ellipse | Tool::Diamond)
             || kinds.iter().any(|kind| matches!(*kind, "rectangle" | "ellipse" | "diamond"));
-        let panel_shell = div()
-            .id("wb-properties")
-            .absolute()
-            .left(PANEL_LEFT)
-            .top(top)
-            .bottom(PANEL_BOTTOM)
-            .w(if self.style_collapsed { COLLAPSED_PANEL_WIDTH } else { PANEL_WIDTH })
-            .flex()
-            .flex_col()
-            .items_start();
-        let mut body = self.style_card(&theme, cx);
-        if self.style_collapsed { return Some(panel_shell.child(body)); }
+        let card = self.style_card(&theme, cx);
+        if self.is_style_collapsed() { return Some(self.place_style_card(card, window, cx)); }
+        let mut body = div().id("wb-properties-body").flex().flex_col().min_h_0().gap(px(4.))
+            .overflow_y_scroll().on_scroll(|_, _, cx| cx.stop_propagation());
         body = body.child(label(pick(locale, "Traço", "Stroke"), &theme))
             .child(self.swatches("strokeColor", STROKES, &theme, cx));
         if has_fill {
@@ -318,6 +349,6 @@ impl Board {
         if !self.selection.is_empty() {
             body = self.arrangement_controls(body, &theme, cx);
         }
-        Some(panel_shell.child(body))
+        Some(self.place_style_card(card.child(body), window, cx))
     }
 }

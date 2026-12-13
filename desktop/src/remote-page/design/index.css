@@ -21,6 +21,7 @@
 @import "@heroui/styles/components/radio.css" layer(components);
 @import "@heroui/styles/components/radio-group.css" layer(components);
 @import "@heroui/styles/components/chip.css" layer(components);
+@import "@heroui/styles/components/alert-dialog.css" layer(components);
 @import "@heroui/styles/components/alert.css" layer(components);
 @import "@heroui/styles/components/skeleton.css" layer(components);
 @import "@heroui/styles/components/spinner.css" layer(components);
@@ -42,32 +43,33 @@
 @import "@fontsource/dm-mono/500.css";
 
 @theme {
-  --color-app: #0b0f14;
-  --color-surface: #161c24;
-  --color-raised: #1c232d;
-  --color-overlay: #222a35;
-  --color-hover: #28313d;
-  --color-active: #303a47;
+  --color-app: Canvas;
+  --color-surface: var(--color-app);
+  --color-raised: var(--color-surface);
+  --color-overlay: var(--color-surface);
+  --color-hover: var(--color-raised);
+  --color-active: var(--color-hover);
 
-  --color-fg: #f2f5f0;
-  --color-muted: #9aa4ae;
-  --color-subtle: #88929c;
+  --color-fg: CanvasText;
+  --color-muted: var(--color-fg);
+  --color-subtle: var(--color-muted);
+  --color-disabled: GrayText;
 
-  --color-line-subtle: #1f2630;
-  --color-line: #2a323d;
-  --color-line-strong: #3e4856;
+  --color-line-subtle: var(--color-disabled);
+  --color-line: var(--color-line-subtle);
+  --color-line-strong: var(--color-line);
 
-  --color-accent: #e4e8ee;
-  --color-accent-hover: #ffffff;
-  --color-on-accent: #0b0f14;
-  --color-chrome: #222832;
-  --color-chrome-line: #697787;
+  --color-accent: var(--color-fg);
+  --color-accent-hover: var(--color-accent);
+  --color-on-accent: var(--color-app);
+  --color-chrome: var(--color-raised);
 
-  --color-error: #ff7a85;
-  --color-success: #8fd694;
-  --color-warning: #ff9248;
-  --color-info: #7db8f7;
-  --color-reasoning: #a7b1be;
+  --color-error: var(--color-fg);
+  --color-success: var(--color-fg);
+  --color-warning: var(--color-fg);
+  --color-info: var(--color-fg);
+  --color-reasoning: var(--color-fg);
+  --color-scrim: transparent;
 
   --font-sans: "DM Sans Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "DM Mono", ui-monospace, "JetBrains Mono", monospace;
@@ -110,9 +112,10 @@
   --overlay: var(--color-overlay);
   --muted: var(--color-muted);
 
-  --default: var(--color-hover);
+  --default: var(--color-raised);
+  --default-hover: var(--color-hover);
   --default-foreground: var(--foreground);
-  --segment: var(--color-active);
+  --segment: var(--color-chrome);
   --segment-foreground: var(--foreground);
 
   --accent: var(--color-accent);
@@ -126,33 +129,34 @@
   --danger-foreground: var(--color-on-accent);
 
   --radius: 8px;
-  --radius-control: 9999px;
-  --field-radius: var(--radius-control);
+  --field-radius: var(--radius-lg);
+  --touch-target: 44px;
+  --selection-stripe-width: 2px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
   --border-width: 1px;
   --field-background: var(--color-raised);
   --field-foreground: var(--foreground);
   --field-placeholder: var(--color-subtle);
   --field-border: var(--border);
+  --field-border-focus: var(--focus);
   --field-border-width: var(--border-width);
 
   --border: var(--color-line);
-  --overlay-border: var(--color-line-strong);
   --separator: var(--color-line-subtle);
   --focus: var(--color-accent);
+  --backdrop: var(--color-scrim);
+  --scrollbar-thumb: var(--color-line-strong);
+  --ring-offset-width: var(--border-width);
 
   --raised-shadow: 0 0 0 0 transparent;
   --surface-shadow: var(--raised-shadow);
   --field-shadow: 0 0 0 0 transparent;
-  --overlay-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+  --overlay-shadow: 0 4px 12px var(--color-scrim);
 
   --cursor-interactive: default;
   --tooltip-delay: 350ms;
   --tooltip-close-delay: 0ms;
-}
-
-[data-theme="light"] {
-  color-scheme: light;
-  --overlay-shadow: 0 12px 32px rgb(15 23 42 / 0.14), 0 2px 6px rgb(15 23 42 / 0.06);
 }
 
 .engine-mark {
@@ -163,11 +167,6 @@
 
 [data-theme="light"] .engine-mark {
   color: var(--engine-mark-light, var(--color-fg));
-}
-
-[data-theme="light"] ::selection {
-  background: color-mix(in oklab, var(--color-accent) 20%, transparent);
-  color: var(--color-fg);
 }
 
 @layer components {
@@ -181,21 +180,8 @@
     line-height: 1;
     pointer-events: none;
   }
-  :root {
-    --default-hover: var(--color-active);
-    --ring-offset-width: 1px;
-  }
-  .popover {
-    --default: var(--color-active);
-    --default-hover: var(--color-line-strong);
-  }
-  [data-theme="light"] .popover{
-    --default: var(--color-hover);
-    --default-hover: var(--color-active);
-  }
-
   .button {
-    @apply h-7 gap-1.5 rounded-control px-3 text-base;
+    @apply gap-1.5 rounded-lg px-3 text-base;
     transform: none;
     transition:
       background-color 100ms var(--ease-out),
@@ -211,24 +197,27 @@
     }
   }
   .button--sm {
-    @apply h-6 px-2 text-sm;
+    @apply px-2 text-sm;
   }
   .button--icon-only {
-    @apply w-7 rounded-lg p-0;
-  }
-  .button--icon-only.button--sm {
-    @apply w-6;
+    @apply rounded-md p-0;
   }
   .button svg:not([data-slot="spinner"] svg, [data-slot="link-icon"] svg) {
     @apply m-0 size-4;
   }
+  .button--tertiary {
+    --button-bg-pressed: var(--color-active);
+  }
+
   .button--ghost {
+    --button-bg-hover: var(--color-hover);
+    --button-bg-pressed: var(--color-active);
     --button-fg: var(--color-muted);
     &:not(:disabled):not([aria-disabled="true"]):is(:hover, [data-hovered="true"], [data-pressed="true"], [aria-expanded="true"]) {
       --button-fg: var(--color-fg);
     }
     &[aria-expanded="true"] {
-      --button-bg: var(--default);
+      --button-bg: var(--color-chrome);
     }
     &.button--active {
       --button-bg: var(--color-chrome);
@@ -239,25 +228,25 @@
   .tooltip {
     @apply rounded-lg border px-2 py-1 text-sm text-fg break-normal;
     border-width: var(--border-width);
-    border-color: var(--overlay-border);
+    border-color: var(--border);
     box-shadow: var(--overlay-shadow);
-    max-width: min(320px, calc(100vw - 24px));
+    max-width: min(20rem, calc(100vw - var(--spacing) * 6));
     overflow-wrap: anywhere;
   }
 
   .popover {
     @apply rounded-xl border bg-overlay text-base;
     border-width: var(--border-width);
-    border-color: var(--overlay-border);
+    border-color: var(--border);
     box-shadow: var(--overlay-shadow);
   }
 
   .dropdown__popover {
     @apply rounded-xl border text-base;
     border-width: var(--border-width);
-    border-color: var(--overlay-border);
+    border-color: var(--border);
     box-shadow: var(--overlay-shadow);
-    min-width: calc(var(--spacing) * 44);
+    min-width: min(11rem, calc(100vw - var(--spacing) * 6));
     & [data-slot="dropdown-menu"] {
       @apply p-1;
     }
@@ -268,7 +257,7 @@
   .dropdown__menu {
     @apply gap-0;
     & [data-slot="separator"] {
-      @apply -mx-1 my-1 w-auto bg-border;
+      @apply -mx-1 my-1 w-auto bg-line-subtle;
     }
     & [data-slot="header"] {
       @apply px-2 pt-2 pb-1 font-mono text-xs font-normal tracking-wider text-subtle uppercase;
@@ -278,20 +267,26 @@
     @apply items-stretch;
   }
   .menu-item {
-    @apply min-h-7 gap-2 rounded-lg py-0 text-base;
+    @apply gap-2 rounded-md py-0 text-base;
+    &[data-selected="true"] {
+      background: var(--color-chrome);
+    }
+    &[data-focus-visible="true"] {
+      outline: var(--border-width) solid var(--focus);
+      outline-offset: calc(-1 * var(--border-width));
+      box-shadow: none;
+    }
+    @media (hover: hover) {
+      &[data-hovered="true"]:not([data-disabled="true"]) {
+        background: var(--color-hover);
+      }
+    }
     &:active,
     &[data-pressed="true"] {
+      background: var(--color-active);
       transform: none;
       will-change: auto;
     }
-    &[data-focus-visible="true"] {
-      @apply bg-chrome ring-0;
-    }
-  }
-
-  .tabs__tab:not([data-selected="true"]):not([data-disabled="true"]):hover,
-  .tabs__tab[data-hovered="true"]:not([data-selected="true"]):not([data-disabled="true"]) {
-    @apply text-fg opacity-100;
   }
 
   .chip {
@@ -304,15 +299,16 @@
     }
   }
   .chip--default.chip--soft {
+    --chip-bg: var(--color-raised);
     --chip-fg: var(--color-muted);
   }
   .chip--soft.chip--info {
     --chip-bg: color-mix(in oklab, var(--color-info) 15%, transparent);
-    --chip-fg: var(--color-info);
+    --chip-fg: var(--color-fg);
   }
   .chip--soft.chip--reasoning {
     --chip-bg: color-mix(in oklab, var(--color-reasoning) 15%, transparent);
-    --chip-fg: var(--color-reasoning);
+    --chip-fg: var(--color-fg);
   }
 
   .spinner {
@@ -366,7 +362,7 @@
     overflow-x: hidden;
   }
   ::selection {
-    background: var(--color-chrome-line);
+    background: color-mix(in oklab, var(--color-accent) 20%, transparent);
     color: var(--color-fg);
   }
   ::placeholder {
@@ -381,8 +377,8 @@
   }
 
   svg.icon {
-    width: 16px;
-    height: 16px;
+    width: var(--icon-md);
+    height: var(--icon-md);
     flex-shrink: 0;
   }
   svg.icon[data-pack="solar"] [stroke-width] {
@@ -399,21 +395,21 @@
     outline: none;
   }
   :focus-visible {
-    outline: 2px solid var(--color-accent);
-    outline-offset: 1px;
+    outline: var(--border-width) solid var(--focus);
+    outline-offset: var(--border-width);
   }
 
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: calc(var(--spacing) * 2);
+    height: calc(var(--spacing) * 2);
   }
   ::-webkit-scrollbar-thumb {
-    border: 3px solid transparent;
-    border-radius: 9999px;
-    background: var(--color-line) content-box;
+    border: calc(var(--spacing) * 0.5) solid transparent;
+    border-radius: var(--radius-control);
+    background: var(--color-line-strong) content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--color-line-strong) content-box;
+    background: var(--color-subtle) content-box;
   }
   ::-webkit-scrollbar-corner {
     background: transparent;

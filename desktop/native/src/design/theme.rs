@@ -566,6 +566,16 @@ mod tests {
     }
 
     #[test]
+    fn component_corners_follow_the_style() {
+        let brutal = Theme::default().with_appearance(&super::AppearancePreferences { style: super::Style::Brutal, ..Default::default() });
+        for theme in [Theme::default(), brutal] {
+            let mut component_theme = gpui_kit::component::Theme::default();
+            theme.configure_components(&mut component_theme);
+            assert_eq!((component_theme.radius, component_theme.radius_lg), (theme.radius, theme.radius_xl));
+        }
+    }
+
+    #[test]
     fn component_palette_follows_the_theme() {
         let theme = Theme { line_strong: rgb(0x112233).into(), raised: rgb(0x445566).into(), ..Theme::default() };
         let mut colors = gpui_kit::component::ThemeColor::default();
@@ -574,6 +584,7 @@ mod tests {
         assert_eq!((colors.button_danger, colors.button_danger_foreground), (theme.error.opacity(0.2), theme.error));
         assert_eq!((colors.list_hover, colors.list_active, colors.switch), (theme.hover, theme.chrome, theme.line_strong));
         assert_eq!((colors.selection, colors.tab_bar.a), (theme.chrome_line.opacity(0.4), 0.));
+        assert_eq!((colors.list_highlight_foreground, colors.chart_1, colors.scrollbar.a), (theme.info, theme.info, 0.));
     }
 
     #[test]

@@ -63,6 +63,7 @@ const SHIMMER_SWEEP: Duration = Duration::from_millis(1600);
 const SHIMMER_WIDTH_FRACTION: f32 = 0.5;
 const SHIMMER_PEAK_ALPHA: f32 = 0.42;
 const SHIMMER_MAX_FPS: f32 = 30.;
+const HANDOFF_ICON_TOP_MARGIN: Pixels = px(3.);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caption {
@@ -249,8 +250,9 @@ impl CallPanel {
                 .items_start()
                 .gap(px(6.))
                 .text_size(theme.text_sm.size)
+                .line_height(theme.text_sm.line)
                 .text_color(theme.muted)
-                .child(kit::icon("ArrowRight", theme.icon.xs, theme.subtle).mt(px(3.)))
+                .child(kit::icon("ArrowRight", theme.icon.xs, theme.subtle).mt(HANDOFF_ICON_TOP_MARGIN))
                 .child(
                     div()
                         .id(("call-handoff", id))
@@ -267,7 +269,7 @@ impl CallPanel {
                     div()
                         .id(("call-handoff-state", id))
                         .flex_shrink_0()
-                        .mt(px(3.))
+                        .mt(HANDOFF_ICON_TOP_MARGIN)
                         .tooltip(crate::design::key_badge::plain_tooltip(state))
                         .child(kit::icon(glyph, theme.icon.xs, color)),
                 );
@@ -275,7 +277,8 @@ impl CallPanel {
         let mine = row["role"] == "user";
         let who = if mine { pick(locale, "Você", "You").to_owned() } else { attendant.to_owned() };
         div()
-            .child(div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.subtle).child(who))
+            .child(div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line)
+                .text_color(theme.subtle).child(who))
             .child(div().when(mine, |text| text.text_color(theme.muted)).child(text.to_owned()))
     }
 }
@@ -295,6 +298,7 @@ impl CallPanel {
             .items_center()
             .gap(px(6.))
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .font_weight(FontWeight::SEMIBOLD)
             .child(mark)
             .child(div().min_w_0().truncate().child(name))
@@ -311,12 +315,13 @@ impl CallPanel {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .h(px(20.))
+            .h(theme.control.xs)
             .px(px(8.))
             .rounded_full()
             .bg(tint.opacity(0.14))
             .text_color(tint)
             .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
             .when(is_waiting(state), |chip| chip.child(shimmer(tint)))
             .child(div().relative().child(title))
     }
@@ -332,7 +337,8 @@ impl CallPanel {
             .gap(px(6.))
             .child(self.speaker(is_attendant, locale, theme))
             .when_some(timer, |status, timer| {
-                status.child(div().whitespace_nowrap().font_family(theme.mono.clone()).text_size(theme.text_xs.size).text_color(theme.subtle).child(timer))
+                status.child(div().whitespace_nowrap().font_family(theme.mono.clone()).text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line).text_color(theme.subtle).child(timer))
             })
             .child(self.status_chip(locale, theme));
         div()
@@ -360,6 +366,7 @@ impl CallPanel {
             .truncate()
             .cursor_pointer()
             .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
             .text_color(theme.muted)
             .hover(|style| style.text_color(theme.fg))
             .tooltip(crate::design::key_badge::plain_tooltip(task.clone()))
@@ -501,6 +508,7 @@ impl CallPanel {
             .border_t_1()
             .border_color(theme.line_subtle)
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .when(empty, |list| {
@@ -534,6 +542,7 @@ fn end_button(locale: &str, theme: &Theme) -> Stateful<Div> {
         .bg(theme.error)
         .text_color(foreground)
         .text_size(theme.text_sm.size)
+        .line_height(theme.text_sm.line)
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .hover(move |style| style.border_color(foreground))

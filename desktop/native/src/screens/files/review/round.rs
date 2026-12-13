@@ -65,6 +65,8 @@ impl Round {
         let agent = theme.agents.name(&self.engine);
         match locale_code {
             "pt" => format!("Rodada {} do {agent}", self.number),
+            "es" => format!("Ronda {} de {agent}", self.number),
+            "fr" => format!("Tour {} de {agent}", self.number),
             _ => format!("Round {} by {agent}", self.number),
         }
     }
@@ -85,7 +87,7 @@ impl Global for Watch {}
 
 pub(super) fn locale(cx: &App) -> &'static str {
     match cx.try_global::<CurrentModel>() {
-        Some(current) if current.0.read(cx).store.locale() == "pt" => "pt",
+        Some(current) => current.0.read(cx).store.locale(),
         _ => "en",
     }
 }

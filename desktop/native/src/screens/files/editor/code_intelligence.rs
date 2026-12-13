@@ -111,8 +111,8 @@ impl FileTab {
     pub(super) fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.close_diagnostic_card(cx);
         let Some(editor) = &self.editor else { return };
-        let is_portuguese = self.is_portuguese(cx);
-        let from_syntax: Vec<Value> = self.syntax_errors.iter().map(|error| error.diagnostic_json(is_portuguese)).collect();
+        let ui_locale = self.ui_locale(cx);
+        let from_syntax: Vec<Value> = self.syntax_errors.iter().map(|error| error.diagnostic_json(ui_locale)).collect();
         let items = shown_diagnostics(self.lsp.is_some(), &self.diagnostics, &from_syntax);
         let text = editor.read(cx).text().clone();
         let diagnostics: Vec<Diagnostic> = items.iter().map(|diagnostic_json| editor_diagnostic(&text, diagnostic_json)).collect();

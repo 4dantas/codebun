@@ -5,6 +5,8 @@ use crate::design::kit;
 use crate::design::theme::Theme;
 use crate::design::key_badge::tooltip;
 
+const COUNT_TEXT_TO_BADGE_RATIO: f32 = 0.75;
+
 pub(crate) fn icon(name: &str, active: bool, size: impl Into<Pixels>, color: Hsla, hover: Hsla) -> Glyph {
     let active_glyph = active.then(|| format!("{name}.active"));
     kit::icon(active_glyph.as_deref().unwrap_or(name), size.into(), color).group_hover("button", move |style| style.text_color(hover))
@@ -26,7 +28,7 @@ pub(super) fn square_button(id: &'static str, size: Pixels, active: bool, theme:
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.radius)
+        .rounded(theme.radius_md)
         .map(|this| match active {
             true => this.bg(theme.chrome),
             false => this.hover(move |style| style.bg(hover)).active(move |style| style.bg(pressed)),
@@ -84,8 +86,8 @@ pub(crate) fn badged(icon: Glyph, count: usize, (right, top): (f32, f32), theme:
                 .bg(theme.accent)
                 .text_color(theme.on_accent)
                 .font_family(theme.mono.clone())
-                .text_size(px(9.))
-                .line_height(px(9.))
+                .text_size(theme.icon.xs * COUNT_TEXT_TO_BADGE_RATIO)
+                .line_height(theme.icon.xs * COUNT_TEXT_TO_BADGE_RATIO)
                 .child(text),
         )
     })

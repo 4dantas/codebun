@@ -20,12 +20,12 @@ interface BuiltinServer {
   installers: Installer[];
 }
 
-const sameInEveryLocale = (name: string): Record<Locale, string> => ({ pt: name, en: name });
+const sameInEveryLocale = (name: string): Record<Locale, string> => ({ pt: name, en: name, es: name, fr: name });
 
 export const builtinServers: BuiltinServer[] = [
   {
     id: "typescript",
-    name: { pt: "TypeScript e JavaScript", en: "TypeScript and JavaScript" },
+    name: { pt: "TypeScript e JavaScript", en: "TypeScript and JavaScript", es: "TypeScript y JavaScript", fr: "TypeScript et JavaScript" },
     legacyName: "TypeScript",
     extensions: ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
     command: ["typescript-language-server", "--stdio"],

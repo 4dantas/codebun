@@ -10,6 +10,9 @@ use super::{Composer, ComposerSnapshot, icon};
 use crate::design::i18n::{effort_label, pick};
 use crate::design::theme::Theme;
 
+const EFFORT_TRACK_THICKNESS: Pixels = px(4.);
+const TOGGLE_PADDING: Pixels = px(2.);
+
 pub(super) struct ModelPanel {
     composer: WeakEntity<Composer>,
     pub(super) search: Entity<InputState>,
@@ -143,11 +146,11 @@ impl Render for ModelPanel {
                     .gap(px(8.))
                     .h(theme.control.sm)
                     .px(px(8.))
-                    .rounded(theme.radius_sm)
+                    .rounded(theme.radius_md)
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.hover))
                     .when(self.active == Some(index), |row| row.bg(theme.hover))
-                    .when(current, |row| row.bg(theme.active))
+                    .when(current, |row| row.bg(theme.chrome).border_l_2().border_color(theme.accent).pl(px(6.)))
                     .child(crate::design::art::engine_mark(&view.engine, theme.icon.sm.into(), &theme))
                     .child(div().flex_1().min_w_0().truncate().child(model.name.clone()))
                     .when(current, |row| row.child(kit::icon("Check", theme.icon.sm, theme.accent)))
@@ -212,13 +215,16 @@ impl ModelPanel {
         let strong = view.ultracode || index * 3 >= last * 2;
         let tone = if strong { theme.accent } else { theme.fg };
         let fraction = |step: usize| step as f32 / last as f32;
+        let track_height = theme.control.xs;
+        let track_top = (track_height - EFFORT_TRACK_THICKNESS) / 2.;
+        let thumb_size = theme.icon.sm;
         let ticks = (0..=last).map(|step| {
             div()
                 .absolute()
-                .top(px(7.))
+                .top(track_top)
                 .left(relative(fraction(step)))
-                .ml(px(-2.))
-                .size(px(4.))
+                .ml(-EFFORT_TRACK_THICKNESS / 2.)
+                .size(EFFORT_TRACK_THICKNESS)
                 .rounded_full()
                 .bg(if step <= index { theme.on_accent.opacity(0.7) } else { theme.subtle.opacity(0.6) })
         });
@@ -228,7 +234,7 @@ impl ModelPanel {
                 .id(("effort", step))
                 .absolute()
                 .top_0()
-                .h(px(18.))
+                .h(track_height)
                 .left(relative(fraction(step) - 0.5 / last as f32))
                 .w(relative(1. / last as f32))
                 .when(!view.ultracode, |target| target.cursor_pointer())
@@ -241,20 +247,20 @@ impl ModelPanel {
         });
         let thumb = div()
             .absolute()
-            .top(px(2.))
+            .top((track_height - thumb_size) / 2.)
             .left(relative(fraction(index)))
-            .ml(px(-7.))
-            .size(px(14.))
+            .ml(-thumb_size / 2.)
+            .size(thumb_size)
             .rounded_full()
-            .border_2()
+            .border_1()
             .border_color(theme.accent)
             .bg(theme.surface);
         let track = div()
             .relative()
-            .h(px(18.))
-            .mx(px(7.))
-            .child(div().absolute().top(px(7.)).w_full().h(px(4.)).rounded_full().bg(theme.raised))
-            .child(div().absolute().top(px(7.)).w(relative(fraction(index))).h(px(4.)).rounded_full().bg(theme.accent))
+            .h(track_height)
+            .mx(thumb_size / 2.)
+            .child(div().absolute().top(track_top).w_full().h(EFFORT_TRACK_THICKNESS).rounded_full().bg(theme.raised))
+            .child(div().absolute().top(track_top).w(relative(fraction(index))).h(EFFORT_TRACK_THICKNESS).rounded_full().bg(theme.accent))
             .children(ticks)
             .child(thumb)
             .children(targets);
@@ -274,6 +280,7 @@ impl ModelPanel {
                     .flex()
                     .justify_between()
                     .text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line)
                     .child(div().text_color(theme.muted).child(pick(locale, "Esforço", "Effort")))
                     .child(div().text_color(tone).child(value)),
             )
@@ -282,7 +289,6 @@ impl ModelPanel {
                 div()
                     .flex()
                     .justify_between()
-                    .text_size(px(11.))
                     .text_color(theme.subtle)
                     .child(hint("effort-faster", "Zap", pick(locale, "Mais rápido", "Faster"), theme))
                     .child(hint("effort-smarter", "Brain", pick(locale, "Mais inteligente", "Smarter"), theme)),
@@ -292,18 +298,20 @@ impl ModelPanel {
     fn render_ultracode_toggle(&self, view: &ComposerSnapshot, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = view.locale.as_str();
         let (on, next) = (view.ultracode, !view.ultracode);
+        let switch_height = theme.icon.md;
+        let thumb_size = switch_height - (TOGGLE_PADDING + px(1.)) * 2.;
         let switch = div()
             .flex()
             .flex_shrink_0()
             .items_center()
-            .w(px(28.))
-            .h(px(16.))
-            .p(px(2.))
+            .w(theme.control.sm)
+            .h(switch_height)
+            .p(TOGGLE_PADDING)
             .rounded_full()
             .border_1()
             .when(on, |switch| switch.justify_end().border_color(theme.accent).bg(theme.accent.opacity(0.2)))
             .when(!on, |switch| switch.border_color(theme.line_strong).bg(theme.raised))
-            .child(div().size(px(10.)).rounded_full().bg(if on { theme.accent } else { theme.subtle }));
+            .child(div().size(thumb_size).rounded_full().bg(if on { theme.accent } else { theme.subtle }));
         div().border_t_1().border_color(theme.line_subtle).p(px(8.)).child(
             div()
                 .id("ultracode")
@@ -314,7 +322,7 @@ impl ModelPanel {
                 .py(px(6.))
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(if on { theme.accent.opacity(0.4) } else { theme.line_subtle })
+                .border_color(if on { theme.accent.opacity(0.4) } else { theme.line })
                 .bg(if on { theme.accent.opacity(0.08) } else { theme.raised.opacity(0.5) })
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.hover))
@@ -347,6 +355,7 @@ impl ModelPanel {
                     .px(px(8.))
                     .py(px(6.))
                     .text_size(theme.text_xs.size)
+                    .line_height(theme.text_xs.line)
                     .text_color(theme.muted)
                     .child(model.description.clone())
             })

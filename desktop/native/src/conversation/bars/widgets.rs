@@ -30,7 +30,7 @@ pub(super) fn card(theme: &Theme) -> Div {
         .flex_shrink_0()
         .rounded(theme.radius_xl)
         .border_1()
-        .border_color(theme.line_subtle)
+        .border_color(theme.line)
         .bg(theme.surface)
 }
 pub(super) fn approval(mark: &str, title: impl Into<SharedString>, detail: &str, theme: &Theme) -> Div {
@@ -65,6 +65,7 @@ pub(super) fn approval(mark: &str, title: impl Into<SharedString>, detail: &str,
                     .when(mark == "ShieldQuestion", |el| {
                         el.font_family(theme.mono.clone())
                             .text_size(theme.text_code.size)
+                            .line_height(theme.text_code.line)
                             .rounded(theme.radius_md)
                             .bg(theme.raised)
                             .px(px(8.))

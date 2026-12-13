@@ -1,3 +1,5 @@
+import { textIn, type CoreKey } from "../../../../src/i18n/core";
+import type { Locale } from "../../../../src/i18n";
 import {
   errorMessage,
   isEngine,
@@ -7,17 +9,19 @@ import type { DesktopSession } from "../ports/session-port";
 import type { CommandInput, Snapshot } from "../../contracts/protocol";
 import {
   maxRemoteSessionTitleLength,
+  maxRemoteTextLength,
   remoteSnoozeDurations,
   type RemoteCommand,
   type RemoteRequest,
   type RemoteState,
 } from "../../contracts/remote";
 import type { Handlers } from "../ports/host-ports";
+import { readRemoteTranscript } from "./remote-transcript";
 
 export interface RemoteDispatchContext {
   readonly swapQueue: Promise<unknown>;
   readonly core: DesktopSession;
-  readonly locale: "pt" | "en";
+  readonly locale: Locale;
   readonly stopping: boolean;
   snapshot: () => Snapshot;
   readonly handlers: Handlers;
@@ -28,12 +32,11 @@ export interface RemoteDispatchContext {
   project: (id?: string) => RootFolder;
 }
 
-const maxRemoteTextLength = 16000;
 const maxRemoteIdLength = 200;
 const maxRemoteEffortLength = 64;
 const maxRemotePathLength = 4096;
 
-type RejectRemoteCall = (portuguese: string, english: string) => never;
+type RejectRemoteCall = (key: CoreKey) => never;
 
 export async function remoteCall(
   context: RemoteDispatchContext,
@@ -41,13 +44,12 @@ export async function remoteCall(
 ): Promise<unknown> {
   await context.swapQueue;
   const core = context.core;
-  const isPortuguese = context.locale === "pt";
-  const reject = (portuguese: string, english: string): never => {
-    throw new Error(isPortuguese ? portuguese : english);
+  const reject = (key: CoreKey): never => {
+    throw new Error(textIn(context.locale, key));
   };
   if (context.stopping)
-    return reject("Conexão encerrada.", "Connection closed.");
-  if (request.name === "ready") return remoteReady(context, core);
+    return reject("remoteHost.closed");
+  if (request.name === "ready") return remoteReady(context, core, request);
   if (request.name === "sessions") return context.handlers.sessions(undefined);
   if (request.name === "models") return context.handlers.models(undefined);
   if (
@@ -56,10 +58,7 @@ export async function remoteCall(
     context.swapsInProgress ||
     core.switching
   )
-    return reject(
-      "A sessão ou o projeto mudou. Aguarde a atualização e tente novamente.",
-      "The session or project changed. Wait for the update and try again.",
-    );
+    return reject("remoteHost.changed");
   return dispatchRemoteCommand(
     context,
     core,
@@ -79,6 +78,7 @@ type RequiredRemoteText = (key: string, maxLength?: number) => string;
 function remoteReady(
   context: RemoteDispatchContext,
   core: DesktopSession,
+  request: RemoteRequest,
 ): RemoteState {
   const snapshot = context.snapshot();
   return {
@@ -87,11 +87,7 @@ function remoteReady(
       permissions: snapshot.permissions.filter((permission) => permission.kind !== "secret"),
       draft: { text: "", attachments: [] },
     },
-    transcript: {
-      conversationId: core.conversation.id,
-      reset: true,
-      rows: core.messages(),
-    },
+    ...readRemoteTranscript(context, core, request),
   };
 }
 
@@ -107,7 +103,7 @@ function remoteTextReader(
       text.length > maxLength ||
       text.includes("\0")
     )
-      return reject("Valor inválido.", "Invalid value.");
+      return reject("remoteHost.invalidValue");
     return text;
   };
 }
@@ -127,6 +123,19 @@ function dispatchRemoteCommand(
       );
     case "submit":
       return submitRemoteMessage(context, core, requiredText("text"), reject);
+    case "steer":
+    case "queueSendNow": {
+      if (context.isWelcomeScreen || context.pendingSettings?.core === core ||
+          !core.main.busy || core.main.state !== "running" ||
+          typeof input?.startedAt !== "number" || input.startedAt !== core.main.startedAt)
+        return reject("remoteHost.turnChanged");
+      if (command === "queueSendNow")
+        return context.handlers.queueSendNow({ id: requiredText("id", maxRemoteIdLength) });
+      const text = requiredText("text");
+      if (!core.main.session?.steer || text.trimStart().startsWith("/"))
+        return reject("remoteHost.queue");
+      return core.steer(text);
+    }
     case "stopSessionWork":
       return core.stopMain();
     case "sessionNew":
@@ -186,10 +195,7 @@ function dispatchRemoteCommand(
     case "sessionSnooze":
       return changeRemoteSession(context, command, input, reject);
     default:
-      return reject(
-        "Comando indisponível remotamente.",
-        "Command unavailable remotely.",
-      );
+      return reject("remoteHost.unavailable");
   }
 }
 
@@ -204,7 +210,7 @@ function changeRemoteSession(
     const flag = input?.[key];
     return typeof flag === "boolean"
       ? flag
-      : reject("Valor inválido.", "Invalid value.");
+      : reject("remoteHost.invalidValue");
   };
   const id = requiredText("id", maxRemoteIdLength);
   switch (command) {
@@ -239,10 +245,18 @@ function snoozeRemoteSession(
     (choice) => choice === input?.duration,
   );
   if (input?.duration !== undefined && (!snoozed || !duration))
-    return reject("Prazo inválido.", "Invalid duration.");
+    return reject("remoteHost.duration");
   return context.handlers.sessionSnooze(
     duration ? { id, snoozed, duration } : { id, snoozed },
   );
+}
+
+function isVisibleBackgroundSession(context: RemoteDispatchContext, id: string) {
+  const { background, projects } = context.snapshot();
+  const session = background.find((candidate) => candidate.id === id);
+  return !!session && projects.some((project) =>
+    project.workspaceId === session.workspaceId && !project.archived && !project.missing
+  ) && context.core.store.conversation(id)?.workspace.id === session.workspaceId;
 }
 
 function openRemoteSession(
@@ -254,12 +268,10 @@ function openRemoteSession(
   if (
     !core.store
       .conversations(core.conversation.workspace.id)
-      .some((row) => row.id === id)
+      .some((row) => row.id === id) &&
+    !isVisibleBackgroundSession(context, id)
   )
-    return reject(
-      "Sessão indisponível neste projeto.",
-      "Session unavailable in this project.",
-    );
+    return reject("remoteHost.session");
   return context.handlers.sessionOpen({ id });
 }
 
@@ -275,7 +287,7 @@ function openSavedProject(
         project.path === path && !project.archived && !project.missing,
     );
   if (!isSavedProject)
-    return reject("Projeto indisponível.", "Project unavailable.");
+    return reject("remoteHost.project");
   return context.handlers.workspaceOpen({ path });
 }
 
@@ -287,10 +299,10 @@ function answerRemotePermission(
   reject: RejectRemoteCall,
 ) {
   if (!core.permissions.some((permission) => permission.id === id && permission.kind !== "secret"))
-    return reject("Solicitação já respondida.", "Request already answered.");
+    return reject("remoteHost.answered");
   const answer = input?.answer as Record<string, unknown> | undefined;
   if (!isValidAnswer(answer))
-    return reject("Resposta inválida.", "Invalid answer.");
+    return reject("remoteHost.answer");
   return context.handlers.answerPermission({
     id,
     answer,
@@ -308,7 +320,7 @@ function updateRemoteGoal(
     input?.action !== "remove" &&
     input?.action !== "new"
   )
-    return reject("Ação inválida.", "Invalid action.");
+    return reject("remoteHost.action");
   return context.handlers.goalAction({ action: input.action });
 }
 
@@ -318,19 +330,16 @@ function validateRemoteSettings(
   reject: RejectRemoteCall,
 ): CommandInput<"configure"> {
   if (context.isWelcomeScreen)
-    return reject(
-      "Abra um projeto no computador antes de configurar.",
-      "Open a project on the computer before configuring.",
-    );
+    return reject("remoteHost.configure");
   const settings: CommandInput<"configure"> = {};
   if (input?.engine !== undefined) {
     if (typeof input.engine !== "string" || !isEngine(input.engine))
-      return reject("Agente inválido.", "Invalid agent.");
+      return reject("remoteHost.agent");
     settings.engine = input.engine;
   }
   if (input?.mode !== undefined) {
     if (input.mode !== "goal" && input.mode !== "plan" && input.mode !== "auto")
-      return reject("Modo inválido.", "Invalid mode.");
+      return reject("remoteHost.mode");
     settings.mode = input.mode;
   }
   if (input?.model !== undefined) {
@@ -338,7 +347,7 @@ function validateRemoteSettings(
       typeof input.model !== "string" ||
       input.model.length > maxRemoteIdLength
     )
-      return reject("Modelo inválido.", "Invalid model.");
+      return reject("remoteHost.model");
     settings.model = input.model;
   }
   if (input?.effort !== undefined) {
@@ -346,12 +355,12 @@ function validateRemoteSettings(
       typeof input.effort !== "string" ||
       input.effort.length > maxRemoteEffortLength
     )
-      return reject("Esforço inválido.", "Invalid effort.");
+      return reject("remoteHost.effort");
     settings.effort = input.effort;
   }
   if (input?.ultracode !== undefined) {
     if (typeof input.ultracode !== "boolean")
-      return reject("Opção inválida.", "Invalid option.");
+      return reject("remoteHost.option");
     settings.ultracode = input.ultracode;
   }
   return settings;
@@ -364,15 +373,9 @@ async function submitRemoteMessage(
   reject: RejectRemoteCall,
 ) {
   if (context.isWelcomeScreen || context.pendingSettings?.core === core)
-    return reject(
-      "Abra um projeto no computador e aguarde a conexão do agente.",
-      "Open a project on the computer and wait for the agent to connect.",
-    );
+    return reject("remoteHost.connect");
   if (text.trimStart().startsWith("/"))
-    return reject(
-      "Comandos de configuração estão disponíveis no computador.",
-      "Configuration commands are available on the computer.",
-    );
+    return reject("remoteHost.commands");
   const writesBefore = core.store.writes;
   const queueLengthBefore = core.queuedMessages.length;
   const submitted = core.submitMessage(text, { draft: text, attachments: [] });

@@ -14,6 +14,7 @@ use super::registry_forms::McpForm;
 use super::{ExtensionsScreen, models};
 
 const DETAIL_MARK_SCALE: f32 = 2.;
+const SELECTABLE_ROW_LEFT_PADDING: Pixels = px(10.);
 
 impl ExtensionsScreen {
     fn mark(&self, extension: &Extension, large: bool, theme: &Theme) -> Div {
@@ -122,9 +123,11 @@ impl ExtensionsScreen {
             .flex()
             .items_center()
             .gap(px(12.))
-            .pl(px(12.))
+            .pl(SELECTABLE_ROW_LEFT_PADDING)
             .pr(px(12.))
             .py(px(8.))
+            .border_l_2()
+            .border_color(if is_selected { theme.accent } else { transparent_black() })
             .map(|this| match is_selected {
                 true => this.bg(theme.chrome),
                 false => this.hover(move |style| style.bg(hover)),

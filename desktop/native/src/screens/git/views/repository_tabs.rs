@@ -10,7 +10,7 @@ impl GitView {
         let name = self.fields.branch_name.read(cx).value();
         let theme = Theme::global(cx).clone();
         let form = field_toolbar(&theme)
-            .child(div().flex_1().min_w_0().child(Input::new(&self.fields.branch_name)))
+            .child(div().flex_1().min_w_0().child(Styled::h(Input::new(&self.fields.branch_name), theme.control.md)))
             .child(icon_action(
                 kit::IconButton::new("git-create-branch", "Plus", self.translate("create"), &theme),
                 is_busy || name.trim().is_empty(),
@@ -56,7 +56,7 @@ impl GitView {
             ),
         ];
         list_row(&theme)
-            .child(truncated(branch.name.clone()).font_family(theme.mono.clone()).text_size(theme.text_sm.size))
+            .child(truncated(branch.name.clone()).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
             .when(branch.current, |row| row.child(hint_icon(("git-current", index), "Check", theme.icon.sm, theme.accent, self.translate("current"))))
             .when(!branch.current && branch.merged, |row| {
                 row.child(hint_icon(("git-merged", index), "GitMerge", theme.icon.sm, theme.subtle, self.translate("merged")))
@@ -91,7 +91,7 @@ impl GitView {
                     .child(div().flex().items_center().gap(px(8.)).child(mono_text(theme).child(head)).children(badges))
                     .child(mono_text(theme).py(px(4.)).truncate().text_color(theme.subtle).child(worktree.path.clone()))
                     .when_some(worktree.task.as_ref(), |this, task| {
-                        this.child(div().truncate().text_size(theme.text_sm.size).text_color(theme.muted).child(task.title.clone()))
+                        this.child(div().truncate().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(task.title.clone()))
                     }),
             )
             .children(buttons)
@@ -187,9 +187,9 @@ impl GitView {
             .hover(move |style| style.bg(hover))
             .on_click(click)
             .child(mono_text(theme).text_color(theme.subtle).child(short_id(&commit.hash)))
-            .child(truncated(commit.subject.clone()).text_size(theme.text_sm.size))
-            .child(div().text_size(theme.text_sm.size).text_color(theme.muted).child(commit.author.clone()))
-            .child(div().text_size(theme.text_sm.size).text_color(theme.subtle).child(commit.date.chars().take(10).collect::<String>()))
+            .child(truncated(commit.subject.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
+            .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(commit.author.clone()))
+            .child(mono_text(theme).text_color(theme.subtle).child(commit.date.chars().take(10).collect::<String>()))
     }
 
     fn history_toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -197,7 +197,7 @@ impl GitView {
         let is_showing_all_history = self.repository.history_path.is_empty() && self.repository.blame.is_none();
         let theme = Theme::global(cx).clone();
         field_toolbar(&theme)
-            .child(div().flex_1().min_w_0().child(kit::search_input(&self.fields.history_path, &theme)))
+            .child(div().flex_1().min_w_0().child(Styled::h(kit::search_input(&self.fields.history_path, &theme), theme.control.md)))
             .child(icon_action(
                 kit::IconButton::new("git-blame", "Eye", self.translate("blame"), &theme),
                 !has_typed_path,
@@ -229,7 +229,7 @@ impl GitView {
     pub(super) fn stashes_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_busy = self.repository.is_busy;
         let theme = Theme::global(cx).clone();
-        let form = field_toolbar(&theme).child(div().flex_1().min_w_0().child(Input::new(&self.fields.stash_message))).child(icon_action(
+        let form = field_toolbar(&theme).child(div().flex_1().min_w_0().child(Styled::h(Input::new(&self.fields.stash_message), theme.control.md))).child(icon_action(
             kit::IconButton::new("git-save-stash", "Plus", self.translate("saveStash"), &theme),
             is_busy,
             cx.listener(|this, _, window, cx| this.save_stash(window, cx)),
@@ -276,7 +276,7 @@ impl GitView {
         ];
         list_row(&theme)
             .child(mono_text(&theme).text_color(theme.subtle).child(stash.stash_reference.clone()))
-            .child(truncated(stash.subject.clone()).text_size(theme.text_sm.size))
+            .child(truncated(stash.subject.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
             .children(buttons)
     }
 }

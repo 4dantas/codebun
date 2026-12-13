@@ -10,7 +10,7 @@ use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::{Model, ModelEvent};
 use crate::design::raster::hex;
-use crate::screens::previews::{DISABLED_TOOL_OPACITY, tool};
+use crate::shell::preview_controls::{DISABLED_TOOL_OPACITY, tool};
 use crate::design::theme::Theme;
 
 pub mod annotation;
@@ -363,7 +363,7 @@ impl Whiteboard {
             .when(self.maximized(cx), |actions| actions.child(self.screen_controls(theme, cx)));
         let activity = self.activity_label(cx);
         div().flex_shrink_0().flex().flex_col().gap(px(6.))
-            .border_t_1().border_color(theme.line_subtle).bg(theme.surface).px(px(10.)).py(px(7.))
+            .border_t_1().border_color(theme.line_subtle).bg(theme.surface).px(px(12.)).py(px(8.))
             .when_some(self.status.clone(), |column, message| column.child(
                 div().text_size(theme.text_xs.size).text_color(theme.fg).child(message)))
             .child(div().flex().flex_wrap().items_center().justify_between().gap(px(4.))

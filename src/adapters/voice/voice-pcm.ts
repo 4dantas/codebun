@@ -56,7 +56,7 @@ function findWavChunk(wave: Buffer, chunkId: string, riffEnd: number) {
   return undefined;
 }
 
-function readWavPcm(wave: Buffer) {
+export function readWavPcm(wave: Buffer) {
   if (
     wave.length < riffHeaderBytes ||
     wave.toString("latin1", 0, 4) !== "RIFF" ||
@@ -124,24 +124,61 @@ export function recognitionAudio(pcm: Buffer) {
   return audio;
 }
 
+const speechStartFrames = 5;
+const speechResumeFrames = 2;
+const minimumSpeechForAcknowledgementMs = 1800;
+const acknowledgementPauseMs = 360;
+const acknowledgementWindowMs = 320;
+const hesitationGraceMs = 600;
+const continuationSpeechMs = 320;
+
 export class Segmenter {
   heard = false;
+  private speechFrames = 0;
+  private continuationUntilFrame = 0;
   private consecutiveSpeechFrames = 0;
   private consecutiveQuietFrames = 0;
   constructor(
     private threshold = voiceSetting("sensitivity"),
     private silenceMs = voiceSetting("silenceMs"),
   ) {}
+
+  expectContinuation() {
+    this.continuationUntilFrame = this.speechFrames + continuationSpeechMs / PCM_FRAME_MS;
+  }
+
+  private get pauseLimitMs() {
+    return this.silenceMs + (this.speechFrames < this.continuationUntilFrame ? hesitationGraceMs : 0);
+  }
+
+  get isListeningPause() {
+    const quietMs = this.consecutiveQuietFrames * PCM_FRAME_MS;
+    return (
+      this.heard &&
+      (this.speechFrames * PCM_FRAME_MS >= minimumSpeechForAcknowledgementMs ||
+        this.speechFrames < this.continuationUntilFrame) &&
+      quietMs >= acknowledgementPauseMs &&
+      quietMs + acknowledgementWindowMs <= this.pauseLimitMs
+    );
+  }
+
   push(level: number) {
     const isSpeech = level > this.threshold;
     this.consecutiveSpeechFrames = isSpeech
       ? this.consecutiveSpeechFrames + 1
       : 0;
-    if (this.consecutiveSpeechFrames >= 5) this.heard = true;
+    if (!this.heard && this.consecutiveSpeechFrames >= speechStartFrames) {
+      this.heard = true;
+      this.speechFrames = speechStartFrames - 1;
+    }
     if (!this.heard) return false;
-    this.consecutiveQuietFrames = isSpeech
-      ? 0
-      : this.consecutiveQuietFrames + 1;
-    return this.consecutiveQuietFrames * PCM_FRAME_MS >= this.silenceMs;
+    if (isSpeech) {
+      this.speechFrames++;
+      if (this.consecutiveSpeechFrames >= speechResumeFrames)
+        this.consecutiveQuietFrames = 0;
+      return false;
+    }
+    this.consecutiveQuietFrames++;
+    return this.consecutiveQuietFrames * PCM_FRAME_MS >= this.pauseLimitMs;
   }
 }

@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { agentManifest, agentManifests } from "../../src/adapters/engines/manifest";
 import { fakeAdapters, fixture, until } from "../../tests/helpers";
 import type { EngineId } from "../../src/domain/types";
-import { remoteCommands } from "../src/contracts/remote";
+import { remoteCommands, type RemoteRequest, type RemoteState, type RemoteTranscriptCursor } from "../src/contracts/remote";
+import { principalTranscriptRowLimit } from "../../src/application/coordinator";
 import { Host } from "../src/host/host";
 import { RemoteConnection } from "../src/host/services/remote";
 import { agentName } from "../src/remote-page/design/agents";
@@ -24,13 +26,16 @@ const page = globalThis as unknown as Record<string, unknown>;
 const globalsBeforeTheTest = Object.fromEntries(PAGE_GLOBALS.map((name) => [name, page[name]]));
 const cleanup: (() => Promise<unknown> | unknown)[] = [];
 const pageLinkSteps: string[] = [];
+const visibilityEvents = new EventTarget();
 const ASKED = "asked ";
 const ANSWERED = "answered ";
 const requestedCommands = () =>
   pageLinkSteps.filter((step) => step.startsWith(ASKED)).map((step) => step.slice(ASKED.length));
 let answerPageRequest: (input: string, init?: RequestInit) => Promise<Response>;
+let pageToken: string;
 const shippedAgents = Object.keys(agentManifests) as EngineId[];
 let host: Host;
+const adapters = fakeAdapters();
 
 const renderPage = () => renderToStaticMarkup(createElement(RemoteApp));
 const isIdle = () => !host.core.switching && !host.snapshot().switching && !host.snapshot().principal.busy;
@@ -40,6 +45,7 @@ function installPageGlobals(pageUrl: URL) {
   const stored = new Map<string, string>();
   const serverFetch = fetch;
   page.location = { hash: pageUrl.hash, pathname: pageUrl.pathname };
+  pageToken = new URLSearchParams(pageUrl.hash.slice(1)).get("token")!;
   page.history = { replaceState() {} };
   page.sessionStorage = {
     getItem: (key: string) => stored.get(key) ?? null,
@@ -47,6 +53,8 @@ function installPageGlobals(pageUrl: URL) {
   };
   page.document = {
     hidden: false,
+    addEventListener: visibilityEvents.addEventListener.bind(visibilityEvents),
+    removeEventListener: visibilityEvents.removeEventListener.bind(visibilityEvents),
     hasFocus: () => true,
     documentElement: {
       lang: "",
@@ -65,6 +73,25 @@ function installPageGlobals(pageUrl: URL) {
   };
 }
 
+async function readTranscriptState(
+  transcriptCursor?: RemoteTranscriptCursor | null,
+  rootId = host.core.conversation.workspace.activeRootId,
+): Promise<RemoteState> {
+  const response = await answerPageRequest("/api/remote", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${pageToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "ready",
+      requestId: crypto.randomUUID(),
+      conversationId: host.core.conversation.id,
+      rootId,
+      transcriptCursor,
+    }),
+  });
+  expect(response.ok).toBe(true);
+  return (await response.json()).result;
+}
+
 beforeAll(async () => {
   const harness = await fixture();
   cleanup.push(harness.cleanup);
@@ -72,7 +99,7 @@ beforeAll(async () => {
     version: "test",
     invocation: { command: "true", args: [] },
     workspace: harness.repo,
-    native: fakeAdapters(),
+    native: adapters,
     statePath: join(harness.directory, "state/db"),
     rtk: { executable: null, home: join(harness.directory, "home") },
     pickFiles: async () => [],
@@ -117,6 +144,17 @@ test("the page boots from the host over the remote link and names every agent fr
   expect(markup).toContain(agentManifest(snapshot.conversation.engine).name);
 });
 
+test("the selected remote tab and its panel point to each other", () => {
+  const markup = renderPage();
+  expect(markup).not.toContain("undefined-tab");
+  const panelId = markup.match(/aria-controls="([^"]+-tabpanel-sessions)"/)?.[1];
+  expect(panelId).toBeDefined();
+  expect(markup).toContain(`id="${panelId}"`);
+  const tabId = panelId!.replace("-tabpanel-", "-tab-");
+  expect(markup).toContain(`id="${tabId}"`);
+  expect(markup).toContain(`aria-labelledby="${tabId}"`);
+});
+
 test("a prompt sent from the page runs on the host and its reply comes back in the transcript", async () => {
   const engine = store.currentSnapshot().conversation.engine;
   await store.call("submit", { text: "Diga olá pelo celular" });
@@ -125,6 +163,35 @@ test("a prompt sent from the page runs on the host and its reply comes back in t
   const markup = renderPage();
   expect(markup).toContain("Diga olá pelo celular");
   expect(markup).toContain(`Reply ${engine}`);
+});
+
+test("remote steering and queue priority are bound to the displayed turn", async () => {
+  const adapter = adapters[host.core.main.engine as keyof typeof adapters];
+  adapter.hold = true;
+  try {
+    await store.call("submit", { text: "Work until interrupted" });
+    await until(() => !!adapter.sessions.at(-1)?.wait);
+    await refreshPage();
+    const startedAt = store.currentSnapshot().principal.startedAt!;
+    expect(startedAt).toBeNumber();
+    await expect(store.call("steer", { text: "Old turn", startedAt: startedAt - 1 })).rejects.toThrow();
+    await expect(store.call("steer", { text: "/settings", startedAt })).rejects.toThrow();
+    await store.call("steer", { text: "Check the UI", startedAt });
+    expect(adapter.sessions.at(-1)!.steered).toEqual(["Check the UI"]);
+    await store.call("submit", { text: "Priority request" });
+    const queued = store.currentSnapshot().queue[0]!;
+    await expect(store.call("queueSendNow", { id: queued.id, startedAt: startedAt - 1 })).rejects.toThrow();
+    expect(host.core.queuedMessages).toHaveLength(1);
+    adapter.hold = false;
+    await store.call("queueSendNow", { id: queued.id, startedAt });
+    await until(isIdle, 8000);
+    expect(host.core.queuedMessages).toHaveLength(0);
+    expect(adapter.sessions.at(-1)!.prompts.at(-1)).toContain("Priority request");
+  } finally {
+    adapter.hold = false;
+    if (host.core.main.busy) await host.core.stopMain();
+    await refreshPage();
+  }
 });
 
 test("switching the agent from the page switches it on the host, and the page shows the new one", async () => {
@@ -196,11 +263,228 @@ test("a failed session is visible in the remote header, session list and princip
   expect(orchestrator).toContain("HTTP 503");
 });
 
+test("the remote link sends no unchanged rows and lets phones advance from different revisions", async () => {
+  const { conversation, main, store: database } = host.core;
+  for (let index = 0; index < principalTranscriptRowLimit; index++)
+    database.addMessage(conversation.id, main.id, "assistant", `Window row ${index}`);
+
+  const initial = await readTranscriptState(null);
+  expect(initial.transcript.rows).toHaveLength(principalTranscriptRowLimit);
+  const cursor = initial.transcriptCursor!;
+  expect(await readTranscriptState(cursor)).toMatchObject({
+    transcriptCursor: cursor,
+    transcriptBaseRevision: cursor.revision,
+    transcript: { reset: false, rows: [] },
+  });
+
+  const streamedId = initial.transcript.rows.at(-1)!.id;
+  database.updateMessage(streamedId, "Streaming first part");
+  const streamed = await readTranscriptState(cursor);
+  expect(streamed.transcript.rows).toEqual([
+    expect.objectContaining({ id: streamedId, text: "Streaming first part" }),
+  ]);
+  database.updateMessage(streamedId, "Streaming final part");
+  const appendedId = database.addMessage(conversation.id, main.id, "assistant", "Appended row");
+  database.addMessage(conversation.id, "call:private", "assistant", "Private call");
+  const expected = host.core.messages();
+  for (const base of [initial, streamed]) {
+    const next = await readTranscriptState(base.transcriptCursor);
+    expect(next.transcriptBaseRevision).toBe(base.transcriptCursor?.revision);
+    expect(next.transcript.rows.map(({ id }) => id)).toEqual([streamedId, appendedId]);
+    expect(next.transcript.firstVisibleMessageId).toBe(expected[0]!.id);
+    const heldRows = store.mergeTranscript(initial.transcript.rows, base.transcript);
+    expect(store.mergeTranscript(heldRows, next.transcript)).toEqual(expected);
+  }
+
+  const legacy = await readTranscriptState();
+  expect(legacy.transcriptCursor).toBeUndefined();
+  expect(legacy.transcript).toEqual({ conversationId: conversation.id, reset: true, rows: expected });
+});
+
+test("unknown, malformed, future and out-of-scope cursors get a full reset", async () => {
+  const cursor = (await readTranscriptState(null)).transcriptCursor!;
+  const expected = host.core.messages();
+  for (const invalidCursor of [
+    { ...cursor, generation: crypto.randomUUID() },
+    { ...cursor, revision: -1 },
+    { ...cursor, revision: cursor.revision + 1 },
+    "invalid" as unknown as RemoteTranscriptCursor,
+  ]) {
+    const response = await readTranscriptState(invalidCursor);
+    expect(response.transcript).toMatchObject({ reset: true, rows: expected });
+    expect(response.transcriptBaseRevision).toBeUndefined();
+  }
+  const response = await readTranscriptState(cursor, "previous-root");
+  expect(response.transcript).toMatchObject({ reset: true, rows: expected });
+});
+
+test("changing sender.reply alone sends a delta and updates the phone transcript", async () => {
+  const { conversation, main, store: database } = host.core;
+  const sender = { id: main.id, name: "Agent", engine: main.engine };
+  const text = "Reply with stable text";
+  const messageId = database.addMessage(conversation.id, main.id, "assistant", text, main.engine, sender);
+
+  function PhoneTranscript() {
+    const message = store.useTranscript().find(({ id }) => id === messageId);
+    return createElement("output", null, JSON.stringify(message?.sender));
+  }
+
+  const readPhoneSender = () => renderToStaticMarkup(createElement(PhoneTranscript));
+  const updatedSender = { ...sender, reply: { messageId: 2 } };
+  const connection = new Database(database.path);
+  try {
+    const writeSender = connection.query("UPDATE messages SET sender = ? WHERE id = ?");
+    writeSender.run(JSON.stringify({ ...sender, reply: { messageId: 1 } }), messageId);
+    await refreshPage();
+    expect(readPhoneSender()).toContain("&quot;messageId&quot;:1");
+    writeSender.run(JSON.stringify(updatedSender), messageId);
+  } finally {
+    connection.close();
+  }
+
+  const { transcript } = await refreshPage();
+  expect(transcript.reset).toBe(false);
+  expect(transcript.rows).toEqual([
+    expect.objectContaining({ id: messageId, text, sender: updatedSender }),
+  ]);
+  expect(readPhoneSender()).toContain("&quot;messageId&quot;:2");
+});
+
+test("a streaming phone receives only the Unicode suffix and restores the whole message locally", async () => {
+  const { conversation, main, store: database } = host.core;
+  const messageId = database.addMessage(conversation.id, main.id, "assistant", "Olá 🧑");
+  await refreshPage();
+  database.updateMessage(messageId, "Olá 🧑‍💻, mundo!");
+  const answerAtOnce = answerPageRequest;
+  let wire: RemoteState | undefined;
+  answerPageRequest = async (input, init) => {
+    const response = await answerAtOnce(input, init);
+    wire = (await response.clone().json()).result;
+    return response;
+  };
+  try {
+    const { transcript } = await refreshPage();
+    expect(wire!.transcript.rows).toEqual([]);
+    expect(wire!.transcript.appends).toEqual([{ id: messageId, text: "‍💻, mundo!" }]);
+    expect(transcript.rows[0]?.text).toBe("Olá 🧑‍💻, mundo!");
+    expect(renderPage()).toContain("Olá 🧑‍💻, mundo!");
+  } finally {
+    answerPageRequest = answerAtOnce;
+  }
+});
+
+test("removing a row inside the current window resets phones on the old generation", async () => {
+  const { conversation, main, store: database } = host.core;
+  const removedId = database.addMessage(conversation.id, main.id, "assistant", "Removed row");
+  database.addMessage(conversation.id, main.id, "assistant", "Retained row");
+  const initial = await readTranscriptState(null);
+  const connection = new Database(database.path);
+  try {
+    connection.query("DELETE FROM messages WHERE id = ?").run(removedId);
+  } finally {
+    connection.close();
+  }
+  const reset = await readTranscriptState(initial.transcriptCursor);
+  expect(reset.transcript).toMatchObject({ reset: true, rows: host.core.messages() });
+  expect(reset.transcript.rows.some(({ id }) => id === removedId)).toBe(false);
+  expect(reset.transcriptCursor?.generation).not.toBe(initial.transcriptCursor?.generation);
+});
+
+test("the phone accepts the full transcript response from a legacy host", async () => {
+  const answerAtOnce = answerPageRequest;
+  answerPageRequest = (input, init) => {
+    const { transcriptCursor, ...legacyRequest } = JSON.parse(String(init?.body)) as RemoteRequest;
+    return answerAtOnce(input, { ...init, body: JSON.stringify(legacyRequest) });
+  };
+  try {
+    const state = await refreshPage();
+    expect(state.transcript).toMatchObject({ reset: true, rows: host.core.messages() });
+  } finally {
+    answerPageRequest = answerAtOnce;
+  }
+});
+
+test.each(["wrong base", "truncated JSON"])("the phone requests a full reset after %s", async (failure) => {
+  await refreshPage();
+  const { conversation, main, store: database } = host.core;
+  const messageId = database.addMessage(conversation.id, main.id, "assistant", "Recovered row");
+  const answerAtOnce = answerPageRequest;
+  const requestedCursors: RemoteRequest["transcriptCursor"][] = [];
+  answerPageRequest = async (input, init) => {
+    const response = await answerAtOnce(input, init);
+    const request = JSON.parse(String(init?.body)) as RemoteRequest;
+    if (request.name !== "ready") return response;
+    requestedCursors.push(request.transcriptCursor);
+    if (requestedCursors.length !== 1) return response;
+    if (failure === "truncated JSON") return new Response('{"result":');
+    const { result: state } = await response.json() as { result: RemoteState };
+    return Response.json({ result: { ...state, transcriptBaseRevision: -1 } });
+  };
+  try {
+    const recovered = await refreshPage();
+    expect(requestedCursors).toEqual([expect.objectContaining({ generation: expect.any(String) }), null]);
+    expect(recovered.transcript).toMatchObject({ reset: true, rows: host.core.messages() });
+    expect(recovered.transcript.rows.at(-1)?.id).toBe(messageId);
+    expect(renderPage()).toContain("Recovered row");
+  } finally {
+    answerPageRequest = answerAtOnce;
+  }
+});
+
+test("a disconnect preserves the last applied cursor and a new conversation receives a reset", async () => {
+  const { conversation, main, store: database } = host.core;
+  database.addMessage(conversation.id, main.id, "assistant", "Previous session row");
+  const previous = await refreshPage() as RemoteState;
+  expect(renderPage()).toContain("Previous session row");
+  const answerAtOnce = answerPageRequest;
+  answerPageRequest = async () => { throw new Error("Disconnected"); };
+  try {
+    await expect(refreshPage()).rejects.toThrow("Disconnected");
+  } finally {
+    answerPageRequest = answerAtOnce;
+  }
+  const resumed = await refreshPage() as RemoteState;
+  expect(resumed.transcriptBaseRevision).toBe(previous.transcriptCursor?.revision);
+  expect(resumed.transcript).toMatchObject({ reset: false, rows: [] });
+
+  await host.handlers.sessionNew(undefined);
+  const switched = await refreshPage() as RemoteState;
+  expect(switched.snapshot.conversation.id).not.toBe(previous.snapshot.conversation.id);
+  expect(switched.transcript.reset).toBe(true);
+  expect(switched.transcriptCursor?.generation).not.toBe(previous.transcriptCursor?.generation);
+  expect(renderPage()).not.toContain("Previous session row");
+});
+
+test("returning to the foreground refreshes immediately with the current cursor", async () => {
+  const previous = await refreshPage() as RemoteState;
+  const answerAtOnce = answerPageRequest;
+  let sentRequest: RemoteRequest | undefined;
+  answerPageRequest = (input, init) => {
+    sentRequest = JSON.parse(String(init?.body));
+    return answerAtOnce(input, init);
+  };
+  try {
+    const pageDocument = page.document as { hidden: boolean };
+    pageDocument.hidden = true;
+    visibilityEvents.dispatchEvent(new Event("visibilitychange"));
+    pageDocument.hidden = false;
+    visibilityEvents.dispatchEvent(new Event("visibilitychange"));
+    expect(sentRequest).toMatchObject({
+      name: "ready",
+      transcriptCursor: previous.transcriptCursor,
+    });
+    await refreshPage();
+  } finally {
+    answerPageRequest = answerAtOnce;
+  }
+});
+
 test("once the computer revokes the access the page says so and stops asking", async () => {
   answerPageRequest = async () => Response.json({ error: "revoked" }, { status: 401 });
   await expect(refreshPage()).rejects.toThrow("revoked");
   expect(renderPage()).toContain(t("remote.revoked"));
   const requestsWhenRevoked = requestedCommands().length;
+  visibilityEvents.dispatchEvent(new Event("visibilitychange"));
   await Bun.sleep(POLL_INTERVAL_MILLISECONDS + 300);
   expect(requestedCommands()).toHaveLength(requestsWhenRevoked);
 });
@@ -220,7 +504,8 @@ test("a reply written in markdown shows headings, lists, quotes and tables, not 
   expect(markup).toContain("<ul><li>um</li><li>dois</li></ul>");
   expect(markup).toContain("<ol><li>a</li></ol>");
   expect(markup).toContain("<blockquote>nota</blockquote>");
-  expect(markup).toContain("<th>Nome</th>");
+  expect(markup).toMatch(/<th scope="col"><button[^>]*>Nome/);
+  expect(markup).toContain(`aria-label="${t("rich.sortColumn", { column: "Nome" })}"`);
   expect(markup).toContain("<td><strong>1</strong></td>");
   expect(markup).not.toContain("## ");
   expect(markup).not.toContain("| ---");

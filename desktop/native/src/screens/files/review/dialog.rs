@@ -87,9 +87,12 @@ pub fn open(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
         .detach();
         view
     });
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let theme = Theme::global(cx);
         let width = (window.viewport_size().width - px(80.)).min(px(1100.));
-        dialog.w(width).title(pick(locale_code, "Mudanças da rodada", "Round changes")).child(view.clone())
+        dialog.w(width).bg(theme.overlay).border_color(theme.line).rounded(theme.radius_xl)
+            .title(pick(locale_code, "Mudanças da rodada", "Round changes"))
+            .child(view.clone())
     });
 }
 
@@ -203,6 +206,8 @@ impl RoundView {
                 let agent = Theme::global(cx).agents.name(&round.engine);
                 let origin = match locale(cx) {
                     "pt" => format!("rodada {} do {agent}", round.number),
+                    "es" => format!("ronda {} de {agent}", round.number),
+                    "fr" => format!("tour {} de {agent}", round.number),
                     _ => format!("round {} by {agent}", round.number),
                 };
                 let target = Target::Composer { origin: Some(origin) };
@@ -289,7 +294,7 @@ impl Render for RoundView {
             ));
         }
         if let Some(error) = &self.error {
-            body = body.child(div().mt(px(8.)).text_size(theme.text_sm.size).text_color(theme.error).child(error.clone()));
+            body = body.child(div().mt(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.error).child(error.clone()));
         }
         let list = self.file_list(locale_code, &theme, cx);
         let pane = self.diff_pane(locale_code, &theme, cx);
@@ -318,11 +323,13 @@ impl RoundView {
         } else {
             match locale_code {
                 "pt" => format!("{}: {total} trechos em {} arquivos", round.title(locale_code, theme), self.entries.len()),
+                "es" => format!("{}: {total} fragmentos en {} archivos", round.title(locale_code, theme), self.entries.len()),
+                "fr" => format!("{} : {total} blocs dans {} fichiers", round.title(locale_code, theme), self.entries.len()),
                 _ => format!("{}: {total} hunks in {} files", round.title(locale_code, theme), self.entries.len()),
             }
         };
                 let choices = self.checkpoints.clone();
-        let mut heading = div().flex().items_center().gap(px(8.)).child(div().flex_1().text_size(theme.text_sm.size).child(summary));
+        let mut heading = div().flex().items_center().gap(px(8.)).child(div().flex_1().text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(summary));
         if choices.len() > 1 {
             let model = self.model.clone();
             heading = heading.child(Button::new("round-pick").small().outline().label(pick(locale_code, "Outra rodada…", "Another round…")).dropdown_menu(
@@ -339,7 +346,7 @@ impl RoundView {
     }
 
     fn file_list(&self, locale_code: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut list = div().id("round-files").flex().flex_col().w(px(240.)).flex_shrink_0().h_full().overflow_y_scroll().border_r_1().border_color(theme.line_subtle);
+        let mut list = div().id("round-files").flex().flex_col().w(px(240.)).flex_shrink_0().h_full().overflow_y_scroll().px(px(6.)).border_r_1().border_color(theme.line_subtle);
         for (index, entry) in self.entries.iter().enumerate() {
             list = list.child(self.file_row(index, entry, locale_code, theme, cx));
         }
@@ -365,15 +372,18 @@ impl RoundView {
         let path = entry.path.clone();
         div()
             .id(("round-file", index))
+            .relative()
             .min_h(theme.control.sm)
             .flex()
             .items_center()
             .gap(px(6.))
             .px(px(8.))
             .py(px(4.))
+            .rounded(theme.radius_md)
             .cursor_pointer()
-            .when(is_selected, |this| this.bg(theme.chrome))
+            .when(is_selected, |this| this.bg(theme.chrome).child(crate::screens::files::ui::selection_marker(theme)))
             .hover(|style| style.bg(theme.hover))
+            .active(|style| style.bg(theme.active))
             .on_click(cx.listener(move |view, _, _, cx| view.select(path.clone(), cx)))
             .child(kit::icon(icon_name, theme.icon.sm, color))
             .child(
@@ -384,10 +394,11 @@ impl RoundView {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(theme.text_sm.size)
+                    .line_height(theme.text_sm.line)
                     .when(!seen && !is_done, |this| this.font_weight(FontWeight::MEDIUM))
                     .child(entry.relative_path.clone()),
             )
-            .child(div().text_size(theme.text_xs.size).text_color(theme.subtle).child(detail))
+            .child(div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(detail))
     }
 
     fn reviewable_pane(&self, shown: &Shown, entry: &ReviewedFile, locale_code: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -420,12 +431,13 @@ impl RoundView {
         div()
             .flex()
             .items_center()
+            .min_h(theme.control.lg)
             .gap(px(6.))
             .px(px(8.))
             .py(px(4.))
             .border_b_1()
             .border_color(theme.line_subtle)
-            .child(div().flex_1().min_w_0().text_size(theme.text_sm.size).font_family(theme.mono.clone()).child(entry.relative_path.clone()))
+            .child(div().flex_1().min_w_0().text_size(theme.text_sm.size).line_height(theme.text_sm.line).font_family(theme.mono.clone()).child(entry.relative_path.clone()))
             .child(
                 Button::new("round-file-keep")
                     .small()
@@ -522,5 +534,5 @@ fn hunk_annotations(entry: &ReviewedFile) -> Vec<DiffAnnotation> {
 }
 
 fn note(theme: &Theme, text: String) -> Div {
-    div().mt(px(8.)).text_size(theme.text_sm.size).text_color(theme.muted).child(text)
+    div().mt(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(text)
 }

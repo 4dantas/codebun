@@ -271,7 +271,11 @@ pub(in crate::screens::files) fn band(tab: &FileTab, theme: &Theme, cx: &mut Con
     let title = cx.global::<Round>().title(locale_code, theme);
     let hunk_count = match (locale_code, count) {
         ("pt", 1) => "1 trecho".to_owned(),
+        ("es", 1) => "1 fragmento".to_owned(),
+        ("fr", 1) => "1 bloc".to_owned(),
         ("pt", count) => format!("{count} trechos"),
+        ("es", count) => format!("{count} fragmentos"),
+        ("fr", count) => format!("{count} blocs"),
         (_, 1) => "1 hunk".to_owned(),
         (_, count) => format!("{count} hunks"),
     };

@@ -60,8 +60,8 @@ fn dialog(title: SharedString, width: f32, body: AnyView, window: &mut Window, c
             .centered()
             .w(px(width))
             .bg(theme.overlay)
-            .border_color(theme.line_strong)
-            .rounded(px(16.))
+            .border_color(theme.line)
+            .rounded(theme.radius_xl)
             .font_family(theme.sans.clone())
             .text_size(theme.text_base.size)
             .text_color(theme.fg)
@@ -119,9 +119,9 @@ impl ExtensionsSnapshot {
         }
     }
 
-    fn catalogue_snapshot(&self) -> Value {
+    fn catalogue_snapshot(&self, rtk: Option<&Value>) -> Value {
         json!({ "plugins": self.plugins, "features": self.features, "themes": self.themes,
-            "featureManifests": self.feature_manifests, "iconPacks": self.icon_packs, "rtk": self.rtk })
+            "featureManifests": self.feature_manifests, "iconPacks": self.icon_packs, "rtk": rtk.unwrap_or(&self.rtk) })
     }
 }
 
@@ -129,6 +129,7 @@ impl ExtensionsSnapshot {
 enum ManagedToolKind {
     Browser,
     Graph,
+    Rtk,
 }
 
 impl ManagedToolKind {
@@ -136,11 +137,12 @@ impl ManagedToolKind {
         match self {
             ManagedToolKind::Browser => "tool:lightpanda",
             ManagedToolKind::Graph => "tool:codegraph",
+            ManagedToolKind::Rtk => "tool:rtk",
         }
     }
 
     fn of(id: &str) -> Option<Self> {
-        [ManagedToolKind::Browser, ManagedToolKind::Graph].into_iter().find(|which| which.id() == id)
+        [ManagedToolKind::Browser, ManagedToolKind::Graph, ManagedToolKind::Rtk].into_iter().find(|which| which.id() == id)
     }
 }
 
@@ -166,11 +168,13 @@ struct ExtensionsScreen {
     pending: Option<String>,
     browser: ManagedToolState,
     graph: ManagedToolState,
+    rtk: ManagedToolState,
+    followed_rtk_snapshot: Value,
     language_servers: language_servers::LanguageServers,
     mcp: mcp_servers::McpServers,
     discovery: mcp_discovered::Discovery,
     tests: registry_controls::ServerTests,
-    polls: [Option<Task<()>>; 2],
+    polls: [Option<Task<()>>; 3],
     agent_registry: Option<Entity<agent_registry::AgentRegistry>>,
     agent_busy: bool,
     agent_error: String,
@@ -197,11 +201,13 @@ impl ExtensionsScreen {
             pending: None,
             browser: ManagedToolState::default(),
             graph: ManagedToolState::default(),
+            rtk: ManagedToolState::default(),
+            followed_rtk_snapshot: shown.rtk.clone(),
             language_servers: Default::default(),
             mcp: Default::default(),
             discovery: Default::default(),
             tests: Default::default(),
-            polls: [None, None],
+            polls: [None, None, None],
             agent_registry: None,
             agent_busy: false,
             agent_error: String::new(),
@@ -229,6 +235,7 @@ impl ExtensionsScreen {
         let workspace_changes = cx.observe_self(|this, cx| {
             this.follow_root(cx);
             this.follow_language_feature(cx);
+            this.follow_rtk_snapshot(cx);
         });
         let kind_requests = cx.observe_global_in::<KindFilterRequest>(window, |this, _, cx| {
             if cx.global::<KindFilterRequest>().0.is_some()
@@ -254,16 +261,17 @@ impl ExtensionsScreen {
         self.reload_mcp_registry(cx);
         self.refresh_tool(ManagedToolKind::Browser, false, cx);
         self.refresh_tool(ManagedToolKind::Graph, false, cx);
+        self.refresh_tool(ManagedToolKind::Rtk, false, cx);
         self.follow_language_feature(cx);
         let has_unprobed_agent = self.shown.plugins.as_array().is_some_and(|plugins| plugins.iter().any(|plugin| plugin["probe"].is_null()));
-        if has_unprobed_agent || self.shown.rtk.is_null() {
+        if has_unprobed_agent {
             run_host_command(&self.model, "pluginsRefresh", Value::Null, window, cx).detach();
         }
     }
 
     fn list(&self, cx: &App) -> Vec<Extension> {
         let mut list = catalog::extensions(
-            &self.shown.catalogue_snapshot(),
+            &self.shown.catalogue_snapshot(self.rtk.status.as_ref()),
             &self.model.read(cx).catalog,
             self.browser.status.as_ref(),
             self.graph.status.as_ref(),

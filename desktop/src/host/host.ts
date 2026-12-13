@@ -7,7 +7,7 @@ import {
   type EngineId,
   type QueuedMessage,
 } from "../../../src/domain/types";
-import { detectLocale, isLocale, type Locale } from "../../../src/i18n";
+import { systemLocale, isLocale, type Locale } from "../../../src/i18n";
 import { t, variants } from "../../../src/i18n/core";
 import type { ControlServer } from "../../../src/adapters/mcp/control";
 import type { AgentConnections } from "../../../src/application/agent-connections";
@@ -229,6 +229,10 @@ export class Host {
         this.guarded("call hearing", () =>
           this.options.emit("callHearing", text),
         ),
+      dictationPreview: (text) =>
+        this.guarded("dictation preview", () =>
+          this.options.emit("dictationPreview", text),
+        ),
       piece: (text) =>
         this.guarded("dictation piece", () =>
           this.options.emit("dictationTextChunk", text),
@@ -297,7 +301,7 @@ export class Host {
       const savedLocale = store.preference("locale");
       const locale = isLocale(savedLocale)
         ? savedLocale
-        : detectLocale(Bun.env.LC_ALL || Bun.env.LC_MESSAGES || Bun.env.LANG);
+        : systemLocale(Bun.env);
       const lastWorkspace = store.preference(workspaceKey);
       const subscription = observeSessions(store.path, {
         ownershipChanged: () =>
@@ -660,6 +664,12 @@ export class Host {
     return sessionProjection.transcript(this.sessionProjectionContext);
   }
 
+  async resyncTranscript(): Promise<void> {
+    await this.contextState.swapQueue;
+    this.contextState.shouldResetTranscript = true;
+    this.push();
+  }
+
   private connectedEngines(): EngineId[] {
     return hostWindow.connectedEngines(this.hostWindowContext);
   }
@@ -691,7 +701,7 @@ export class Host {
     return hostWindow.refreshAgentConnections(this.hostWindowContext);
   }
 
-  private refreshRtk(): Promise<void> {
+  private refreshRtk(): Promise<RtkStatus> {
     return hostWindow.refreshRtk(this.hostWindowContext);
   }
 

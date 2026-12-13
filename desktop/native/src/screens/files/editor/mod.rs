@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use std::sync::Arc;
+use crate::conversation::media::{ImageViewer, Media};
 use std::time::Duration;
 
 use gpui_kit::component::input::{
@@ -20,7 +20,7 @@ use super::model::{Indent, TidyRules, basename, detect_indent, detect_tidy_rules
 use super::storage::{Base, Draft, Storage};
 use super::ui::base64;
 use super::{EditorPreferences, Fold, FoldAll, Unfold, UnfoldAll, text};
-use crate::conversation::chat::markdown::MarkdownView;
+use crate::conversation::chat::markdown::MarkdownDocument;
 use crate::screens::whiteboard::board::Board;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
@@ -77,7 +77,7 @@ enum Load {
     Error(Option<String>),
     Text { truncated: bool, size: u64 },
     Binary { size: u64 },
-    Image { image: Arc<Image>, size: u64 },
+    Image { viewer: Entity<ImageViewer>, size: u64 },
     Document(Option<AnyView>),
 }
 
@@ -125,7 +125,7 @@ pub struct FileTab {
     copied: bool,
     saved_as: Option<String>,
     mode: Mode,
-    preview: Option<Entity<MarkdownView>>,
+    preview: Option<Entity<MarkdownDocument>>,
     document: Option<Option<AnyView>>,
     go_to_line_input: Option<Entity<InputState>>,
     load_generation: u64,
@@ -229,8 +229,8 @@ impl FileTab {
         cx.notify();
     }
 
-    pub(super) fn is_portuguese(&self, cx: &App) -> bool {
-        self.model.read(cx).store.locale() == "pt"
+    pub(super) fn ui_locale(&self, cx: &App) -> &'static str {
+        self.model.read(cx).store.locale()
     }
 
     fn call(&self, name: &str, input: Value, cx: &App) -> Task<Result<Value, String>> {
@@ -321,7 +321,13 @@ impl FileTab {
 
     fn watch_runnable_tests(&mut self, editor: &Entity<EditorState>, language: Option<&'static str>, cx: &mut Context<Self>) {
         let Some(language) = language else { return };
-        self.test_gutter = Some(cx.new(|cx| TestGutter::new(self.model.clone(), self.path.clone(), language, editor.clone(), cx)));
+        let tab = cx.weak_entity();
+        self.test_gutter = Some(cx.new(|cx| TestGutter::new(tab, self.model.clone(), self.path.clone(), language, editor.clone(), cx)));
+    }
+
+    pub(super) fn can_test_saved_file(&self, path: &str) -> bool {
+        self.path == path && !self.dirty && !self.saving && !self.missing && self.conflict.is_none() && self.recovery.is_none()
+            && matches!(self.load, Load::Text { truncated: false, .. })
     }
 
     fn fold(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -515,8 +521,8 @@ impl FileTab {
         if self.editor.is_none() {
             return;
         }
-        let is_portuguese = self.is_portuguese(cx);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(text::goto_placeholder(is_portuguese)));
+        let ui_locale = self.ui_locale(cx);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(text::goto_placeholder(ui_locale)));
         let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => {
                 if let Some((line, column)) = parse_line(&input.read(cx).value()) {
@@ -561,10 +567,7 @@ impl FileTab {
         let Some(text) = self.text(cx) else { return };
         match &self.preview {
             Some(view) => view.update(cx, |view, cx| view.set_text(&text, cx)),
-            None => {
-                let model = self.model.clone();
-                self.preview = Some(cx.new(|cx| MarkdownView::new(&text, cx).with_model(&model)));
-            }
+            None => self.preview = Some(MarkdownDocument::open(&self.path, &text, &self.model, cx)),
         }
     }
 
@@ -596,7 +599,8 @@ pub fn parse_line(text: &str) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::file_kind::{has_external_preview, is_markdown, picture_format};
+    use super::file_kind::{has_external_preview, is_markdown};
+    use crate::conversation::media::picture_format;
     use super::parse_line;
 
     #[test]

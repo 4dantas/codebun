@@ -48,7 +48,11 @@ impl BackgroundWork {
     fn heading(&self, locale: &str) -> String {
         match (self.titles.len(), locale) {
             (1, "pt") => "1 agente trabalhando".to_owned(),
+            (1, "es") => "1 agente trabajando".to_owned(),
+            (1, "fr") => "1 agent actif".to_owned(),
             (count, "pt") => format!("{count} agentes trabalhando"),
+            (count, "es") => format!("{count} agentes trabajando"),
+            (count, "fr") => format!("{count} agents actifs"),
             (1, _) => "1 agent working".to_owned(),
             (count, _) => format!("{count} agents working"),
         }
@@ -126,9 +130,8 @@ impl Render for BackgroundWork {
                 .items_center()
                 .gap(px(8.))
                 .h(theme.control.lg)
-                .pl(px(10.))
-                .pr(px(6.))
-                .rounded(theme.radius)
+                .px(px(6.))
+                .rounded(theme.radius_xl)
                 .border_1()
                 .border_color(theme.line)
                 .bg(theme.surface)

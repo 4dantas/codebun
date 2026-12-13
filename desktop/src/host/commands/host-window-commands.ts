@@ -24,7 +24,6 @@ export function lifecycleCommands<Session extends DesktopSession>(
       await context.swapQueue;
       context.isPageListening = true;
       context.markSeen(context.core.conversation.id);
-      context.shouldResetTranscript = true;
       context.unsavedFileCount = 0;
       context.unretainedDrafts.clear();
       if (!context.hasAskedForUpdates) {
@@ -36,6 +35,7 @@ export function lifecycleCommands<Session extends DesktopSession>(
       await context.btw.close();
       const snapshot = context.snapshot();
       context.primeSnapshot(snapshot);
+      context.shouldResetTranscript = true;
       return {
         snapshot,
         transcript: context.transcript(),

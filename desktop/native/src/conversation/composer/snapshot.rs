@@ -15,12 +15,15 @@ pub(super) struct Choice {
 pub(super) struct ComposerSnapshot {
     pub(super) locale: String,
     pub(super) conversation: String,
+    pub(super) root_id: String,
     pub(super) connected: bool,
     pub(super) welcome: bool,
     pub(super) is_principal_connected: bool,
     pub(super) busy: bool,
     pub(super) working: bool,
     pub(super) first_queued_id: Option<String>,
+    pub(super) has_active_turn: bool,
+    pub(super) can_steer: bool,
     pub(super) cancelling: bool,
     pub(super) switching: bool,
     pub(super) dictation: Option<String>,
@@ -83,6 +86,7 @@ pub(super) fn read_snapshot(store: &Store, fetched: Option<&(String, Vec<Value>)
     let (toolkit, toolkit_stamp) = toolkit_scope(snapshot, conversation, &agents, conversation_engine.as_deref(), switching, store.busy());
     ComposerSnapshot {
         locale: store.locale().to_owned(),
+        root_id: store.workspace_scope().active_root_id().to_owned(),
         conversation: store.conversation_id().unwrap_or_default().to_owned(),
         connected: !welcome && agents.iter().any(|agent| agent.connected),
         welcome,
@@ -92,6 +96,9 @@ pub(super) fn read_snapshot(store: &Store, fetched: Option<&(String, Vec<Value>)
         busy: store.busy(),
         working: store.busy() || crate::shell::active_tasks(store) > 0,
         first_queued_id: list(snapshot, "/queue").first().and_then(|queued| text(queued, "id")),
+        has_active_turn: super::prioritize::has_active_turn(snapshot),
+        can_steer: snapshot["principal"]["state"] == "running"
+            && matches!(snapshot["principal"]["engine"].as_str(), Some("codex" | "claude")),
         cancelling: snapshot.pointer("/principal/state").and_then(Value::as_str) == Some("cancelling"),
         switching,
         dictation: text(voice, "dictation"),

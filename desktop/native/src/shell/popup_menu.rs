@@ -86,7 +86,13 @@ pub(crate) fn entry(
     icon: Option<&str>,
     click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
-    entry_with_icon_size(Theme::default().icon.md, label, hint, icon, click)
+    let item = menu_entry(label, hint, click);
+    let defaults = Theme::default();
+    let icon_size = rems(f32::from(defaults.icon.md) / f32::from(defaults.font_size));
+    match icon {
+        Some(name) => item.icon(Icon::default().path(kit::icon_path(name)).size(icon_size)),
+        None => item,
+    }
 }
 
 pub(super) fn entry_with_icon_size(
@@ -96,9 +102,21 @@ pub(super) fn entry_with_icon_size(
     icon: Option<&str>,
     click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
+    let item = menu_entry(label, hint, click);
+    match icon {
+        Some(name) => item.icon(Icon::default().path(kit::icon_path(name)).with_size(icon_size)),
+        None => item,
+    }
+}
+
+fn menu_entry(
+    label: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    click: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
     let (label, hint): (SharedString, SharedString) = (label.into(), hint.into());
     let name = label.clone();
-    let item = PopupMenuItem::element(move |_, cx| {
+    PopupMenuItem::element(move |_, cx| {
         let theme = Theme::global(cx);
         div()
             .flex_1()
@@ -113,16 +131,12 @@ pub(super) fn entry_with_icon_size(
             .map(|row| match is_shortcut(&hint) {
                 true => row.child(keys(&hint, theme)),
                 false => row.child(
-                    div().flex_shrink_0().max_w(relative(0.5)).truncate().text_size(theme.text_xs.size).text_color(theme.subtle).child(hint.clone()),
+                    div().flex_shrink_0().max_w(relative(0.5)).truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(hint.clone()),
                 ),
             })
     })
     .accessibility_label(name)
-    .on_click(move |_, window, cx| click(window, cx));
-    match icon {
-        Some(name) => item.icon(Icon::default().path(kit::icon_path(name)).with_size(icon_size)),
-        None => item,
-    }
+    .on_click(move |_, window, cx| click(window, cx))
 }
 
 pub(super) fn icon_or_check_mark(icon: &str, checked: bool) -> Option<&str> {

@@ -8,7 +8,7 @@ use crate::design::kit;
 use crate::design::theme::Theme;
 
 use super::parts::{self, col, row, text_sm};
-use super::{Configuration, about, compare, panel, panel_title};
+use super::{Configuration, about, compare, panel};
 
 const SETTING_LABEL_MIN_WIDTH: f32 = 200.;
 
@@ -26,7 +26,7 @@ impl Configuration {
         let auto_node = self.auto_delegation_node(auto_delegation, locale, theme);
         let setting_rows = panel(theme)
             .child(
-                panel_title(pick(locale, "Delegação", "Delegation"), theme)
+                kit::panel_header(pick(locale, "Delegação", "Delegation"), None, theme)
                     .child(compare::compare_button(&self.model, locale)),
             )
             .child(
@@ -138,7 +138,7 @@ impl Configuration {
 
 fn delegation_setting(title: &'static str, text: &'static str, control: AnyElement, theme: &Theme) -> Div {
     row()
-        .min_h(px(48.))
+        .min_h(theme.control.lg)
         .gap(px(24.))
         .px(px(12.))
         .py(px(8.))

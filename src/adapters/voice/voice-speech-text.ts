@@ -45,3 +45,51 @@ export function speechPieces(text: string) {
   }
   return pieces.map((piece) => piece.trim()).filter(Boolean);
 }
+
+const minimumClauseCharacters = 32;
+const firstPhraseCharacters = 72;
+const maximumCallPhraseCharacters = 140;
+
+function* callPhraseEnds(text: string) {
+  let previousEnd = 0;
+  for (const pause of text.matchAll(/[.!?…]+["”’')]*|[,;:]/gu)) {
+    const boundary = pause.index + pause[0].length;
+    if (boundary < text.length && !/\s/.test(text[boundary]!)) continue;
+    if (pause[0] === "." && /(?:^|\s)(?:sr|sra|dr|dra|prof|etc|\p{L})$/iu.test(text.slice(0, pause.index)))
+      continue;
+    if (boundary === text.length && /\d/.test(text[pause.index - 1] ?? "") && /^[.,:]$/.test(pause[0]))
+      continue;
+    if (/[,;:]/.test(pause[0]) && boundary - previousEnd < minimumClauseCharacters) continue;
+    previousEnd = boundary;
+    yield boundary;
+  }
+}
+
+function firstSpokenPhrase(text: string) {
+  if (text.length < firstPhraseCharacters) return "";
+  const opening = text.slice(0, firstPhraseCharacters);
+  const continuation = /\s+(?:e|mas|porque|quando|para|que|and|but|because|when|which|so)\s/iu;
+  const pause = opening.slice(minimumClauseCharacters).search(continuation);
+  const end = pause < 0 ? opening.lastIndexOf(" ") : minimumClauseCharacters + pause;
+  return end >= minimumClauseCharacters ? opening.slice(0, end) : "";
+}
+
+export function readyToSpeak(text: string) {
+  const markup = text.search(/`|\[|https?:\/\//);
+  const plain = markup < 0 ? text : text.slice(0, markup);
+  const end = [...callPhraseEnds(plain)].at(-1);
+  return end ? plain.slice(0, end) : firstSpokenPhrase(plain);
+}
+
+export function callSpeechPieces(script: string) {
+  const phrases: string[] = [];
+  let offset = 0;
+  for (const end of [...callPhraseEnds(script), script.length]) {
+    const phrase = script.slice(offset, end).trim();
+    offset = end;
+    if (!/[^.!?…\s]/.test(phrase)) continue;
+    if (phrase.length > maximumCallPhraseCharacters) phrases.push(...speechPieces(phrase));
+    else phrases.push(phrase);
+  }
+  return phrases;
+}

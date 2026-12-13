@@ -65,7 +65,7 @@ impl TerminalPanel {
     }
 
     fn fixed_tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let locale = if self.state.is_portuguese { "pt" } else { "en" };
+        let locale = self.state.ui_locale;
         let built_in_tabs = [
             FixedTab { id: "commands", label: pick(locale, "Comandos", "Commands").into(), icon: "Play", shows_label: true },
             FixedTab { id: "containers", label: "Containers".into(), icon: "Layers", shows_label: true },
@@ -97,20 +97,20 @@ impl TerminalPanel {
     fn terminal_tab(
         &self, terminal: &TerminalInfo, shown_id: Option<&str>, theme: &Theme, cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let is_portuguese = self.state.is_portuguese;
+        let ui_locale = self.state.ui_locale;
         let selected = shown_id == Some(terminal.id.as_str());
         let id = terminal.id.clone();
         let ink = if selected { theme.fg } else { theme.muted };
         let ink = terminal.engine.as_deref().and_then(|engine| theme.engine(engine)).unwrap_or(ink);
         let mark = crate::shell::icon("SquareTerminal", selected, f32::from(theme.icon.sm), ink, theme.fg);
-        let close_label = format!("{} {}", if is_portuguese { "Fechar" } else { "Close" }, terminal.title);
+        let close_label = format!("{} {}", crate::design::i18n::pick(ui_locale, "Fechar", "Close"), terminal.title);
         tab_item(SharedString::from(format!("terminal-tab-{}", terminal.id)), selected, theme)
             .max_w(px(224.))
             .pr(px(4.))
             .child(div().flex_shrink_0().child(mark))
             .child(div().truncate().child(terminal.title.clone()))
             .when_some(terminal.exit_code, |el, code| {
-                let text = if is_portuguese { format!("saiu com {code}") } else { format!("exited {code}") };
+                let text = format!("{} {code}", crate::design::i18n::pick(ui_locale, "saiu com", "exited"));
                 let ink = if code != 0 { theme.error } else { theme.muted };
                 el.child(
                     div()
@@ -147,7 +147,7 @@ impl TerminalPanel {
             }))
     }
 
-    fn project_picker(&self, is_portuguese: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn project_picker(&self, ui_locale: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let root = self.new_terminal_root_id();
         let name = self.state.folders.iter().find(|folder| folder.id == root).map(|folder| folder.name.clone()).unwrap_or_default();
         let folders = self.state.folders.clone();
@@ -159,7 +159,7 @@ impl TerminalPanel {
             .w_full()
             .accessibility_label(name.clone())
             .child(div().min_w_0().truncate().child(name))
-            .tooltip(if is_portuguese { "Projeto" } else { "Project" })
+            .tooltip(crate::design::i18n::pick(ui_locale, "Projeto", "Project"))
             .dropdown_menu(move |mut menu, _, _| {
                 for folder in &folders {
                     let (id, this) = (folder.id.clone(), this.clone());
@@ -180,8 +180,8 @@ impl TerminalPanel {
     }
 
     pub(super) fn header(&self, shows_fixed_tab: bool, shown_terminal_id: Option<&str>, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let is_portuguese = self.state.is_portuguese;
-        let new_label = if is_portuguese { "Novo terminal" } else { "New terminal" };
+        let ui_locale = self.state.ui_locale;
+        let new_label = crate::design::i18n::pick(ui_locale, "Novo terminal", "New terminal");
         let opening = self.is_opening_shell;
         let new_button = kit::icon_button("terminal-new", "Plus", new_label, theme)
             .when(opening, |button| button.opacity(0.5))
@@ -190,8 +190,8 @@ impl TerminalPanel {
                 this.open_shell(true, Some(root), cx);
             }));
         let project = (!shows_fixed_tab && self.state.folders.len() > 1)
-            .then(|| self.project_picker(is_portuguese, cx));
-        let close_panel = kit::icon_button("terminal-panel-close", "X", if is_portuguese { "Fechar o painel" } else { "Close the panel" }, theme)
+            .then(|| self.project_picker(ui_locale, cx));
+        let close_panel = kit::icon_button("terminal-panel-close", "X", crate::design::i18n::pick(ui_locale, "Fechar o painel", "Close the panel"), theme)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.panel = false));
             }));
@@ -204,7 +204,7 @@ impl TerminalPanel {
             .gap(px(4.))
             .px(px(4.))
             .border_b_1()
-            .border_color(theme.line)
+            .border_color(theme.line_subtle)
             .child(div().h_full().flex().flex_shrink_0().border_r_1().border_color(theme.line_subtle).children(self.fixed_tabs(theme, cx)))
             .child(div().id("terminal-tabs").h_full().flex_1().min_w_0().flex().overflow_x_scroll()
                 .track_scroll(&self.tabs_scroll).children(self.terminal_tabs(shown_terminal_id, theme, cx)))

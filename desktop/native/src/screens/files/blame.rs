@@ -467,28 +467,30 @@ pub fn card(git: &Entity<GitLines>, cx: &App) -> Option<AnyElement> {
         .flex()
         .flex_col()
         .gap(px(6.))
-        .p(px(10.))
+        .p(px(12.))
         .rounded(theme.radius_xl)
         .border_1()
         .border_color(theme.line)
         .bg(theme.overlay)
         .shadow_lg()
         .text_size(theme.text_xs.size)
+        .line_height(theme.text_xs.line)
         .text_color(theme.muted)
         .child(
             div()
                 .flex()
                 .items_baseline()
                 .gap(px(6.))
-                .child(div().text_size(theme.text_sm.size).text_color(theme.fg).font_weight(FontWeight::MEDIUM).child(blame.author.clone()))
+                .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.fg).font_weight(FontWeight::MEDIUM).child(blame.author.clone()))
                 .when(!blame.mail.is_empty(), |row| row.child(blame.mail.clone())),
         )
         .child(
             div()
                 .flex()
                 .gap(px(6.))
+                .font_family(theme.mono.clone())
                 .when(!blame.hash.is_empty(), |row| {
-                    row.child(div().font_family(theme.mono.clone()).child(blame.hash.chars().take(8).collect::<String>())).child("·")
+                    row.child(blame.hash.chars().take(8).collect::<String>()).child("·")
                 })
                 .child(format!("{when} ({ago})")),
         )
@@ -498,6 +500,7 @@ pub fn card(git: &Entity<GitLines>, cx: &App) -> Option<AnyElement> {
                 .border_t_1()
                 .border_color(theme.line_subtle)
                 .text_size(theme.text_sm.size)
+                .line_height(theme.text_sm.line)
                 .text_color(theme.fg)
                 .child(message.clone()),
         );

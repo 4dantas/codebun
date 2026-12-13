@@ -14,7 +14,7 @@ const ROW_PADDING: f32 = 8.;
 
 struct HierarchyView<'a> {
     theme: &'a Theme,
-    is_portuguese: bool,
+    ui_locale: &'static str,
     root: &'a str,
 }
 
@@ -22,7 +22,7 @@ impl Files {
     pub(in super::super) fn call_hierarchy_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.call_hierarchy.as_ref()?;
         let theme = Theme::global(cx).clone();
-        let view = HierarchyView { theme: &theme, is_portuguese: self.is_portuguese(cx), root: &self.active_root };
+        let view = HierarchyView { theme: &theme, ui_locale: self.ui_locale(cx), root: &self.active_root };
         Some(div()
             .id("call-hierarchy")
             .key_context("CallHierarchy")
@@ -57,45 +57,28 @@ impl HierarchyView<'_> {
             .px(px(8.))
             .border_b_1()
             .border_color(self.theme.line_subtle)
-            .child(div().flex_1().min_w_0().truncate().text_size(self.theme.text_sm.size).font_weight(FontWeight::MEDIUM)
-                .child(text::call_hierarchy_title(self.is_portuguese)))
-            .when_some(direction, |header, direction| header
-                .child(self.direction_button(Direction::Incoming, direction, cx))
-                .child(self.direction_button(Direction::Outgoing, direction, cx)))
-            .child(kit::icon_button("call-hierarchy-close", "X", text::call_hierarchy_close(self.is_portuguese), self.theme)
+            .child(div().flex_1().min_w_0().truncate().text_size(self.theme.text_sm.size).line_height(self.theme.text_sm.line).font_weight(FontWeight::MEDIUM)
+                .child(text::call_hierarchy_title(self.ui_locale)))
+            .when_some(direction, |header, direction| header.child(self.direction_switch(direction, cx)))
+            .child(kit::icon_button("call-hierarchy-close", "X", text::call_hierarchy_close(self.ui_locale), self.theme)
                 .on_click(cx.listener(|this, _, window, cx| this.close_call_hierarchy(window, cx))))
     }
 
-    fn direction_button(&self, direction: Direction, selected: Direction, cx: &mut Context<Files>) -> Stateful<Div> {
-        let (id, label) = match direction {
-            Direction::Incoming => ("call-hierarchy-incoming", text::callers(self.is_portuguese)),
-            Direction::Outgoing => ("call-hierarchy-outgoing", text::callees(self.is_portuguese)),
-        };
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_selected(direction == selected)
-            .tab_index(0)
-            .cursor_pointer()
-            .rounded(self.theme.radius_sm)
-            .px(px(8.))
-            .py(px(4.))
-            .text_size(self.theme.text_sm.size)
-            .text_color(if direction == selected { self.theme.fg } else { self.theme.subtle })
-            .when(direction == selected, |button| button.bg(self.theme.raised))
-            .hover(|button| button.bg(self.theme.hover))
-            .focus_visible(|button| button.bg(self.theme.hover))
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| this.select_call_direction(direction, window, cx)))
+    fn direction_switch(&self, selected: Direction, cx: &mut Context<Files>) -> Div {
+        let files = cx.entity().downgrade();
+        let options = [(Direction::Incoming, text::callers(self.ui_locale)), (Direction::Outgoing, text::callees(self.ui_locale))];
+        kit::segmented("call-hierarchy-direction", &options, Some(selected), self.theme, move |direction, window, cx| {
+            files.update(cx, |files, cx| files.select_call_direction(direction, window, cx)).ok();
+        })
     }
 
     fn list(&self, contents: &Contents, cx: &mut Context<Files>) -> Stateful<Div> {
-        let list = div().id("call-hierarchy-list").flex_1().min_h_0().overflow_y_scroll().py(px(4.));
+        let list = div().id("call-hierarchy-list").flex_1().min_h_0().overflow_y_scroll().px(px(6.)).py(px(4.));
         let message = match contents {
-            Contents::Loading => text::loading(self.is_portuguese),
-            Contents::Unsupported => text::call_hierarchy_unsupported(self.is_portuguese),
-            Contents::Failed => text::call_hierarchy_failed(self.is_portuguese),
-            Contents::Ready(tree) if tree.roots.is_empty() => text::call_hierarchy_no_symbol(self.is_portuguese),
+            Contents::Loading => text::loading(self.ui_locale),
+            Contents::Unsupported => text::call_hierarchy_unsupported(self.ui_locale),
+            Contents::Failed => text::call_hierarchy_failed(self.ui_locale),
+            Contents::Ready(tree) if tree.roots.is_empty() => text::call_hierarchy_no_symbol(self.ui_locale),
             Contents::Ready(tree) => return list.children(tree.roots.iter().map(|&node_id| self.node(tree, node_id, 0, cx))),
         };
         list.child(self.note(message, 0))
@@ -120,12 +103,12 @@ impl HierarchyView<'_> {
         }
         let child_depth = depth + 1;
         match &branch.children {
-            Children::Unloaded | Children::Loading => group.child(self.note(text::loading(self.is_portuguese), child_depth)),
-            Children::Failed => group.child(self.note(text::call_hierarchy_failed(self.is_portuguese), child_depth)),
+            Children::Unloaded | Children::Loading => group.child(self.note(text::loading(self.ui_locale), child_depth)),
+            Children::Failed => group.child(self.note(text::call_hierarchy_failed(self.ui_locale), child_depth)),
             Children::Loaded(children) if children.is_empty() => {
                 let message = match tree.direction {
-                    Direction::Incoming => text::no_callers(self.is_portuguese),
-                    Direction::Outgoing => text::no_callees(self.is_portuguese),
+                    Direction::Incoming => text::no_callers(self.ui_locale),
+                    Direction::Outgoing => text::no_callees(self.ui_locale),
                 };
                 group.child(self.note(message, child_depth))
             }
@@ -135,25 +118,13 @@ impl HierarchyView<'_> {
 
     fn expand_button(&self, node_id: NodeId, is_expanded: bool, cx: &mut Context<Files>) -> Stateful<Div> {
         let (icon, label) = if is_expanded {
-            ("ChevronDown", text::collapse_call_branch(self.is_portuguese))
+            ("ChevronDown", text::collapse_call_branch(self.ui_locale))
         } else {
-            ("ChevronRight", text::expand_call_branch(self.is_portuguese))
+            ("ChevronRight", text::expand_call_branch(self.ui_locale))
         };
-        div()
-            .id(("call-hierarchy-branch", node_id))
-            .role(Role::Button)
-            .aria_label(label)
+        kit::icon_button(("call-hierarchy-branch", node_id), icon, label, self.theme)
             .aria_expanded(is_expanded)
-            .tab_index(0)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .size(self.theme.control.sm)
-            .cursor_pointer()
-            .hover(|button| button.bg(self.theme.hover))
-            .focus_visible(|button| button.bg(self.theme.hover))
-            .child(kit::icon(icon, self.theme.icon.xs, self.theme.subtle))
+            .mr(px(4.))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_call_branch(node_id, window, cx)))
     }
 
@@ -173,15 +144,18 @@ impl HierarchyView<'_> {
             .items_center()
             .gap(px(8.))
             .h(self.theme.control.sm)
-            .pr(px(8.))
+            .px(px(8.))
+            .rounded(self.theme.radius_md)
             .cursor_pointer()
             .hover(|row| row.bg(self.theme.hover))
-            .focus_visible(|row| row.bg(self.theme.hover))
+            .active(|row| row.bg(self.theme.active))
+            .focus_visible(|row| row.shadow(kit::focus_ring(self.theme)))
             .text_size(self.theme.text_sm.size)
+            .line_height(self.theme.text_sm.line)
             .when_some(symbol, |row, (name, kind)| row
                 .child(kit::icon(symbol_icon(kind), self.theme.icon.sm, self.theme.accent))
                 .child(div().max_w(relative(0.3)).truncate().child(name.to_owned())))
-            .child(div().max_w(relative(0.4)).truncate().text_color(self.theme.subtle).child(label))
+            .child(div().max_w(relative(0.4)).truncate().font_family(self.theme.mono.clone()).text_color(self.theme.muted).child(label))
             .child(self.snippet(site))
             .on_click(cx.listener(move |this, _, window, cx| this.show_place(target.clone(), false, None, window, cx).detach()))
     }
@@ -200,6 +174,7 @@ impl HierarchyView<'_> {
 
     fn note(&self, message: &'static str, depth: usize) -> Div {
         div().pl(indent(depth)).py(px(4.)).text_size(self.theme.text_sm.size)
+            .line_height(self.theme.text_sm.line)
             .text_color(self.theme.subtle).child(message)
     }
 }

@@ -217,6 +217,7 @@ test("install downloads the asset, checks its SHA-256 and version, then wins ove
   const harness = await setup();
   const server = releaseServer("lightpanda-x86_64-linux", standIn("1.0.3"));
   try {
+    harness.store.setPreference("lightpanda", "0");
     const onPath = await executable(harness.directory, "lightpanda", standIn("0.9.0"));
     const browser = new Lightpanda(harness.store, { ...harness.options, ...server.options, executable: onPath });
     const seen: string[] = [];
@@ -226,7 +227,8 @@ test("install downloads the asset, checks its SHA-256 and version, then wins ove
     expect((await browser.status()).state).toBe("installing");
     const status = await first;
     expect(await second).toEqual(status);
-    expect(status).toMatchObject({ state: "ready", source: "managed", version: "1.0.3", path: join(harness.dir, "lightpanda") });
+    expect(status).toMatchObject({ state: "ready", source: "managed", version: "1.0.3", enabled: true, path: join(harness.dir, "lightpanda") });
+    expect(harness.store.preference("lightpanda")).toBe("1");
     expect(seen).toContain("installing");
     expect(seen.at(-1)).toBe("ready");
     expect(server.requests.filter((p) => p.startsWith("/download/"))).toHaveLength(1);
@@ -249,12 +251,14 @@ test("a wrong digest, a missing digest or a foreign URL install nothing", async 
     { opts: { url: () => "https://example.com/lightpanda" }, code: "release", downloads: 0 },
   ] as const;
   try {
+    harness.store.setPreference("lightpanda", "0");
     for (const { opts, code, downloads } of cases) {
       const server = releaseServer("lightpanda-x86_64-linux", standIn(), opts);
       try {
         const browser = new Lightpanda(harness.store, { ...harness.options, ...server.options });
         const status = await browser.install();
-        expect(status).toMatchObject({ state: "error", error: { code } });
+        expect(status).toMatchObject({ state: "error", enabled: false, error: { code } });
+        expect(harness.store.preference("lightpanda")).toBe("0");
         expect(server.requests.filter((p) => p.startsWith("/download/"))).toHaveLength(downloads);
         expect(await Bun.file(join(harness.dir, "lightpanda")).exists()).toBe(false);
         expect((await readdir(harness.dir).catch(() => [])).filter((n) => n.endsWith(".part"))).toEqual([]);
@@ -389,6 +393,7 @@ test("prepare adds the browser to a session only when installed and on", async (
       lightpanda: { type: "stdio", command: onPath, args: ["mcp"], env: { LIGHTPANDA_DISABLE_TELEMETRY: "true" } },
     });
     expect(on.instructions).toContain("`lightpanda`");
+    expect(on.instructions).toContain("native search");
     expect(on.instructions).toContain("screenshots are text renderings");
   } finally {
     await harness.done();

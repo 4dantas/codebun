@@ -9,6 +9,28 @@ static TABULAR_NUMERALS: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
 pub(super) const BLOCK_GAP: f32 = 8.;
+const DOCUMENT_HEADING_SCALES: [f32; 6] = [1.9, 1.5, 1.25, 1.1, 1., 0.95];
+
+pub(super) fn document(theme: &Theme, rem_size: Pixels, ordered: bool) -> TextViewStyle {
+    let body = theme.text_md.size;
+    let foreground = theme.fg;
+    let muted = theme.muted;
+    prose(theme, rem_size, ordered)
+        .with_paragraph_gap(rems(body / rem_size))
+        .with_heading(move |level| {
+            let size = body * DOCUMENT_HEADING_SCALES[usize::from(level.clamp(1, 6) - 1)];
+            let heading = StyleRefinement::default()
+                .text_color(if level == 6 { muted } else { foreground })
+                .text_size(size)
+                .line_height(size * 1.3)
+                .font_weight(FontWeight::SEMIBOLD);
+            if level <= 2 {
+                heading.pb(px(10.))
+            } else {
+                heading
+            }
+        })
+}
 
 const LIST_INDENT: f32 = 20.;
 const BULLET_SIZE: f32 = 21.;
@@ -96,7 +118,7 @@ pub(super) fn prose(theme: &Theme, rem_size: Pixels, ordered: bool) -> TextViewS
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .with_table_cell(table_cell(theme))
-        .with_table_row_hover(theme.hover.opacity(0.65))
+        .with_table_row_hover(theme.hover)
 }
 
 fn list_marker(theme: &Theme, ordered: bool) -> StyleRefinement {
@@ -136,7 +158,7 @@ fn table(theme: &Theme) -> StyleRefinement {
     let mut table = StyleRefinement::default()
         .bg(theme.surface)
         .border_color(theme.line_subtle)
-        .rounded(theme.radius_xl)
+        .rounded(theme.radius)
         .text_size(theme.text_sm.size)
         .line_height(theme.text_base.line);
     table.overflow.x = Some(Overflow::Scroll);

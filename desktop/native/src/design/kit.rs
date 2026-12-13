@@ -33,7 +33,7 @@ pub(crate) const WIDE_PAGE_WIDTH: Pixels = px(1024.);
 const PAGE_GUTTER: Pixels = px(24.);
 const PAGE_TOP: Pixels = px(24.);
 const PAGE_BOTTOM: Pixels = px(48.);
-const DISABLED_ICON_BUTTON_OPACITY: f32 = 0.5;
+pub(crate) const DISABLED_ICON_BUTTON_OPACITY: f32 = 0.5;
 const ICON_BUTTON_GROUP: &str = "icon-button";
 
 pub(crate) fn icon_path(name: &str) -> SharedString {
@@ -211,6 +211,10 @@ pub(crate) fn panel_header(title: impl Into<SharedString>, count: Option<usize>,
 const BADGE_HORIZONTAL_PADDING: Pixels = px(6.);
 const SEGMENTED_TRACK_SPACING: Pixels = px(2.);
 
+pub(crate) fn selection_marker(theme: &Theme) -> Div {
+    div().absolute().left(px(2.)).top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(theme.accent)
+}
+
 pub(crate) fn badge_pill(foreground: Hsla, background: Hsla, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
@@ -229,7 +233,6 @@ pub(crate) fn small_button(id: impl Into<ElementId>, label: impl Into<SharedStri
     Button::new(id).label(label.into()).small()
 }
 
-const SEGMENT_HEIGHT: Pixels = px(22.);
 const SEGMENT_HORIZONTAL_PADDING: Pixels = px(10.);
 
 pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
@@ -245,7 +248,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
         let hover = theme.fg;
         focusable_choice(div().id((id, index)), label, is_selected, theme)
             .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
-            .h(SEGMENT_HEIGHT)
+            .h(theme.control.xs - SEGMENTED_TRACK_SPACING)
             .px(SEGMENT_HORIZONTAL_PADDING)
             .flex()
             .items_center()

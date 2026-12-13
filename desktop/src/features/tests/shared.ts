@@ -26,7 +26,7 @@ export interface TestState {
 export interface Requests {
   state: { input: void; output: TestState };
   run: {
-    input: { mode: TestRunMode; file?: string; testName?: string };
+    input: { mode: TestRunMode; rootId?: string; file?: string; testName?: string };
     output: TestState;
   };
 }

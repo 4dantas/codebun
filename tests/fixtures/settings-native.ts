@@ -5,7 +5,7 @@ const [engine, log, scenario = "normal"] = process.argv.slice(2, 5);
 const args = process.argv.slice(5);
 const record = (data: unknown) =>
   appendFile(log!, JSON.stringify({ engine, ...(data as object) }) + "\n");
-await record({ args });
+await record({ args, ...(scenario === "rtk-path" ? { rtk: Bun.which("rtk") } : {}) });
 const argument = (name: string) =>
   args.find((arg) => arg.startsWith(name + "="))?.slice(name.length + 1) ||
   (args.indexOf(name) >= 0 ? args[args.indexOf(name) + 1] : undefined);

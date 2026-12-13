@@ -1,3 +1,4 @@
+import type { Locale } from "../../../../src/i18n";
 import { randomUUID } from "node:crypto";
 import type { EditorSnapshot } from "../../../../src/ports/editor-access";
 import { agentName } from "../../../../src/domain/agent-identity";
@@ -75,7 +76,7 @@ export interface SessionSupervisionContext<Session extends DesktopSession> {
     store: Session["store"],
     source: Conversation,
     input: Parameters<Commands["sessionDerive"]>[0],
-    locale: "en" | "pt",
+    locale: Locale,
     copy?: boolean,
   ): Conversation;
   makeAgentConnections: (store: Session["store"]) => AgentConnections;
@@ -103,7 +104,7 @@ export interface SessionSupervisionContext<Session extends DesktopSession> {
   unsavedFileCount: number;
   readonly editorSnapshot?: EditorSnapshot;
   readonly options: HostOptions;
-  readonly locale: "pt" | "en";
+  readonly locale: Locale;
   isWelcomeScreen: boolean;
   readonly unretainedDrafts: Set<string>;
   readonly features: FeatureServices;

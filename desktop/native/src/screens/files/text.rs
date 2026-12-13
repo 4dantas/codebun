@@ -1,6 +1,6 @@
 macro_rules! text {
     ($($name:ident: $portuguese:literal, $english:literal;)*) => {
-        $(pub fn $name(is_portuguese: bool) -> &'static str { if is_portuguese { $portuguese } else { $english } })*
+        $(pub fn $name(ui_locale: &'static str) -> &'static str { crate::design::i18n::pick(ui_locale, $portuguese, $english) })*
     };
 }
 
@@ -185,6 +185,6 @@ text! {
     search_changed: "A busca mudou. Gere outra prévia.", "The search changed. Generate another preview.";
 }
 
-pub fn copy_path(is_portuguese: bool, was_copied: bool) -> &'static str {
-    if was_copied { copied_label(is_portuguese) } else { copy_path_label(is_portuguese) }
+pub fn copy_path(ui_locale: &'static str, was_copied: bool) -> &'static str {
+    if was_copied { copied_label(ui_locale) } else { copy_path_label(ui_locale) }
 }

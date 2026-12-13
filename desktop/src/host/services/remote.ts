@@ -1,3 +1,5 @@
+import { textIn, type CoreKey } from "../../../../src/i18n/core";
+import type { Locale } from "../../../../src/i18n";
 import { networkInterfaces } from "node:os";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { join, resolve, sep } from "node:path";
@@ -76,11 +78,11 @@ export class RemoteConnection {
       assets: string;
       call(request: RemoteRequest): Promise<unknown>;
       addresses?: () => RemoteAddress[];
-      locale?: () => "pt" | "en";
+      locale?: () => Locale;
     },
   ) {}
-  private localized(pt: string, en: string) {
-    return this.options.locale?.() === "en" ? en : pt;
+  private localized(key: CoreKey) {
+    return textIn(this.options.locale?.() ?? "pt", key);
   }
   status(): RemoteStatus {
     return {
@@ -108,17 +110,11 @@ export class RemoteConnection {
       !privateAddress(address)
     )
       throw new Error(
-        this.localized(
-          "Selecione uma interface da rede local.",
-          "Select a local network interface.",
-        ),
+        this.localized("remoteHost.network"),
       );
     if (!(await Bun.file(join(this.options.assets, "remote.html")).exists()))
       throw new Error(
-        this.localized(
-          "Interface remota indisponível. Atualize a instalação do CodeBun.",
-          "Remote interface unavailable. Update your CodeBun installation.",
-        ),
+        this.localized("remoteHost.update"),
       );
     const QRCode = await import("qrcode");
     if (generation !== this.generation) return this.status();
@@ -183,10 +179,7 @@ export class RemoteConnection {
     if (request.method !== "POST") return failure("Method not allowed", 405);
     if (!this.hasValidToken(request))
       return failure(
-        this.localized(
-          "Conexão encerrada. Leia o QR Code novamente.",
-          "Connection closed. Scan the QR code again.",
-        ),
+        this.localized("remoteHost.scan"),
         401,
       );
     let remoteRequest: RemoteRequest;

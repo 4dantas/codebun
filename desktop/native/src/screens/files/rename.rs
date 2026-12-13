@@ -267,7 +267,7 @@ impl Rename {
 
 impl Rename {
     fn key_hints(&self, enter_action: &'static str, theme: &Theme) -> Div {
-        div().flex().gap(px(12.)).text_size(theme.text_xs.size).text_color(theme.subtle).children([
+        div().flex().gap(px(12.)).text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).children([
             crate::design::key_badge::key_hint("Enter", enter_action, theme),
             crate::design::key_badge::key_hint("Esc", pick(&self.locale, "cancela", "cancels"), theme),
         ])
@@ -283,7 +283,7 @@ impl Rename {
                 .child(Input::new(&self.field).aria_label(pick(&self.locale, "Novo nome", "New name")))
                 .child(self.key_hints(pick(&self.locale, "renomeia", "renames"), theme)),
             RenameStage::Waiting => div().w(px(280.)).child(
-                div().text_size(theme.text_xs.size).text_color(theme.subtle)
+                div().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle)
                     .child(pick(&self.locale, "Renomeando…", "Renaming…")),
             ),
             RenameStage::Review(changes) => self.review_body(changes, theme, cx),
@@ -302,7 +302,7 @@ impl Rename {
             .flex_col()
             .gap(px(8.))
             .w(px(420.))
-            .child(div().font_weight(FontWeight::MEDIUM).text_size(theme.text_sm.size).child(title))
+            .child(div().font_weight(FontWeight::MEDIUM).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(title))
             .child(div().id("rename-files").flex().flex_col().max_h(px(240.)).overflow_y_scroll().children(rows))
             .child(self.review_actions(theme, cx))
     }
@@ -317,6 +317,7 @@ impl Rename {
             .h(theme.control.xs)
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size)
+            .line_height(theme.text_sm.line)
             .child(file_icon(&name, theme.icon.sm, theme))
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(div().text_color(theme.subtle).child(change.edits.len().to_string()))
