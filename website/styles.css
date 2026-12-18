@@ -276,6 +276,5 @@ footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: s
 .connection-groups h3, .platforms { margin-bottom: .65rem; }
 .connection-groups li, .platforms > div { border-bottom: 1px solid var(--divider); padding-block: .8rem; }
 .connection-check { margin-right: .8rem; color: var(--success); }
-.connection-groups a { text-decoration: underline; text-underline-offset: .2em; text-decoration-color: var(--muted); }
 .platforms > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem 1rem; }
 .platforms dd { margin: 0; color: var(--muted); }

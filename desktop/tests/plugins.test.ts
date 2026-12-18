@@ -143,8 +143,8 @@ test("a service is made on the first request, answers, pushes events, keeps its 
   try {
     expect(host.snapshot().features).toEqual({ hello: true, probe: true });
     expect(made()).toBe(0);
-    expect(await call("hello", "greet", { name: "Bruno" })).toEqual({
-      text: "Olá, Bruno!",
+    expect(await call("hello", "greet", { name: "Alex" })).toEqual({
+      text: "Olá, Alex!",
       count: 1,
     });
     expect(await call("hello", "greet", { name: " " })).toEqual({
@@ -153,7 +153,7 @@ test("a service is made on the first request, answers, pushes events, keeps its 
     });
     expect(made()).toBe(1);
     expect(pushed("greeted")).toEqual([
-      { name: "Bruno", count: 1 },
+      { name: "Alex", count: 1 },
       { name: "repo", count: 2 },
     ]);
     expect(host.core.store.preference("feature:hello:count")).toBe("2");

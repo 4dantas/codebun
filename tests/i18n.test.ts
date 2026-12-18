@@ -8,7 +8,7 @@ test("translator follows the active locale and fills placeholders", () => {
     fr: { hello: "Bonjour, {name}", count: "{n} agents" },
     en: { hello: "Hello, {name}", count: "{n} agents" },
   });
-  expect(translations.t("hello", { name: "Bruno" })).toBe("Olá, Bruno");
+  expect(translations.t("hello", { name: "Alex" })).toBe("Olá, Alex");
   translations.setLocale("en");
   expect(translations.t("count", { n: 4 })).toBe("4 agents");
   expect(translations.t("hello")).toBe("Hello, {name}");

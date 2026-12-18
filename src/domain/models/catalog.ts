@@ -3,9 +3,7 @@ import type { ModelProfile, ProfileSource } from "./types";
 const claimsReadOn = "2026-11-12";
 const profileSource = (title: string, url: string): ProfileSource => ({ title, url, date: claimsReadOn });
 
-const arenaWebDev = profileSource("Arena WebDev leaderboard", "https://arena.ai/leaderboard/webdev");
 const cursorModels = profileSource("Cursor docs: Models", "https://cursor.com/docs/models");
-const valsTerminalBench = profileSource("Vals AI: Terminal-Bench 4.0", "https://vals.ai/benchmarks/terminal-bench-4");
 const claudeModels = profileSource(
   "Claude docs: Models overview",
   "https://platform.claude.com/docs/en/about-claude/models/overview",
@@ -28,11 +26,9 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("Introducing Claude Fable 5.2 and Mythos 5.2", "https://www.anthropic.com/news/claude-fable-and-mythos-5-2"),
       claudeModels,
-      arenaWebDev,
       claudePricing,
     ],
     status: "verified",
-    note: "Top Anthropic tier for very long, open-ended work; WebDev Arena #1; about 2x Opus price.",
   },
   {
     family: "claude-opus",
@@ -40,9 +36,8 @@ export const profiles: ModelProfile[] = [
     tier: "strong",
     goodAt: ["implement", "review", "frontend", "long", "research"],
     facts: { vision: true, context: 1_000_000, price: { input: 4, output: 20 } },
-    sources: [profileSource("Introducing Claude Opus 5.5", "https://www.anthropic.com/news/claude-opus-5-5"), claudeModels, arenaWebDev, claudePricing],
+    sources: [profileSource("Introducing Claude Opus 5.5", "https://www.anthropic.com/news/claude-opus-5-5"), claudeModels, claudePricing],
     status: "verified",
-    note: "Anthropic's daily driver: Terminal-Bench 4.0 66.4%, codebase-wide migrations and audits; Opus 4.5 had 200K.",
   },
   {
     family: "claude-sonnet",
@@ -50,9 +45,8 @@ export const profiles: ModelProfile[] = [
     tier: "balanced",
     goodAt: ["implement", "debug", "review", "frontend", "docs", "long"],
     facts: { vision: true, context: 1_000_000, price: { input: 2, output: 10 } },
-    sources: [profileSource("Introducing Claude Sonnet 5.5", "https://www.anthropic.com/claude-sonnet-5-5"), claudeModels, arenaWebDev, claudePricing],
+    sources: [profileSource("Introducing Claude Sonnet 5.5", "https://www.anthropic.com/claude-sonnet-5-5"), claudeModels, claudePricing],
     status: "verified",
-    note: "Near-Opus coding at half the price and faster; vendor aims it at scoped everyday work and bug fixing.",
   },
   {
     family: "claude-haiku",
@@ -62,7 +56,7 @@ export const profiles: ModelProfile[] = [
     facts: { vision: true, context: 1_000_000, price: { input: 0.1, output: 0.5 } },
     sources: [profileSource("Introducing Claude Haiku 5.5", "https://www.anthropic.com/claude-haiku-5-5"), claudeModels, claudePricing],
     status: "verified",
-    note: "Cheap fast subagent for extraction and routing; not for complex agentic coding. Haiku 4.5 had 200K. Price: prompts up to 100K; longer prompts cost 5x.",
+    note: "The listed price covers prompts up to 100K tokens. Longer prompts cost 5× as much.",
   },
 
   {
@@ -71,9 +65,9 @@ export const profiles: ModelProfile[] = [
     tier: "strong",
     goodAt: ["implement", "debug", "review", "frontend", "docs", "long", "research"],
     facts: { vision: true, context: 1_050_000, price: { input: 10, output: 50 } },
-    sources: [profileSource("GPT-6 Astra", "https://openai.com/index/gpt-6-astra"), openaiModels, valsTerminalBench, openaiPricing],
+    sources: [profileSource("GPT-6 Astra", "https://openai.com/index/gpt-6-astra"), openaiModels, openaiPricing],
     status: "verified",
-    note: "OpenAI flagship for the hardest coding and research; about 5x Sol's price. Price: up to 272K input; above, input 2x and output 1.5x.",
+    note: "Above 272K input tokens, the input rate doubles and the output rate increases by 50%.",
   },
   {
     family: "gpt-sol",
@@ -85,14 +79,10 @@ export const profiles: ModelProfile[] = [
       profileSource("Introducing GPT-6.1 Sol", "https://openai.com/index/introducing-gpt-6-1-sol/"),
       profileSource("OpenAI API docs: gpt-6.1-sol", "https://developers.openai.com/api/docs/models/gpt-6.1-sol"),
       profileSource("Codex models", "https://learn.chatgpt.com/docs/models"),
-      profileSource(
-        "Artificial Analysis: GPT-6.1 Sol",
-        "https://artificialanalysis.ai/articles/gpt-6-1-sol-replaces-gpt-6-sol-after-just-7-days-with-near-astra-intelligence",
-      ),
       openaiPricing,
     ],
     status: "verified",
-    note: "Near-Astra agentic coding at 1/5 the price; 1.05M in the API, 500K default in Codex. Price: up to 272K input; above, input 2x and output 1.5x.",
+    note: "Above 272K input tokens, the input rate doubles and the output rate increases by 50%.",
   },
   {
     family: "gpt-terra",
@@ -100,9 +90,9 @@ export const profiles: ModelProfile[] = [
     tier: "balanced",
     goodAt: ["quick", "docs"],
     facts: { vision: true, context: 1_050_000, price: { input: 1, output: 5 } },
-    sources: [profileSource("Introducing GPT-6.1 Terra", "https://openai.com/index/introducing-gpt-6-1-terra"), openaiModels, valsTerminalBench, openaiPricing],
+    sources: [profileSource("Introducing GPT-6.1 Terra", "https://openai.com/index/introducing-gpt-6-1-terra"), openaiModels, openaiPricing],
     status: "verified",
-    note: "Fast mid tier with strong vision and writing; OpenAI points hard coding to Sol or Astra. Price: up to 272K input; above, input 2x and output 1.5x.",
+    note: "Above 272K input tokens, the input rate doubles and the output rate increases by 50%.",
   },
   {
     family: "gpt-luna",
@@ -117,7 +107,7 @@ export const profiles: ModelProfile[] = [
       openaiPricing,
     ],
     status: "verified",
-    note: "Cheapest GPT-6 tier for focused coding, extraction and subagents. Price: up to 272K input; above, input 2x and output 1.5x.",
+    note: "Above 272K input tokens, the input rate doubles and the output rate increases by 50%.",
   },
   {
     family: "gpt-reserve",
@@ -130,7 +120,7 @@ export const profiles: ModelProfile[] = [
       profileSource("OpenAI API docs: gpt-5.6-luna", "https://developers.openai.com/api/docs/models/gpt-5.6-luna"),
     ],
     status: "verified",
-    note: "Codex-only fallback quota pool that serves gpt-5.6-luna; not an API model, undocumented by OpenAI.",
+    note: "This route uses a fallback quota pool.",
   },
   {
     family: "gpt",
@@ -144,7 +134,7 @@ export const profiles: ModelProfile[] = [
       openaiPricing,
     ],
     status: "verified",
-    note: "April 2026 flagship, superseded by GPT-5.6 and GPT-6; tier set against today's market. Price: up to 272K input; above, input 2x and output 1.5x.",
+    note: "Above 272K input tokens, the input rate doubles and the output rate increases by 50%.",
   },
   {
     family: "gpt-codex",
@@ -158,7 +148,6 @@ export const profiles: ModelProfile[] = [
       openaiPricing,
     ],
     status: "verified",
-    note: "Feb 2026 coding model, deprecated in the API; superseded by the GPT-6 family.",
   },
   {
     family: "gpt-mini",
@@ -172,7 +161,6 @@ export const profiles: ModelProfile[] = [
       openaiPricing,
     ],
     status: "verified",
-    note: "Small coding and subagent model; retired in Codex in favour of gpt-6-luna.",
   },
   {
     family: "gpt-nano",
@@ -186,7 +174,6 @@ export const profiles: ModelProfile[] = [
       openaiPricing,
     ],
     status: "verified",
-    note: "Cheapest GPT-5.4 tier for classification and extraction; deprecated in the API.",
   },
   {
     family: "gpt-oss",
@@ -199,7 +186,6 @@ export const profiles: ModelProfile[] = [
       profileSource("OpenAI API docs: gpt-oss-120b", "https://developers.openai.com/api/docs/models/gpt-oss-120b"),
     ],
     status: "verified",
-    note: "Open-weight, text-only, o4-mini class; far behind the GPT-6 family.",
   },
 
   {
@@ -211,12 +197,10 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("Gemini 4 Carbon model card", "https://deepmind.google/models/model-cards/gemini-4-carbon/"),
       profileSource("Google AI Studio: gemini-4-carbon", "https://aistudio.google.com/docs/models/gemini-4-carbon"),
-      profileSource("Artificial Analysis leaderboard", "https://artificialanalysis.ai/leaderboards/models"),
-      arenaWebDev,
       geminiPricing,
     ],
     status: "verified",
-    note: "Google's newest frontier model (Nov 2026): Terminal-Bench 4.0 65.2%, top long-context scores. Price from 2026-12-01; $2/$10 until 2026-11-30.",
+    note: "The listed rate applies from 2026-12-01.",
   },
   {
     family: "gemini-argon",
@@ -227,11 +211,10 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("Gemini 4 Argon model card", "https://deepmind.google/models/model-cards/gemini-4-argon/"),
       profileSource("Google AI Studio: gemini-4-argon", "https://aistudio.google.com/docs/models/gemini-4-argon"),
-      arenaWebDev,
       geminiPricing,
     ],
     status: "verified",
-    note: "Google frontier model: DeepSWE 77.9%, strong long context; trails Opus 5.5 on Terminal-Bench 4.0. Price from 2026-12-01; $2/$10 until 2026-11-30.",
+    note: "The listed rate applies from 2026-12-01.",
   },
   {
     family: "gemini-pro",
@@ -245,7 +228,7 @@ export const profiles: ModelProfile[] = [
       geminiPricing,
     ],
     status: "verified",
-    note: "Feb 2026 Pro preview (SWE-bench Verified 80.6%), now beaten by newer Flash and Gemini 4. Price: prompts up to 200K; above, $4/$18.",
+    note: "The listed price covers prompts up to 200K tokens. Longer prompts cost $4 per million input tokens and $18 per million output tokens.",
   },
   {
     family: "gemini-flash",
@@ -260,7 +243,7 @@ export const profiles: ModelProfile[] = [
       geminiPricing,
     ],
     status: "verified",
-    note: "Cheap Google workhorse: strong DeepSWE for its price, weak on Terminal-Bench 4.0 (19.1%). Price from 2027-01-01; $0.75/$3.75 until 2026-12-31.",
+    note: "The listed rate applies from 2027-01-01. Until then, input costs $0.75 and output costs $3.75 per million tokens.",
   },
 
   {
@@ -273,11 +256,10 @@ export const profiles: ModelProfile[] = [
       profileSource("xAI: Grok 4.7", "https://x.ai/news/grok-4-7"),
       profileSource("xAI docs: grok-4.7", "https://docs.x.ai/docs/models/grok-4.7"),
       cursorModels,
-      arenaWebDev,
       xaiModels,
     ],
     status: "verified",
-    note: "Cursor and SpaceXAI joint model; mid-pack on independent boards. Cursor Plus caps context at 256K. Price: prompts under 200K on xAI (256K on Cursor), 2x above.",
+    note: "The listed rate doubles above 200K tokens on xAI or 256K tokens on Cursor. Cursor Plus limits context to 256K tokens.",
   },
   {
     family: "cursor-grok",
@@ -292,7 +274,7 @@ export const profiles: ModelProfile[] = [
       xaiModels,
     ],
     status: "verified",
-    note: "Same Grok line as `grok` under Cursor's id; also on the xAI API. Cursor recommends 4.7 for new work. Price: prompts under 200K, 2x above.",
+    note: "The listed rate doubles for prompts above 200K tokens.",
   },
   {
     family: "composer",
@@ -307,7 +289,7 @@ export const profiles: ModelProfile[] = [
       cursorModels,
     ],
     status: "verified",
-    note: "Cursor's in-house model (built on Kimi K2.5), served only by Cursor; context and vision not published. Price is Cursor's on-demand rate past the plan's usage pool.",
+    note: "The listed rate applies to on-demand usage beyond the plan allowance.",
   },
 
   {
@@ -319,11 +301,9 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("Meta Model API docs: Models", "https://dev.meta.ai/docs/models.md"),
       profileSource("Muse Wonder model card", "https://research.meta.ai/static/muse-wonder-model-card"),
-      profileSource("Artificial Analysis: Muse Wonder", "https://artificialanalysis.ai/models/muse-wonder"),
       metaPricing,
     ],
     status: "verified",
-    note: "Meta's frontier model for long-horizon SWE; Meta-reported scores trail Opus 5.5 on Terminal-Bench.",
   },
   {
     family: "muse-spark",
@@ -334,11 +314,10 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("Meta Model API docs: Models", "https://dev.meta.ai/docs/models.md"),
       profileSource("Introducing Muse Spark 1.3", "https://research.meta.ai/blog/introducing-muse-spark-1-3"),
-      profileSource("Artificial Analysis: Muse Spark 1.3", "https://artificialanalysis.ai/models/muse-spark-1-3"),
       metaPricing,
     ],
     status: "verified",
-    note: "Meta's lighter coding and agent model; below median on Artificial Analysis, superseded by Muse Wonder. Price: Standard mode.",
+    note: "The listed rate applies to standard mode.",
   },
 
   {
@@ -350,11 +329,9 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("Kimi API docs: Models", "https://platform.kimi.ai/docs/models"),
       profileSource("Kimi K3 blog", "https://www.kimi.com/blog/kimi-k3"),
-      profileSource("Artificial Analysis: Kimi K3", "https://artificialanalysis.ai/models/kimi-k3"),
       profileSource("Kimi: K3 pricing", "https://www.kimi.com/resources/kimi-k3-pricing"),
     ],
     status: "verified",
-    note: "Moonshot open-weight flagship (Jul 2026), now previous-gen; K3.1 Pro is newer but not in Cursor.",
   },
   {
     family: "kimi-code",
@@ -368,7 +345,6 @@ export const profiles: ModelProfile[] = [
       profileSource("Kimi: K2.7 Code pricing", "https://www.kimi.com/resources/kimi-k2-7-code-pricing"),
     ],
     status: "verified",
-    note: "Moonshot coding model; deprecated upstream and retiring end of Dec 2026.",
   },
   {
     family: "glm",
@@ -378,11 +354,9 @@ export const profiles: ModelProfile[] = [
     facts: { vision: false, context: 1_000_000, price: { input: 1.4, output: 4.4 } },
     sources: [
       profileSource("Z.ai docs: GLM-5.2", "https://docs.z.ai/guides/llm/glm-5.2"),
-      profileSource("Artificial Analysis: GLM-5.2", "https://artificialanalysis.ai/models/glm-5-2"),
       profileSource("Z.ai docs: Pricing", "https://docs.z.ai/guides/overview/pricing"),
     ],
     status: "verified",
-    note: "Z.ai open-weight long-horizon coder, text-only; GLM-5.3 exists upstream but Cursor ships 5.2.",
   },
   {
     family: "deepseek-flash",
@@ -393,9 +367,8 @@ export const profiles: ModelProfile[] = [
     sources: [
       profileSource("DeepSeek API docs: Models & pricing", "https://api-docs.deepseek.com/quick_start/pricing"),
       profileSource("DeepSeek news: V4.1-Flash-1017", "https://api-docs.deepseek.com/news/news261017"),
-      profileSource("Artificial Analysis: DeepSeek V4.1 Flash", "https://artificialanalysis.ai/models/deepseek-v4-1-flash"),
     ],
     status: "verified",
-    note: "Cheap fast DeepSeek tier with vision and 1M context; agentic scores are vendor-reported only. Price: peak hours; off-peak is half.",
+    note: "The listed rate applies during peak hours. Off-peak rates are half the listed price.",
   },
 ];
