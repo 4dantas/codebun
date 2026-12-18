@@ -292,9 +292,8 @@
     stage.addEventListener("delegation-done", spinOnce);
   }
 
-  function animateMascot(stage, canvas, paintPose) {
+  function animateMascot(stage, canvas, paintPose, motion) {
     const restYaw = Number(canvas.dataset.restYaw);
-    const motion = { entranceYaw: -FULL_TURN * 0.6, swayYaw: -0.1, lookYaw: 0, lookPitch: 0, spinYaw: 0, squash: 0.6 };
     const paintMotion = () => paintPose({
       yaw: restYaw + motion.entranceYaw + motion.swayYaw + motion.lookYaw + motion.spinYaw,
       pitch: REST_PITCH + motion.lookPitch,
@@ -333,14 +332,26 @@
     stage.classList.add("is-rendered");
   }
 
+  function waitForTouch(stage, canvas, motion) {
+    const turn = turnWithDrag(canvas, motion, () => flareAcrossHero(stage));
+    return new Promise((resolve) => {
+      canvas.addEventListener("pointerdown", (press) => {
+        turn(press);
+        resolve();
+      }, { once: true });
+    });
+  }
+
   async function mountMascot(stage) {
     const canvas = stage.querySelector("canvas");
+    const motion = { entranceYaw: -FULL_TURN * 0.6, swayYaw: -0.1, lookYaw: 0, lookPitch: 0, spinYaw: 0, squash: 0.6 };
+    if (window.gsap && matchMedia("(pointer: coarse)").matches) await waitForTouch(stage, canvas, motion);
     const gl = canvas.getContext("webgl", { alpha: true, antialias: true });
     if (!gl) return showPoster(stage);
     const paintPose = createMascotPainter(canvas, gl, await requestMascotParts());
     canvas.addEventListener("webglcontextlost", () => stage.classList.remove("is-rendered"));
     const allowsMotion = window.gsap && matchMedia("(prefers-reduced-motion: no-preference)").matches;
-    if (allowsMotion) animateMascot(stage, canvas, paintPose);
+    if (allowsMotion) animateMascot(stage, canvas, paintPose, motion);
     else showMascotAtRest(stage, canvas, paintPose);
   }
 

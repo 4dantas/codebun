@@ -1,24 +1,30 @@
 import { cp, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { addIndexingMetadata, productionOrigin, writeCrawlerFiles } from "./website-indexing.ts";
+import {
+  addIndexingMetadata,
+  productionOrigin,
+  writeCrawlerFiles,
+} from "./website-indexing.ts";
 
 const website = join(import.meta.dir, "../website");
 const destination = join(website, "dist");
 const packedMesh = "assets/mascot.mesh.gz";
 const sourceMesh = "assets/mascot.mesh";
 const staging = await mkdtemp(join(website, ".build-"));
+const analytics = `  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MTK8LD9V"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>`;
 
-async function writeHomepage(html: string, origin: string | undefined) {
-  const styles = await Bun.file(join(staging, "styles.css")).text();
-  const stylesheet = '<link rel="stylesheet" href="styles.css">';
-  if (!html.includes(stylesheet)) throw new Error("Homepage stylesheet link is missing.");
-  const homepage = html.replace(stylesheet, () => `<style>${styles}</style>`);
-  await Bun.write(join(staging, "index.html"), addIndexingMetadata(homepage, origin));
+async function writePage(destinationPath: string, html: string) {
+  const page = html.replace(/<meta charset="utf-8">/i, `$&\n${analytics}`);
+  await Bun.write(destinationPath, page);
 }
 
-async function buildWebsite() {
-  const html = await Bun.file(join(website, "index.html")).text();
+async function bundleResources(html: string) {
   const entrypoints = Array.from(
     html.matchAll(/(?:src|href)="([\w-]+\.(?:js|css))"/g),
     ([, filename]) => join(website, filename),
@@ -29,17 +35,32 @@ async function buildWebsite() {
     external: ["assets/*"],
     define: { PACKED_MASCOT_MESH: JSON.stringify(packedMesh) },
   });
+  return bundle.outputs;
+}
+
+async function buildWebsite() {
+  const html = await Bun.file(join(website, "index.html")).text();
   const sources = [html];
   const origin = productionOrigin();
-  await writeCrawlerFiles(staging, origin);
-  for (const filename of ["llms.txt", "404.html"])
-    await cp(join(website, filename), join(staging, filename));
-  for (const output of bundle.outputs) {
+  for (const output of await bundleResources(html)) {
     await Bun.write(join(staging, basename(output.path)), output);
     sources.push(await output.text());
   }
-
-  await writeHomepage(html, origin);
+  const styles = await Bun.file(join(staging, "styles.css")).text();
+  const stylesheet = '<link rel="stylesheet" href="styles.css">';
+  if (!html.includes(stylesheet))
+    throw new Error("Homepage stylesheet link is missing.");
+  const homepage = html.replace(stylesheet, () => `<style>${styles}</style>`);
+  await writePage(
+    join(staging, "index.html"),
+    addIndexingMetadata(homepage, origin),
+  );
+  await writeCrawlerFiles(staging, origin);
+  await cp(join(website, "llms.txt"), join(staging, "llms.txt"));
+  await writePage(
+    join(staging, "404.html"),
+    await Bun.file(join(website, "404.html")).text(),
+  );
   await copyAssets(sources);
 }
 

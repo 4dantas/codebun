@@ -2,18 +2,19 @@
 
 > CodeBun is a lightweight native workspace for cross-agent orchestration: parallel Git worktrees, independent diff review (preferring another eligible engine), smart routing, and backed-up three-way merges.
 
-Bun orchestrates sessions, SQLite, MCP tools and worktrees; Rust renders the native desktop interface.
-The desktop app has been tested on Linux. Validation for macOS and Windows is in progress.
+Runs your installed local agent CLIs (Codex, Claude Code, Antigravity, Cursor) and optional ACP Registry agents under your existing accounts—no proxy, no markup. Extensible to new agents.
 
-Install on Linux x64: `curl -fsSL https://raw.githubusercontent.com/4dantas/codebun/main/install.sh | sh`
+Bun orchestrates sessions, SQLite, MCP tools and worktrees; Rust renders the native desktop interface. The desktop release is available for Linux x64.
 
-Runs your installed local agent CLIs (Codex, Claude Code, Antigravity, Cursor) directly under your existing accounts—no proxy, no markup.
-
-## Documentation
+## Reference
 
 - [Installation and overview](https://raw.githubusercontent.com/4dantas/codebun/main/README.md)
-- [Using CodeBun](https://raw.githubusercontent.com/4dantas/codebun/main/docs/usage.md)
+- [Operational reference](https://raw.githubusercontent.com/4dantas/codebun/main/docs/reference.md)
 - [Interface](https://raw.githubusercontent.com/4dantas/codebun/main/docs/interface.md)
+- [Agent tools and MCP](https://raw.githubusercontent.com/4dantas/codebun/main/docs/agent-extensions.md)
+
+## Contributor documentation
+
 - [Architecture](https://raw.githubusercontent.com/4dantas/codebun/main/docs/architecture.md)
 - [Model profiles](https://raw.githubusercontent.com/4dantas/codebun/main/docs/model-profiles.md)
 - [Adding integrations](https://raw.githubusercontent.com/4dantas/codebun/main/docs/extending.md)
