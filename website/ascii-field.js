@@ -10,10 +10,8 @@
   const SECONDS_PER_FRAME = 1 / 20;
   const STILL_FRAME_SECONDS = 12;
   const ARRIVAL_SECONDS = 2.6;
-  const FADE_START = -0.2;
-  const FULL_STRENGTH_FROM = 0.5;
   const FAINTEST_VISIBLE_STRENGTH = 0.02;
-  const COPY_CLEARING_FLOOR = 0.15;
+  const COPY_CLEARING_FLOOR = 0.04;
   const FIELD_INTENSITY = 0.88;
   const GRIT = 0.12;
   const COPY_CLEARING_FADE_CELLS = 10;
@@ -85,23 +83,22 @@
     return { left, top, halfWidth: element.offsetWidth / 2, halfHeight: element.offsetHeight / 2 };
   }
 
-  function strengthTowardMascot(copy, mascot) {
-    const acrossToMascot = mascot.left - copy.left;
-    const downToMascot = mascot.top - copy.top;
-    const spanSquared = acrossToMascot * acrossToMascot + downToMascot * downToMascot;
+  function strengthAroundCopy(copy, mascot, fieldWidth) {
+    const mascotReach = mascot.halfWidth * 2.6;
     return (left, top) => {
-      const towardMascot = ((left - copy.left) * acrossToMascot + (top - copy.top) * downToMascot) / spanSquared;
       const pastCopy = Math.hypot(Math.max(Math.abs(left - copy.left) - copy.halfWidth, 0), Math.max(Math.abs(top - copy.top) - copy.halfHeight, 0));
       const clearing = COPY_CLEARING_FLOOR + (1 - COPY_CLEARING_FLOOR) * smoothStep(0, COPY_CLEARING_FADE_CELLS * CELL_HEIGHT, pastCopy);
-      return smoothStep(FADE_START, FULL_STRENGTH_FROM, towardMascot) * clearing;
+      const towardEdge = smoothStep(0.2, 0.95, Math.abs(left / fieldWidth - 0.5) * 2);
+      const nearMascot = 1 - smoothStep(mascotReach * 0.3, mascotReach, Math.hypot(left - mascot.left, top - mascot.top));
+      return Math.max(towardEdge, nearMascot) * clearing;
     };
   }
 
   function layOutCells(canvas, hero, cellSize) {
     const columns = Math.ceil(canvas.clientWidth / cellSize.width);
     const rows = Math.ceil(canvas.clientHeight / cellSize.height);
-    const mascot = measureCentreWithin(hero.querySelector(".hero-mascot"), hero);
-    const strengthAt = strengthTowardMascot(measureCentreWithin(hero.querySelector(".hero-copy"), hero), mascot);
+    const mascot = measureCentreWithin(hero.querySelector(".ascii-source"), hero);
+    const strengthAt = strengthAroundCopy(measureCentreWithin(hero.querySelector(".ascii-copy"), hero), mascot, canvas.clientWidth);
     const cells = { columns, rows, cellSize, strengths: new Float32Array(columns * rows), cellsFromMascot: new Float32Array(columns * rows), shownGlyphs: new Uint8Array(columns * rows) };
     for (let row = 0; row < rows; row++) {
       for (let column = 0; column < columns; column++) {
@@ -150,10 +147,15 @@
   function glyphAt(cells, cell, strength, field) {
     const column = cell % cells.columns;
     const row = Math.floor(cell / cells.columns);
-    const wave = waveAt(column * cells.cellSize.width / (CELL_HEIGHT * CELLS_PER_FORM), row * cells.cellSize.height / (CELL_HEIGHT * CELLS_PER_FORM), field.seconds);
-    const fromRipple = (cells.cellsFromMascot[cell] - field.rippleCells) / RIPPLE_WIDTH_CELLS;
-    const fromPointer = Math.hypot((column + 0.5) * cells.cellSize.width - field.pointerX, (row + 0.5) * cells.cellSize.height - field.pointerY) / (CELL_HEIGHT * POINTER_REACH_CELLS);
-    const lit = (wave + field.rippleStrength * Math.exp(-fromRipple * fromRipple)) * (1 + field.pointerGlow * Math.exp(-fromPointer * fromPointer));
+    let lit = waveAt(column * cells.cellSize.width / (CELL_HEIGHT * CELLS_PER_FORM), row * cells.cellSize.height / (CELL_HEIGHT * CELLS_PER_FORM), field.seconds);
+    if (field.rippleStrength) {
+      const fromRipple = (cells.cellsFromMascot[cell] - field.rippleCells) / RIPPLE_WIDTH_CELLS;
+      lit += field.rippleStrength * Math.exp(-fromRipple * fromRipple);
+    }
+    if (field.pointerGlow) {
+      const fromPointer = Math.hypot((column + 0.5) * cells.cellSize.width - field.pointerX, (row + 0.5) * cells.cellSize.height - field.pointerY) / (CELL_HEIGHT * POINTER_REACH_CELLS);
+      lit *= 1 + field.pointerGlow * Math.exp(-fromPointer * fromPointer);
+    }
     return Math.min(Math.floor(lit * strength * GLYPH_RAMP.length), GLYPH_RAMP.length - 1);
   }
 
@@ -194,21 +196,21 @@
     gsap.from(field, { presence: 0, duration: ARRIVAL_SECONDS, ease: "power2.out" });
     new IntersectionObserver((entries) => {
       gsap.ticker[entries.at(-1).isIntersecting ? "add" : "remove"](paintFrame);
-    }).observe(hero);
+    }).observe(canvas);
     hero.addEventListener("delegation-start", sendRipple);
     hero.addEventListener("mascot-flare", sendRipple);
     if (matchMedia("(hover: hover)").matches) glowUnderPointer(hero, canvas, field);
   }
 
   function mountAsciiField(canvas) {
-    const hero = canvas.closest(".hero");
+    const hero = canvas.closest(".ascii-scope");
     const { fitToHero, paintField } = createFieldPainter(canvas, hero);
     const field = { seconds: STILL_FRAME_SECONDS, presence: 1, pointerX: 0, pointerY: 0, pointerGlow: 0, rippleCells: 0, rippleStrength: 0 };
     const heroSizes = new ResizeObserver(() => {
       fitToHero();
       paintField(field);
     });
-    for (const measured of [canvas, hero.querySelector(".hero-copy"), hero.querySelector(".hero-mascot")]) heroSizes.observe(measured);
+    for (const measured of [canvas, hero.querySelector(".ascii-copy"), hero.querySelector(".ascii-source")]) heroSizes.observe(measured);
     const allowsMotion = window.gsap && matchMedia("(prefers-reduced-motion: no-preference)").matches;
     if (allowsMotion) animateField(hero, canvas, field, paintField);
   }
