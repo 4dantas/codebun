@@ -7,7 +7,7 @@ The desktop app has been tested on Linux. Validation for macOS and Windows is in
 
 Install on Linux x64: `curl -fsSL https://raw.githubusercontent.com/4dantas/codebun/main/install.sh | sh`
 
-Runs your installed local agent CLIs (Codex, Claude Code, Antigravity, Cursor) directly under your existing accounts—no proxy, no markup. GitHub Copilot CLI, OpenCode and goose are on the roadmap.
+Runs your installed local agent CLIs (Codex, Claude Code, Antigravity, Cursor) directly under your existing accounts—no proxy, no markup.
 
 ## Documentation
 

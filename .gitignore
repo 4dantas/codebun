@@ -13,3 +13,9 @@ agentdb.rvf.lock
 .claude/worktrees/
 .codebun/artefatos/
 .agents/
+/docs/history/
+/docs/research/
+/docs/audits/
+/NOTES.md
+/.codebun/sessions/
+/.codebun/transcripts/
