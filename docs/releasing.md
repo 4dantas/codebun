@@ -34,7 +34,14 @@ A tag with a suffix (`-rc.1`) becomes a published **pre-release** that testers c
 
 ## Desktop validation
 
-[Build CodeBun Desktop](../.github/workflows/desktop-build.yml) runs for pull requests touching desktop packaging and window controls. To request just the Mac build from the default branch, run `gh workflow run desktop-build.yml -f macos_only=true`. Set `macos_only=false` to build both platforms in order. These checks upload Actions artifacts and leave releases untouched.
+Pull requests and pushes to `main` run Linux checks. Use [Build CodeBun Desktop](../.github/workflows/desktop-build.yml) on demand before tagging a release, especially after changing window controls, packaging or installation. Select the branch in **Actions → Build CodeBun Desktop → Run workflow**, or run one of these commands with the branch you want to test.
+
+| Platforms | Command |
+| --- | --- |
+| Apple Silicon (default) | `gh workflow run desktop-build.yml --ref main` |
+| Apple Silicon, then Windows x64 | `gh workflow run desktop-build.yml --ref main -f macos_only=false` |
+
+Manual runs upload Actions artifacts. Every release tag runs the full suite and rebuilds both packages from the tagged commit, even if a manual run already passed.
 
 The [package workflow](../.github/workflows/desktop-package.yml) checks the extracted runtime, Rust executable and initial host response before uploading the ZIP. Extract the Actions artifact first to get the distribution ZIP.
 

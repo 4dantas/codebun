@@ -36,7 +36,9 @@ bun run desktop                   # open the app from the sources
 
 ### Checks
 
-These are the same checks CI runs on every pull request:
+The Linux `check` job runs on every pull request and push to `main`. It skips the Rust setup and tests when the diff leaves the native desktop, shared contracts, assets, Rust configuration and check workflow unchanged. It runs the full suite on release tags and whenever the base commit is unavailable.
+
+Run the checks locally before pushing.
 
 ```sh
 bun run typecheck && (cd desktop && bun run typecheck)
@@ -65,7 +67,7 @@ bun scripts/goal-smoke.ts --live
 
 ## Review and merge
 
-1. CI must pass. It runs on Linux, the platform CodeBun supports.
+1. Linux CI and the pull request title check must pass. Maintainers can [test macOS and Windows on demand](docs/releasing.md#desktop-validation).
 2. A maintainer reviews. Answer comments with new commits rather than force-pushing, so the review history stays readable.
 3. The maintainer squash-merges: `main` gets one commit per pull request, titled with the pull request title.
 4. The maintainer adds a label (`feature`, `bug`, `documentation`, `breaking-change`) so the change lands in the right section of the release notes.
