@@ -44,14 +44,14 @@ EOF
 write_cbun() {
   printf '%s\n' '#!/bin/sh' >"$1"
   cat >>"$1" <<EOF
-if [ ! -x "$app_dir/codebun" ]; then
+if [ ! -x "$2" ]; then
   printf '%s\n' 'CodeBun Desktop is not installed.' >&2
   exit 127
 fi
 if [ "\$#" -eq 0 ]; then
   set -- .
 fi
-nohup "$app_dir/codebun" "\$@" </dev/null >/dev/null 2>&1 &
+nohup "$2" "\$@" </dev/null >/dev/null 2>&1 &
 EOF
   chmod 755 "$1"
 }
@@ -78,9 +78,49 @@ EOF
   fi
 }
 
-[ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || fail "no prebuilt package for $(uname -s) $(uname -m). Build from source: https://github.com/4dantas/codebun#install"
+finish_macos_install() {
+  if [ -d "$download_dir/previous" ] && [ ! -e "$app_dir" ]; then
+    mv "$download_dir/previous" "$app_dir" || fail "restore the previous app from $download_dir/previous"
+  fi
+  rm -rf "$download_dir"
+}
+
+install_macos() {
+  archive=CodeBun-macos-arm64.zip
+  app_dir=$HOME/Applications/CodeBun.app
+  command -v shasum >/dev/null 2>&1 || fail "shasum is required"
+  command -v ditto >/dev/null 2>&1 || fail "ditto is required"
+  mkdir -p "$HOME/Applications" "$bin_dir" "$share_dir/codebun"
+  download_dir=$(mktemp -d "$HOME/Applications/.codebun.XXXXXX")
+  trap finish_macos_install EXIT
+  download SHA256SUMS
+  download "$archive"
+  expected=$(awk -v archive="$archive" '$2 == archive {print $1}' "$download_dir/SHA256SUMS")
+  [ "${#expected}" -eq 64 ] || fail "missing or invalid checksum for $archive"
+  actual=$(shasum -a 256 "$download_dir/$archive")
+  [ "${actual%% *}" = "$expected" ] || fail "checksum mismatch, nothing was installed"
+  ditto -x -k "$download_dir/$archive" "$download_dir/unpacked"
+  bundle=$download_dir/unpacked/CodeBun.app
+  for binary in MacOS/CodeBun MacOS/bun Resources/app/native/codebun-ui; do
+    [ -x "$bundle/Contents/$binary" ] || fail "invalid bundle, missing executable $binary"
+  done
+  if [ -e "$app_dir" ]; then
+    [ -x "$app_dir/Contents/MacOS/CodeBun" ] || fail "unexpected application at $app_dir"
+    mv "$app_dir" "$download_dir/previous"
+  fi
+  mv "$bundle" "$app_dir"
+  write_cbun "$share_dir/codebun/cbun" "$app_dir/Contents/MacOS/CodeBun"
+  ln -sf "$share_dir/codebun/cbun" "$bin_dir/cbun"
+  printf 'CodeBun installed in %s\nRun %s in your project folder.\n' "$app_dir" "$bin_dir/cbun"
+}
+
 case "$app_dir" in *[\"\`\$\\]*) fail "$app_dir has characters a launcher cannot hold" ;; esac
 command -v curl >/dev/null 2>&1 || fail "curl is required"
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64) install_macos; exit 0 ;;
+  Linux/x86_64) ;;
+  *) fail "no prebuilt package for $(uname -s) $(uname -m). Build from source: https://github.com/4dantas/codebun#install" ;;
+esac
 command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required"
 
 download_dir=$(mktemp -d)
@@ -97,7 +137,7 @@ rm -rf "$app_dir"
 mv "$staged/CodeBun" "$app_dir"
 rmdir "$staged"
 write_launcher "$app_dir/codebun"
-write_cbun "$app_dir/cbun"
+write_cbun "$app_dir/cbun" "$app_dir/codebun"
 ln -sf "$app_dir/cbun" "$bin_dir/cbun"
 
 [ -e "$bin_dir/cb" ] && mv -f "$bin_dir/cb" "$bin_dir/cb.previous"
