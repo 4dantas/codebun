@@ -46,7 +46,7 @@ The [package workflow](../.github/workflows/desktop-package.yml) checks the extr
 
 The [Mac window check](../desktop/tests/macos-window.swift) needs Metal and Accessibility. It verifies the order and position of the native controls and exercises minimize, restore and close. A missing capability fails the job and prevents Windows and release publication. To reproduce the check from a matching checkout on an Apple Silicon Mac, run `swift desktop/tests/macos-window.swift "$HOME/Downloads/CodeBun.app"`. Check fullscreen entry and exit, dragging and the unsaved-file dialog in Finder as well.
 
-On Windows x64, extract the entire ZIP and open `CodeBun.exe`. Use `CodeBun.cmd` for diagnostics. Check minimize, maximize, restore and close on the right, including the unsaved-file dialog. The Mac app lacks Developer ID signing and notarization. Windows binaries lack publisher signatures.
+The [Windows window check](../desktop/tests/windows-window.py) sends Win32 caption messages to the extracted app and verifies maximize, restore, minimize and close. Run it with `python desktop/tests/windows-window.py CodeBun` from the checkout, replacing `CodeBun` with the extracted directory. On Windows x64, extract the entire ZIP and open `CodeBun.exe`. Use `CodeBun.cmd` for diagnostics. Check minimize, maximize, restore and close on the right, including the unsaved-file dialog. The Mac app lacks Developer ID signing and notarization. Windows binaries lack publisher signatures.
 
 ## Cutting a release
 

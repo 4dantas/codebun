@@ -80,7 +80,20 @@ jobs:
           name: ${{ inputs.archive }}-package
           compression-level: 0
           if-no-files-found: error
+      - name: Verify the Mac installer with the packaged ZIP
+        if: runner.os == 'macOS'
+        run: |
+          export HOME="$RUNNER_TEMP/CodeBun test home"
+          export CODEBUN_RELEASE_URL="file://$GITHUB_WORKSPACE/desktop/build"
+          (cd desktop/build && shasum -a 256 "$ARCHIVE_NAME" > SHA256SUMS)
+          sh install.sh
+          test -x "$HOME/.local/bin/cbun"
+          cmp "$HOME/Applications/CodeBun.app/Contents/MacOS/CodeBun" "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/MacOS/CodeBun"
       - name: Check the extracted window on macOS
         if: runner.os == 'macOS'
         timeout-minutes: 2
         run: swift desktop/tests/macos-window.swift "$RUNNER_TEMP/unpacked/CodeBun.app"
+      - name: Check the extracted window on Windows
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: python desktop/tests/windows-window.py "$env:RUNNER_TEMP/unpacked/CodeBun"

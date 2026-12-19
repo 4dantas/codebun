@@ -18,6 +18,8 @@ on:
       - 'desktop/scripts/bundle*.ts'
       - 'desktop/tests/packaged-desktop.ts'
       - 'desktop/tests/macos-window.swift'
+      - 'desktop/tests/windows-window.py'
+      - 'install.sh'
 
 permissions:
   contents: read
