@@ -87,8 +87,12 @@ jobs:
           path: desktop/build/CodeBun-linux-x64.tar.gz
           if-no-files-found: error
 
+  desktop-platforms:
+    needs: check
+    uses: ./.github/workflows/desktop-build.yml
+
   publish:
-    needs: [cli, desktop]
+    needs: [cli, desktop, desktop-platforms]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -100,7 +104,10 @@ jobs:
           merge-multiple: true
       - name: Write checksums
         working-directory: release
-        run: sha256sum * > SHA256SUMS
+        run: |
+          assets=(cb-linux-x64 cb-linux-arm64 CodeBun-linux-x64.tar.gz CodeBun-macos-arm64.zip CodeBun-windows-x64.zip)
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          sha256sum "${assets[@]}" > SHA256SUMS
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

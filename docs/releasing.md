@@ -27,10 +27,26 @@ On a `v*` tag, `.github/workflows/release.yml`:
 1. checks the tag against the versioned files;
 2. runs the full CI (`check.yml`);
 3. builds `cb` for Linux x64 and Linux arm64, and checks each binary reports the tag's version;
-4. builds the Linux desktop bundle (`CodeBun-linux-x64.tar.gz`);
+4. builds the Linux x64, macOS Apple Silicon and Windows x64 desktop bundles and checks the Mac window before starting Windows;
 5. attaches the files and `SHA256SUMS` to a GitHub release with notes generated from the merged pull requests, grouped by label (`.github/release.yml`).
 
 A tag with a suffix (`-rc.1`) becomes a published **pre-release** that testers can download. A tag without one becomes a **draft** that waits for you to publish it.
+
+## Desktop validation
+
+[Build CodeBun Desktop](../.github/workflows/desktop-build.yml) runs for pull requests touching desktop packaging and window controls. To request just the Mac build from the default branch, run `gh workflow run desktop-build.yml -f macos_only=true`. Set `macos_only=false` to build both platforms in order. These checks upload Actions artifacts and leave releases untouched.
+
+The [package workflow](../.github/workflows/desktop-package.yml) checks the extracted runtime, Rust executable and initial host response before uploading the ZIP. Extract the Actions artifact first to get the distribution ZIP.
+
+| Distribution | Launch |
+| --- | --- |
+| `CodeBun-linux-x64.tar.gz` | `CodeBun/codebun` |
+| `CodeBun-macos-arm64.zip` | `CodeBun.app` |
+| `CodeBun-windows-x64.zip` | `CodeBun/CodeBun.exe` |
+
+The [Mac window check](../desktop/tests/macos-window.swift) needs Metal and Accessibility. It verifies the order and position of the native controls and exercises minimize, restore and close. A missing capability fails the job and prevents Windows and release publication. To reproduce the check from a matching checkout on an Apple Silicon Mac, run `swift desktop/tests/macos-window.swift "$HOME/Downloads/CodeBun.app"`. Check fullscreen entry and exit, dragging and the unsaved-file dialog in Finder as well.
+
+On Windows x64, extract the entire ZIP and open `CodeBun.exe`. Use `CodeBun.cmd` for diagnostics. Check minimize, maximize, restore and close on the right, including the unsaved-file dialog. The Mac app lacks Developer ID signing and notarization. Windows binaries lack publisher signatures.
 
 ## Cutting a release
 

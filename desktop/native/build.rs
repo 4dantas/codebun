@@ -1,9 +1,25 @@
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        embed_windows_resources();
+    }
     #[cfg(target_os = "linux")]
     if std::env::var_os("HOST") == std::env::var_os("TARGET") {
         link_versioned_xkbcommon();
     }
+}
+
+fn embed_windows_resources() {
+    println!("cargo::rerun-if-changed=windows/codebun.rc");
+    println!("cargo::rerun-if-changed=../../assets/brand/codebun.ico");
+    let version = [
+        format!("MAJOR_VERSION={}", env!("CARGO_PKG_VERSION_MAJOR")),
+        format!("MINOR_VERSION={}", env!("CARGO_PKG_VERSION_MINOR")),
+        format!("PATCH_VERSION={}", env!("CARGO_PKG_VERSION_PATCH")),
+    ];
+    embed_resource::compile("windows/codebun.rc", &version)
+        .manifest_required()
+        .expect("could not embed CodeBun Windows resources");
 }
 
 #[cfg(target_os = "linux")]
