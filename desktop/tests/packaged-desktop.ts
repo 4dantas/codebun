@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -39,12 +39,14 @@ async function verifyWindowsLauncher(resources: string, stateDirectory: string) 
   assert.equal(await child.exited, 0);
   const deadline = Date.now() + 10_000;
   while (!(await Bun.file(report).size) && Date.now() < deadline) await Bun.sleep(50);
-  assert.deepEqual(await Bun.file(report).json(), [runtime, workspace, "--flag"]);
+  const [launchedRuntime, ...launcherArguments] = await Bun.file(report).json();
+  assert.equal(await realpath(launchedRuntime), await realpath(runtime));
+  assert.deepEqual(launcherArguments, [workspace, "--flag"]);
   console.log("CodeBun.exe: bundled runtime and workspace arguments verified");
 }
 
 async function verifyDesktopPackage(resources: string) {
-  const stateDirectory = await mkdtemp(join(tmpdir(), "codebun-package-"));
+  const stateDirectory = await mkdtemp(join(await realpath(tmpdir()), "codebun-package-"));
   try {
     process.env.CODEBUN_STATE_DIR = stateDirectory;
     process.env.CODEBUN_NO_UPDATE = "1";

@@ -63,6 +63,7 @@ jobs:
           codesign --verify --strict "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/MacOS/bun"
           test -x "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/MacOS/CodeBun"
       - name: Archive the Windows application
+        id: windows_archive
         if: runner.os == 'Windows'
         working-directory: desktop/build
         run: |
@@ -95,6 +96,6 @@ jobs:
         timeout-minutes: 2
         run: swift desktop/tests/macos-window.swift "$RUNNER_TEMP/unpacked/CodeBun.app"
       - name: Check the extracted window on Windows
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.windows_archive.outcome == 'success' }}
         timeout-minutes: 3
         run: python desktop/tests/windows-window.py "$env:RUNNER_TEMP/unpacked/CodeBun"
