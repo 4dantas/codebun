@@ -36,6 +36,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile
         working-directory: desktop
+      - run: bun test tests/release-version.test.ts
       - name: Test the launcher from a relocated package
         run: bun test desktop/tests/native-install.test.ts --test-name-pattern "launcher uses bundled Bun"
       - name: Check the Apple Silicon toolchain

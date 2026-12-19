@@ -13,12 +13,14 @@ interface VersionedFile {
   pattern: RegExp;
 }
 
+const cargoVersion = /^(name = "codebun-ui"\r?\nversion = ")([^"]+)(")/m;
+
 export const versionedFiles: VersionedFile[] = [
   { path: "package.json", pattern: /^(  "version": ")([^"]+)(")/m },
   { path: "desktop/package.json", pattern: /^(  "version": ")([^"]+)(")/m },
   { path: "src/domain/version.ts", pattern: /^(export const CODEBUN_VERSION = ")([^"]+)(")/m },
-  { path: "desktop/native/Cargo.toml", pattern: /^(name = "codebun-ui"\nversion = ")([^"]+)(")/m },
-  { path: "desktop/native/Cargo.lock", pattern: /^(name = "codebun-ui"\nversion = ")([^"]+)(")/m },
+  { path: "desktop/native/Cargo.toml", pattern: cargoVersion },
+  { path: "desktop/native/Cargo.lock", pattern: cargoVersion },
 ];
 
 export async function readVersions(projectRoot = root) {
