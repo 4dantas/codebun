@@ -59,8 +59,9 @@ export async function buildInterface(
 		return join(nativeDirectory, ".out/codebun-ui-release");
 	}
 	const targetDirectory = join(nativeDirectory, "target");
+	const features = platform === "win32" ? ["--features", "windows-launcher"] : [];
 	await runBuild(
-		["cargo", "build", "--release", "--locked", "--target-dir", targetDirectory],
+		["cargo", "build", "--release", "--locked", ...features, "--target-dir", targetDirectory],
 		nativeDirectory,
 		failureMessage,
 	);
@@ -110,6 +111,7 @@ export async function bundleHost(outdir: string) {
 interface BundleAppOptions {
 	ui: string;
 	remote: string;
+	runtime?: string;
 	assets?: string;
 	host?: (outdir: string) => Promise<void>;
 	platform?: BundlePlatform;
@@ -186,12 +188,19 @@ export async function bundleApp(
 ) {
 	const platform = options.platform ?? resolveBundlePlatform(process.platform);
 	const layout = bundleLayouts[platform];
+	if (platform === "win32" && process.platform !== "win32" && !options.runtime)
+		throw new Error("Informe o bun.exe para empacotar o CodeBun para Windows.");
 	await mkdir(dirname(packageRoot), { recursive: true });
 	const stagedPackage = await mkdtemp(join(dirname(packageRoot), ".codebun-"));
 	try {
 		const runtime = join(stagedPackage, layout.runtime);
 		await mkdir(dirname(runtime), { recursive: true });
-		await copyExecutable(process.execPath, runtime);
+		await copyExecutable(options.runtime ?? process.execPath, runtime);
+		if (platform === "win32")
+			await copyExecutable(
+				join(dirname(options.ui), "codebun-launcher.exe"),
+				join(stagedPackage, "CodeBun.exe"),
+			);
 		await writeBundleResources(
 			join(stagedPackage, layout.resources),
 			layout.interfaceExecutable,

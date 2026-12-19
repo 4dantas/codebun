@@ -1,3 +1,6 @@
+pub(super) mod window_controls;
+
+use window_controls::{WindowControls, WINDOW_CONTROLS};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::Sizable as _;
@@ -25,7 +28,6 @@ use super::widgets::{focus_control, icon, icon_colors, menu_trigger, square_butt
 use super::workspace_menu::project_menu_actions;
 
 const TITLE_TAB_PADDING: Pixels = px(2.);
-const TRAFFIC_LIGHT_SPACE: Pixels = px(80.);
 const MAX_WORKSPACE_NAME_WIDTH: Pixels = px(200.);
 
 pub(super) const BUN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168.2 100"><g transform="translate(14 0) skewX(-14)" fill="none" stroke="black"><rect x="12" y="12" width="141.1" height="76" rx="38" stroke-width="24"/><path d="M73.5 31.6 63.5 68.4M103.9 31.6 93.9 68.4" stroke-width="10.9" stroke-linecap="round"/></g></svg>"#;
@@ -424,7 +426,18 @@ impl TitleBarView {
     }
 }
 
-fn control(id: &'static str, name: &str, label: &'static str, hover_bg: Hsla, hover_fg: Hsla, theme: &Theme) -> Stateful<Div> {
+fn window_button(area: WindowControlArea, locale: &str, theme: &Theme, request_close: fn(&mut Window, &mut App)) -> Stateful<Div> {
+    let (id, name, label) = match area {
+        WindowControlArea::Min => ("minimize", "Minus", pick(locale, "Minimizar", "Minimize")),
+        WindowControlArea::Max => ("maximize", "Square", pick(locale, "Maximizar", "Maximize")),
+        WindowControlArea::Close => ("close", "X", pick(locale, "Fechar", "Close")),
+        WindowControlArea::Drag => unreachable!(),
+    };
+    let (hover_bg, hover_fg) = if area == WindowControlArea::Close {
+        (theme.error, theme.on_accent)
+    } else {
+        (theme.hover, theme.fg)
+    };
     let button = div()
         .id(id)
         .group("button")
@@ -436,7 +449,20 @@ fn control(id: &'static str, name: &str, label: &'static str, hover_bg: Hsla, ho
         .items_center()
         .justify_center()
         .hover(move |style| style.bg(hover_bg))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(WINDOW_CONTROLS == WindowControls::Win32, |button| button.window_control_area(area))
+        .when(WINDOW_CONTROLS == WindowControls::Linux, |button| {
+            button.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        })
+        .on_click(move |event, window, cx| {
+            if WINDOW_CONTROLS.handles_click(event) {
+                match area {
+                    WindowControlArea::Min => window.minimize_window(),
+                    WindowControlArea::Max => window.zoom_window(),
+                    WindowControlArea::Close => request_close(window, cx),
+                    WindowControlArea::Drag => unreachable!(),
+                }
+            }
+        })
         .tooltip(tooltip(label))
         .child(icon(name, false, theme.icon.sm, theme.muted, hover_fg));
     focus_control(button, theme)
@@ -451,7 +477,7 @@ impl TitleBarView {
         let shows_tabs = !self.bare && !self.state.welcome;
         title_side()
             .gap(px(6.))
-            .when(cfg!(target_os = "macos") && !window.is_fullscreen(), |side| side.pl(TRAFFIC_LIGHT_SPACE))
+            .pl(WINDOW_CONTROLS.left_inset(window.is_fullscreen()))
             .child(svg().data(BUN).w(px(23.5)).h(px(14.)).ml(px(12.)).mr(px(6.)).flex_shrink_0().text_color(theme.accent))
             .when(shows_tabs && !self.state.workspace_name.is_empty(), |this| {
                 this.child(div().w(px(1.)).h(px(16.)).mr(px(6.)).flex_shrink_0().bg(theme.line))
@@ -586,23 +612,10 @@ impl TitleBarView {
     }
 
     fn window_controls(&self, theme: &Theme) -> Div {
-        let locale = self.locale();
-        let request_close = self.callbacks.request_close;
-        div()
-            .h_full()
-            .flex()
-            .child(
-                control("minimize", "Minus", pick(locale, "Minimizar", "Minimize"), theme.hover, theme.fg, theme)
-                    .on_click(|_, window, _| window.minimize_window()),
-            )
-            .child(
-                control("maximize", "Square", pick(locale, "Maximizar", "Maximize"), theme.hover, theme.fg, theme)
-                    .on_click(|_, window, _| window.zoom_window()),
-            )
-            .child(
-                control("close", "X", pick(locale, "Fechar", "Close"), theme.error, theme.on_accent, theme)
-                    .on_click(move |_, window, cx| request_close(window, cx)),
-            )
+        let buttons = [WindowControlArea::Min, WindowControlArea::Max, WindowControlArea::Close];
+        div().h_full().flex().flex_shrink_0().children(buttons.map(|area| {
+            window_button(area, self.locale(), theme, self.callbacks.request_close)
+        }))
     }
 
     fn right_side(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -613,9 +626,9 @@ impl TitleBarView {
             .when(!self.bare, |this| {
                 this.child(self.terminal_button(theme))
                     .child(self.gear_button(theme, cx))
-                    .when(!cfg!(target_os = "macos"), |row| row.child(div().mx(px(6.)).w(px(1.)).h(px(16.)).bg(theme.line)))
+                    .when(WINDOW_CONTROLS.has_right_buttons(), |row| row.child(div().mx(px(6.)).w(px(1.)).h(px(16.)).bg(theme.line)))
             })
-            .when(!cfg!(target_os = "macos"), |row| row.child(self.window_controls(theme)))
+            .when(WINDOW_CONTROLS.has_right_buttons(), |row| row.child(self.window_controls(theme)))
     }
 }
 
@@ -664,7 +677,7 @@ impl Render for TitleBarView {
                         } else if !cfg!(windows) {
                             window.zoom_window();
                         }
-                    } else {
+                    } else if !cfg!(windows) {
                         this.pressed = true;
                     }
                 }),

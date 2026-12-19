@@ -19,7 +19,9 @@ pub(crate) use recent::*;
 pub(crate) use crate::design::format::abbreviate_home_under;
 pub(crate) use crate::design::key_badge::tooltip;
 pub(crate) use status_bar::StatusBar;
-pub(crate) use title_bar::{TitleBarCallbacks, TitleBarView};
+pub(crate) use title_bar::{TitleBarCallbacks, TitleBarView, window_controls::title_bar_options};
+#[cfg(target_os = "macos")]
+pub(crate) use title_bar::window_controls::align_traffic_lights;
 pub(crate) use views::ViewItem;
 pub(crate) use widgets::*;
 pub(crate) use workspace_menu::build_workspace_menu;

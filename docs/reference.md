@@ -20,7 +20,7 @@ The installer atomically replaces `~/.local/bin/cb`, retaining an existing binar
 
 ## Desktop app
 
-CodeBun Desktop runs the coordinator in a window with a native GPUI interface in Rust and a Bun host. A tag matching `v*` starts the [release workflow](../.github/workflows/release.yml), which attaches the Linux desktop bundle `CodeBun-linux-x64.tar.gz` (open `CodeBun/codebun`) to the GitHub release. On Linux x64, [`install.sh`](../install.sh) installs the latest release:
+CodeBun Desktop runs the coordinator in a window with a native GPUI interface in Rust and a Bun host. A tag matching `v*` starts the [release workflow](../.github/workflows/release.yml), which builds [desktop packages](releasing.md#desktop-validation) for Linux x64, macOS Apple Silicon and Windows x64. On Linux x64, [`install.sh`](../install.sh) installs the latest release:
 
 ```sh
 curl -fsSL https://github.com/4dantas/codebun/raw/main/install.sh | sh

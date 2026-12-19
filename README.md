@@ -17,9 +17,9 @@ Run `cbun` in your project folder to open CodeBun, or launch it from the app men
 
 CodeBun is a native desktop workspace built with Bun and Rust. It coordinates coding agents, isolates parallel edits in Git worktrees and lets you review changes before merging.
 
-- **Installation** requires `curl`, `tar` and `sha256sum` on Linux x64. The installer verifies the downloads against the release's `SHA256SUMS`.
-- **Desktop** includes its runtime and installs in `~/.local/share/codebun/desktop`.
-- **Commands** live in `~/.local/bin`. Run `cb doctor` to check which agents CodeBun can find.
+- **Installation** requires `curl`, `tar` and `sha256sum` on Linux x64 or `curl`, `ditto` and `shasum` on Apple Silicon with a macOS release available. The installer verifies the downloads against the release's `SHA256SUMS`.
+- **Desktop** includes its runtime and installs in `~/.local/share/codebun/desktop` on Linux or `~/Applications/CodeBun.app` on Mac. On Windows x64, extract the complete release ZIP and open `CodeBun.exe`.
+- **Commands** live in `~/.local/bin`. The Linux installer also provides `cb doctor` to check which agents CodeBun can find.
 - **Git 2.40+** is required for delegates that edit files.
 
 <p align="center">
@@ -117,7 +117,7 @@ cb login claude    # or codex, antigravity, cursor, if one is signed out
 
 ### From a release
 
-Each [release](https://github.com/4dantas/codebun/releases) has `cb` binaries for Linux x64 and arm64, a Linux desktop bundle and `SHA256SUMS`.
+See [GitHub Releases](https://github.com/4dantas/codebun/releases) for available downloads and `SHA256SUMS`. The [desktop packaging guide](docs/releasing.md#desktop-validation) lists the Mac, Windows and Linux archive names and launchers.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
