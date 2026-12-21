@@ -620,6 +620,7 @@ test("a preferred engine is the default, an explicit engine still wins, and the 
       engine: "antigravity",
       model: "gemini-x",
     });
+    await until(() => harness.core.tasks.every((task) => task.state === "completed"));
     await harness.core.send("Segunda");
     await harness.core.send("Terceira");
     expect(principal.prompts[1]).toContain("the user prefers claude");

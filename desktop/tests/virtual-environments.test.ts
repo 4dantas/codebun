@@ -106,7 +106,7 @@ test("manual images remain visible on their own and alongside managed agents", a
     installed: ["codex"],
     accounts: [],
   });
-  expect((await checkMachine(id!, root)).executor).toBe(true);
+  expect((await checkMachine(id!, root, false, fakeServices(imageA).platform)).executor).toBe(true);
   await writeFile(
     path,
     JSON.stringify({
@@ -227,7 +227,7 @@ test("multiple named virtual environments have isolated configs, summaries, and 
     runtime: "crun",
   });
 
-  const checked = await checkMachine(first.id!, root);
+  const checked = await checkMachine(first.id!, root, false, fakeServices(imageA).platform);
   expect(checked.status).toBe("connected");
   expect(checked.executor).toBe(true);
   expect(checked.browser).toBe(true);

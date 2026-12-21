@@ -83,6 +83,7 @@ function makeWindow(
     voice: {
       voiceSupported: () => true,
       voiceInstalled: () => true,
+      kokoroState: () => undefined,
       warmSpeech: () => {},
       stopSpeechEngine: () => {
         speechStops++;

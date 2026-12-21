@@ -220,11 +220,12 @@ export async function checkMachine(
   id: string,
   root = configurationRoot,
   prepareRuntime = false,
+  inspectPlatform = inspectPodmanPlatform,
 ): Promise<MachineReport> {
   const machine = listMachines(root).find((entry) => entry.id === id);
   if (!machine) return { status: "invalid" };
   if (machine.kind === "virtual") {
-    const platform = await inspectPodmanPlatform();
+    const platform = await inspectPlatform();
     return {
       status: "connected",
       id,
