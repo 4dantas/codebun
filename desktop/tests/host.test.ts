@@ -4112,8 +4112,9 @@ test("interrupting a goodbye cancels hang-up and leaves the next reply on the li
     heard(voice.mics[2]!, "Obrigado, mas como se diz tchau em inglês?");
     await until(() => voice.speeches.length === 3);
     voice.speeches[2]!.done.resolve();
-    await until(() => voice.mics.length === 4);
-    expect(view().voice.call?.state).toBe("listening");
+    await until(
+      () => voice.mics.length === 4 && view().voice.call?.state === "listening",
+    );
   } finally {
     await done();
   }
