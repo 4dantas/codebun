@@ -1,0 +1,10 @@
+---
+import Site from "../layouts/Site.astro";
+import { site } from "../locales/en/site";
+---
+<Site title={site.missing + " · CodeBun"} description={site.missing} isMissing>
+  <div class="wrap not-found">
+    <h1>{site.missing}.</h1>
+    <div class="actions"><a class="button primary" href={site.home}>{site.back}</a></div>
+  </div>
+</Site>

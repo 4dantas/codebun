@@ -75,6 +75,15 @@ pub(crate) fn toast_error(error: impl Into<SharedString>, window: &mut Window, c
     window.push_notification(Notification::error(error.into()), cx);
 }
 
+pub(crate) fn open_external(model: &Entity<Model>, url: &str, window: &mut Window, cx: &mut App) -> Task<()> {
+    let answer = model.read(cx).call("openExternal", json!({ "url": url }), cx);
+    window.spawn(cx, async move |cx| {
+        if let Err(error) = answer.await {
+            let _ = cx.update(|window, cx| toast_error(error, window, cx));
+        }
+    })
+}
+
 pub(crate) fn run_view_command<V: 'static>(
     model: &Entity<Model>, name: &str, input: Value, window: &mut Window, cx: &mut Context<V>,
 ) {
@@ -87,13 +96,28 @@ pub(crate) fn run_view_command<V: 'static>(
     .detach();
 }
 
+pub(crate) fn open_settings(model: &Entity<Model>, section: &str, cx: &mut App) {
+    let is_execution = section == "execution";
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            if is_execution {
+                ui.orchestrator_tab = Some("execution".into());
+                ui.view = "orchestrator".into();
+            } else {
+                ui.settings_section = Some(section.to_owned());
+                ui.view = "settings".into();
+            }
+        })
+    });
+}
+
 pub(crate) fn navigate(model: &Entity<Model>, view: &str, cx: &mut App) {
     model.update(cx, |model, cx| model.navigate(view, cx));
 }
 
 pub(crate) fn new_session(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let then = model.clone();
-    run_then(model, "sessionNew", Value::Null, window, cx, move |_, cx| navigate(&then, "agent", cx));
+    run_then(model, "sessionNew", json!({ "path": Model::INDEPENDENT_SESSIONS_PATH }), window, cx, move |_, cx| navigate(&then, "agent", cx));
 }
 
 pub(crate) fn open_session(model: &Entity<Model>, id: &str, window: &mut Window, cx: &mut App) {
@@ -121,6 +145,15 @@ pub(crate) fn toggle_sidebar(model: &Entity<Model>, cx: &mut App) {
 
 pub(crate) fn toggle_panel(model: &Entity<Model>, cx: &mut App) {
     model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.panel = !ui.panel));
+}
+
+pub(crate) fn open_terminal_panel(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            ui.panel = true;
+            ui.panel_tab = None;
+        })
+    });
 }
 
 pub(crate) fn open_agent(model: &Entity<Model>, task: Option<String>, cx: &mut App) {

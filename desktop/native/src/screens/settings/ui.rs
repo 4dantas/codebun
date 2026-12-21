@@ -1,6 +1,6 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -10,9 +10,9 @@ use crate::host::model::{Model, ModelEvent};
 use crate::design::theme::Theme;
 
 pub(crate) use crate::design::art::engine_mark as engine;
-pub(crate) use crate::screens::extensions::ui::{icon_button as icon_action, info_hint};
+pub(crate) use crate::screens::extensions::ui::{icon_button as icon_action, info_hint, wrapped_tooltip};
 
-pub(crate) use crate::design::kit::{panel, panel_header, small_button as button};
+pub(crate) use crate::design::kit::{badge, icon_badge, panel, panel_header, small_button as button};
 
 pub(crate) fn row(label: impl Into<SharedString>, description: Option<SharedString>, theme: &Theme) -> Div {
     div()
@@ -38,45 +38,24 @@ pub(crate) fn row(label: impl Into<SharedString>, description: Option<SharedStri
         )
 }
 
-const BADGE_TINT: f32 = 0.15;
-const BADGE_MINIMUM_CONTRAST: f32 = 4.5;
-const BADGE_COLOR_STEPS: u8 = 20;
-
-fn relative_luminance(color: Hsla) -> f32 {
-    let color = color.to_rgb();
-    let linear = |channel: f32| if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) };
-    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
-}
-
-fn contrast_ratio(first: Hsla, second: Hsla) -> f32 {
-    let (first, second) = (relative_luminance(first), relative_luminance(second));
-    (first.max(second) + 0.05) / (first.min(second) + 0.05)
-}
-
-fn badge_ink(color: Hsla, background: Hsla, theme: &Theme) -> Hsla {
-    let painted_background = theme.surface.blend(background);
-    if contrast_ratio(color, painted_background) >= BADGE_MINIMUM_CONTRAST {
-        return color;
-    }
-    (1..=BADGE_COLOR_STEPS)
-        .map(|step| color.blend(theme.fg.opacity(f32::from(step) / f32::from(BADGE_COLOR_STEPS))))
-        .find(|ink| contrast_ratio(*ink, painted_background) >= BADGE_MINIMUM_CONTRAST)
-        .unwrap_or(theme.fg)
-}
-
-pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
-    let background = if color == theme.muted { theme.raised } else { color.opacity(BADGE_TINT) };
-    kit::badge_pill(badge_ink(color, background, theme), background, theme)
-        .line_height(theme.text_xs.line)
-        .child(text.into())
-}
-
 pub(crate) fn mono(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(text.into())
 }
 
+const NOTE_ICON_SPACING: Pixels = px(6.);
+const NOTE_ICON_BASELINE_OFFSET: Pixels = px(2.);
+
 pub(crate) fn note(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.subtle).child(text.into())
+}
+
+pub(crate) fn note_with_icon(icon_name: &str, text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(NOTE_ICON_SPACING)
+        .child(kit::icon(icon_name, theme.icon.sm, color).mt(NOTE_ICON_BASELINE_OFFSET))
+        .child(note(text, theme).flex_1().min_w_0().text_color(color))
 }
 
 pub(crate) fn skeleton(height: f32, theme: &Theme) -> Div {
@@ -85,6 +64,10 @@ pub(crate) fn skeleton(height: f32, theme: &Theme) -> Div {
 
 pub(crate) fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     button(id, label).primary()
+}
+
+pub(crate) fn button_with_icon(id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>) -> Button {
+    button(id, label).icon(Icon::default().path(kit::icon_path(icon_name)))
 }
 
 pub(crate) type Pick<V> = std::rc::Rc<dyn Fn(&mut V, SharedString, &mut Window, &mut Context<V>)>;
@@ -110,7 +93,7 @@ pub(crate) fn segmented<V: 'static>(
             .h(theme.control.xs)
             .flex()
             .items_center()
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .text_size(theme.text_sm.size)
             .map(|button| match is_selected {
                 true => button.bg(theme.active).text_color(theme.fg),
@@ -119,7 +102,18 @@ pub(crate) fn segmented<V: 'static>(
             .on_click(cx.listener(move |view, _, window, cx| on_pick(view, option_key.clone(), window, cx)))
             .child(label)
     });
-    kit::segmented_track(theme.raised).children(buttons)
+    kit::segmented_track(theme.raised, &theme).children(buttons)
+}
+
+pub(crate) fn language_picker<V: 'static>(model: &Entity<Model>, locale: &str, cx: &mut Context<V>) -> impl IntoElement + use<V> {
+    let model = model.clone();
+    let languages = crate::design::i18n::LANGUAGES.into_iter()
+        .map(|(code, name)| (code.into(), name.into()))
+        .collect();
+    let on_pick = pick_handler(move |_, language, window, cx| {
+        run(&model, "setLocale", serde_json::json!({"locale": language.as_ref()}), window, cx);
+    });
+    select("language", languages, locale, false, on_pick, cx)
 }
 
 pub(crate) fn select<V: 'static>(
@@ -136,9 +130,7 @@ pub(crate) fn select<V: 'static>(
         .map(|(_, label)| label.clone());
     let selected_key = selected_key.to_owned();
     let weak_view = cx.entity().downgrade();
-    Button::new(id)
-        .small()
-        .label(selected_label.unwrap_or_default())
+    kit::small_button(id, selected_label.unwrap_or_default())
         .dropdown_caret(true)
         .disabled(is_disabled)
         .dropdown_menu(move |menu: PopupMenu, _, _| {
@@ -176,7 +168,7 @@ pub(crate) fn stepper<V: 'static>(
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .child(kit::icon(icon_name, theme.icon.xs, color))
             .when(!is_disabled, |button| {
                 button
@@ -197,7 +189,7 @@ pub(crate) fn stepper<V: 'static>(
         .flex_shrink_0()
         .items_center()
         .gap(px(2.))
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .border_1()
         .border_color(theme.line)
         .px(px(2.))
@@ -266,22 +258,5 @@ mod tests {
         assert_eq!(format_stepper_value(1.05, "en"), "1.05");
         assert_eq!(format_stepper_value(1.05, "pt"), "1,05");
         assert_eq!(format_stepper_value(0.8, "pt"), "0,8");
-    }
-}
-
-#[cfg(test)]
-mod badge_tests {
-    use super::{BADGE_MINIMUM_CONTRAST, BADGE_TINT, Theme, badge_ink, contrast_ratio};
-    use gpui_kit::{Hsla, black, rgb, white};
-
-    #[test]
-    fn pale_badge_ink_reaches_the_minimum_contrast_on_its_tinted_surface() {
-        let theme = Theme { surface: white(), fg: black(), ..Theme::default() };
-        for color in [Hsla::from(rgb(0xd2630c)), Hsla::from(rgb(0x2d8a22))] {
-            let background = color.opacity(BADGE_TINT);
-            let surface = theme.surface.blend(background);
-            assert!(contrast_ratio(color, surface) < BADGE_MINIMUM_CONTRAST);
-            assert!(contrast_ratio(badge_ink(color, background, &theme), surface) >= BADGE_MINIMUM_CONTRAST);
-        }
     }
 }

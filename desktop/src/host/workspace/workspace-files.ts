@@ -1,3 +1,5 @@
+import { listMachines, executionPolicy } from "../execution/preferences";
+import { terminalScope } from "../sessions/machine-workspace";
 import { randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -37,13 +39,15 @@ import {
   documentAttachment,
   documentBytes,
   isTextDocument,
-  readDocumentText,
 } from "../documents";
+import { localizeFileError } from "../../../../src/adapters/workspace/file-errors";
 import { FileHistory, historyTarget } from "./file-history";
 import { copyEntry } from "./file-operations";
 import { resolveGeneratedImage, resolveWorkspaceFilePath } from "./file-resolve";
 import {
   mentionAttachment,
+  machineMentionSources,
+  machineMentionText,
   conversationMentionText,
   terminalMentionText,
 } from "./mentions";
@@ -69,6 +73,7 @@ const grantedFilesKey = "desktop:granted-files";
 const maxAttachmentBytes = 25 * 1024 * 1024;
 const fileListCacheMs = 15_000;
 const maximumGrantedPaths = 200;
+const fileOutsideProjectCode = "FILE_OUTSIDE_PROJECT";
 
 type WorkspacePathKind = "files" | "mentionPaths";
 
@@ -152,7 +157,8 @@ export class WorkspaceFiles {
         .conversation.workspace.folders.some(
           (root) => target === root.path || target.startsWith(root.path + sep),
         ) || this.grantedPaths().has(target);
-    if (!isAllowed) throw new Error(t("composer.invalidPath"));
+    if (!isAllowed)
+      throw Object.assign(new Error(t("composer.invalidPath")), { code: fileOutsideProjectCode });
     return target;
   }
 
@@ -264,7 +270,9 @@ export class WorkspaceFiles {
     const handler = this.handlers[command] as (
       commandInput: unknown,
     ) => unknown;
-    return Promise.resolve().then(() => handler(commandInput));
+    return Promise.resolve().then(() => handler(commandInput)).catch((error) => {
+      throw localizeFileError(error, this.host.locale());
+    });
   }
 
   private taskWorktrees() {
@@ -291,7 +299,7 @@ export class WorkspaceFiles {
     fileList: ({ path }) => listDirectory(this.inside(path)),
     fileRead: async ({ path, metadataOnly }) =>
       readPreview((await resolveGeneratedImage(path)) ?? this.inside(path), metadataOnly ? 0 : undefined),
-    fileSave: ({ path, text, expectedMtimeMs, expectedText }) => {
+    fileSave: ({ path, text, expectedMtimeMs, expectedText, format }) => {
       const { file, workspaceId, history, isAllowed } =
         this.fileHistoryAccess(path);
       return history.save(
@@ -300,7 +308,7 @@ export class WorkspaceFiles {
         text,
         expectedMtimeMs,
         isAllowed,
-        expectedText,
+        { expectedText, format: format ?? undefined },
       );
     },
     fileHistoryList: async ({ path }) => {
@@ -355,8 +363,7 @@ export class WorkspaceFiles {
               ? maxAttachmentBytes
               : undefined,
           ),
-    extractDocumentText: ({ path }) => readDocumentText(this.inside(path)),
-    fileSaveAs: async ({ sourcePath, text, suggestedName }) => {
+    fileSaveAs: async ({ sourcePath, text, suggestedName, format }) => {
       const {
         file: source,
         workspaceId,
@@ -375,6 +382,7 @@ export class WorkspaceFiles {
         workspaceId,
         join(destination, name),
         text,
+        { source, format: format ?? undefined },
       );
       this.grantFileAccess([savedCopy.path]);
       this.invalidate();
@@ -431,9 +439,10 @@ export class WorkspaceFiles {
     mentionSources: () => {
       const { store, conversation } = this.host.core();
       return {
+        machines: machineMentionSources(listMachines()),
         terminals: this.host
           .terminals()
-          .list(conversation.workspace.id)
+          .list(terminalScope(conversation.workspace))
           .filter((candidate) => isMentionableTerminal(candidate))
           .map(({ id, title }) => ({ id, title })),
         sessions: store
@@ -447,10 +456,15 @@ export class WorkspaceFiles {
       const { store, conversation } = this.host.core();
       const createAttachment = (text: string) =>
         mentionAttachment(randomUUID(), kind, text);
+      if (kind === "machine") {
+        const machine = listMachines().find((candidate) => candidate.id === id);
+        if (!machine) throw new Error(t("mentions.machineGone"));
+        return createAttachment(machineMentionText(machine, executionPolicy(this.host.core())));
+      }
       if (kind === "terminal") {
         const terminal = this.host
           .terminals()
-          .list(conversation.workspace.id)
+          .list(terminalScope(conversation.workspace))
           .find(
             (candidate) =>
               candidate.id === id && isMentionableTerminal(candidate),

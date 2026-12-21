@@ -87,6 +87,12 @@ pub(crate) fn plain_tooltip(text: impl Into<gpui_kit::component::text::Text> + C
     move |window, cx| themed_tooltip(Tooltip::new(text.clone()), cx).build(window, cx)
 }
 
+pub(crate) fn path_tooltip(path: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    const MAX_PATH_WIDTH: Pixels = px(420.);
+    let path = crate::design::format::abbreviate_home(&path);
+    move |window, cx| themed_tooltip(Tooltip::new(path.clone()), cx).max_w(MAX_PATH_WIDTH).build(window, cx)
+}
+
 fn themed_tooltip(tooltip: Tooltip, cx: &App) -> Tooltip {
     let theme = Theme::global(cx);
     tooltip.bg(theme.overlay).text_color(theme.fg).border_color(theme.line).text_size(theme.text_sm.size)

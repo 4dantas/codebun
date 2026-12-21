@@ -41,7 +41,7 @@ pub fn format_integer(value: f64, locale: &str) -> String {
 pub fn usd_with_adaptive_precision(value: f64, locale: &str) -> String {
     let value = if value.is_finite() && value > 0. { value } else { 0. };
     let digits = if value > 0. && value < 0.01 { 4 } else { 2 };
-    if matches!(locale, "es" | "fr") {
+    if matches!(locale, "es" | "fr" | "de") {
         return crate::design::format::usd(value, locale, digits);
     }
     let amount = format_grouped_number(value, locale, digits, digits);
@@ -77,6 +77,7 @@ pub fn format_rounded_duration(milliseconds: f64) -> String {
 pub fn format_short_day(day: &str, locale: &str) -> String {
     let mut month_and_day = day.get(..10).unwrap_or_default().split('-').skip(1);
     match (month_and_day.next(), month_and_day.next()) {
+        (Some(month), Some(date)) if locale == "de" => format!("{date}.{month}."),
         (Some(month), Some(date)) if locale != "en" => format!("{date}/{month}"),
         (Some(month), Some(date)) => format!("{month}/{date}"),
         _ => String::new(),

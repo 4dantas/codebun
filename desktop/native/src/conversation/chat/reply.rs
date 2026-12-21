@@ -49,14 +49,20 @@ fn metric_labels(reply: &Value, locale: &str) -> Vec<String> {
     labels
 }
 
+fn ending_label(reply: &Value, locale: &str) -> Option<&'static str> {
+    if reply["failed"] == true {
+        Some(pick(locale, "Falhou", "Failed"))
+    } else {
+        (reply["interrupted"] == true).then(|| pick(locale, "Resposta interrompida", "Interrupted reply"))
+    }
+}
+
 pub(super) fn metrics(row: &Message, locale: &str, theme: &Theme) -> Option<Stateful<Div>> {
     let sender = row.sender.as_ref()?;
     let reply = sender.get("reply")?;
-    let interrupted = reply["interrupted"] == true;
-    let label = if interrupted {
-        pick(locale, "Resposta interrompida", "Interrupted reply").to_owned()
-    } else {
-        elapsed(reply["durationMs"].as_u64()?, locale)
+    let (label, color) = match ending_label(reply, locale) {
+        Some(label) => (label.to_owned(), if reply["failed"] == true { theme.error } else { theme.warning }),
+        None => (elapsed(reply["durationMs"].as_u64()?, locale), theme.muted),
     };
     let mut labels = metric_labels(reply, locale);
     if let Some(model) = sender["model"].as_str() {
@@ -64,7 +70,7 @@ pub(super) fn metrics(row: &Message, locale: &str, theme: &Theme) -> Option<Stat
     }
     let mut timing = div()
         .id(("reply-timing", row.id as u64))
-        .text_color(if interrupted { theme.warning } else { theme.muted })
+        .text_color(color)
         .text_size(theme.text_xs.size)
         .line_height(theme.text_xs.line)
         .child(label);
@@ -106,7 +112,7 @@ pub(super) fn tool_action(model: &Entity<Model>, row: &Message, step: &ToolStep,
 
 #[cfg(test)]
 mod tests {
-    use super::{ToolState, measured_duration, metric_labels};
+    use super::{ToolState, ending_label, measured_duration, metric_labels};
     use crate::conversation::chat::blocks::parse_step;
     use serde_json::json;
 
@@ -116,6 +122,13 @@ mod tests {
         assert_eq!(measured_duration(&step, ToolState::Done, "pt").as_deref(), Some("80 ms"));
         assert_eq!(measured_duration(&step, ToolState::Running, "en"), None);
         assert_eq!(measured_duration(&parse_step("legacy"), ToolState::Done, "pt"), None);
+    }
+
+    #[test]
+    fn a_failed_reply_is_told_apart_from_an_interrupted_one() {
+        assert_eq!(ending_label(&json!({"failed":true}), "pt"), Some("Falhou"));
+        assert_eq!(ending_label(&json!({"interrupted":true}), "pt"), Some("Resposta interrompida"));
+        assert_eq!(ending_label(&json!({"durationMs":10}), "pt"), None);
     }
 
     #[test]

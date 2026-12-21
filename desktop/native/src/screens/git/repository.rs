@@ -7,11 +7,15 @@ pub fn parse_nullable<T: serde::de::DeserializeOwned>(response: Value) -> Result
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Change {
     pub path: String,
     pub index: String,
     pub worktree: String,
     pub conflict: bool,
+    pub kind: Option<ChangeKind>,
+    #[serde(default)]
+    pub has_submodule_commit_change: bool,
 }
 
 impl Change {
@@ -25,8 +29,37 @@ impl Change {
         if is_staged_group { self.is_staged() } else { self.is_unstaged() }
     }
 
+    pub fn can_stage(&self) -> bool {
+        match self.kind {
+            Some(ChangeKind::NestedRepository) => false,
+            Some(ChangeKind::Submodule) => self.has_submodule_commit_change || self.conflict,
+            None => true,
+        }
+    }
+
+    pub fn can_discard(&self) -> bool {
+        !self.conflict && self.kind.is_none()
+    }
+
     pub fn file_name_and_directory(&self) -> (&str, Option<&str>) {
-        self.path.rsplit_once('/').map_or((&self.path, None), |(directory, name)| (name, Some(directory)))
+        let path = self.path.trim_end_matches('/');
+        path.rsplit_once('/').map_or((path, None), |(directory, name)| (name, Some(directory)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    NestedRepository,
+    Submodule,
+}
+
+impl ChangeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NestedRepository => "nestedRepository",
+            Self::Submodule => "submodule",
+        }
     }
 }
 
@@ -59,6 +92,10 @@ pub struct Status {
     pub branch: String,
     pub head: Option<String>,
     pub changes: Vec<Change>,
+    pub operation: Option<Operation>,
+    pub tracking: Option<Tracking>,
+    pub can_publish: bool,
+    #[serde(rename = "hasGitHubCli")]
     pub has_github_cli: bool,
     pub ai_session: Option<AiSession>,
 }
@@ -73,8 +110,38 @@ impl Status {
     }
 
     pub(super) fn has_committable_changes(&self, is_amending: bool) -> bool {
-        is_amending || self.changes.iter().any(Change::is_staged)
+        match self.operation {
+            Some(Operation::Merge) => !is_amending,
+            Some(_) => false,
+            None => is_amending || self.changes.iter().any(Change::is_staged),
+        }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Operation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl Operation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Merge => "mergeInProgress",
+            Self::Rebase => "rebaseInProgress",
+            Self::CherryPick => "cherryPickInProgress",
+            Self::Revert => "revertInProgress",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Tracking {
+    pub ahead: u64,
+    pub behind: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -86,9 +153,12 @@ pub struct RepositorySummary {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Patch {
     pub patch: String,
     pub hunks: Vec<String>,
+    #[serde(default)]
+    pub is_too_large: bool,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +217,36 @@ pub struct PullRequest {
 pub struct Check {
     pub name: String,
     pub state: String,
+    #[serde(default)]
+    pub link: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RawLineKind {
+    Added,
+    Removed,
+    HunkHeader,
+    Other,
+}
+
+pub(super) fn raw_diff_line_kinds(patch: &str) -> impl Iterator<Item = (&str, RawLineKind)> {
+    let mut marker_columns = 0;
+    patch.lines().map(move |line| {
+        if line.starts_with("diff ") {
+            marker_columns = 0;
+        }
+        if line.starts_with("@@") {
+            marker_columns = line.chars().take_while(|&mark| mark == '@').count().saturating_sub(1);
+            return (line, RawLineKind::HunkHeader);
+        }
+        let markers = line.get(..marker_columns).unwrap_or_default();
+        let kind = match () {
+            () if markers.contains('+') => RawLineKind::Added,
+            () if markers.contains('-') => RawLineKind::Removed,
+            () => RawLineKind::Other,
+        };
+        (line, kind)
+    })
 }
 
 #[derive(Clone, Debug, Deserialize)]

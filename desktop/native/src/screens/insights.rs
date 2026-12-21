@@ -13,6 +13,7 @@ use crate::design::kit;
 use crate::host::model::Model;
 use crate::conversation::session_analysis::ShowAnalysisMessage;
 use crate::design::theme::Theme;
+use crate::screens::orchestrator::model::state_style;
 
 const PHASES: [(&str, &str, &str); 5] = [
     ("planning", "Planejando", "Planning"),
@@ -118,7 +119,7 @@ impl Insights {
         if total <= 0. {
             return art::empty_state(Art::Sessions, pick(locale, "Sem atividade para analisar.", "No activity to analyze."), None, false, theme).h_auto();
         }
-        let bar = div().flex().w_full().h(px(12.)).overflow_hidden().rounded_full().bg(theme.raised).children(segments.iter().enumerate().map(|(index, segment)| {
+        let bar = div().flex().w_full().h(px(12.)).overflow_hidden().rounded(theme.radius_pill).bg(theme.raised).children(segments.iter().enumerate().map(|(index, segment)| {
             let share = (segment["durationMs"].as_f64().unwrap_or(0.) / total) as f32;
             let phase = segment["phase"].as_str().unwrap_or_default();
             let name = PHASES.iter().find(|(key, ..)| *key == phase).map_or(phase, |(_, pt, en)| pick(locale, pt, en));
@@ -172,11 +173,12 @@ impl Insights {
 
     fn delegate_line(index: usize, task: &Value, locale: &str, theme: &Theme) -> Div {
         let state = task["state"].as_str().unwrap_or_default().to_owned();
+        let other_label = open_state_label(&state, locale);
         let (mark, label, tone) = match state.as_str() {
             "completed" => ("CheckCircle2", pick(locale, "Concluída", "Completed"), theme.success),
             "failed" => ("CircleAlert", pick(locale, "Falhou", "Failed"), theme.error),
             "cancelled" => ("CircleStop", pick(locale, "Cancelada", "Cancelled"), theme.warning),
-            _ => ("CircleDashed", state.as_str(), theme.muted),
+            _ => ("CircleDashed", other_label.as_str(), theme.muted),
         };
         let state_mark = figure(("delegate-state", index), label, String::new(), kit::icon(mark, theme.icon.sm, tone));
         let name = task["name"].as_str().or(task["id"].as_str()).unwrap_or_default().to_owned();
@@ -401,10 +403,35 @@ pub fn open(model: Entity<Model>, id: String, on_show: Option<ShowAnalysisMessag
     });
 }
 
+fn open_state_label(state: &str, locale: &str) -> String {
+    let (_, portuguese, english) = state_style(state);
+    let label = pick(locale, portuguese, english);
+    let mut letters = label.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{phase_totals, problem_text};
+    use super::{open_state_label, phase_totals, problem_text};
     use serde_json::json;
+
+    #[test]
+    fn names_states_that_have_no_dedicated_mark() {
+        assert_eq!(open_state_label("running", "pt"), "Trabalhando");
+        assert_eq!(open_state_label("queued", "en"), "Queued");
+    }
+
+    #[test]
+    fn translates_live_state_labels_to_spanish_and_french() {
+        for (state, spanish, french) in [
+            ("starting", "Iniciando", "Démarrage"),
+            ("waiting", "Esperando", "En attente"),
+            ("cancelling", "Deteniendo", "Arrêt en cours"),
+        ] {
+            assert_eq!(open_state_label(state, "es"), spanish);
+            assert_eq!(open_state_label(state, "fr"), french);
+        }
+    }
 
     #[test]
     fn totals_phases_in_legend_order_and_fills_problem_texts() {

@@ -31,6 +31,12 @@ async function readSecretsFile(): Promise<Record<string, string>> {
   }
 }
 
+export async function secretNamesInFile(accountPrefix: string) {
+  return Object.keys(await readSecretsFile())
+    .filter((account) => account.startsWith(accountPrefix))
+    .map((account) => account.slice(accountPrefix.length));
+}
+
 const fileStore: SecretStore = {
   async read(account) {
     return (await readSecretsFile())[account];
@@ -127,5 +133,7 @@ export function secretStore(): SecretStore {
   return keychain ? keychainWithFileFallback(keychain) : fileStore;
 }
 
+export const mcpSecretPrefix = (serverName: string) => `mcp/${serverName}/`;
+
 export const mcpSecretAccount = (serverName: string, field: "env" | "headers" | "oauth", key: string) =>
-  `mcp/${serverName}/${field}/${key}`;
+  `${mcpSecretPrefix(serverName)}${field}/${key}`;

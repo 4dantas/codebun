@@ -19,13 +19,13 @@ export function startGoal(objective: string, startedAt: Date): GoalState {
   };
 }
 
-export function pauseGoal(goal: GoalState): GoalState {
-  return goal.status === "active" ? { ...goal, status: "paused" } : goal;
+export function pauseGoal(goal: GoalState, pauseReason?: string): GoalState {
+  return goal.status === "active" ? { ...goal, status: "paused", pauseReason } : goal;
 }
 
 export function resumeGoal(goal: GoalState): GoalState {
   if (goal.status === "complete") throw new Error(t("goal.alreadyComplete"));
-  return { ...goal, status: "active" };
+  return { ...goal, status: "active", pauseReason: undefined };
 }
 
 export function setGoalSteps(
@@ -77,6 +77,7 @@ export function goalInstructions(goal?: GoalState): string {
     : "";
   return `CODEBUN GOAL
 Objective: ${goal.objective}
+${goal.budget ? "Budget: " + JSON.stringify(goal.budget) + ". CodeBun checks approved commands before completion. " : ""}
 Status: ${goal.status}${goal.evidence ? "\nLast evidence: " + goal.evidence : ""}${steps}
 Workflow for CodeBun Goal mode:
 1. Readiness check first: evaluate whether you have everything needed before editing or running tasks. If critical requirements, constraints, or user preferences are missing or ambiguous, DO NOT guess or loop — call the CodeBun ask_user tool (or use available discovery/question skills such as superpowers) to clarify before proceeding.

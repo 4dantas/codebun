@@ -1,6 +1,4 @@
 import { readdir, readFile } from "node:fs/promises";
-import { statfsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { killAgentProcessesOf, runningAgentProcesses } from "../../../../src/ports/agent-processes";
 import type { EngineId } from "../../../../src/domain/types";
@@ -14,7 +12,6 @@ import {
   parseStall,
   type AgentUsageReading,
   type HostReading,
-  type VolumeReading,
 } from "./host-pressure";
 
 export const PRESSURE_SAMPLE_INTERVAL_MS = 5000;
@@ -33,7 +30,6 @@ export interface HostPressureMonitorPorts {
   emit(pressure: HostPressure | null): void;
   describeAgent(actorId: string): DescribedAgent | undefined;
   interruptAgent(actorId: string): Promise<void>;
-  workspacePaths(): string[];
   procDirectory?: string;
 }
 
@@ -118,20 +114,7 @@ export class HostPressureMonitor {
       memoryStall: memoryStall ? parseStall(memoryStall) : null,
       cpuStall: cpuStall ? parseStall(cpuStall) : null,
       ioStall: ioStall ? parseStall(ioStall) : null,
-      volumes: this.readVolumes(),
     };
-  }
-
-  private readVolumes(): VolumeReading[] {
-    const paths = new Set([tmpdir(), ...this.ports.workspacePaths()]);
-    return [...paths].flatMap((path) => {
-      try {
-        const stats = statfsSync(path);
-        return [{ path, freeBytes: stats.bavail * stats.bsize, totalBytes: stats.blocks * stats.bsize }];
-      } catch {
-        return [];
-      }
-    });
   }
 
   private async readAgentUsage(running: { rootPid: number; actorId: string }[]): Promise<AgentUsageReading[]> {

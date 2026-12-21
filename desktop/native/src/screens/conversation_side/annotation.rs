@@ -58,6 +58,8 @@ impl ChatSide {
     }
 
     pub(super) fn sync_annotations(&mut self, cx: &mut Context<Self>) {
+        let draft = self.composer.clone();
+        whiteboard::forget_sent_attachments(&self.model.clone(), |id, cx| draft.read(cx).attachment(id).is_some(), cx);
         let composer = self.composer.read(cx);
         let mut did_finish_save = false;
         let count = self.annotations.len();

@@ -80,6 +80,9 @@ impl Explorer {
                 if to == path {
                     return;
                 }
+                if let Some(draft) = self.draft_under(&to) {
+                    return self.toast(fill(text::unsaved_first(ui_locale), &[("name", basename(&draft))]), true, window, cx);
+                }
                 ("fileRename", json!({ "from": path, "to": to }), to)
             }
             Editing::File | Editing::Folder => {
@@ -96,7 +99,7 @@ impl Explorer {
                         this.cursor = Some(to.clone());
                         match kind {
                             Editing::Rename => cx.emit(ExplorerEvent::Moved { from: path, to }),
-                            Editing::File => cx.emit(ExplorerEvent::Open { path: to, preview: false }),
+                            Editing::File => cx.emit(ExplorerEvent::Open { path: to, preview: false, focus_editor: true }),
                             Editing::Folder => this.expand(&[to], true, cx),
                         }
                     }
@@ -190,7 +193,7 @@ async fn run_transfer(
 ) -> (Vec<(String, String)>, Option<String>) {
     let mut done = Vec::new();
     for (from, to) in steps {
-        let unsaved = this.update(cx, |this, _| if cut { this.unsaved_under(&from) } else { None }).ok().flatten();
+        let unsaved = this.update(cx, |this, _| if cut { this.unsaved_under(&from).or_else(|| this.draft_under(&to)) } else { None }).ok().flatten();
         if let Some(open) = unsaved {
             return (done, Some(fill(text::unsaved_first(ui_locale), &[("name", basename(&open))])));
         }

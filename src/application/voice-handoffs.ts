@@ -27,6 +27,7 @@ export {
   lastRow,
   openCall,
   recordDictation,
+  requestCallEnd,
 } from "./call-session";
 
 export interface VoiceHandoffsContext {
@@ -174,7 +175,7 @@ export function askPrincipal(
     }, settleRejectedRequest);
   return {
     state: willQueue ? "queued behind what the main session is doing" : "started",
-    note: "You will be told when the main session finishes it. Do not wait. Now tell the person, in a few words of your own, that it was passed on and they can keep talking.",
+    note: "You will be told when the main session finishes it. Do not wait. If the caller signed off, call end_call now. Briefly confirm the handoff in your reply.",
   };
 }
 
@@ -201,6 +202,6 @@ export function askDelegate(
   handoff(coordinator, id, "queued", { title: request, target: attendant.callTarget });
   return {
     state: "queued for the delegate's next turn",
-    note: "You will be told what it answers. Do not wait. Now tell the person, in a few words of your own, that it was passed on and they can keep talking.",
+    note: "You will be told what it answers. Do not wait. If the caller signed off, call end_call now. Briefly confirm the handoff in your reply.",
   };
 }

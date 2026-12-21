@@ -1,10 +1,10 @@
 # CodeBun
 
-> CodeBun is a lightweight native workspace for cross-agent orchestration: parallel Git worktrees, independent diff review (preferring another eligible engine), smart routing, and backed-up three-way merges.
+> CodeBun is a native desktop IDE for coordinating coding agents. A lead agent assigns work in separate Git worktrees and checks the results with an independent reviewer.
 
-Runs your installed local agent CLIs (Codex, Claude Code, Antigravity, Cursor) and optional ACP Registry agents under your existing accounts—no proxy, no markup. Extensible to new agents.
+CodeBun runs local agent CLIs under your existing accounts. It connects to Codex, Claude Code, Antigravity, Cursor, OpenCode and agents from the ACP Registry.
 
-Bun orchestrates sessions, SQLite, MCP tools and worktrees; Rust renders the native desktop interface. The desktop release is available for Linux x64.
+Rust renders the desktop interface. Bun coordinates sessions, tools and worktrees. SQLite stores session state locally. Use trusted repositories because worktrees separate file edits but shell commands can still affect the host.
 
 ## Reference
 

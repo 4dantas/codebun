@@ -312,3 +312,46 @@ test("a steer refused while the turn still runs goes next, without a second chat
     await harness.cleanup();
   }
 });
+
+test("a queued message whose turn fails after being recorded is not recorded again on resume", async () => {
+  const harness = await setup();
+  try {
+    harness.core.queuedMessages.push({ id: "pending", text: "Only once" });
+    const failing = harness.core.resumeQueue();
+    await until(() => !!harness.adapters.codex.sessions[0]?.wait);
+    harness.adapters.codex.sessions[0]!.wait!.reject(new Error("The agent process exited"));
+    await failing;
+    expect(harness.core.queuePaused).toBe(true);
+    expect(harness.core.queuedMessages.map((row) => row.text)).toEqual(["Only once"]);
+    expect(harness.adapters.codex.sessions).toHaveLength(1);
+    harness.adapters.codex.hold = false;
+    await harness.core.resumeQueue();
+    expect(harness.adapters.codex.sessions[1]!.prompts[0]).toContain("Only once");
+    expect(userRows(harness.core)).toEqual(["Only once"]);
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("a later queued message whose turn fails goes back to the queue instead of being skipped", async () => {
+  const harness = await setup();
+  try {
+    harness.core.queuedMessages.push({ id: "a", text: "First" }, { id: "b", text: "Second" }, { id: "c", text: "Third" });
+    const running = harness.core.resumeQueue();
+    const session = () => harness.adapters.codex.sessions[0];
+    await until(() => session()?.prompts.length === 1 && !!session()?.wait);
+    session()!.wait!.resolve({ status: "completed", text: "done" });
+    await until(() => session()?.prompts.length === 2);
+    session()!.wait!.reject(new Error("The agent process exited"));
+    await running;
+    expect(harness.core.queuePaused).toBe(true);
+    expect(harness.core.queuedMessages.map((row) => row.text)).toEqual(["Second", "Third"]);
+    harness.adapters.codex.hold = false;
+    await harness.core.resumeQueue();
+    expect(userRows(harness.core)).toEqual(["First", "Second", "Third"]);
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});

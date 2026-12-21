@@ -313,3 +313,16 @@ test("workspace search ranks names over paths and references split back into chi
     "Arquivos de referência (leia conforme necessário):\nnão é lista";
   expect(splitReferences(quoted)).toEqual({ text: quoted, files: [] });
 });
+
+test("an ACP command that only arrives in a later update replaces the shell's name", () => {
+  const emitted: unknown[] = [];
+  const receive = acpUpdateListener("Cursor", { emit: (event: unknown) => emitted.push(event) } as never, new AcpSessionState());
+  const update = (fields: object) => receive("session/update", { update: { toolCallId: "call-1", ...fields } });
+  update({ sessionUpdate: "tool_call", kind: "execute", title: "bash", rawInput: {} });
+  update({ sessionUpdate: "tool_call_update", title: null, rawInput: { command: "bun test" } });
+  expect(emitted.at(-1)).toMatchObject({ kind: "run", target: "bun test" });
+  update({ sessionUpdate: "tool_call_update", status: "cancelled", rawInput: {} });
+  expect(emitted.at(-1)).toMatchObject({ kind: "run", target: "bun test", state: "cancelled" });
+  update({ sessionUpdate: "tool_call_update", kind: "execute", title: "bash" });
+  expect(emitted.at(-1)).not.toMatchObject({ target: "bun test" });
+});

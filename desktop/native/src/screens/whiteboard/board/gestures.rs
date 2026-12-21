@@ -5,6 +5,23 @@ use crate::screens::whiteboard::geometry::{self, Frame, Handle, ScenePoint};
 use crate::screens::whiteboard::ops::{Order, locked};
 use crate::screens::whiteboard::scene::{self, Scene};
 
+pub(super) fn constrain_drawing(tool: Tool, start: ScenePoint, pointer: ScenePoint) -> ScenePoint {
+    let (delta_x, delta_y) = (pointer.0 - start.0, pointer.1 - start.1);
+    match tool {
+        Tool::Rectangle | Tool::Diamond | Tool::Ellipse => {
+            let side = delta_x.abs().max(delta_y.abs());
+            (start.0 + side.copysign(delta_x), start.1 + side.copysign(delta_y))
+        }
+        Tool::Arrow | Tool::Line => {
+            let step = std::f64::consts::FRAC_PI_4;
+            let angle = (delta_y.atan2(delta_x) / step).round() * step;
+            let length = delta_x.hypot(delta_y);
+            (start.0 + angle.cos() * length, start.1 + angle.sin() * length)
+        }
+        _ => pointer,
+    }
+}
+
 impl Board {
     pub(super) fn down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_playback(cx);
@@ -128,7 +145,12 @@ impl Board {
             }
             Drag::Create(index) => {
                 let index = *index;
-                self.scene.stretch_to_pointer(index, pointer.0, pointer.1);
+                let endpoint = if shift {
+                    constrain_drawing(self.tool, bounds_origin(&self.scene.elements[index]), pointer)
+                } else {
+                    pointer
+                };
+                self.scene.stretch_to_pointer(index, endpoint.0, endpoint.1);
                 self.changed(cx);
             }
             Drag::Erase(erased) => self.erase_at(pointer, erased, cx),
@@ -209,7 +231,7 @@ impl Board {
                         self.bind_dropped_end(index, 1);
                         self.scene.reroute(index);
                     }
-                    if self.tool != Tool::Pen {
+                    if self.tool != Tool::Pen && !self.keep_drawing {
                         self.tool = Tool::Select;
                     } else {
                         self.selection.clear();
@@ -292,7 +314,10 @@ impl Board {
                 let anchor = geometry::center(&self.scene.elements[self.selection_without_bound_labels()[0]]);
                 self.begin_text_edit_at(anchor, window, cx);
             }
-            "escape" if self.compact_style_open => self.compact_style_open = false,
+            "escape" if self.compact_style_open => {
+                self.compact_style_open = false;
+                cx.notify();
+            }
             "escape" => {
                 if self.selection.is_empty() && self.tool == Tool::Select {
                     return;
@@ -303,10 +328,10 @@ impl Board {
             }
             "=" | "+" if has_command_modifier => self.zoom_at(1.25, self.center(), cx),
             "-" if has_command_modifier => self.zoom_at(0.8, self.center(), cx),
-            key if !has_command_modifier && !keys.modifiers.alt => {
+            "q" if !has_command_modifier && !keys.modifiers.alt => self.toggle_repeated_drawing(cx),
+            key if !has_command_modifier && !keys.modifiers.alt && self.drag.is_none() => {
                 let Some(tool) = Tool::by_key(key) else { return };
-                self.tool = tool;
-                cx.notify();
+                self.choose_tool(tool, cx);
             }
             _ => return,
         }

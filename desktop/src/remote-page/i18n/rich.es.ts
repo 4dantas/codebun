@@ -19,7 +19,7 @@ export const es: Record<keyof typeof pt, string> = {
   "rich.tableEmpty": "No se han encontrado filas",
   "rich.sortColumn": "Ordenar por {column}",
   "rich.tableChart": "Ver gráfico de barras",
-  "rich.exploreJson": "Explora JSON",
+  "rich.exploreJson": "Explorar JSON",
   "rich.jsonEntry": "{count} elemento",
   "rich.jsonEntries": "{count} elementos",
   "rich.showMoreJson": "Mostrar más elementos",

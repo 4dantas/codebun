@@ -1,3 +1,4 @@
+import { kokoroDirectory, hasKokoro } from "./voice-installation";
 import { startDictation, type DictationOptions } from "./voice-dictation";
 import type { AudioWorkers } from "./voice-process";
 import { stopRecognition } from "./voice-recognition";
@@ -14,6 +15,8 @@ export {
 export {
   installParts,
   installVoice,
+  recognitionInstalled,
+  kokoroState,
   voiceDownloadSize,
   voiceInstalled,
   voiceSupported,
@@ -75,13 +78,12 @@ export function createVoiceAudio(
       language = readSpokenLanguage(),
       overrides?: SpeechOptions,
     ) => {
-      const { speaker, speed } = readVoiceSettings();
+      const { speaker } = readVoiceSettings();
       return speak(
         text,
         language,
         {
           speaker: overrides?.speaker ?? speaker,
-          speed: overrides?.speed ?? speed,
           onPiece: overrides?.onPiece,
           playAfter: overrides?.playAfter,
           useCallIntonation: overrides?.useCallIntonation,
@@ -89,7 +91,9 @@ export function createVoiceAudio(
         workers,
       );
     },
-    warmSpeech: (hold?: boolean) => warmSpeech(hold, workers),
+    warmSpeech: (hold?: boolean) => {
+      warmSpeech(hold, workers, hasKokoro(readSpokenLanguage()) ? kokoroDirectory() : undefined);
+    },
     stopSpeechEngine: () => stopSpeechEngine(workers),
   };
 }

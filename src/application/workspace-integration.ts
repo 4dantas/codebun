@@ -1,3 +1,4 @@
+import { integrationBlocker } from "./delivery-eligibility";
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/core";
 import { type TaskKind, type Tier } from "../domain/models/types";
@@ -25,6 +26,10 @@ export interface WorkspaceIntegrationContext {
   requireActor: (actorId: string) => Actor;
   readonly main: Actor;
   readonly tasks: Task[];
+  readonly reviewDeliveries: boolean;
+  readonly integrationSignal: AbortSignal;
+  readonly reviewsStarting: Set<string>;
+  remotePrincipal(): boolean;
   readonly reviews: Map<string, string>;
   latestReview: (reviewTarget: string, rootId?: string) => Task;
   restoring: boolean;
@@ -84,6 +89,10 @@ type ReviewProgress =
   | { reviewing: boolean; findings: ReviewFinding[] };
 
 type DeliveryReview = {
+  outcome?: Task["outcome"];
+  integrationError?: string;
+  evidence?: string[];
+  history?: Task["history"];
   task: string;
   revision: string;
   result: string | undefined;
@@ -109,6 +118,10 @@ export function review(
   return {
     task: task.id,
     revision: task.changeSet.resultCommit,
+    outcome: task.outcome,
+    integrationError: task.changeSet.error,
+    history: task.history,
+    evidence: task.changeSet.evidence,
     result: task.result,
     diff: task.changeSet.patch,
     repository: task.changeSet.repository,
@@ -186,10 +199,31 @@ async function incorporateReviewedChange(
   changeSet: ChangeSet,
   revision: string,
 ): Promise<ChangeSet> {
-  const applyChanges = coordinator.changes.apply(changeSet, revision, `${task.id}:${revision}`);
+  function verifyEligibility() {
+    coordinator.integrationSignal.throwIfAborted();
+    if (coordinator.conversation.mode === "plan") throw new Error(t("core.applyNotInPlan"));
+    if (coordinator.reviewsStarting.has(`${task.rootId}:${task.id}`)) throw new Error(t("review.running"));
+    if (coordinator.reviews.get(task.id) !== revision || task.changeSet?.resultCommit !== revision)
+      throw new Error(t("core.reviewBeforeApply"));
+    const blocker = integrationBlocker(task, coordinator.latestReview(task.id), coordinator.reviewDeliveries);
+    if (blocker) throw new Error(blocker);
+  }
+  verifyEligibility();
+  const started = performance.now();
+  const applyChanges = coordinator.changes.apply(changeSet, revision, `${task.id}:${revision}`, {
+    verifyEligibility,
+    signal: coordinator.integrationSignal,
+    remotePrincipal: coordinator.remotePrincipal(),
+  });
   coordinator.applying.add(applyChanges);
   try {
-    task.changeSet = await applyChanges;
+    const integrated = await applyChanges;
+    if (changeSet.status !== "applied") {
+      integrated.integrationMs = (changeSet.integrationMs ?? 0) + Math.round(performance.now() - started);
+      if (integrated.status !== "applied")
+        integrated.integrationFailures = (changeSet.integrationFailures ?? 0) + 1;
+    }
+    task.changeSet = integrated;
   } finally {
     coordinator.applying.delete(applyChanges);
   }
@@ -353,7 +387,7 @@ export async function restoreCheckpoint(
 
 export async function reconcile(
   coordinator: WorkspaceIntegrationContext,
-): Promise<string> {
+): Promise<string | undefined> {
   const lines: string[] = [];
   for (const root of coordinator.conversation.workspace.folders.filter(
     (root) => root.repository,
@@ -361,6 +395,7 @@ export async function reconcile(
     const status = await coordinator.changes.status(root.repository!).catch(() => "");
     lines.push(`${root.name}:\n${status}`);
   }
+  const repositoryLineCount = lines.length;
   for (const task of coordinator.tasks.filter((task) => task.state === "unknown"))
     lines.push(
       t("core.reconcileTask", {
@@ -388,6 +423,7 @@ export async function reconcile(
         files: (operation.before || []).map((file: { path: string }) => file.path).join(", "),
       }),
     );
+  if (coordinator.main.state !== "unknown" && lines.length === repositoryLineCount) return;
   const report = lines.join("\n");
   coordinator.log(coordinator.main, report || t("core.noGitChanges"));
   return report;

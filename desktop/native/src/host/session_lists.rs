@@ -4,7 +4,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::model::{Model, ModelEvent};
-use super::store::{SessionFolder, SessionSummary, project_path};
+use super::store::{SessionFolder, SessionSummary, Store, project_path};
 
 #[derive(Default)]
 pub(super) struct SessionLists {
@@ -23,7 +23,30 @@ impl<Rows> Default for SessionList<Rows> {
     }
 }
 
+impl SessionLists {
+    pub(super) fn remember_departing_project(&mut self, store: &Store, snapshot_delta: &Value) {
+        let Some(destination) = snapshot_delta.pointer("/conversation/workspace/id").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(sessions) = store.sessions_here().filter(|sessions| sessions.workspace_id != destination) else {
+            return;
+        };
+        let path = if sessions.workspace_id == Model::INDEPENDENT_WORKSPACE_ID {
+            Model::INDEPENDENT_SESSIONS_PATH
+        } else if let Some(path) = project_path(&store.snapshot) {
+            path
+        } else {
+            return;
+        };
+        let rows = sessions.list.iter().map(|session| (**session).clone()).collect();
+        self.projects.insert(path.to_owned(), SessionList { rows: Some(Ok(rows)), pending: None });
+    }
+}
+
 impl Model {
+    pub(crate) const INDEPENDENT_WORKSPACE_ID: &'static str = "machine";
+    pub(crate) const INDEPENDENT_SESSIONS_PATH: &'static str = "codebun:machine";
+
     pub(crate) fn project_sessions(&self, path: &str) -> Option<&Result<Vec<SessionSummary>, String>> {
         self.session_lists.projects.get(path)?.rows.as_ref()
     }
@@ -60,7 +83,8 @@ impl Model {
     pub(crate) fn forget_sessions_of_unlisted_projects(&mut self) {
         let listed_paths = &self.store.snapshot["projects"];
         self.session_lists.projects.retain(|path, _| {
-            listed_paths.as_array().is_some_and(|projects| projects.iter().any(|project| project["path"] == path.as_str()))
+            path == Self::INDEPENDENT_SESSIONS_PATH
+                || listed_paths.as_array().is_some_and(|projects| projects.iter().any(|project| project["path"] == path.as_str()))
         });
     }
 
@@ -113,4 +137,35 @@ impl Model {
 
 fn decode_rows<Rows: serde::de::DeserializeOwned>(reply: Result<Value, String>) -> Result<Rows, String> {
     reply.and_then(|answer| serde_json::from_value(answer).map_err(|error| error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::rust_2024::test;
+
+    #[test]
+    fn leaving_a_project_replaces_stale_history_before_the_next_refresh() {
+        let mut store = Store::default();
+        store.ready(json!({
+            "snapshot": {"conversation": {"workspace": {"id": "api", "source": "/api"}}},
+            "sessions": {
+                "workspaceId": "api", "reset": true, "ids": ["new", "working"],
+                "rows": (["working", "new"].map(|id| json!({
+                    "id": id, "title": id, "engine": "codex", "createdAt": "2026-01-01",
+                    "current": id == "new", "heldElsewhere": false
+                })))
+            }
+        })).unwrap();
+        let mut lists = SessionLists::default();
+        lists.projects.insert("/api".to_owned(), SessionList { rows: Some(Ok(vec![])), pending: None });
+        let cached_ids = |lists: &SessionLists| {
+            lists.projects["/api"].rows.as_ref().unwrap().as_ref().unwrap()
+                .iter().map(|session| session.id.clone()).collect::<Vec<_>>()
+        };
+        lists.remember_departing_project(&store, &json!({"conversation": {"workspace": {"id": "api"}}}));
+        assert!(cached_ids(&lists).is_empty());
+        lists.remember_departing_project(&store, &json!({"conversation": {"workspace": {"id": "web"}}}));
+        assert_eq!(cached_ids(&lists), ["new", "working"]);
+    }
 }

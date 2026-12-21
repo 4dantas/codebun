@@ -16,6 +16,10 @@ import type {
   SessionOptions,
 } from "../src/domain/types";
 import { resolveSettings, withTimeout } from "../src/adapters/engines/model-settings";
+import { createCoordinator } from "../src/composition/local-coordinator";
+import { loadWorkspace } from "../src/adapters/workspace/load";
+import { Store } from "../src/adapters/storage/store";
+import { until } from "./helpers";
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
 async function fixture(scenario = "normal") {
   const dir = await mkdtemp(join(tmpdir(), "codebun-native-settings-"));
@@ -652,6 +656,86 @@ test("native model validation and metadata timeouts stay explicit", async () => 
   await expect(withTimeout(new Promise(() => {}), 5)).rejects.toThrow(
     "excedeu",
   );
+});
+
+test("Antigravity receives option ids and write-in answers before the Goal continues", async () => {
+  const harness = await fixture("questions");
+  const core = createCoordinator(new Store(join(harness.dir, "state/db")), await loadWorkspace(harness.dir), harness.adapters);
+  try {
+    await core.switch("antigravity");
+    await core.configure({ mode: "goal" });
+    const sending = core.send("Ask for preferences");
+    await until(() => core.permissions.length === 1);
+    const pending = core.permissions[0]!;
+    expect(core.main.state).toBe("waiting");
+    expect(core.goalStatus()?.turns).toBe(0);
+    expect(pending.questions).toMatchObject([
+      { question: "Color?", options: ["Blue", "Green"], allowsOtherAnswer: true },
+      { question: "Places?", options: ["Paris, France", "Rome"], multiple: true, allowsOtherAnswer: true },
+      { question: "Time?", options: ["Morning"], allowsOtherAnswer: true },
+    ]);
+    core.answer(pending.id, {
+      allow: true,
+      answers: { "Color?": "Green", "Places?": "Paris, France, Rome", "Time?": "After lunch" },
+    });
+    await sending;
+    expect(core.permissions).toHaveLength(0);
+    const messages = (await harness.records()).map((row) => row.message).filter(Boolean);
+    const exchanges = messages.filter((message) => message.method === "session/prompt" || message.id === "native-question");
+    expect(exchanges).toHaveLength(3);
+    expect(exchanges[0].params.prompt[0].text).toContain('ToolName "ask_user"');
+    expect(exchanges[1].result).toEqual({
+      action: "accept",
+      content: { q1: "2", q2: ["1", "2"], q3_other: "After lunch" },
+    });
+    expect(exchanges[2].params.prompt[0].text).toContain("Continue the CodeBun goal");
+  } finally {
+    await core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("Antigravity side questions neither advertise forms nor open interactive dialogs", async () => {
+  const harness = await fixture("questions");
+  let session: NativeSession | undefined;
+  try {
+    session = await harness.adapters.antigravity.open(options(harness.dir, { readOnly: true }), {
+      emit() {},
+      async ask() { throw new Error("Unexpected question in a read-only session"); },
+    });
+    await session.turn("Read-only lookup");
+    const messages = (await harness.records()).map((row) => row.message).filter(Boolean);
+    const handshake = messages.find((message) => message.method === "initialize");
+    expect(handshake.params.clientCapabilities.elicitation).toBeUndefined();
+    expect(messages.find((message) => message.id === "native-question").result.action).toBe("decline");
+  } finally {
+    await session?.close();
+    await harness.cleanup();
+  }
+});
+
+test("Antigravity advertises ACP forms on new and resumed sessions and respects a declined question", async () => {
+  const harness = await fixture("questions");
+  try {
+    for (const resume of [undefined, "existing-session"]) {
+      const session = await harness.adapters.antigravity.open(options(harness.dir, { resume, mode: "goal" }), sink);
+      try {
+        await session.turn("Ask before continuing");
+      } finally {
+        await session.close();
+      }
+    }
+    const messages = (await harness.records()).map((row) => row.message).filter(Boolean);
+    const handshakes = messages.filter((message) => message.method === "initialize");
+    expect(handshakes).toHaveLength(2);
+    for (const handshake of handshakes)
+      expect(handshake.params.clientCapabilities.elicitation).toEqual({ form: {} });
+    const replies = messages.filter((message) => message.id === "native-question");
+    expect(replies).toHaveLength(2);
+    for (const reply of replies) expect(reply.result.action).toBe("decline");
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 test("native MCP elicitation submits the requested field names and preserves negative boolean answers", async () => {

@@ -16,5 +16,7 @@ export interface ConnectionManifest {
 
 export interface AgentConnectionStatus extends ConnectionManifest {
   connected: boolean;
+  accountTag?: string;
+  provider?: EngineId;
   probe?: Probe;
 }

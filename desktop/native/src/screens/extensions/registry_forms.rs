@@ -1,3 +1,4 @@
+use crate::design::i18n::pick;
 use serde_json::{Map, Value, json};
 
 use super::catalog::{flag, text};
@@ -56,6 +57,14 @@ fn parse_arguments(text: &str) -> Result<Vec<String>, McpFormError> {
     Ok(arguments)
 }
 
+fn secret_place_label(is_in_file: bool, locale: &str) -> &'static str {
+    if is_in_file {
+        pick(locale, "Guardado em arquivo local", "Saved in a local file")
+    } else {
+        pick(locale, "Guardado no chaveiro", "Saved in keychain")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct McpForm {
     pub name: String,
@@ -73,6 +82,7 @@ pub struct McpForm {
     pub should_remove_client_secret: bool,
     pub scopes: String,
     pub blanked_keys: Vec<String>,
+    pub secrets_in_file: Vec<String>,
     pub enabled: bool,
     pub preserved_settings: Map<String, Value>,
 }
@@ -95,6 +105,7 @@ impl Default for McpForm {
             should_remove_client_secret: false,
             scopes: String::new(),
             blanked_keys: Vec::new(),
+            secrets_in_file: Vec::new(),
             enabled: true,
             preserved_settings: Map::new(),
         }
@@ -124,6 +135,7 @@ impl McpForm {
             .collect();
         Self {
             is_editing: true,
+            secrets_in_file: strings(&server["secretsInFile"]),
             is_project_scoped: server["scope"] == "project",
             environment: masked_lines(server, "env"),
             headers: masked_lines(server, "headers"),
@@ -144,8 +156,12 @@ impl McpForm {
         }
     }
 
+    fn connection_field(&self) -> &'static str {
+        if self.uses_http { "headers" } else { "env" }
+    }
+
     pub fn stored_keys(&self) -> Vec<String> {
-        let field = if self.uses_http { "headers" } else { "env" };
+        let field = self.connection_field();
         self.preserved_settings
             .get("secrets")
             .map(|secrets| strings(&secrets[field]))
@@ -166,6 +182,37 @@ impl McpForm {
         }
     }
 
+    pub(super) fn server_name(&self) -> String {
+        let name = self.name.trim();
+        if self.is_editing || !name.contains(char::is_whitespace) {
+            return name.to_owned();
+        }
+        name.split_whitespace().collect::<Vec<_>>().join("-").to_ascii_lowercase()
+    }
+
+    pub fn can_save(&self) -> bool {
+        self.complete() && self.validate_connection().is_ok()
+    }
+
+    fn is_secret_in_file(&self, field: &str, key: &str) -> bool {
+        self.secrets_in_file.contains(&format!("{field}/{key}"))
+    }
+
+    pub fn saved_client_secret_label(&self, locale: &str) -> &'static str {
+        secret_place_label(self.is_secret_in_file("oauth", "clientSecret"), locale)
+    }
+
+    pub fn stored_key_lines(&self, locale: &str) -> Vec<String> {
+        let field = self.connection_field();
+        let (in_file, in_keychain): (Vec<_>, Vec<_>) =
+            self.stored_keys().into_iter().partition(|key| self.is_secret_in_file(field, key));
+        [(false, in_keychain), (true, in_file)]
+            .into_iter()
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(is_in_file, keys)| format!("{} · {}", secret_place_label(is_in_file, locale), keys.join(", ")))
+            .collect()
+    }
+
     pub fn complete(&self) -> bool {
         let target = if self.uses_http { &self.url } else { &self.command };
         !self.name.trim().is_empty() && !target.trim().is_empty()
@@ -184,7 +231,7 @@ impl McpForm {
     }
 
     fn write_connection_values(&self, host_fields: &mut Map<String, Value>) -> Result<(), McpFormError> {
-        let field = if self.uses_http { "headers" } else { "env" };
+        let field = self.connection_field();
         let mut entries = self.connection_entries()?;
         let mut stored = Vec::new();
         for key in self.stored_keys() {
@@ -244,7 +291,8 @@ impl McpForm {
 
     pub(super) fn input(&self, project_path: Option<&str>) -> Result<Value, McpFormError> {
         let mut input = json!({
-            "name": self.name.trim(),
+            "name": self.server_name(),
+            "createOnly": !self.is_editing,
             "enabled": self.enabled,
             "scope": if self.is_project_scoped { "project" } else { "global" },
             "transport": if self.uses_http { "http" } else { "stdio" },
@@ -307,6 +355,20 @@ fn masked_lines(server: &Value, field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converts_multiword_names_to_server_ids_only_for_new_servers() {
+        let mut form = McpForm { name: " Agent   Space ".into(), uses_http: true, ..McpForm::default() };
+        let input = form.input(None).unwrap();
+        assert_eq!(input["name"], "agent-space");
+        assert_eq!(input["createOnly"], true);
+        assert!(input.get("oauth").is_none());
+        form.name = "My_API".into();
+        assert_eq!(form.server_name(), "My_API");
+        let edit = McpForm::edit(&json!({"name":"My_API"})).input(None).unwrap();
+        assert_eq!(edit["createOnly"], false);
+        assert_eq!(edit["name"], "My_API");
+    }
 
     #[test]
     fn imports_agent_commands_without_splitting_arguments_or_losing_blank_keys() {
@@ -394,5 +456,26 @@ mod argument_tests {
         form.environment.clear();
         form.arguments = r#"--path "unfinished"#.into();
         assert_eq!(form.input(None), Err(McpFormError::UnclosedArgumentQuote));
+    }
+
+    #[test]
+    fn the_form_names_where_the_secret_is_kept() {
+        let form = McpForm::edit(&json!({
+            "name": "api", "secrets": {"env": ["TOKEN", "KEY"]}, "secretsInFile": ["env/KEY"],
+        }));
+        assert_eq!(form.stored_key_lines("pt"), ["Guardado no chaveiro · TOKEN", "Guardado em arquivo local · KEY"]);
+        assert_eq!(form.saved_client_secret_label("pt"), "Guardado no chaveiro");
+        let with_client_secret = McpForm::edit(&json!({"name": "api", "secretsInFile": ["oauth/clientSecret"]}));
+        assert_eq!(with_client_secret.saved_client_secret_label("pt"), "Guardado em arquivo local");
+    }
+
+    #[test]
+    fn enter_saves_only_a_form_the_save_button_would_accept() {
+        let mut form = McpForm { name: "api".into(), ..McpForm::default() };
+        assert!(!form.can_save());
+        form.command = "echo".into();
+        assert!(form.can_save());
+        form.environment = "broken line".into();
+        assert!(!form.can_save());
     }
 }

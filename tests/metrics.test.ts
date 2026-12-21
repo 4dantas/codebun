@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { maintainDatabase } from "../src/adapters/storage/maintenance";
 import { Store } from "../src/adapters/storage/store";
 import { normalizeUsage } from "../src/domain/usage";
+import { restoreUsage } from "../src/application/actor-events";
 import { usageBaseline } from "../src/adapters/storage/usage";
 import {
   aggregateMetrics,
@@ -507,6 +508,83 @@ test("maintenance applies retention without deleting history or other metrics", 
   }
 });
 
+test("an anonymous principal and the native session found next count as one session", async () => {
+  const metricsDb = await database();
+  try {
+    metricsDb.event("principal:old", "session", { engine: "claude", id: "" });
+    metricsDb.event("principal:old", "usage", { inputTokens: 100, cumulative: true });
+    metricsDb.event("principal:new", "session", { engine: "claude", id: "native" });
+    metricsDb.event("principal:new", "usage", { inputTokens: 120, cumulative: true });
+    const { usage, models } = readMetrics(metricsDb.store.db);
+    expect(usage.reduce((sum, bucket) => sum + (bucket.inputTokens ?? 0), 0)).toBe(120);
+    expect(models.reduce((sum, bucket) => sum + bucket.sessions, 0)).toBe(1);
+  } finally {
+    await metricsDb.done();
+  }
+});
+
+test("anonymous principals in a row stay one session and never join a native session already known", async () => {
+  const consecutive = await database();
+  const interleaved = await database();
+  const countSessions = (store: Store) => readMetrics(store.db).models.reduce((sum, bucket) => sum + bucket.sessions, 0);
+  try {
+    for (const [actor, id, inputTokens] of [["principal:1", "", 100], ["principal:2", "", 110], ["principal:3", "native", 120]] as const) {
+      consecutive.event(actor, "session", { engine: "claude", id });
+      consecutive.event(actor, "usage", { inputTokens, cumulative: true });
+    }
+    expect(countSessions(consecutive.store)).toBe(1);
+    for (const [actor, id, inputTokens] of [["principal:1", "native", 100], ["principal:2", "", 30], ["principal:1", "native", 120]] as const) {
+      interleaved.event(actor, "session", { engine: "claude", id });
+      interleaved.event(actor, "usage", { inputTokens, cumulative: true });
+    }
+    expect(countSessions(interleaved.store)).toBe(2);
+  } finally {
+    await consecutive.done();
+    await interleaved.done();
+  }
+});
+
+for (const [order, activeRootId, expected] of [
+  [["a", "b"], "a", 100],
+  [["a", "b", "a-again"], "elsewhere", 300],
+] as const)
+  test(`restored usage follows the ${activeRootId} folder session and then event order`, () => {
+    const records = {
+      a: { actorId: "principal:1", nativeId: "native-a", inputTokens: 100 },
+      b: { actorId: "principal:2", nativeId: "native-b", inputTokens: 200 },
+      "a-again": { actorId: "principal:3", nativeId: "native-a", inputTokens: 300 },
+    };
+    const saved = order.map((name) => {
+      const { actorId, nativeId, inputTokens } = records[name];
+      return { actorId, record: normalizeUsage({ inputTokens }, undefined, { ...meta, engine: "codex", nativeId }) };
+    });
+    const main = { id: "principal:main", engine: "codex" } as Parameters<typeof restoreUsage>[1];
+    const activeNativeId = activeRootId === "a" ? "native-a" : undefined;
+    const { usageByActor } = restoreUsage(saved, main, activeNativeId);
+    expect(usageByActor.get(main.id)?.inputTokens).toBe(expected);
+  });
+
+test("a principal that replaces a restored one before reporting does not duplicate its session", async () => {
+  const sandbox = await fixture();
+  const workspace = await loadWorkspace(sandbox.repo);
+  const path = join(sandbox.directory, "state/db");
+  const adapters = fakeAdapters();
+  let core = createCoordinator(new Store(path), workspace, adapters);
+  try {
+    await core.send("Synthetic");
+    adapters.codex.sessions.at(-1)!.sink.emit({ type: "usage", usage: { inputTokens: 100, cumulative: true } });
+    const id = core.conversation.id;
+    await core.shutdown();
+    core = createCoordinator(new Store(path), workspace, adapters, id);
+    await core.switch("codex", "plan");
+    adapters.codex.sessions.at(-1)!.sink.emit({ type: "usage", usage: { inputTokens: 120, cumulative: true } });
+    expect([...core.usage.values()].map((usage) => usage.inputTokens)).toEqual([120]);
+  } finally {
+    await core.shutdown();
+    await sandbox.cleanup();
+  }
+});
+
 test("occupancy-only reports update the live meter without a row each", async () => {
   const sandbox = await fixture();
   const adapters = fakeAdapters();
@@ -562,6 +640,8 @@ test("live session usage survives switches and restart without duplicate cumulat
     const id = core.conversation.id;
     await core.shutdown();
     core = createCoordinator(new Store(path), workspace, adapters, id);
+    expect([...core.usage.values()].map((usage) => usage.inputTokens)).toEqual([120]);
+    expect(core.usage.get(core.main.id)?.inputTokens).toBe(120);
     await core.send("Synthetic follow-up");
     adapters.codex.sessions
       .at(-1)!
@@ -744,4 +824,34 @@ test("Usage footer deduplicates native sessions across actors while keeping engi
   expect(sumUsage(rows, "inputTokens")).toEqual({ value: 130, partial: false });
   expect(sumUsage(rows, "costUsd")).toEqual({ value: 1.2, partial: true });
   expect(sumUsage([], "costUsd")).toEqual({ value: undefined, partial: false });
+});
+
+test("a conversation counts one session even when its first event had no native id", async () => {
+  const metricsDb = await database();
+  try {
+    const session = (id: string) => ({ version: 2, engine: "claude", id, projectId: "project" });
+    metricsDb.event("principal:0", "session", session(""));
+    metricsDb.event("principal:0", "usage", { ...normalizeUsage({ inputTokens: 1 }, undefined, { ...meta, nativeId: undefined }) });
+    metricsDb.event("principal:0", "session", { ...session("native"), capabilities: { selectedModel: "sonnet", effort: "high" } });
+    metricsDb.event("principal:0", "usage", { ...normalizeUsage({ inputTokens: 2 }, undefined, meta) });
+    metricsDb.event("principal:0", "session", session(""));
+    const models = readMetrics(metricsDb.store.db).models;
+    expect(models.reduce((sum, bucket) => sum + bucket.sessions, 0)).toBe(1);
+    expect(models[0]).toMatchObject({ model: "sonnet", effort: "high" });
+  } finally {
+    await metricsDb.done();
+  }
+});
+
+test("usage is grouped by the local day of the machine", async () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = "America/Sao_Paulo";
+  const metricsDb = await database();
+  try {
+    metricsDb.event("principal:0", "usage", { ...normalizeUsage({ inputTokens: 1 }, undefined, meta) }, "2026-11-11T01:30:00.000Z");
+    expect(readMetrics(metricsDb.store.db).usage[0]?.day).toBe("2026-11-10");
+  } finally {
+    process.env.TZ = previousZone ?? "";
+    await metricsDb.done();
+  }
 });

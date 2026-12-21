@@ -87,7 +87,7 @@ export async function bundleHost(outdir: string) {
 		"../node_modules/jsonc-parser/lib/esm/main.js",
 	);
 	const hostBuild = await Bun.build({
-		entrypoints: ["native.ts", "bridge.ts", "storage-worker.ts"].map((file) =>
+		entrypoints: ["native.ts", "bridge.ts", "storage-worker.ts", "machines/ssh-worker.ts", "machines/ssh-directory-worker.ts", "machines/ssh-probe-worker.ts", "machines/ssh-browser-worker.ts", "machines/ssh-receipt-worker.ts", "machines/ssh-agents-worker.ts"].map((file) =>
 			join(desktop, "src/host", file),
 		),
 		target: "bun",

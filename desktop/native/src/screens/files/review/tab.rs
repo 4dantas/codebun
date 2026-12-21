@@ -217,6 +217,9 @@ pub(super) fn undo_hunks(tab: &mut FileTab, range: Range<usize>, window: &mut Wi
         editor.set_selected_range(bytes, cx);
         editor.replace(old, window, cx);
     });
+    if cx.try_global::<Round>().is_some_and(|round| round.is_latin1_origin(&tab.path)) {
+        tab.restore_latin1_after_undo(cx);
+    }
     if was_saved {
         cx.defer_in(window, |tab, window, cx| tab.save(None, window, cx).detach());
     }
@@ -273,9 +276,11 @@ pub(in crate::screens::files) fn band(tab: &FileTab, theme: &Theme, cx: &mut Con
         ("pt", 1) => "1 trecho".to_owned(),
         ("es", 1) => "1 fragmento".to_owned(),
         ("fr", 1) => "1 bloc".to_owned(),
+        ("de", 1) => "1 Abschnitt".to_owned(),
         ("pt", count) => format!("{count} trechos"),
         ("es", count) => format!("{count} fragmentos"),
         ("fr", count) => format!("{count} blocs"),
+        ("de", count) => format!("{count} Abschnitte"),
         (_, 1) => "1 hunk".to_owned(),
         (_, count) => format!("{count} hunks"),
     };

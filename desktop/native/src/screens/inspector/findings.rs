@@ -60,6 +60,18 @@ impl TaskDetail {
         let header = self.review_header(review, findings.is_empty(), review_input, locale, theme, cx);
         let mut list = col().gap(px(12.)).child(header);
         let Some(review) = review else { return list };
+        if let Some(delta) = review.review.as_ref().and_then(|review| review.delta.as_ref()) {
+            let label = pick(locale, "Desde a última revisão", "Since last review");
+            list = list.child(parts::disclosure("review-delta", self.is_delta_open, label, theme, cx.listener(|detail, _, _, cx| {
+                detail.is_delta_open = !detail.is_delta_open;
+                cx.notify();
+            })));
+            if self.is_delta_open {
+                let patch = if delta.is_empty() { pick(locale, "Sem alterações", "No changes").to_owned() } else { delta.clone() };
+                list = list.child(mono_xs(theme).id("review-delta-patch").p(px(8.)).bg(theme.raised)
+                    .rounded(theme.radius_md).max_h(px(240.)).overflow_y_scroll().child(patch));
+            }
+        }
         let repository_path = self.reviewed_repository(reviewed_id, &tasks, cx);
         for (index, finding) in findings.iter().enumerate() {
             let reviewed_finding = ReviewedFinding { index, finding, review, repository_path: repository_path.as_deref() };

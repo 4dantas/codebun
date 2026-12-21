@@ -1,14 +1,14 @@
 import { lstat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import type { HostContext } from "../api/host";
 import type { Branch, Notices, Patch, Worktree } from "./shared";
-import { parseStatus, splitHunks, nonEmptyLines } from "./status-parsing";
+import { parseWorkingTreeStatus, splitHunks, nonEmptyLines } from "./status-parsing";
 import {
   escapesFolder,
   realpathOfNearestExistingFolder,
 } from "./repository-paths";
 import type { Guards } from "./guards";
-import { patchFormatArgs, type Commands } from "./commands";
+import { GitOutputTooLarge, patchFormatArgs, type Commands } from "./commands";
 
 export function createQueries(
   context: HostContext<Notices>,
@@ -27,12 +27,13 @@ export function createQueries(
     const ignoredFlags = includeIgnored ? ["--ignored=matching"] : [];
     const args = [
       "status",
-      "--porcelain=v1",
+      "--porcelain=v2",
+      "--find-renames",
       "-z",
       "--untracked-files=all",
       ...ignoredFlags,
     ];
-    return parseStatus(await git(args));
+    return parseWorkingTreeStatus(await git(args));
   };
 
   const symbolicBranch = async () => {
@@ -65,8 +66,8 @@ export function createQueries(
     return selected!;
   };
 
-  const untrackedPatch = async (path: string) => {
-    const top = await root();
+  const untrackedPatch = async (path: string, folder?: string) => {
+    const top = folder ?? (await root());
     if ((await lstat(join(top, path))).isDirectory()) return undefined;
     return gitIn(
       top,
@@ -77,22 +78,16 @@ export function createQueries(
 
   const diff = async (path: string, staged: boolean): Promise<Patch> => {
     const change = await requireSelectedChange(path);
-    let patch: string;
-    if (change.index === "?" && !staged) {
-      const untracked = await untrackedPatch(path);
-      if (untracked === undefined) return { patch: "", hunks: [] };
-      patch = untracked;
-    } else {
-      const cachedFlags = staged ? ["--cached"] : [];
-      patch = await git([
-        "diff",
-        ...patchFormatArgs,
-        ...cachedFlags,
-        "--",
-        path,
-      ]);
+    const renameSource = staged && change.oldPath ? [change.oldPath] : [];
+    try {
+      const patch = change.index === "?" && !staged
+        ? (await untrackedPatch(path)) ?? ""
+        : await git(["diff", ...patchFormatArgs, ...(staged ? ["--cached"] : []), "--", ...renameSource, path]);
+      return { patch, hunks: change.conflict || change.kind ? [] : splitHunks(patch) };
+    } catch (error) {
+      if (!(error instanceof GitOutputTooLarge)) throw error;
+      return { patch: "", hunks: [], isTooLarge: true };
     }
-    return { patch, hunks: change.conflict ? [] : splitHunks(patch) };
   };
 
   const requireValidBranch = async (value: unknown) => {
@@ -146,7 +141,7 @@ export function createQueries(
     let tree: Worktree | undefined;
     for (const field of porcelain.split("\0")) {
       if (field.startsWith("worktree ")) {
-        const path = field.slice("worktree ".length);
+        const path = normalize(field.slice("worktree ".length));
         const isMain = trees.length === 0;
         tree = {
           path,
@@ -211,6 +206,7 @@ export function createQueries(
     remoteBranches,
     worktrees,
     renamedFrom,
+    untrackedPatch,
   };
 }
 

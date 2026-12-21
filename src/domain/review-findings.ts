@@ -14,6 +14,12 @@ export interface Finding {
   state: FindingState;
 }
 export interface Review {
+  baseline?: string;
+  isConclusive?: boolean;
+  deliveryRevision?: string;
+  revision?: string;
+  delta?: string;
+  previousReview?: string;
   reviewTarget: string;
   findings: Finding[];
   carriedFindingIds?: string[];

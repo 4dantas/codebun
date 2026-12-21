@@ -16,6 +16,6 @@ export interface PromptCommands {
     rootId: string;
     history: { text: string; scope: "session" | "project" | "personal" }[];
   };
-  recordPromptLearning(input: PromptLearning & { rootId: string }): void;
+  recordPromptLearning(input: PromptLearning & { rootId: string; spaceId?: string }): void;
   promptStatistics(): { evaluated: number; accepted: number; saved: number };
 }

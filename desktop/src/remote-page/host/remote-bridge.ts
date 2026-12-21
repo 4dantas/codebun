@@ -140,10 +140,13 @@ export function remoteBridge(): Bridge {
     if (document.hidden) schedulePoll();
     else void refresh().catch(() => undefined);
   };
+  const markOffline = () => setStatus("offline");
   const revokeConnection = (error: Error) => {
     revokedError = error;
     clearTimeout(timer);
     document.removeEventListener?.("visibilitychange", refreshOnVisibility);
+    document.defaultView?.removeEventListener("offline", markOffline);
+    document.defaultView?.removeEventListener("online", refreshOnVisibility);
     setStatus("revoked");
   };
 
@@ -181,7 +184,6 @@ export function remoteBridge(): Bridge {
     if (revokedError) throw revokedError;
     if (!response.ok)
       throw new Error(reply?.error ?? `HTTP ${response.status}`);
-    setStatus("online");
     return reply?.result;
   };
   const readState = async (): Promise<RemoteState> => {
@@ -241,6 +243,7 @@ export function remoteBridge(): Bridge {
       .then((state) => {
         if (revokedError) throw revokedError;
         applyState(state);
+        setStatus("online");
         retryDelay = 0;
         return state;
       })
@@ -265,12 +268,14 @@ export function remoteBridge(): Bridge {
         if (!isPollingStarted && !revokedError) {
           isPollingStarted = true;
           document.addEventListener?.("visibilitychange", refreshOnVisibility);
+          document.defaultView?.addEventListener("offline", markOffline);
+          document.defaultView?.addEventListener("online", refreshOnVisibility);
           schedulePoll();
         }
         return state;
       }
       const result = await request(name, input);
-      if (name !== "sessions" && name !== "taskDetail")
+      if (name !== "sessions")
         await refreshAfterCommand().catch(() => undefined);
       return result;
     }) as Call,

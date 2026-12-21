@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { Input } from "@heroui/react";
 import type { SessionSummary } from "../../../contracts/protocol";
 import { call, useSnapshot } from "../../host/store";
 import { useT } from "../../i18n";
 import {
+  agentName,
   Button,
   EmptyState,
   Problem,
@@ -23,6 +25,7 @@ import {
 import { SessionActions } from "./session-actions";
 import {
   listSessionsInFilter,
+  searchSessions,
   sessionFilters,
   type SessionFilter,
 } from "./session-filter";
@@ -37,8 +40,12 @@ function usePolledSessions(conversationId: string, disabled: boolean) {
   useEffect(() => {
     if (disabled) return;
     let mounted = true;
+    let isRefreshing = false;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
+      clearTimeout(timer);
+      if (document.hidden || isRefreshing) return;
+      isRefreshing = true;
       try {
         const summaries = await call("sessions");
         if (!mounted) return;
@@ -47,10 +54,13 @@ function usePolledSessions(conversationId: string, disabled: boolean) {
       } catch {
         if (mounted) setFailed(true);
       }
-      if (mounted) timer = setTimeout(refresh, sessionRefreshMs);
+      isRefreshing = false;
+      if (mounted && !document.hidden) timer = setTimeout(refresh, sessionRefreshMs);
     };
+    document.addEventListener("visibilitychange", refresh);
     void refresh();
     return () => {
+      document.removeEventListener("visibilitychange", refresh);
       mounted = false;
       clearTimeout(timer);
     };
@@ -118,7 +128,6 @@ function SessionFilterSelect({
       value={filter}
       onChange={onChange}
       options={sessionFilters.map((value) => ({ value, label: labels[value] }))}
-      className="w-full"
     />
   );
 }
@@ -137,7 +146,8 @@ function FilteredSessions({
   const t = useT();
   const [filter, setFilter] = useState<SessionFilter>("all");
   const [renameRequest, setRenameRequest] = useState<RenameRequest>();
-  const shown = listSessionsInFilter(sessions.map(rowFromSummary), filter);
+  const [query, setQuery] = useState("");
+  const shown = searchSessions(listSessionsInFilter(sessions, filter), query, agentName).map(rowFromSummary);
   const closeRename = () =>
     setRenameRequest((request) => request && { ...request, isOpen: false });
   const rename = async (title: string) => {
@@ -148,7 +158,11 @@ function FilteredSessions({
   };
   return (
     <>
-      <SessionFilterSelect filter={filter} onChange={setFilter} />
+      <div className="remote-session-filter">
+        <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+          aria-label={t("remote.findSessions")} placeholder={t("remote.findSessions")} />
+        <SessionFilterSelect filter={filter} onChange={setFilter} />
+      </div>
       {shown.length ? (
         <SessionList
           label={t("remote.sessions")}
@@ -169,7 +183,7 @@ function FilteredSessions({
           compact
           className="remote-empty"
           illustration={<SessionsArt />}
-          title={t("shell.empty.sessions.title")}
+          title={t(query.trim() ? "rich.noMatches" : "shell.empty.sessions.title")}
         />
       )}
       <RenameSessionModal
@@ -247,7 +261,11 @@ export function Sessions({
   const openAfter = async (action: () => Promise<unknown>) => {
     if (await run(action)) onOpen();
   };
-  const openSession = (id: string) => void openAfter(() => call("sessionOpen", { id }));
+  const conversationId = useSnapshot((snapshot) => snapshot.conversation.id);
+  const openSession = (id: string) => {
+    if (id === conversationId) onOpen();
+    else void openAfter(() => call("sessionOpen", { id }));
+  };
   return (
     <div className="remote-scroll">
       <WorkspaceFolders

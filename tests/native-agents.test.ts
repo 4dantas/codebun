@@ -1,3 +1,4 @@
+import { taskCommands } from "../desktop/src/host/commands/host-chat-commands";
 import { createCoordinator } from "../src/composition/local-coordinator";
 import { test, expect } from "bun:test";
 import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
@@ -5,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fixture, fakeAdapters, until } from "./helpers";
 import { claudeSubagents, codexSubagents } from "../src/adapters/engines/subagents";
+import { ClaudeSubagentInbox } from "../src/adapters/engines/claude-subagent-inbox";
 import { ClaudeAdapter } from "../src/adapters/engines/claude";
 import { CodexAdapter } from "../src/adapters/engines/codex";
 import { agentName } from "../src/domain/agent-identity";
@@ -12,7 +14,7 @@ import { parseStep } from "../src/domain/tool-step";
 import { Store } from "../src/adapters/storage/store";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { t } from "../src/i18n/core";
-import type { EngineEvent } from "../src/domain/types";
+import type { EngineEvent, NativeSession } from "../src/domain/types";
 
 type Subagent = Extract<EngineEvent, { type: "subagent" }>;
 const brief = (events: Subagent[]) =>
@@ -360,7 +362,7 @@ test("finished native subagents are bounded; running ones are never dropped", as
 test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and answered", async () => {
   const dir = await mkdtemp(join(tmpdir(), "codebun-claude-native-"));
   const oldKey = process.env.ANTHROPIC_API_KEY;
-  let session;
+  let session: NativeSession | undefined;
   try {
     const launcher = join(dir, "claude");
     const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
@@ -372,6 +374,7 @@ test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and an
     delete process.env.ANTHROPIC_API_KEY;
     const events: EngineEvent[] = [];
     const permissions: any[] = [];
+    let delivered: Promise<void> | undefined;
     session = await new ClaudeAdapter(launcher).open(
       {
         actorId: "native",
@@ -385,12 +388,15 @@ test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and an
         emit: (event) => events.push(event),
         ask: async (permission) => {
           permissions.push(permission);
+          delivered = session?.subagentMessenger?.("agent-bg")?.("Check the API");
           return { allow: true, answers: { "Which runner?": "bun" } };
         },
       },
     );
     const result = await session.turn("Go");
     expect(result.text).toBe("NATIVE_OK");
+    expect(delivered).toBeDefined();
+    await delivered;
     expect(permissions).toHaveLength(1);
     expect(permissions[0]).toMatchObject({
       id: "claude:question-tool",
@@ -413,9 +419,12 @@ test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and an
       'agent-bg running bg "Run the test suite"',
       'agent-bg running bg "Run the test suite"',
       "agent-bg running (Bash)",
+      "agent-bg running",
       "agent-bg completed (42 pass, 0 fail)",
     ]);
     expect(subagents()[0]!.name).toBe("Explore");
+    expect(subagents().some((event) => event.reply === "Checking the API.")).toBe(true);
+    expect(session.subagentMessenger?.("agent-bg")).toBeUndefined();
     expect(
       events.some((event) => event.type === "tool" && event.id === "agent-fg" && event.kind === "delegate"),
     ).toBe(true);
@@ -429,7 +438,7 @@ test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and an
 
 test("Codex app-server: an agent's own thread is not the principal's turn, and Codex can ask", async () => {
   const dir = await mkdtemp(join(tmpdir(), "codebun-codex-native-"));
-  let session;
+  let session: NativeSession | undefined;
   try {
     const launcher = join(dir, "codex");
     const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
@@ -474,6 +483,13 @@ test("Codex app-server: an agent's own thread is not the principal's turn, and C
     expect(events.filter((event) => event.type === "text").map((event) => (event as any).text)).toEqual([
       "CODEX_OK",
     ]);
+    const held = session.turn("hold child");
+    await until(() => !!session?.subagentMessenger?.("th-sub"));
+    expect(session.subagentMessenger?.("th-main")).toBeUndefined();
+    await session.subagentMessenger?.("th-sub")?.("hello");
+    expect((await held).text).toBe("CODEX_OK");
+    expect(events.some((event) => event.type === "subagent" && event.reply === "Received hello")).toBe(true);
+    expect(session.subagentMessenger?.("th-sub")).toBeUndefined();
     await session.turn("Generate an image");
     expect(events.filter((event) => event.type === "image")).toEqual([
       { type: "image", path: "/tmp/cover #1.png" },
@@ -540,3 +556,82 @@ test("Codex app-server: steer joins the running turn, and the turn settles once"
     await rm(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("the inspector keeps native activity and messages scoped to the conversation, owner and child", async () => {
+  const harness = await setup();
+  const { core, adapters } = harness;
+  try {
+    await core.switch("claude");
+    adapters.claude.hold = true;
+    adapters.codex.hold = true;
+    const turn = core.send("Work");
+    await until(() => !!adapters.claude.sessions[0]?.wait);
+    const parent = adapters.claude.sessions[0]!;
+    parent.sink.emit(subagent("same", { detail: "Read file" }));
+    const task = await core.spawn(core.main.id, { engine: "codex", prompt: "Review" });
+    await until(() => !!adapters.codex.sessions[0]?.wait);
+    const delegate = adapters.codex.sessions[0]!;
+    const deliveries: string[] = [];
+    delegate.session.subagentMessenger = (agentId) => async (text) => {
+      deliveries.push(agentId, text);
+    };
+    delegate.sink.emit(subagent("same", { detail: "Run tests" }));
+    const commands = taskCommands({ core } as never);
+    const address = { conversationId: core.conversation.id, actorId: task.id, id: "same" };
+    const other = { ...address, actorId: core.main.id };
+    expect(commands.nativeAgentDetail(other).canMessage).toBe(false);
+    expect(commands.nativeAgentDetail(address).canMessage).toBe(true);
+    const send = (target: typeof address) => commands.nativeAgentMessage({ ...target, text: "Status?" });
+    await expect(send(other)).rejects.toThrow();
+    await expect(send({ ...address, conversationId: "wrong" })).rejects.toThrow();
+    await send(address);
+    delegate.sink.emit(subagent("same", { reply: "Passed", state: "completed" }));
+    await expect(send(address)).rejects.toThrow();
+    expect(deliveries).toEqual(["same", "Status?"]);
+    expect(commands.nativeAgentDetail(address).messages.map(({ role, text }) => [role, text])).toEqual([
+      ["system", "Run tests"], ["user", "Status?"], ["assistant", "Passed"],
+    ]);
+    expect(commands.nativeAgentDetail(other).messages.map((message) => message.text)).toEqual(["Read file"]);
+    expect(parent.steered).toEqual([]);
+    expect(delegate.steered).toEqual([]);
+    await core.interruptTask(task.id);
+    await core.stopMain();
+    await turn;
+  } finally {
+    await core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("Claude only passes a user message to the addressed subagent once and rejects undelivered messages", async () => {
+  const inbox = new ClaudeSubagentInbox();
+  inbox.register("agent", "task");
+  const afterTool = (agentId?: string) => inbox.deliver({
+    hook_event_name: "PostToolUse",
+    session_id: "session",
+    transcript_path: "",
+    cwd: "/",
+    agent_id: agentId,
+    tool_input: {},
+    tool_name: "Read",
+    tool_use_id: "call",
+    tool_response: "read",
+  }, "call", { signal: new AbortController().signal });
+  const send = inbox.messenger("agent")!;
+  const first = send("Check the dates");
+  expect(await afterTool()).toEqual({});
+  expect(await afterTool("other")).toEqual({});
+  expect(await afterTool("task")).toMatchObject({
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      additionalContext: expect.stringContaining("Check the dates"),
+    },
+  });
+  await first;
+  expect(await afterTool("task")).toEqual({});
+  const pending = send("Cancelled");
+  inbox.close();
+  await expect(pending).rejects.toThrow();
+  expect(await afterTool("task")).toEqual({});
+  expect(inbox.messenger("agent")).toBeUndefined();
+});

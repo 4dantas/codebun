@@ -20,8 +20,10 @@ test("history is private, persistent, bounded and isolated by workspace and path
     expect(reopened.read("workspace", "/other", list[0]!.id)).toBeNull();
     expect(reopened.read("other", "/file", list[0]!.id)).toBeNull();
     expect(new FileHistory(join(dir, "another.db")).list("workspace", "/file")).toEqual([]);
-    expect((await stat(state + ".file-history")).mode & 0o777).toBe(0o700);
-    expect((await stat(join(state + ".file-history", "revisions.sqlite"))).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect((await stat(state + ".file-history")).mode & 0o777).toBe(0o700);
+      expect((await stat(join(state + ".file-history", "revisions.sqlite"))).mode & 0o777).toBe(0o600);
+    }
 
     const big = "x".repeat(256 * 1024);
     history.record("workspace", "/ignored", [{ text: big + "x", savedAt: 25 }, { text: "\0", savedAt: 26 }]);
@@ -55,15 +57,33 @@ test("guarded saves serialize and reject a changed file even if its timestamp is
 
     await writeFile(path, "external");
     await utimes(path, 1, 1);
-    await expect(history.save("workspace", path, "original", mtime, () => true, saved)).rejects.toThrow();
+    await expect(history.save("workspace", path, "original", mtime, () => true, { expectedText: saved })).rejects.toThrow();
     expect(await Bun.file(path).text()).toBe("external");
     expect(history.list("workspace", path)).toEqual(list);
 
-    await history.save("workspace", path, "original", mtime, () => true, "external");
+    await history.save("workspace", path, "original", mtime, () => true, { expectedText: "external" });
     expect(await Bun.file(path).text()).toBe("original");
     expect(history.list("workspace", path).slice(0, 2).map(({ id }) =>
       history.read("workspace", path, id))).toEqual(["original", "external"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("history and guarded edits read decoded text without treating a BOM as an editable character", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codebun-file-history-format-"));
+  try {
+    const path = join(directory, "text");
+    const history = new FileHistory(join(directory, "state.db"));
+    const original = Buffer.from([0xef, 0xbb, 0xbf, 0x80, 0xe7]);
+    await writeFile(path, original);
+    const mtime = (await stat(path)).mtimeMs;
+    const format = { encoding: "latin1", bom: true } as const;
+    const savedAt = await history.save("project", path, "plain", mtime, () => true, { expectedText: "\u0080ç", format });
+    expect(history.list("project", path).map(({ id }) => history.read("project", path, id))).toEqual(["plain", "\u0080ç"]);
+    await history.save("project", path, "\u0080ç", savedAt, () => true, { expectedText: "plain", format });
+    expect(Buffer.from(await Bun.file(path).arrayBuffer())).toEqual(original);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

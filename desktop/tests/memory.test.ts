@@ -57,6 +57,7 @@ test("memory commands save, edit, delete, isolate scopes and reject stale revisi
     });
     const note = saved.notes[0]!;
     expect(note.session).toBe(fixture.core.conversation.id);
+    expect(note.sessionTitle).toBe(fixture.core.conversation.title);
     await fixture.handlers.memorySave({
       scope: "project",
       id: note.id,

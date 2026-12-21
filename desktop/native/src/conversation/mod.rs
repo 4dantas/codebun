@@ -5,4 +5,5 @@ pub mod bars;
 pub mod chat;
 pub mod composer;
 pub mod header;
+mod motion;
 pub mod sessions;

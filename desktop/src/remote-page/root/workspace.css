@@ -1,0 +1,350 @@
+@layer components {
+  .remote-workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .remote-app[data-desktop] {
+    --sidebar-width: clamp(18rem, 24vw, 23rem);
+    max-width: none;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .remote-app[data-desktop] .remote-nav {
+    display: none;
+  }
+  .remote-app[data-desktop] .remote-top {
+    padding-block: calc(var(--spacing) * 1.5 + env(safe-area-inset-top)) calc(var(--spacing) * 1.5);
+    gap: calc(var(--spacing) * 2);
+    background: var(--color-surface);
+  }
+  .remote-app[data-desktop] .remote-top h1 {
+    font-size: var(--text-md);
+    line-height: var(--text-md--line-height);
+  }
+  .remote-sidebar-heading {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--spacing) * 3);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+  .remote-sidebar-heading[data-expanded] {
+    width: calc(var(--sidebar-width) - var(--spacing) * 4);
+    margin-inline-end: calc(var(--spacing) * 2);
+    padding-inline-end: calc(var(--spacing) * 2);
+    border-inline-end: var(--border-width) solid var(--color-line-subtle);
+  }
+  .remote-sidebar,
+  .remote-side {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    min-width: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--color-surface);
+    border-color: var(--color-line-subtle);
+  }
+  .remote-sidebar {
+    width: var(--sidebar-width);
+    border-inline-end-width: var(--border-width);
+  }
+  .remote-side {
+    width: clamp(20rem, 27vw, 28rem);
+    border-inline-start-width: var(--border-width);
+  }
+  .remote-side-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--spacing) * 2);
+    padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 2) calc(var(--spacing) * 1.5) calc(var(--spacing) * 4);
+    font-size: var(--text-md);
+    font-weight: 500;
+    border-bottom: var(--border-width) solid var(--color-line-subtle);
+  }
+  .remote-side .remote-scroll,
+  .remote-sidebar .remote-scroll {
+    padding: calc(var(--spacing) * 2.5);
+    gap: calc(var(--spacing) * 2);
+  }
+  .remote-side .card {
+    padding: calc(var(--spacing) * 3);
+    border-radius: var(--radius-lg);
+    background: var(--color-raised);
+    gap: calc(var(--spacing) * 2);
+  }
+  .remote-side .remote-inset {
+    background: var(--color-surface);
+  }
+  .remote-side .card__title {
+    font-size: var(--text-md);
+    line-height: var(--text-md--line-height);
+  }
+  .remote-side .card__description {
+    font-size: var(--text-base);
+  }
+  .remote-session-filter {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing);
+    min-width: 0;
+  }
+  .remote-client .remote-session-filter .button {
+    width: auto;
+    max-width: 49%;
+    padding-inline: calc(var(--spacing) * 2);
+    font-size: var(--text-md);
+  }
+  .remote-client :is(.remote-session-filter, .remote-find) .input {
+    flex: 1;
+    min-width: 0;
+    width: 0;
+  }
+  .remote-client .remote-sidebar .remote-session {
+    border: 0;
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+  }
+  .remote-sidebar .remote-tile,
+  .remote-side .remote-tile {
+    width: var(--icon-lg);
+    height: var(--icon-lg);
+    background: transparent;
+    border: 0;
+  }
+  .remote-client .remote-sidebar .remote-session-open {
+    gap: calc(var(--spacing) * 2);
+    min-height: var(--touch-target);
+    padding: calc(var(--spacing) * 1.5) var(--spacing) calc(var(--spacing) * 1.5) calc(var(--spacing) * 2);
+  }
+  .remote-sidebar .remote-sessions {
+    gap: var(--spacing);
+  }
+  .remote-sidebar .remote-project-trigger {
+    min-height: var(--touch-target);
+    font-size: var(--text-md);
+  }
+  .remote-app[data-desktop] .remote-thread {
+    padding-inline: max(calc(var(--spacing) * 6), (100% - 51rem) / 2);
+  }
+  .remote-app[data-desktop] .remote-composer {
+    width: 100%;
+    max-width: 53rem;
+    align-self: center;
+    padding: calc(var(--spacing) * 3) calc(var(--spacing) * 4) max(calc(var(--spacing) * 4), env(safe-area-inset-bottom));
+  }
+  .remote-app[data-desktop] .remote-field {
+    border-color: var(--color-line-strong);
+    padding: calc(var(--spacing) * 2);
+  }
+  .remote-app[data-desktop] .remote-field:focus-within {
+    border-color: var(--color-muted);
+  }
+  .remote-thread-frame {
+    flex-direction: column;
+  }
+  .remote-thread {
+    position: relative;
+    min-height: 0;
+  }
+  .remote-find {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing);
+    padding: calc(var(--spacing) * 2);
+    border-bottom: var(--border-width) solid var(--color-line-subtle);
+  }
+  .remote-find output,
+  .remote-message-actions time {
+    font: var(--text-xs) / var(--text-xs--line-height) var(--font-mono);
+    color: var(--color-muted);
+  }
+  .remote-thread [data-message] {
+    scroll-margin-block: calc(var(--spacing) * 4);
+  }
+  .remote-thread [data-found] {
+    outline: var(--selection-stripe-width) solid var(--color-info);
+    outline-offset: var(--spacing);
+    border-radius: var(--radius-md);
+  }
+  .remote-reply-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: calc(var(--spacing) * 2);
+  }
+  .remote-reply-footer:has([aria-expanded="true"]) .remote-reply-metrics {
+    flex-basis: 100%;
+  }
+  .remote-message-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing);
+    color: var(--color-muted);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+  }
+  .remote-bubble .remote-message-actions {
+    justify-content: flex-end;
+  }
+  .remote-message-actions time {
+    margin-inline-end: var(--spacing);
+  }
+  .remote-client :is(.remote-rich, .remote-pre, .remote-system, .remote-activity-detail) {
+    -webkit-user-select: text;
+    user-select: text;
+    cursor: text;
+  }
+  .remote-model-dialog {
+    max-width: min(29rem, 94vw);
+    max-height: 90dvh;
+  }
+  .remote-model-list {
+    overflow: auto;
+    max-height: 42dvh;
+    min-height: var(--touch-target);
+    overscroll-behavior: contain;
+  }
+  .remote-model-list button {
+    color: var(--color-fg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--spacing) * 2);
+    text-align: start;
+    padding: calc(var(--spacing) * 2);
+    width: 100%;
+    min-height: var(--touch-target);
+    font-size: var(--text-md);
+    border-radius: var(--radius-md);
+    overflow-wrap: anywhere;
+  }
+  .remote-model-list button:is(:hover, [aria-pressed="true"]) {
+    background: var(--color-hover);
+  }
+  .remote-model-list button:focus-visible {
+    outline-offset: calc(-1 * var(--border-width));
+  }
+  .remote-model-list small {
+    display: block;
+    color: var(--color-muted);
+    font-size: var(--text-base);
+  }
+  .remote-thinking,
+  .remote-effort {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--spacing) * 2);
+    flex-wrap: wrap;
+    color: var(--color-muted);
+  }
+  .remote-thinking {
+    justify-content: space-between;
+    padding-block-start: calc(var(--spacing) * 3);
+    border-top: var(--border-width) solid var(--color-line);
+  }
+  @media (pointer: fine) {
+    .remote-app[data-desktop] {
+      --touch-target: 32px;
+      --icon-lg: 18px;
+      font-size: var(--text-md);
+      line-height: var(--text-md--line-height);
+    }
+    .remote-app[data-desktop] :is(.button, .input, .remote-field > .textarea) {
+      font-size: var(--text-md);
+      line-height: var(--text-md--line-height);
+    }
+    .remote-app[data-desktop] .button--sm,
+    .remote-app[data-desktop] .remote-session-filter .button {
+      font-size: var(--text-base);
+    }
+    .remote-app[data-desktop] .remote-sidebar .input {
+      padding-inline: calc(var(--spacing) * 2);
+      padding-block: var(--spacing);
+      font-size: var(--text-base);
+    }
+    .remote-app[data-desktop] .remote-chips {
+      gap: var(--spacing);
+    }
+    .remote-message-actions .button {
+      min-height: calc(var(--spacing) * 6);
+      min-width: calc(var(--spacing) * 6);
+      width: calc(var(--spacing) * 6);
+    }
+    [data-message]:not(:hover, :focus-within) .remote-message-actions .button {
+      color: var(--color-subtle);
+    }
+  }
+  @media (max-width: 30rem) {
+    .remote-top {
+      padding-inline: calc(var(--spacing) * 2);
+      gap: var(--spacing);
+    }
+    .remote-nav {
+      padding-inline: var(--spacing);
+    }
+    .remote-nav .tabs__tab {
+      font-size: var(--text-xs);
+    }
+    .remote-client .remote-queued {
+      flex-wrap: wrap;
+    }
+    .remote-queued p {
+      flex-basis: 100%;
+    }
+  }
+}
+
+@layer components {
+  .remote-app:has(> .remote-workspace) {
+    container: remote-viewport / size;
+  }
+  .remote-chat .remote-composer {
+    max-height: calc(100% - var(--touch-target) * 2);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  @container remote-viewport (max-height: 32rem) {
+    .remote-client .remote-top {
+      min-height: var(--touch-target);
+      padding-block: env(safe-area-inset-top) 0;
+    }
+    .remote-nav {
+      padding-block: 0 env(safe-area-inset-bottom);
+    }
+    .remote-nav .tabs__list {
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+    }
+    .remote-nav .tabs__tab {
+      height: var(--touch-target);
+      font-size: var(--text-xs);
+    }
+    .remote-client .remote-chat .remote-composer {
+      padding: var(--spacing) calc(var(--spacing) * 2) max(var(--spacing), env(safe-area-inset-bottom));
+      gap: var(--spacing);
+    }
+    .remote-chat:has(.remote-find) .remote-composer {
+      display: none;
+    }
+    .remote-client .remote-chat .remote-field {
+      padding-block: 0;
+    }
+    .remote-client .remote-field > .textarea {
+      max-height: var(--touch-target);
+      line-height: var(--text-md--line-height);
+      padding-block: calc(var(--spacing) * 0.5);
+    }
+    .remote-live {
+      padding-block: 0;
+    }
+    .remote-context {
+      display: none;
+    }
+    .remote-find,
+    .remote-client .remote-thread {
+      padding-block: var(--spacing);
+    }
+  }
+}

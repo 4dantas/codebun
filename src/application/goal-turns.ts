@@ -1,3 +1,10 @@
+import {
+  applyGoalBudget,
+  exhaustedLimit,
+  limitReachedNotice,
+  stopVerification,
+  verifyGoal,
+} from "./goal-verification";
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/core";
 import type { OrderedWrites } from "./ordered-writes";
@@ -34,13 +41,22 @@ import type {
 } from "../domain/types";
 import { settledStates } from "../domain/types";
 
-export { removeQueuedMessage, resumeQueue, send, sendNow, steer, submitMessage } from "./principal-turns";
+export {
+  removeQueuedMessage,
+  resumeQueue,
+  send,
+  sendNow,
+  steer,
+  submitMessage,
+} from "./principal-turns";
 
 export interface GoalTurnsContext {
+  remotePrincipal(): boolean;
   conversation: Conversation;
   requireActor: (actorId: string) => Actor;
   readonly main: Actor;
   turnHadSignal: boolean;
+  lastRecordedPromptId: number | undefined;
   readonly store: CoordinatorStore;
   readonly writes: OrderedWrites;
   notify: () => void;
@@ -98,7 +114,7 @@ export interface GoalTurnsContext {
     actor: Actor,
     after?: number,
     exclude?: number,
-    compact?: boolean,
+    options?: { pendingReports?: ReadonlyMap<string, string> },
   ) => string;
   orchestration: (mode?: Mode) => string;
   sessionInstructions: (actor: Actor) => {
@@ -118,7 +134,9 @@ export interface GoalTurnsContext {
   endNativeAgents: (actor: Actor, all?: boolean) => void;
 }
 
-export function goalStatus(coordinator: GoalTurnsContext): GoalState | undefined {
+export function goalStatus(
+  coordinator: GoalTurnsContext,
+): GoalState | undefined {
   return coordinator.conversation.goal;
 }
 
@@ -139,6 +157,46 @@ export function updateGoalSteps(
   return saveGoalUpdate(coordinator, actor);
 }
 
+export function verifyAndCompleteGoal(
+  coordinator: GoalTurnsContext,
+  actorId: string,
+  evidence: string,
+  remote?: GoalState["checks"],
+) {
+  const actor = requireGoalPrincipal(coordinator, actorId);
+  const goal = requireActiveGoalMode(coordinator);
+  if (goal.status !== "active" || !evidence.trim())
+    throw new Error(t("goal.mustBeActive"));
+  if (coordinator.tasks.some((task) => !settledStates.includes(task.state)))
+    throw new Error(t("core.goalPendingTasks"));
+  const limit = exhaustedLimit(goal);
+  if (limit) throw new Error(limitReachedNotice(limit));
+  return finishVerifiedGoal(coordinator, { actor, goal, evidence, remote });
+}
+
+async function finishVerifiedGoal(
+  coordinator: GoalTurnsContext,
+  request: {
+    actor: Actor;
+    goal: GoalState;
+    evidence: string;
+    remote?: GoalState["checks"];
+  },
+) {
+  const { actor, goal, evidence, remote } = request;
+  await verifyGoal(coordinator, goal, remote);
+  if (
+    coordinator.main !== actor ||
+    goal !== coordinator.conversation.goal ||
+    coordinator.closing ||
+    coordinator.switching ||
+    coordinator.tasks.some((task) => !settledStates.includes(task.state))
+  )
+    throw new Error(t("core.goalPendingTasks"));
+  coordinator.conversation.goal = finishGoal(goal, "complete", evidence);
+  return saveGoalUpdate(coordinator, actor);
+}
+
 export function updateGoal(
   coordinator: GoalTurnsContext,
   actorId: string,
@@ -152,11 +210,23 @@ export function updateGoal(
     coordinator.tasks.some((task) => !settledStates.includes(task.state))
   )
     throw new Error(t("core.goalPendingTasks"));
+  if (status === "complete") {
+    const required = applyGoalBudget(coordinator, goal);
+    const limit = exhaustedLimit(goal);
+    if (limit) throw new Error(limitReachedNotice(limit));
+    if (required.length)
+      throw new Error(
+        t("goal.failedCheck", { command: required[0].join(" ") }),
+      );
+  }
   coordinator.conversation.goal = finishGoal(goal, status, evidence);
   return saveGoalUpdate(coordinator, actor);
 }
 
-function requireGoalPrincipal(coordinator: GoalTurnsContext, actorId: string): Actor {
+function requireGoalPrincipal(
+  coordinator: GoalTurnsContext,
+  actorId: string,
+): Actor {
   const actor = coordinator.requireActor(actorId);
   if (actor !== coordinator.main) throw new Error(t("core.goalOnlyPrincipal"));
   return actor;
@@ -169,14 +239,23 @@ function requireActiveGoalMode(coordinator: GoalTurnsContext): GoalState {
   return goal;
 }
 
-function saveGoalUpdate(coordinator: GoalTurnsContext, actor: Actor): GoalState {
+function saveGoalUpdate(
+  coordinator: GoalTurnsContext,
+  actor: Actor,
+): GoalState {
   coordinator.store.saveConversation(coordinator.conversation);
-  coordinator.store.event(coordinator.conversation.id, actor.id, "goal", coordinator.conversation.goal!);
+  coordinator.store.event(
+    coordinator.conversation.id,
+    actor.id,
+    "goal",
+    coordinator.conversation.goal!,
+  );
   coordinator.notify();
   return coordinator.conversation.goal!;
 }
 
 export async function pauseGoal(coordinator: GoalTurnsContext): Promise<void> {
+  stopVerification(coordinator.conversation.goal);
   if (coordinator.conversation.goal) {
     coordinator.conversation.goal = pausedGoal(coordinator.conversation.goal);
     coordinator.store.saveConversation(coordinator.conversation);
@@ -186,21 +265,35 @@ export async function pauseGoal(coordinator: GoalTurnsContext): Promise<void> {
 }
 
 export async function removeGoal(coordinator: GoalTurnsContext): Promise<void> {
-  if (coordinator.main.busy || coordinator.conversation.goal?.status === "active")
+  if (
+    coordinator.main.busy ||
+    coordinator.conversation.goal?.status === "active"
+  )
     await coordinator.stopMain();
-  const { goal: _removedGoal, ...conversationWithoutGoal } = coordinator.conversation;
+  const { goal: _removedGoal, ...conversationWithoutGoal } =
+    coordinator.conversation;
   coordinator.conversation = {
     ...conversationWithoutGoal,
-    ...(conversationWithoutGoal.mode === "goal" ? { mode: "auto" as const } : {}),
+    ...(conversationWithoutGoal.mode === "goal"
+      ? { mode: "auto" as const }
+      : {}),
   };
   coordinator.store.saveConversation(coordinator.conversation);
+  if (coordinator.store.preference("mode") === "goal")
+    coordinator.store.setPreference("mode", "auto");
   coordinator.notify();
 }
 
-export async function clearGoalForNew(coordinator: GoalTurnsContext): Promise<void> {
-  if (coordinator.main.busy || coordinator.conversation.goal?.status === "active")
+export async function clearGoalForNew(
+  coordinator: GoalTurnsContext,
+): Promise<void> {
+  if (
+    coordinator.main.busy ||
+    coordinator.conversation.goal?.status === "active"
+  )
     await coordinator.stopMain();
-  const { goal: _removedGoal, ...conversationWithoutGoal } = coordinator.conversation;
+  const { goal: _removedGoal, ...conversationWithoutGoal } =
+    coordinator.conversation;
   coordinator.conversation = { ...conversationWithoutGoal, mode: "goal" };
   coordinator.store.saveConversation(coordinator.conversation);
   coordinator.notify();
@@ -236,6 +329,7 @@ export function proposePlanExit(
   coordinator.turnHadSignal = true;
   coordinator.planProposal = {
     id: randomUUID(),
+    rootId: coordinator.conversation.workspace.activeRootId,
     summary,
     recommendedMode,
     ...(goalObjective ? { goalObjective } : {}),
@@ -251,8 +345,7 @@ function normalizeProposedSteps(
 ): GoalStep[] | undefined {
   if (!Array.isArray(proposedSteps) || !proposedSteps.length) return undefined;
   return proposedSteps.slice(0, 24).flatMap((step, index) => {
-    const title =
-      typeof step?.title === "string" ? step.title.trim() : "";
+    const title = typeof step?.title === "string" ? step.title.trim() : "";
     if (!title) return [];
     const status =
       step.status &&
@@ -260,9 +353,7 @@ function normalizeProposedSteps(
         ? step.status
         : "pending";
     const note =
-      typeof step.note === "string"
-        ? step.note.trim() || undefined
-        : undefined;
+      typeof step.note === "string" ? step.note.trim() || undefined : undefined;
     return [
       {
         id:
@@ -276,40 +367,62 @@ function normalizeProposedSteps(
   });
 }
 
+function pendingPlanProposal(
+  coordinator: GoalTurnsContext,
+  proposalId: string,
+): PlanProposal {
+  const proposal = coordinator.planProposal;
+  if (coordinator.conversation.mode !== "plan" || proposal?.id !== proposalId)
+    throw new Error(t("goal.planDecided"));
+  return proposal;
+}
+
+async function leavePlanMode(
+  coordinator: GoalTurnsContext,
+  proposal: PlanProposal,
+  mode: "auto" | "goal",
+): Promise<void> {
+  if (proposal.rootId !== coordinator.conversation.workspace.activeRootId)
+    throw new Error(t("goal.planFromAnotherFolder"));
+  coordinator.planProposal = undefined;
+  try {
+    if (coordinator.main.busy) await coordinator.stopMain();
+    await coordinator.configure({ mode });
+  } catch (error) {
+    if (coordinator.conversation.mode === "plan")
+      coordinator.planProposal ??= proposal;
+    coordinator.notify();
+    throw error;
+  }
+}
+
 export async function applyPlanDecision(
   coordinator: GoalTurnsContext,
   decision: {
+    proposalId: string;
     mode: "auto" | "goal" | "stay";
     objective?: string;
     execute?: boolean;
   },
 ): Promise<void> {
-  const proposal = coordinator.planProposal;
+  const proposal = pendingPlanProposal(coordinator, decision.proposalId);
   if (decision.mode === "stay") {
     coordinator.planProposal = undefined;
     coordinator.notify();
     return;
   }
-  if (coordinator.main.busy) await coordinator.stopMain();
-  coordinator.planProposal = undefined;
-  await coordinator.configure({ mode: decision.mode });
+  await leavePlanMode(coordinator, proposal, decision.mode);
   const objective =
-    decision.objective?.trim() ||
-    proposal?.goalObjective ||
-    proposal?.summary ||
-    coordinator.conversation.title;
+    decision.objective?.trim() || proposal.goalObjective || proposal.summary;
   if (decision.mode === "goal") {
     let goal = startGoal(objective, new Date());
-    if (proposal?.steps?.length) goal = setGoalSteps(goal, proposal.steps);
+    if (proposal.steps?.length) goal = setGoalSteps(goal, proposal.steps);
     coordinator.conversation.goal = goal;
     coordinator.store.saveConversation(coordinator.conversation);
   }
   coordinator.notify();
   if (decision.execute !== false) {
-    const prompt = [t("core.planApproved"), proposal?.summary || objective]
-      .filter(Boolean)
-      .join("\n\n");
-    await send(coordinator, prompt);
+    await send(coordinator, `${t("core.planApproved")}\n\n${proposal.summary}`);
   }
 }
 
@@ -318,7 +431,8 @@ export async function resumeGoal(coordinator: GoalTurnsContext): Promise<void> {
   if (coordinator.main.state === "unknown")
     throw new Error(t("core.reconcileBeforeGoal"));
   if (coordinator.main.busy) throw new Error(t("core.goalRunning"));
-  if (coordinator.conversation.mode !== "goal") await coordinator.configure({ mode: "goal" });
+  if (coordinator.conversation.mode !== "goal")
+    await coordinator.configure({ mode: "goal" });
   coordinator.conversation.goal = resumedGoal(coordinator.conversation.goal);
   coordinator.store.saveConversation(coordinator.conversation);
   await send(coordinator, resumeGoalPrompt);

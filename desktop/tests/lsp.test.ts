@@ -23,7 +23,6 @@ async function setup() {
     window: () => {},
     openExternal: () => {},
     newWindow: () => {},
-    zoom: () => {},
     statePath: join(harness.directory, "state/db"),
     native: fakeAdapters(),
     workspace: harness.repo,

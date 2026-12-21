@@ -1,3 +1,4 @@
+mod draft;
 mod render;
 
 #[cfg(test)]
@@ -10,6 +11,10 @@ use serde_json::{Map, Value, json};
 
 use super::{Dialogs, Windows};
 use crate::design::i18n::pick;
+
+use draft::{QuestionAnswer, render_answer_value};
+pub use draft::{Advance, Drafts, QuestionDraft, edit, forget, saved};
+pub(super) use draft::keep;
 
 pub fn reopen(id: &str, window: &mut Window, cx: &mut App) {
     let view = cx
@@ -46,7 +51,7 @@ impl Request {
 
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Question {
+pub struct Question {
     question: String,
     header: Option<String>,
     #[serde(default)]
@@ -118,30 +123,6 @@ fn fallback_name(id: &str) -> &'static str {
     NAMES[hash as usize % NAMES.len()]
 }
 
-#[derive(Default)]
-struct QuestionAnswer {
-    options: Vec<String>,
-    custom: bool,
-    text: String,
-}
-
-fn render_answer_value(question: &Question, answer: &QuestionAnswer) -> Option<String> {
-    if question.options.is_empty() || answer.custom {
-        let answer_text = answer.text.trim();
-        return (question.accepts_other() && !answer_text.is_empty()).then(|| answer_text.to_owned());
-    }
-    let mut picked = answer
-        .options
-        .iter()
-        .filter(|option| !option.is_empty() && question.options.contains(option));
-    if question.multiple {
-        let picked = picked.cloned().collect::<Vec<_>>();
-        (!picked.is_empty()).then(|| picked.join(", "))
-    } else {
-        picked.next().cloned()
-    }
-}
-
 fn answer(request: &Request, answers: &[QuestionAnswer]) -> Option<Value> {
     if request.is_secret() {
         let [answer] = answers else { return None };
@@ -197,18 +178,6 @@ struct StepControls {
     chip: FocusHandle,
     options: Vec<FocusHandle>,
     field: Field,
-}
-
-pub(super) struct QuestionDraft {
-    questions: Vec<Question>,
-    answers: Vec<QuestionAnswer>,
-    step: usize,
-}
-
-impl QuestionDraft {
-    pub(super) fn matches(&self, request: &Request) -> bool {
-        !request.is_secret() && self.questions == request.questions
-    }
 }
 
 pub(super) struct QuestionDialog {
@@ -312,10 +281,10 @@ impl QuestionDialog {
     }
 
     pub(super) fn restore_draft(&mut self, draft: QuestionDraft, window: &mut Window, cx: &mut App) {
-        if !draft.matches(&self.request) {
+        if self.request.is_secret() || draft.questions != self.request.questions {
             return;
         }
-        self.step = draft.step;
+        self.step = draft.step.min(self.controls.len().saturating_sub(1));
         self.answers = draft.answers;
         for (controls, answer) in self.controls.iter().zip(&self.answers) {
             match &controls.field {
@@ -389,24 +358,13 @@ impl QuestionDialog {
         let Some(option) = question.options.get(index) else {
             return;
         };
-        let answer = &mut self.answers[self.step];
-        answer.custom = false;
-        if question.multiple {
-            if let Some(at) = answer.options.iter().position(|selected| selected == option) {
-                answer.options.remove(at);
-            } else {
-                answer.options.push(option.clone());
-            }
-        } else {
-            answer.options = vec![option.clone()];
-            if self.step + 1 < self.answers.len() {
-                let next = (self.step + 1..self.answers.len()).find(|index| !self.answered(*index));
-                self.go(next.unwrap_or(self.step + 1), window, cx);
-            }
+        self.answers[self.step].pick(option, question.multiple);
+        if !question.multiple && self.step + 1 < self.answers.len() {
+            let next = (self.step + 1..self.answers.len()).find(|index| !self.answered(*index));
+            self.go(next.unwrap_or(self.step + 1), window, cx);
         }
         window.refresh();
     }
-
 }
 
 fn update_input(
@@ -429,7 +387,7 @@ fn update_input(
     match event {
         InputEvent::Focus | InputEvent::Change => {
             let answer = &mut question.answers[index];
-            answer.custom = true;
+            answer.answer_freely();
             answer.text = value.to_string();
             window.refresh();
         }

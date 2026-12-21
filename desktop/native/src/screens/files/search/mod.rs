@@ -10,7 +10,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::model::{RootFolder, resolve};
-use super::ui::fill;
 use super::text;
 use crate::host::model::Model;
 
@@ -33,7 +32,6 @@ struct PlanFile {
     path: String,
     before: String,
     after: String,
-    count: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -233,7 +231,11 @@ impl Search {
 
     fn has_dirty<'a>(&self, mut paths: impl Iterator<Item = &'a str>) -> bool {
         let root = self.root.as_ref().map(|root| root.path.clone()).unwrap_or_default();
-        paths.any(|path| self.dirty.contains(&resolve(path, &root)))
+        let storage = super::storage::Storage::default();
+        paths.any(|path| {
+            let absolute = resolve(path, &root);
+            self.dirty.contains(&absolute) || storage.read_draft(&absolute).is_some()
+        })
     }
 
     fn plan_choices_key(&self, cx: &App) -> String {
@@ -293,10 +295,7 @@ impl Search {
                 return;
             }
             match serde_json::from_value(replacement_reply) {
-                Ok(plan) => {
-                    this.review = Some((choices, plan));
-                    this.open_review(window, cx);
-                }
+                Ok(plan) => this.prepare_review(choices, plan, window, cx),
                 Err(error) => this.error = Some(error.to_string()),
             }
         });
@@ -321,11 +320,8 @@ impl Search {
                 this.review = None;
                 window.close_dialog(cx);
             }
-            let count = |key: &str| replacement_reply[key].as_u64().unwrap_or(0).to_string();
-            window.push_notification(
-                Notification::info(fill(text::replace_done(ui_locale), &[("count", &count("replaced")), ("files", &count("files"))])),
-                cx,
-            );
+            let count = |key: &str| replacement_reply[key].as_u64().unwrap_or(0);
+            window.push_notification(Notification::info(text::occurrences_in_files(count("replaced"), count("files"), ui_locale)), cx);
             cx.emit(Replaced);
             this.search(cx);
         });

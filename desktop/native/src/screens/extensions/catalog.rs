@@ -7,13 +7,14 @@ pub enum Kind {
     Agent,
     Tool,
     Mcp,
+    Skill,
     Language,
     Feature,
     Theme,
     Icons,
 }
 
-pub const KINDS: [Kind; 7] = [Kind::Agent, Kind::Tool, Kind::Mcp, Kind::Language, Kind::Feature, Kind::Theme, Kind::Icons];
+pub const KINDS: [Kind; 8] = [Kind::Agent, Kind::Tool, Kind::Mcp, Kind::Skill, Kind::Language, Kind::Feature, Kind::Theme, Kind::Icons];
 
 impl Kind {
     pub fn group(self, locale: &str) -> &'static str {
@@ -21,6 +22,7 @@ impl Kind {
             Kind::Agent => pick(locale, "Agentes", "Agents"),
             Kind::Tool => pick(locale, "Ferramentas", "Tools"),
             Kind::Mcp => pick(locale, "Servidores MCP", "MCP servers"),
+            Kind::Skill => "Skills",
             Kind::Language => pick(locale, "Linguagens", "Languages"),
             Kind::Feature => pick(locale, "Funcionalidades", "Features"),
             Kind::Theme => pick(locale, "Temas", "Themes"),
@@ -249,7 +251,9 @@ pub fn extensions(
     codegraph: Option<&Value>,
     locale: &str,
 ) -> Vec<Extension> {
-    let mut list: Vec<Extension> = snapshot["plugins"].as_array().into_iter().flatten().map(|plugin| agent(plugin, locale)).collect();
+    let mut list: Vec<Extension> = snapshot["plugins"].as_array().into_iter().flatten()
+        .filter(|plugin| plugin["provider"].is_null() || plugin["provider"] == plugin["id"])
+        .map(|plugin| agent(plugin, locale)).collect();
     list.push(managed_tool("tool:lightpanda", "Lightpanda", "Lightpanda", "https://lightpanda.io/", browser, locale));
     list.push(managed_tool(
         "tool:codegraph",
@@ -307,6 +311,7 @@ pub fn matches(extension: &Extension, filter: Filter, kind: Option<Kind>, query:
     let keywords: &[&str] = match extension.kind {
         Kind::Language => &language::SEARCH_KEYWORDS,
         Kind::Mcp => &mcp::SEARCH_KEYWORDS,
+        Kind::Skill => &["skills", "skills.sh"],
         _ => &[],
     };
     (filter == Filter::All || (filter == Filter::Installed) == extension.installed())
@@ -631,10 +636,10 @@ mod tests {
         let curated = McpForm::curated(&json!({"name": "ctx", "transport": "stdio", "command": "npx",
             "args": ["-y", "pkg"], "envKeys": ["KEY"], "description": "d"}));
         assert!(curated.complete() && !McpForm::default().complete());
-        assert_eq!(curated.input(Some("/p")).unwrap(), json!({"name": "ctx", "enabled": true, "scope": "global",
+        assert_eq!(curated.input(Some("/p")).unwrap(), json!({"name": "ctx", "createOnly": true, "enabled": true, "scope": "global",
             "transport": "stdio", "command": "npx", "args": ["-y", "pkg"], "env": {"KEY": ""}, "description": "d"}));
         let edit = McpForm::edit(&json!({"name": "h", "transport": "http", "scope": "project", "url": "u", "enabled": false}));
-        assert_eq!(edit.input(Some("/p")).unwrap(), json!({"name": "h", "enabled": false, "scope": "project",
+        assert_eq!(edit.input(Some("/p")).unwrap(), json!({"name": "h", "createOnly": false, "enabled": false, "scope": "project",
             "projectPath": "/p", "transport": "http", "url": "u", "headers": {}}));
     }
 

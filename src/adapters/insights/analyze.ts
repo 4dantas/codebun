@@ -10,6 +10,7 @@ import type {
   Segment,
 } from "../../domain/insights";
 import { aggregateMetrics, type MetricsEvent } from "../metrics";
+import { orchestration, taskEndedAt } from "./orchestration";
 import type {
   Conversation,
   EngineId,
@@ -17,7 +18,6 @@ import type {
   Task,
   ToolStep,
 } from "../../domain/types";
-import { terminalStates } from "../../domain/types";
 import { parseStep } from "../../domain/tool-step";
 
 export interface SessionData {
@@ -305,12 +305,35 @@ function longWaitProblem(
   };
 }
 
-const firstLine = (text?: string) =>
-  text
-    ?.split("\n")
-    .find((line) => line.trim())
-    ?.trim()
-    .slice(0, 200);
+const nonSummaryLine = /^(#{1,6}(\s|$)|```|~~~|[-*_=\s]+$|\|?[\s:|-]+\|?$)/;
+
+const SUMMARY_LENGTH = 200;
+const MAX_MARKED_LINE_LENGTH = 2000;
+
+const inlineCode = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g;
+const pairedEmphasis = [
+  /(?<![\w/*])\*\*(?=\S)(.*?\S)\*\*(?![\w/*])/g,
+  /(?<!\w)__(?=\S)([^_]*?\s[^_]*?\S)__(?!\w)/g,
+  /~~(?=\S)(.*?\S)~~/g,
+];
+
+const withoutMarkdownMarks = (line: string) => {
+  const codeSpans: string[] = [];
+  const masked = line
+    .replace(/^(>\s*|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)+/, "")
+    .replace(inlineCode, (_span, _ticks, code: string) => `\u0000${codeSpans.push(code) - 1}\u0000`)
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
+  return pairedEmphasis
+    .reduce((text, emphasis) => text.replace(emphasis, "$1"), masked)
+    .replace(/\u0000(\d+)\u0000/g, (_mark, index: string) => codeSpans[Number(index)]!)
+    .trim();
+};
+
+const firstLine = (text?: string) => {
+  const lines = text?.split("\n").map((line) => line.trim()).filter(Boolean) ?? [];
+  const summaryLine = lines.find((line) => !nonSummaryLine.test(line)) ?? lines[0]?.replace(/^#+\s*/, "");
+  return summaryLine && withoutMarkdownMarks(summaryLine.slice(0, MAX_MARKED_LINE_LENGTH)).slice(0, SUMMARY_LENGTH);
+};
 
 const sessionMetrics = (sessionData: SessionData) => ({
   conversations: [sessionData.conversation],
@@ -353,9 +376,7 @@ function delegateNumbers(
     events: sessionData.events.filter((event) => event.actorId === task.id),
   });
   const start = task.startedAt ?? task.createdAt;
-  const end =
-    task.completedAt ??
-    (terminalStates.includes(task.state) ? task.updatedAt : undefined);
+  const end = taskEndedAt(task);
   return {
     id: task.id,
     name: task.name,
@@ -365,6 +386,10 @@ function delegateNumbers(
     durationMs: end ? Math.max(0, toMillis(end) - toMillis(start)) : undefined,
     editing: task.editing,
     ...usage.reduce<ReportedCost>(addReportedCost, {}),
+    usageReported: usage.some(
+      (bucket) =>
+        bucket.inputTokens !== undefined || bucket.outputTokens !== undefined,
+    ),
     tokens: usage.reduce(
       (sum, bucket) =>
         sum + (bucket.inputTokens ?? 0) + (bucket.outputTokens ?? 0),
@@ -420,6 +445,16 @@ function summarizeNumbers(
     engines: engineTotals(total.usage),
     delegates,
     ...(comparison.length >= 2 ? { comparison } : {}),
+    ...(delegates.length
+      ? {
+          orchestration: orchestration(
+            sessionData.tasks.map((task, index) => ({
+              task,
+              delegate: delegates[index]!,
+            })),
+          ),
+        }
+      : {}),
     approximate: total.approximate,
   };
 }

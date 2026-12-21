@@ -7,10 +7,6 @@ pub fn sender_field<'a>(row: &'a Message, key: &str) -> Option<&'a str> {
     row.sender.as_ref()?.get(key)?.as_str()
 }
 
-pub fn is_notice(row: &Message) -> bool {
-    row.role == "system" && row.sender.is_none()
-}
-
 pub fn is_long(text: &str) -> bool {
     text.chars().count() > 1200 || text.split('\n').count() > 12
 }

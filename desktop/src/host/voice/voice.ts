@@ -5,19 +5,23 @@ export { modelsKey } from "../../../../src/application/models";
 import {
   errorMessage,
   isEngine,
+  terminalStates,
   type EngineId,
   type Message,
   type ModelOption,
 } from "../../../../src/domain/types";
-import { randomPhrasing, t } from "../../../../src/i18n/core";
+import { randomPhrasing, t, textIn } from "../../../../src/i18n/core";
 import type { Store } from "../../../../src/adapters/storage/store";
+import type { Preferences } from "../../../../src/ports/persistence";
 import { playTone, type Tone } from "../../../../src/adapters/voice/tones";
 import {
   installVoice,
+  recognitionInstalled,
   createVoiceAudio,
   spokenLanguage,
   voiceDefaults,
   voiceDownloadSize,
+  kokoroState,
   voiceInstalled,
   voiceRanges,
   voiceSetting,
@@ -30,17 +34,20 @@ import {
 import type { VoiceSettings } from "../../../../src/domain/voice";
 import { runReportingErrors } from "../composition/run-reporting-errors";
 import { CallReply } from "./call-reply";
-import { isFarewell } from "../../../../src/adapters/voice/voice-farewell";
-import type { Locale } from "../../../../src/i18n";
+import { callAcknowledgment } from "../../../../src/adapters/voice/voice-acknowledgment";
+import { isCallFarewell, isHangupCommand } from "../../../../src/adapters/voice/voice-farewell";
+import { isLocale, type Locale } from "../../../../src/i18n";
 import type { Events, TranscriptDelta, VoiceState } from "../../contracts/protocol";
 
 const localVoiceEngine = {
   voiceSupported,
   voiceInstalled,
   voiceDownloadSize,
+  kokoroState,
   installVoice,
   otherRecognition: () =>
     !!(
+      recognitionInstalled() ||
       process.env.CODEBUN_STT_COMMAND ||
       process.env.CODEBUN_STT === "openai" ||
       Bun.which("whisper-cli") ||
@@ -83,6 +90,7 @@ interface Call {
   heardPieces: string[];
   hearing?: string;
   reply?: CallReply;
+  lastAcknowledgment?: string;
   activeTone?: Tone;
   feedbackTone?: Tone;
   thinkingTimer?: ReturnType<typeof setTimeout>;
@@ -99,10 +107,17 @@ export const callTimings = {
   ringWait: 300,
   answerWait: 400,
   thinkAfter: 180,
+  acknowledgeAfter: 420,
   thinkEvery: 2000,
 };
 
 const callAgentKey = "desktop:callAgent";
+
+export function forgetCallAgent(store: Preferences, engine: EngineId): void {
+  const savedAgent = JSON.parse(store.preference(callAgentKey) || "null");
+  if (savedAgent?.engine === engine) store.deletePreference(callAgentKey);
+}
+
 const agentReplacedByCallKey = (conversationId: string) =>
   `desktop:callReplaced:${conversationId}`;
 
@@ -161,6 +176,7 @@ const waitForToneOrCut = async (tone: Tone, timeoutMs: number) => {
 export class Voice {
   private engine: VoiceEngine;
   private installing?: number;
+  private installation?: AbortController;
   private dictation?: {
     microphone: Promise<Dictation>;
     state: NonNullable<VoiceState["dictation"]>;
@@ -204,13 +220,22 @@ export class Voice {
     return installed || this.engine.otherRecognition();
   }
 
+  private speechSetup() {
+    const language = this.spokenLanguageCode();
+    const kokoro = this.engine.kokoroState(language);
+    return {
+      kokoro,
+      installed: kokoro?.installed ?? this.engine.voiceInstalled(language),
+      downloadBytes: kokoro?.downloadBytes ?? this.engine.voiceDownloadSize(),
+    };
+  }
+
   state(): VoiceState {
-    const installed = this.engine.voiceInstalled();
+    const setup = this.speechSetup();
     return {
       supported: this.engine.voiceSupported(),
-      installed,
-      canDictate: this.canDictate(installed),
-      downloadBytes: this.engine.voiceDownloadSize(),
+      ...setup,
+      canDictate: setup.installed || this.canDictate(),
       installing: this.installing,
       dictation: this.dictation?.state,
       call: this.call && {
@@ -224,8 +249,14 @@ export class Voice {
     };
   }
 
+  cancelInstall() {
+    this.installation?.abort();
+  }
+
   install() {
     if (this.installing !== undefined) return;
+    const engine = this.speechSetup().kokoro ? "kokoro" : "supertonic";
+    const installation = this.installation = new AbortController();
     this.installing = 0;
     this.host.changed();
     let lastProgressAt = 0;
@@ -236,10 +267,11 @@ export class Voice {
           lastProgressAt = Date.now();
           this.installing = fraction;
           this.host.changed();
-        });
+        }, engine, installation.signal);
       } catch (error) {
-        this.host.toast("error", errorMessage(error));
+        if (!installation.signal.aborted) this.host.toast("error", errorMessage(error));
       } finally {
+        this.installation = undefined;
         this.installing = undefined;
         this.host.changed();
       }
@@ -374,19 +406,19 @@ export class Voice {
         throw new Error(t("voice.badSetting", { name: setting }));
       store.setPreference(`voice:${setting}`, String(settingValue));
     }
+    if (changes.language) this.host.changed();
     return voiceSettings(this.readPreference);
   }
 
   private sampleSpeech?: Speech;
-  sample(overrides: { speaker?: unknown; speed?: unknown }) {
-    if (!this.engine.voiceInstalled()) throw new Error(t("voice.notInstalled"));
+  sample(overrides: { speaker?: unknown }) {
+    if (!this.speechSetup().installed) throw new Error(t("voice.notInstalled"));
     this.sampleSpeech?.stop();
     const speech = (this.sampleSpeech = this.engine.speak(
       t("voice.sample"),
       this.spokenLanguageCode(),
       {
         speaker: clampToVoiceRange("speaker", overrides.speaker),
-        speed: clampToVoiceRange("speed", overrides.speed),
       },
     ));
     void speech.done.catch((error) =>
@@ -407,7 +439,7 @@ export class Voice {
     }
     if (this.host.core().attendant?.sideQuestion)
       throw new Error(t("btw.inProgress"));
-    if (!this.engine.voiceInstalled()) throw new Error(t("voice.notInstalled"));
+    if (!this.speechSetup().installed) throw new Error(t("voice.notInstalled"));
     if (this.host.welcome()) throw new Error(t("host.noFolder"));
     if (this.dictation) throw new Error(t("voice.dictating"));
     const core = this.host.core();
@@ -600,6 +632,7 @@ export class Voice {
   }
 
   shutdown() {
+    this.cancelInstall();
     this.dictationCancel();
     this.sampleSpeech?.stop();
     this.sampleSpeech = undefined;
@@ -656,7 +689,7 @@ export class Voice {
     });
   }
 
-  private startThinking(call: Call) {
+  private startThinking(call: Call, delayMs = callTimings.thinkAfter) {
     if (call.thinkingTimer) return;
     this.stopFeedback(call);
     const generation = this.callGeneration;
@@ -672,7 +705,7 @@ export class Voice {
         wait,
       );
     };
-    scheduleThinkingTone(callTimings.thinkAfter);
+    scheduleThinkingTone(delayMs);
   }
 
   private stopThinking(call: Call) {
@@ -682,6 +715,8 @@ export class Voice {
   }
 
   private resumeListening(call: Call) {
+    call.reply?.stop();
+    call.reply = undefined;
     this.stopThinking(call);
     call.state = "listening";
     this.host.changed();
@@ -707,6 +742,12 @@ export class Voice {
     if (hearing === (call.hearing ?? "")) return;
     call.hearing = hearing;
     this.host.hearing(hearing);
+    if (!hearing || call.reply || !call.microphone || call.state !== "listening") return;
+    const phrase = callAcknowledgment(hearing, this.spokenLanguageCode(), call.lastAcknowledgment);
+    if (!phrase) return;
+    this.createReply(call).prepareAcknowledgment(phrase, () => {
+      call.lastAcknowledgment = phrase;
+    });
   }
 
   private callRecordingOptions(call: Call, isCurrentStep: () => boolean): DictationOptions {
@@ -771,10 +812,29 @@ export class Voice {
       );
     if (!utterance) return this.resumeListening(call);
     this.hearPieces(call, [utterance]);
-    if (isFarewell(utterance)) return this.callEnd();
+    if (isHangupCommand(utterance)) return this.callEnd();
+    const language = this.spokenLanguageCode();
+    if (isLocale(language) && isCallFarewell(utterance, language) && !this.hasPendingCallWork(call))
+      return this.sayGoodbye(call, utterance, language);
     if (this.host.interceptCallSpeech(utterance))
       return this.resumeListening(call);
     this.takeTurn(call, utterance);
+  }
+
+  private hasPendingCallWork(call: Call) {
+    return call.core.callPending() || call.core.tasks.some(
+      (task) => !terminalStates.includes(task.state) && call.core.callOf(task) === call.actorId,
+    );
+  }
+
+  private sayGoodbye(call: Call, utterance: string, language: Locale) {
+    const farewell = textIn(language, "call.farewell");
+    const attendant = call.core.attendant;
+    if (attendant) {
+      call.core.log(attendant, utterance, "user");
+      call.core.log(attendant, farewell, "assistant");
+    }
+    this.createReply(call).finish(farewell, this.findSpeechRowId(call, farewell), true);
   }
 
   private takeTurn(call: Call, transcribedSpeech: string) {
@@ -782,14 +842,30 @@ export class Voice {
     const isCurrentStep = () =>
       generation === this.callGeneration && call === this.call;
     call.state = "thinking";
-    this.startThinking(call);
+    const reply = call.reply ?? this.createReply(call, transcribedSpeech ? undefined : 1);
+    const acknowledgment = callAcknowledgment(
+      transcribedSpeech,
+      this.spokenLanguageCode(),
+      call.lastAcknowledgment,
+      reply.preparedAcknowledgment,
+    );
+    if (acknowledgment) {
+      this.stopThinking(call);
+      this.startThinking(call, callTimings.thinkEvery);
+      reply.scheduleAcknowledgment(acknowledgment, callTimings.acknowledgeAfter, () => {
+        call.lastAcknowledgment = acknowledgment;
+      });
+    } else {
+      reply.clearAcknowledgment();
+      this.startThinking(call);
+    }
     this.host.changed();
-    const reply = this.createReply(call, transcribedSpeech ? undefined : 1);
     if (transcribedSpeech) reply.observe(call.core);
     this.runReportingErrors(async () => {
       try {
-        const answer = await call.core.callTurn(transcribedSpeech);
-        if (isCurrentStep()) reply.finish(answer, this.findSpeechRowId(call, answer));
+        const { answer, shouldEndCall } = await call.core.callTurn(transcribedSpeech);
+        if (!isCurrentStep()) return;
+        reply.finish(answer, this.findSpeechRowId(call, answer), shouldEndCall);
       } catch (error) {
         if (!isCurrentStep()) return;
         this.host.toast("error", errorMessage(error));
@@ -814,6 +890,7 @@ export class Voice {
   }
 
   private createReply(call: Call, sentenceLimit?: number) {
+    call.reply?.stop();
     const detail = voiceSetting("detail", this.readPreference);
     const characterLimit = detail === "normal" ? spokenCharacterLimits.normal : spokenCharacterLimits.short;
     const reply = new CallReply({
@@ -825,14 +902,16 @@ export class Voice {
         call.state = "speaking";
         this.host.changed();
       },
-      waiting: () => {
+      waiting: (afterAcknowledgment) => {
         call.state = "thinking";
-        this.startThinking(call);
+        this.startThinking(call, afterAcknowledgment ? callTimings.thinkEvery : callTimings.thinkAfter);
         this.host.changed();
       },
-      finished: (error) => {
+      finished: (shouldEndCall, error) => {
+        if (call !== this.call || call.reply !== reply) return;
         call.reply = undefined;
         if (error) this.host.toast("error", errorMessage(error));
+        if (shouldEndCall) return this.runReportingErrors(() => this.callEnd());
         this.resumeListening(call);
       },
     }, characterLimit, sentenceLimit);

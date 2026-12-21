@@ -57,9 +57,6 @@ for await (const line of console) {
     send({ id: 3, command: "fileRead", input: { path: "main.txt" } });
   } else if (message.id === 3) {
     seen.document = message.error ?? typeof message.result;
-    send({ id: 4, command: "windowAction", input: { action: "minimize" } });
-  } else if (message.event === "$window") {
-    seen.window = message.payload;
     send({ id: 5, command: "$saveWindowFrame", input: { x: 10, y: 20, width: 1200, height: 800, maximized: true } });
     send({ id: 6, command: "$setWindowFocused", input: { focused: true } });
     send({ id: 7, command: "filePick" });

@@ -65,6 +65,7 @@ async function openSettingsFixture() {
     claude: new CatalogAdapter("claude"),
     antigravity: new CatalogAdapter("antigravity"),
     cursor: new CatalogAdapter("cursor"),
+    opencode: new CatalogAdapter("opencode"),
   };
   const core = createCoordinator(new Store(path), workspace, adapters);
   return { ...settingsFixture, workspace, path, adapters, core };
@@ -420,6 +421,7 @@ test("usage refresh starts all providers concurrently, streams partial results a
       claude: deferred<AgentUsage>(),
       antigravity: deferred<AgentUsage>(),
       cursor: deferred<AgentUsage>(),
+      opencode: deferred<AgentUsage>(),
     };
     for (const adapter of Object.values(settingsFixture.adapters))
       adapter.readUsage = (cwd) => {
@@ -433,6 +435,7 @@ test("usage refresh starts all providers concurrently, streams partial results a
       "claude",
       "antigravity",
       "cursor",
+      "opencode",
     ]);
     expect(usageRequests.every((item) => item.cwd === settingsFixture.repo)).toBe(true);
     expect(settingsFixture.core.usageLoading).toBe(true);
@@ -447,6 +450,7 @@ test("usage refresh starts all providers concurrently, streams partial results a
       settingsFixture.core.usageReports.find((item) => item.engine === "codex")?.status,
     ).toBe("error");
     pendingUsageReports.antigravity.reject(new AuthenticationRequiredError("antigravity", "Antigravity"));
+    pendingUsageReports.opencode.resolve(usageReport("opencode", 20));
     pendingUsageReports.cursor.resolve(usageReport("cursor", 25));
     const reports = await refresh;
     expect(reports.map((item) => item.status)).toEqual([
@@ -454,12 +458,14 @@ test("usage refresh starts all providers concurrently, streams partial results a
       "available",
       "login-required",
       "available",
+      "available",
     ]);
     expect(settingsFixture.core.usageReports.map((item) => item.engine)).toEqual([
       "codex",
       "claude",
       "antigravity",
       "cursor",
+      "opencode",
     ]);
     expect(settingsFixture.core.usageLoading).toBe(false);
     expect(settingsFixture.core.main).toBe(principal);

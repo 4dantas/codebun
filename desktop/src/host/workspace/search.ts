@@ -1,3 +1,4 @@
+import { decodeFileText } from "../../../../src/adapters/workspace/text-format";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Store } from "../../../../src/adapters/storage/store";
@@ -238,7 +239,7 @@ const engines: Record<
         () => Infinity,
       );
       if (size > textLimits.maxFileBytes) continue;
-      const text = await readFile(file, "utf8").catch(() => "\0");
+      const text = await readFile(file).then((bytes) => decodeFileText(bytes).text, () => "\0");
       if (text.includes("\0")) continue;
       let matchesInFile = 0;
       for (const [index, line] of text.split("\n").entries()) {
@@ -346,7 +347,7 @@ const excerpt = (text: string, matchOffset: number) =>
 
 export function searchSessions(
   store: Store,
-  workspaceId: string,
+  workspaceIds: string | string[],
   query: unknown,
   offset = 0,
 ): CommandResult<"searchSessions"> {
@@ -361,7 +362,7 @@ export function searchSessions(
   const titles: CommandResult<"searchSessions">["results"] = [];
   const messages: typeof titles = [];
   let total = 0;
-  for (const conversation of store.searchConversations(workspaceId, trimmedQuery)) {
+  for (const conversation of store.searchConversations(workspaceIds, trimmedQuery)) {
     const inTitle = conversation.title.toLowerCase().includes(trimmedQuery);
     if (!inTitle && conversation.text === null) continue;
     total++;

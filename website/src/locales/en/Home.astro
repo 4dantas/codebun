@@ -1,0 +1,148 @@
+---
+import Installer from "../../components/Installer.astro";
+---
+<section class="hero ascii-scope" aria-labelledby="title">
+  <canvas class="ascii-field" aria-hidden="true"></canvas>
+  <div class="hero-copy ascii-copy">
+    <h1 id="title">Every coding agent,<br><em>orchestrated as one.</em></h1>
+    <p>The native IDE that runs your coding agents in parallel, each in its own worktree, with an independent review before their work merges.</p>
+    <div class="actions"><a class="button primary" href="#install">Get CodeBun</a><a class="button" href="#product">See the product</a></div>
+  </div>
+  <div class="hero-scene" data-queued="queued">
+    <svg class="links" aria-hidden="true"></svg>
+    <div class="mascot-stage hero-mascot ascii-source"><canvas data-rest-yaw="0" data-focal-length="4.3" aria-hidden="true"></canvas></div>
+    <ul class="agent-cards" data-nosnippet aria-label="Example: one task delegated to four agents">
+      <li class="agent-card"><span class="agent-avatar wrench"><img class="logo logo-mono" src="/assets/openai.svg" alt=""></span><strong>Bento<span> · gpt-6.2-sol</span></strong><span class="status" data-state="running" data-elapsed="58">running</span><p>Cap the discount at the subtotal.</p><small>Editing src/cart/total.ts</small></li>
+      <li class="agent-card"><span class="agent-avatar bulb"><img class="logo" src="/assets/cursor.svg" alt=""></span><strong>Rosa<span> · composer-2</span></strong><span class="status" data-state="running" data-elapsed="48">running</span><p>Check every caller of cartTotal.</p><small>Searching cartTotal</small></li>
+      <li class="agent-card"><span class="agent-avatar rocket"><img class="logo" src="/assets/claude.svg" alt=""></span><strong>Iris<span> · claude-opus-5-5</span></strong><span class="status" data-state="running" data-elapsed="54">running</span><p>Review the diff with fresh context.</p><small>Reading tests/cart/total.test.ts</small></li>
+      <li class="agent-card"><span class="agent-avatar laptop"><img class="logo" src="/assets/antigravity.svg" alt=""></span><strong>Nico<span> · gemini-4-neon</span></strong><span class="status" data-state="running" data-elapsed="37">running</span><p>Document the coupon cap.</p><small>Editing docs/pricing.md</small></li>
+    </ul>
+  </div>
+  <figure class="window hero-window">
+    <picture><source media="(max-width: 720px)" srcset="/assets/screens/sessions-mobile.webp" width="952" height="1600"><img src="/assets/screens/sessions.webp" width="2880" height="1720" alt="CodeBun with a live session: the conversation in the middle and, on the right, the orchestrator with two agents working and two finished." fetchpriority="high"></picture>
+  </figure>
+</section>
+
+<section class="agents" aria-labelledby="agents-title">
+  <h2 id="agents-title" class="sr-only">Works with the agents you already use</h2>
+  <div class="marquee marquee-large"><ul>
+    <li><img class="logo logo-mono" src="/assets/openai.svg" alt="">Codex</li>
+    <li><img class="logo" src="/assets/claude.svg" alt="">Claude Code</li>
+    <li><img class="logo" src="/assets/antigravity.svg" alt="">Antigravity</li>
+    <li><img class="logo" src="/assets/cursor.svg" alt="">Cursor</li>
+    <li><img class="logo" src="/assets/agents/opencode.svg" alt="">OpenCode</li>
+  </ul></div>
+  <div class="marquee marquee-small"><ul>
+    <li><img class="logo logo-mono" src="/assets/agents/gemini.svg" alt="">Gemini CLI</li>
+    <li><img class="logo logo-mono" src="/assets/agents/github-copilot-cli.svg" alt="">GitHub Copilot</li>
+    <li><img class="logo logo-mono" src="/assets/agents/devin.svg" alt="">Devin</li>
+    <li><img class="logo logo-mono" src="/assets/agents/cline.svg" alt="">Cline</li>
+    <li><img class="logo logo-mono" src="/assets/agents/goose.svg" alt="">goose</li>
+    <li><img class="logo logo-mono" src="/assets/agents/junie.svg" alt="">Junie</li>
+    <li><img class="logo logo-mono" src="/assets/agents/factory-droid.svg" alt="">Factory Droid</li>
+    <li><img class="logo logo-mono" src="/assets/agents/kimi-code.svg" alt="">Kimi Code</li>
+    <li><img class="logo logo-mono" src="/assets/agents/qwen-code.svg" alt="">Qwen Code</li>
+    <li><img class="logo logo-mono" src="/assets/agents/mistral-vibe.svg" alt="">Mistral Vibe</li>
+    <li><img class="logo logo-mono" src="/assets/agents/kiro.svg" alt="">Kiro CLI</li>
+    <li><img class="logo logo-mono" src="/assets/agents/amp-acp.svg" alt="">Amp</li>
+  </ul></div>
+  <p class="wrap agents-note">Five agents built in, plus any agent from the ACP Registry. Your accounts, your plans, no markup.</p>
+  <div class="launch-badges">
+    <a class="codehype" href="https://www.codehype.ai/product/codebun?utm_source=codehype_badge" target="_blank" rel="noopener noreferrer">
+      <img src="https://www.codehype.ai/badges/codebun.svg?variant=find-us&amp;v=20" alt="Featured on CodeHype" width="180" height="65" loading="lazy" decoding="async" fetchpriority="low">
+    </a>
+    <a class="product-hunt" href="https://www.producthunt.com/products/codebun?embed=true&amp;utm_source=embed&amp;utm_medium=post_embed" target="_blank" rel="noopener noreferrer" title="CodeBun — Orchestrate your coding agents in one native workspace">
+      <img src="/assets/product-hunt.svg" alt="" width="44" height="44" loading="lazy" decoding="async">
+      <span><small>Check it out on</small>Product Hunt <span aria-hidden="true">→</span></span>
+    </a>
+  </div>
+</section>
+
+<section class="wrap section" aria-labelledby="team-title">
+  <header class="head statement"><h2 id="team-title">You hired the agents.<br><em>CodeBun runs the team.</em></h2><p>One agent leads the conversation. It splits the work, sends each part to the agent that suits it, and brings back only what passed review.</p></header>
+  <div class="trio">
+    <article class="live-card">
+      <div class="live"><img src="/assets/screens/orchestrator-tree.webp" width="720" height="620" alt="The orchestrator with the lead agent and two agents working under it." loading="lazy"></div>
+      <h3>Split one task across agents</h3><p>Independent parts run at the same time. The lead keeps the thread and merges the result.</p>
+    </article>
+    <article class="live-card">
+      <div class="live live-wide"><img src="/assets/screens/usage-limits.webp" width="1030" height="960" alt="Usage limits for Codex, Claude Code and Antigravity, with the time each one resets." loading="lazy"></div>
+      <h3>See every limit before you hit it</h3><p>Usage and reset times for all your accounts on one screen. Checking them costs no tokens.</p>
+    </article>
+    <article class="live-card">
+      <div class="live"><img src="/assets/screens/review-findings.webp" width="720" height="520" alt="Two findings from an independent review, both marked as fixed." loading="lazy"></div>
+      <h3>Review by a different agent</h3><p>A fresh agent reads each diff without the chat that produced it and reports what it finds.</p>
+    </article>
+  </div>
+</section>
+
+<section class="showcase section" id="product" aria-labelledby="product-title">
+  <div class="wrap">
+    <header class="head"><h2 id="product-title">The whole job<br>in one native window.</h2><p>Editor, terminal, Git, whiteboard and usage share one app written in Rust and Bun. Every screen here is a real capture of the app with a sample project.</p></header>
+    <div class="stage">
+      <div class="tabs" role="tablist" aria-label="Product screens">
+        <button role="tab" aria-selected="true" aria-controls="screen" data-image="/assets/screens/editor.webp" data-alt="Code editor with total.ts open and the terminal below showing ten passing tests.">Editor and terminal</button>
+        <button role="tab" aria-selected="false" aria-controls="screen" tabindex="-1" data-image="/assets/screens/source-control.webp" data-alt="Source control with the diff of the new tests and a commit message.">Source control</button>
+        <button role="tab" aria-selected="false" aria-controls="screen" tabindex="-1" data-image="/assets/screens/whiteboard.webp" data-alt="Whiteboard with a diagram of the checkout flow.">Whiteboard</button>
+        <button role="tab" aria-selected="false" aria-controls="screen" tabindex="-1" data-image="/assets/screens/usage.webp" data-alt="Usage screen with the limits of each connected account.">Usage</button>
+      </div>
+      <figure class="window" id="screen" role="tabpanel" tabindex="0"><img src="/assets/screens/editor.webp" width="2880" height="1720" alt="Code editor with total.ts open and the terminal below showing ten passing tests." loading="lazy"></figure>
+    </div>
+  </div>
+</section>
+
+<section class="wrap section" id="features" aria-labelledby="features-title">
+  <header class="head"><h2 id="features-title">Built for agents<br>that work in parallel.</h2><p>Every feature answers the same question: how do several agents work on one repository without getting in each other’s way?</p></header>
+  <div class="actions explore"><a class="button" href="/features/">Explore all features →</a></div>
+  <div class="mosaic">
+    <article class="tile tile-worktrees"><div><h3>One worktree<br>per agent</h3><p>Each agent edits its own copy of your repository, uncommitted changes included. Your branch is never stashed or reset, and accepted work returns through a three-way merge with a backup.</p></div><img src="/assets/screens/delegate-changes.webp" width="720" height="1240" alt="The changes one agent made: its worktree, its commits and the diff of two files." loading="lazy"><a class="notch" href="/features/worktrees/" aria-label="Read about delegation"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowUpRight"/></svg></a></article>
+    <article class="tile tile-review"><h3>Nobody grades their own diff</h3><p>The reviewer is another agent, from another vendor when one is connected.</p><img src="/assets/screens/diff-crop.webp" width="1264" height="478" alt="A diff that adds the test for a coupon larger than the cart." loading="lazy"><a class="notch" href="/features/code-review/" aria-label="Read about review"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowUpRight"/></svg></a></article>
+    <article class="tile tile-routing"><h3><a href="/features/smart-routing/" aria-label="Explore model routing">The right model for each part</a></h3><p>Every model has a profile. Routing weighs task fit, price, remaining quota and past results, and you can always name the agent yourself.</p><img src="/assets/screens/model-profiles.webp" width="1004" height="694" alt="Profiles of three Claude models, with their tier and the tasks each one suits." loading="lazy"></article>
+    <article class="tile tile-phone"><h3><a href="/features/mobile/" aria-label="Explore mobile control">Follow it from your phone</a></h3><p>Scan a QR code and steer the session over your own network. No cloud relay.</p><div class="phone"><img src="/assets/screens/phone-chat.webp" width="780" height="1688" alt="The same session open on a phone." loading="lazy"></div></article>
+    <article class="tile tile-board"><div><h3>Ask for a drawing</h3><p>“Draw the checkout flow on the whiteboard.” The agent draws it beside the chat, and every shape stays editable.</p></div><img src="/assets/screens/board-crop.webp" width="2240" height="1070" alt="Checkout flow drawn on the whiteboard." loading="lazy"><a class="notch" href="/features/whiteboard/" aria-label="Read about the whiteboard"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-ArrowUpRight"/></svg></a></article>
+    <article class="tile tile-voice"><img src="/assets/screens/call-box.webp" width="864" height="346" alt="A call with Claude Code, with the sentence it is speaking on screen." loading="lazy"><h3><a href="/features/voice/" aria-label="Explore voice and calls">Talk to it</a></h3><p>Dictate a prompt or call an agent. Speech is recognized on your machine by default.</p></article>
+    <article class="tile tile-modes"><img src="/assets/screens/mode-menu.webp" width="900" height="374" alt="The mode menu of the composer: Goal, Plan and Auto." loading="lazy"><h3><a href="/features/goal-mode/" aria-label="Explore Goal mode">Choose how far it goes</a></h3><p>Plan first, finish one task, or keep going until the goal is proven done.</p></article>
+  </div>
+  <ul class="extras">
+    <li><h3>Code editor</h3><p>Language servers, inline blame, split panes and Markdown preview.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Code2"/></svg></li>
+    <li><h3>Terminal and containers</h3><p>Shells, project commands, Docker and Podman in the bottom panel.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-SquareTerminal"/></svg></li>
+    <li><h3>Checkpoints</h3><p>Compare any turn with the files on disk and restore it.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-History"/></svg></li>
+    <li><h3>Live browser</h3><p>Watch an agent use a page and take control when you need to.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Globe"/></svg></li>
+    <li><h3>MCP servers</h3><p>Set a server up once and share it with every agent.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Plug"/></svg></li>
+    <li><h3>Skills and plugins</h3><p>Type / in the composer to find them by name.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Sparkles"/></svg></li>
+    <li><h3>Spaces and accounts</h3><p>Keep work and personal projects, and their logins, apart.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Layers"/></svg></li>
+    <li><h3>Command palette</h3><p>Files, symbols, sessions and commands behind Ctrl K.</p><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-Search"/></svg></li>
+  </ul>
+</section>
+
+<section class="wrap section" id="how" aria-labelledby="how-title">
+  <header class="head"><h2 id="how-title">From one prompt<br>to one clean merge.</h2><p>The session in these screenshots started with a real kind of bug: a $50 coupon on a $30 cart made the total negative.</p></header>
+  <ol class="steps">
+    <li><h3>Ask</h3><p>Pick any agent as the lead and describe the change. You can switch leads between turns.</p></li>
+    <li><h3>Delegate</h3><p>Codex fixes the math and adds a test while Antigravity updates the docs.</p></li>
+    <li><h3>Review</h3><p>Claude Code reads the diff with no shared context and finds two edge cases. Codex fixes both.</p></li>
+    <li><h3>Merge</h3><p>The lead applies what passed to your tree. You read the diff and commit.</p></li>
+  </ol>
+</section>
+
+<section class="wrap section questions" id="questions" aria-labelledby="questions-title">
+  <h2 id="questions-title">Questions,<br>answered.</h2>
+  <div class="accordion">
+    <details name="faq" open><summary>Does CodeBun add a fee?</summary><p>No. It starts the CLIs installed on your machine, under the accounts you already have. There is no proxy and no token markup.</p></details>
+    <details name="faq"><summary>Why are there no confirmation prompts?</summary><p>Agents run with native permission prompts bypassed so parallel work does not stall. Worktrees isolate file edits, not shell commands or MCP servers, and the lead edits your tree directly. Use it in repositories you trust.</p></details>
+    <details name="faq"><summary>Is it safe with uncommitted changes?</summary><p>Yes. Agents start from a snapshot of your working tree, and accepted changes return through a three-way merge with a backup.</p></details>
+    <details name="faq"><summary>What happens when the lead hits a rate limit?</summary><p>Switch to another lead between turns. CodeBun hands over the saved context while the other agents finish.</p></details>
+    <details name="faq"><summary>Where does my data live?</summary><p>On your machine, in SQLite. Check the latest release for Linux x64, macOS on Apple Silicon and Windows x64 packages. The macOS and Windows builds are unsigned.</p></details>
+  </div>
+</section>
+
+<section class="wrap section" id="install" aria-labelledby="install-title">
+  <div class="closing ascii-scope">
+    <canvas class="ascii-field" aria-hidden="true"></canvas>
+    <div class="closing-copy ascii-copy">
+      <h2 id="install-title">Put your agents<br><em>on the same team.</em></h2>
+      <Installer />
+    </div>
+    <div class="mascot-stage closing-mascot ascii-source"><canvas data-rest-yaw="-0.45" data-focal-length="4.3" aria-hidden="true"></canvas></div>
+  </div>
+</section>

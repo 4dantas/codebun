@@ -27,6 +27,7 @@ export interface NotificationSink {
 
 export interface TerminalSpec {
   command: string[];
+  environment?: NodeJS.ProcessEnv;
   cwd: string;
   title: string;
   kind: TerminalInfo["kind"];
@@ -64,10 +65,8 @@ export interface HostOptions {
   pickFiles(): Promise<string[]>;
   window(action: "minimize" | "maximize" | "close"): void;
   openExternal(url: string): boolean | void;
-  newWindow(path?: string): void | Promise<void>;
-  draftWindows?: () => string[];
+  newWindow(path?: string, resume?: string): void | Promise<void>;
   reportError?: (operation: string, error: unknown, sessionId?: string) => void;
-  zoom(level: number): void;
   notifications?: NotificationSink;
   terminals?: TerminalFactory;
   updates?: {
@@ -84,6 +83,7 @@ export interface HostOptions {
   workspace?: string;
   launchDirectory?: string;
   welcome?: boolean;
+  resume?: string;
   loginCommand?: typeof loginCommand;
   installCommand?: (engine: EngineId, command: string) => string[];
   rtk?: RtkOptions;

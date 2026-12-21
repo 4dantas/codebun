@@ -21,7 +21,10 @@ import type { Voice } from "../voice/voice";
 import type { WorkspaceFiles } from "../workspace/workspace-files";
 import type { Containers } from "../workspace/containers";
 
+import { WindowSpaces } from "../sessions/project-spaces";
+
 export class HostContextState {
+  readonly spaces = new WindowSpaces();
   ownership!: SessionOwnership;
   shutdowns = new Map<Coordinator, Promise<void>>();
   control!: ControlServer;
@@ -67,7 +70,6 @@ export class HostContextState {
   };
   unsavedFileCount = 0;
   editorSnapshot?: EditorSnapshot;
-  readonly unretainedDrafts = new Set<string>();
   pendingSettings?: {
     core: Coordinator;
     settings: CommandInput<"configure">;

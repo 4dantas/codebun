@@ -53,7 +53,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "model/list")
     reply({ data: [{ id: "fixture", model: "fixture", displayName: "Fixture", isDefault: true }] });
   else if (method === "thread/start") reply({ thread: { id: main }, model: "fixture" });
-  else if (method === "turn/steer") {
+  else if (method === "turn/steer" && message.params.threadId === sub) {
+    if (message.params.expectedTurnId !== "turn-sub") throw new Error("Wrong child turn");
+    reply({ turnId: "turn-sub" });
+    notify("item/completed", {
+      threadId: sub,
+      item: { type: "agentMessage", text: "Received " + message.params.input[0].text },
+    });
+    notify("turn/completed", { threadId: sub, turn: { id: "turn-sub", status: "completed" } });
+    finish();
+  } else if (method === "turn/steer") {
     if (message.params.expectedTurnId !== "turn-main") send({ id, error: { code: -32600, message: "expectedTurnId mismatch" } });
     else {
       reply({ turnId: "turn-main" });
@@ -89,6 +98,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       threadId: sub,
       item: { type: "commandExecution", id: "cmd-1", command: "bash -lc 'git diff'" },
     });
+    if (message.params.input[0].text === "hold child") continue;
     notify("item/agentMessage/delta", { threadId: sub, delta: "SUBAGENT WORDS" });
     notify("turn/completed", { threadId: sub, turn: { id: "turn-sub", status: "completed" } });
     if (!canAsk) finish();

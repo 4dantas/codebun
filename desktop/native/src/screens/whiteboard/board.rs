@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
@@ -149,6 +150,9 @@ pub struct Board {
     history: Vec<Vec<Value>>,
     undone: Vec<Vec<Value>>,
     pub(super) tool: Tool,
+    keep_drawing: bool,
+    pub(super) opacity_slider: Entity<SliderState>,
+    adjusting_opacity: bool,
     pub(super) style: Map<String, Value>,
     pointer: ScenePoint,
     origin: ScenePoint,
@@ -185,6 +189,11 @@ pub struct Board {
 
 impl Board {
     pub fn new(scene: Scene, path: Option<PathBuf>, locale: String, cx: &mut Context<Self>) -> Self {
+        let opacity_slider = cx.new(|_| SliderState::new().default_value(100.));
+        cx.subscribe(&opacity_slider, |board, _, event, cx| match event {
+            SliderEvent::Change(opacity) => board.adjust_opacity(opacity.end(), cx),
+            SliderEvent::Release(_) => board.adjusting_opacity = false,
+        }).detach();
         cx.observe_global::<Theme>(|this, cx| this.draw(cx)).detach();
         Self {
             locale,
@@ -192,6 +201,9 @@ impl Board {
             history: Vec::new(),
             undone: Vec::new(),
             tool: Tool::Select,
+            keep_drawing: false,
+            opacity_slider,
+            adjusting_opacity: false,
             style: defaults(),
             pointer: (0., 0.),
             origin: (0., 0.),
@@ -247,7 +259,6 @@ impl Board {
         cx.notify();
     }
 
-    #[cfg(test)]
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -293,6 +304,7 @@ impl Board {
     fn step_history(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.drag = None;
         self.live = false;
+        self.adjusting_opacity = false;
         let Some(elements) = (if forward { self.undone.pop() } else { self.history.pop() }) else { return };
         let current = std::mem::replace(&mut self.scene.elements, elements);
         let mut undone = std::mem::take(&mut self.undone);
@@ -328,12 +340,42 @@ impl Board {
         self.changed(cx);
     }
 
+    fn choose_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.commit_text(cx);
+        if tool != Tool::Select {
+            self.selection.clear();
+        }
+        self.tool = tool;
+        self.compact_style_open = false;
+        cx.notify();
+    }
+
+    fn toggle_repeated_drawing(&mut self, cx: &mut Context<Self>) {
+        self.keep_drawing = !self.keep_drawing;
+        cx.notify();
+    }
+
+    fn adjust_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let percent = json!(opacity.round() as u32);
+        if self.adjusting_opacity {
+            self.apply_style("opacity", percent, cx);
+        } else {
+            self.set_style("opacity", percent, cx);
+            self.adjusting_opacity = true;
+        }
+    }
+
     pub(super) fn set_style(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
         self.commit_text(cx);
         if !self.selection.is_empty() {
             self.remember();
-            let selection = self.selection.clone();
-            self.scene.restyle(&selection, key, &value);
+        }
+        self.apply_style(key, value, cx);
+    }
+
+    fn apply_style(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            self.scene.restyle(&self.selection, key, &value);
             self.changed(cx);
         }
         self.style.insert(key.to_owned(), value);

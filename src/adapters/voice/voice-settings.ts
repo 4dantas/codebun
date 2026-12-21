@@ -2,8 +2,7 @@ import type { VoiceSettings } from "../../domain/voice";
 import { coreLocale } from "../../i18n/core";
 
 export const voiceDefaults: VoiceSettings = {
-  speaker: 0,
-  speed: 1.05,
+  speaker: 5,
   tones: true,
   toneLevel: 0.12,
   sensitivity: 0.004,
@@ -13,14 +12,12 @@ export const voiceDefaults: VoiceSettings = {
 };
 const preferenceEnvironmentKeys: Partial<Record<keyof VoiceSettings, string>> = {
   speaker: "CODEBUN_TTS_VOICE",
-  speed: "CODEBUN_TTS_SPEED",
   toneLevel: "CODEBUN_TONE_LEVEL",
   sensitivity: "CODEBUN_VAD_THRESHOLD",
   silenceMs: "CODEBUN_VAD_SILENCE_MS",
 };
 export const voiceRanges = {
   speaker: [0, 9],
-  speed: [0.5, 2],
   toneLevel: [0, 1],
   sensitivity: [0.002, 0.1],
   silenceMs: [300, 5000],

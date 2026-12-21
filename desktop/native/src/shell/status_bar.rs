@@ -297,7 +297,7 @@ pub(super) fn chip(id: &'static str, theme: &Theme) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap(px(6.))
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .hover(move |style| style.bg(hover).text_color(fg))
         .active(move |style| style.bg(pressed))
 }
@@ -392,7 +392,7 @@ impl StatusBar {
                 .px(px(6.))
                 .flex()
                 .items_center()
-                .rounded_full()
+                .rounded(theme.radius_pill)
                 .hover(move |style| style.bg(hover).text_color(fg))
                 .child(div().truncate().child(text));
             focus_control(control, theme)

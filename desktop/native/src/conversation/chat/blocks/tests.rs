@@ -13,6 +13,7 @@ fn row(id: i64, role: &str, engine: &str) -> Message {
         recorded_at: String::new(),
         conversation_id: "c".into(),
         actor_id: "a".into(),
+        mentions: Vec::new(),
         sender: None,
     }
 }
@@ -158,6 +159,60 @@ fn legacy_notices_keep_their_full_text_without_inferring_a_sender() {
         assert_eq!(block.key, 1);
         assert!(!block.head);
         assert!(matches!(&block.body, BlockBody::Row(row) if Arc::ptr_eq(row, &notice)));
+    }
+}
+
+#[test]
+fn codex_retries_and_transport_fallback_share_one_expandable_history() {
+    let notices = [
+        "Codex: falha temporária, tentando de novo. Reconnecting... 5/5",
+        "Codex: Falling back from WebSockets to HTTPS transport. Request ID: 1234",
+        "Codex: falha temporária, tentando de novo. Reconnecting... 1/5",
+    ];
+    let rows: Vec<_> = notices.iter().enumerate().map(|(index, text)| {
+        Arc::new(Message {
+            text: text.to_string(),
+            recorded_at: format!("2026-01-01T11:1{index}:00Z"),
+            ..row(index as i64 + 1, "system", "codex")
+        })
+    }).collect();
+    let mut blocks = Vec::new();
+    for end in 1..=rows.len() {
+        blocks = regroup_rows(&blocks, &rows[..end]);
+        assert_eq!(blocks, group_rows(&rows[..end]));
+        assert_eq!(shape(&blocks), [(1, false, end)]);
+    }
+    let BlockBody::Retries(history) = &blocks[0].body else { panic!() };
+    assert_eq!(history, &rows);
+    assert_eq!(retry_summary(&rows[1], true, "pt"), "Codex · Troca para HTTPS");
+    assert_eq!(retry_summary(&rows[2], true, "pt"), "Codex · Reconectando… 1/5");
+    assert_eq!(retry_summary(&rows[2], false, "pt"), "Codex · Falha temporária");
+}
+
+#[test]
+fn codex_retries_never_hide_final_errors_or_cross_speakers() {
+    let retry = |message_id| Message {
+        text: "Codex: temporary failure, trying again. stream disconnected".into(),
+        ..row(message_id, "system", "codex")
+    };
+    let mut rows = shared([
+        retry(1),
+        retry(2),
+        Message { actor_id: "other".into(), ..retry(3) },
+        Message { conversation_id: "other".into(), ..retry(4) },
+        Message { sender: Some(json!({"id": "bento"})), ..retry(5) },
+        Message { role: "user".into(), ..retry(6) },
+        retry(7),
+    ]);
+    let before = group_rows(&rows);
+    assert_eq!(before.len(), 6);
+    assert_eq!(retry_summary(&rows[0], true, "en"), "Codex · Trying again…");
+    Arc::make_mut(&mut rows[1]).text = "Codex: failed to complete the request".into();
+    let after = regroup_rows(&before, &rows);
+    assert_eq!(after, group_rows(&rows));
+    assert_eq!(after.len(), rows.len());
+    for index in [1, 4, 5] {
+        assert!(matches!(&after[index].body, BlockBody::Row(message) if Arc::ptr_eq(message, &rows[index])));
     }
 }
 
@@ -440,6 +495,14 @@ fn summary_keeps_tool_order_and_counts_failed_delegations_as_failures() {
         tool(8, 0, "delegate", "failed"),
     ]);
     let items = trail_items(&rows, None, false, false);
+    let single_write = trail_items(&rows[2..3], None, false, false);
+    assert_eq!(words(&single_write, "de"), "1 geschriebene Datei");
+    assert_eq!(words(&single_write, "es"), "1 archivo escrito");
+    assert_eq!(words(&single_write, "fr"), "1 fichier écrit");
+    assert_eq!(
+        words(&items, "de"),
+        "2 Suchen · 1 Auflistung · 2 geschriebene Dateien · 1 Webabfrage · 1 Tool · 2 fehlgeschlagen"
+    );
     assert_eq!(
         words(&items, "pt"),
         "2 buscas · 1 listagem · 2 arquivos criados · 1 consulta na web · 1 ferramenta · 2 falharam"
@@ -600,6 +663,7 @@ fn subagent_messages_count_in_the_summary_and_keep_the_hosts_turn() {
     assert_eq!(items[1].step, None);
     assert_eq!(words(&items, "pt"), "Pensou 4s · 1 mensagem de subagente");
     assert_eq!(words(&items, "en"), "Thought 4s · 1 subagent message");
+    assert_eq!(words(&items, "de"), "Nachgedacht 4s · 1 Teilagenten-Nachricht");
     assert_eq!(
         words(&[items[1].clone(), items[1].clone()], "pt"),
         "2 mensagens de subagentes"

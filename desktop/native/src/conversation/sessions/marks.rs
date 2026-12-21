@@ -103,7 +103,7 @@ pub(super) fn render_session_status_compact(
                             div()
                                 .h(theme.text_xs.line)
                                 .px(px(4.0))
-                                .rounded_full()
+                                .rounded(theme.radius_pill)
                                 .bg(badge_bg)
                                 .text_color(theme.accent)
                                 .text_size(theme.text_xs.size)

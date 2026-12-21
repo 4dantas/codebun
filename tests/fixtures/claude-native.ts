@@ -38,12 +38,15 @@ const text = (value: string, parent: string | null = null) =>
       delta: { type: "text_delta", text: value },
     },
   });
+let stopHook: string | undefined;
 const canAsk = process.argv.some((arg) =>
   arg.startsWith("--permission-prompt-tool"),
 );
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   if (message.type === "control_request") {
+    if (message.request.subtype === "initialize")
+      stopHook = message.request.hooks?.SubagentStop?.[0]?.hookCallbackIds?.[0];
     send({
       type: "control_response",
       response: {
@@ -198,6 +201,30 @@ for await (const line of createInterface({ input: process.stdin })) {
       answer.updatedInput.questions?.[0]?.header !== "Runner"
     )
       throw new Error("Question answer was not preserved");
+    if (!stopHook) throw new Error("Missing subagent message hook");
+    send({
+      type: "control_request",
+      request_id: "subagent-stop",
+      request: {
+        subtype: "hook_callback",
+        callback_id: stopHook,
+        input: {
+          hook_event_name: "SubagentStop",
+          agent_id: "task-bg",
+          agent_type: "general-purpose",
+          agent_transcript_path: "",
+          session_id,
+          cwd: process.cwd(),
+          transcript_path: "",
+          stop_hook_active: false,
+        },
+      },
+    });
+  } else if (message.type === "control_response" && message.response.request_id === "subagent-stop") {
+    const context = message.response.response?.hookSpecificOutput;
+    if (context?.hookEventName !== "SubagentStop" || !context.additionalContext.includes("Check the API"))
+      throw new Error("Missing addressed message");
+    assistant([{ type: "text", text: "Checking the API." }], "agent-bg");
     text("NATIVE_OK");
     send({
       type: "result",

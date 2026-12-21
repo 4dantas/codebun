@@ -1,7 +1,11 @@
 import { spawn } from "node:child_process";
-import { isBuiltinEngine, type BuiltinEngineId, type EngineId } from "../../domain/types";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { accountDirectory, accountEnvironment } from "../engines/account-environment";
+import { isAccountEngine, providerEngine, isBuiltinEngine, type BuiltinEngineId, type EngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { agentManifests, agentManifest } from "../engines/manifest";
+import { agentManifests, agentManifest, resolveEngineHome } from "../engines/manifest";
 
 export interface NativeLoginCommand {
   command: string;
@@ -11,6 +15,8 @@ export interface NativeLoginCommand {
 export interface NativeAuthStatus {
   authenticated?: boolean;
   auth: string;
+  identity?: string;
+  plan?: string;
 }
 
 export function loginCommand(
@@ -33,6 +39,37 @@ const claudeSubscriptions = new Map([
   ["team", "Team"],
   ["enterprise", "Enterprise"],
 ]);
+
+const codexSubscriptions = new Map([
+  ["free", "Free"],
+  ["plus", "Plus"],
+  ["pro", "Pro"],
+  ["team", "Team"],
+  ["business", "Business"],
+  ["enterprise", "Enterprise"],
+  ["edu", "Edu"],
+]);
+
+function accountEmail(email: unknown): string | undefined {
+  return typeof email === "string" && email.includes("@") ? email : undefined;
+}
+
+async function readCodexAccount(engine: EngineId): Promise<Pick<NativeAuthStatus, "identity" | "plan">> {
+  try {
+    const credentials = JSON.parse(await readFile(join(resolveEngineHome(engine), "auth.json"), "utf8"));
+    const token = credentials?.tokens?.id_token;
+    if (typeof token !== "string") return {};
+    const payload = token.split(".")[1];
+    if (!payload) return {};
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    const identity = accountEmail(claims?.email) ?? accountEmail(claims?.["https://api.openai.com/profile"]?.email);
+    const subscription = claims?.["https://api.openai.com/auth"]?.chatgpt_plan_type;
+    const plan = typeof subscription === "string" ? codexSubscriptions.get(subscription.toLowerCase()) : undefined;
+    return { ...(identity && { identity }), ...(plan && { plan }) };
+  } catch {
+    return {};
+  }
+}
 
 function cursorAuthStatus(printed: string, code: number): NativeAuthStatus {
   const loggedOut = /\bnot logged in\b/i.test(printed);
@@ -62,16 +99,12 @@ function codexAuthStatus(printed: string, code: number): NativeAuthStatus {
   return { auth: t("auth.statusUnavailable", { name: agentManifests.codex.name }) };
 }
 
-function claudePlanLabel(status: any) {
-  if (status.authMethod === "api_key") return t("auth.claudeApi");
-  if (status.authMethod !== "claude.ai")
+function claudePlanLabel(authMethod: unknown, plan: string | undefined) {
+  if (authMethod === "api_key") return t("auth.claudeApi");
+  if (authMethod !== "claude.ai")
     return t("auth.native", { name: agentManifests.claude.name });
-  const subscription =
-    typeof status.subscriptionType === "string"
-      ? claudeSubscriptions.get(status.subscriptionType.toLowerCase())
-      : undefined;
-  return subscription
-    ? t("auth.claudePlan", { plan: subscription })
+  return plan
+    ? t("auth.claudePlan", { plan })
     : t("auth.claudeSubscription");
 }
 
@@ -79,12 +112,17 @@ function claudeAuthStatus(output: string, code: number): NativeAuthStatus {
   const status = JSON.parse(output);
   if (typeof status.loggedIn !== "boolean" || (status.loggedIn && code !== 0))
     return { auth: t("auth.native", { name: agentManifests.claude.name }) };
-  const planLabel = claudePlanLabel(status);
+  if (!status.loggedIn)
+    return { authenticated: false, auth: t("auth.nativeRequired", { name: agentManifests.claude.name }) };
+  const identity = accountEmail(status.email);
+  const plan = status.authMethod === "claude.ai" && typeof status.subscriptionType === "string"
+    ? claudeSubscriptions.get(status.subscriptionType.toLowerCase())
+    : undefined;
   return {
-    authenticated: status.loggedIn,
-    auth: status.loggedIn
-      ? planLabel
-      : t("auth.nativeRequired", { name: agentManifests.claude.name }),
+    authenticated: true,
+    auth: claudePlanLabel(status.authMethod, plan),
+    ...(identity && { identity }),
+    ...(plan && { plan }),
   };
 }
 
@@ -107,7 +145,28 @@ const authStatusParsers: Record<BuiltinEngineId, AuthStatusParser | null> = {
       codexAuthStatus(`${output}\n${diagnostics}`, code),
   },
   antigravity: null,
+  opencode: null,
 };
+
+export interface PrintedAuthStatus {
+  output: string;
+  diagnostics: string;
+  code: number;
+}
+
+export function parsePrintedAuthStatus(
+  engine: EngineId,
+  { output, diagnostics, code }: PrintedAuthStatus,
+): NativeAuthStatus | undefined {
+  const provider = providerEngine(engine);
+  const parser = isBuiltinEngine(provider) ? authStatusParsers[provider] : null;
+  if (!parser) return;
+  try {
+    return parser.parse(output, diagnostics, code);
+  } catch {
+    return;
+  }
+}
 
 export async function nativeAuthStatus(
   engine: EngineId,
@@ -115,11 +174,16 @@ export async function nativeAuthStatus(
   cwd?: string,
 ): Promise<NativeAuthStatus> {
   const statusArgs = agentManifest(engine).statusArgs;
-  const parser = isBuiltinEngine(engine) ? authStatusParsers[engine] : null;
+  const provider = providerEngine(engine);
+  const parser = isBuiltinEngine(provider) ? authStatusParsers[provider] : null;
+  if (provider === "opencode") return { auth: t("auth.official", { name: "opencode" }) };
   if (!statusArgs || !parser) return { auth: t("auth.agyVerified") };
+  if (isAccountEngine(engine) && !existsSync(accountDirectory(engine)))
+    return { authenticated: false, auth: t("auth.statusUnavailable", { name: agentManifest(engine).name }) };
   try {
     const statusProcess = Bun.spawn([executable, ...statusArgs], {
       cwd,
+      env: accountEnvironment(engine),
       stdin: "ignore",
       stdout: "pipe",
       stderr: parser.ignoreStandardError ? "ignore" : "pipe",
@@ -135,7 +199,10 @@ export async function nativeAuthStatus(
       return {
         auth: t("auth.statusUnavailable", { name: agentManifest(engine).name }),
       };
-    return parser.parse(output, diagnostics, code);
+    const status = parser.parse(output, diagnostics, code);
+    return provider === "codex" && status.authenticated
+      ? { ...status, ...(await readCodexAccount(engine)) }
+      : status;
   } catch {
     return { auth: t("auth.native", { name: agentManifest(engine).name }) };
   }
@@ -143,10 +210,11 @@ export async function nativeAuthStatus(
 
 export type LoginExecutor = (command: NativeLoginCommand) => Promise<number>;
 
-const spawnLoginCommand: LoginExecutor = (command) =>
+const spawnLoginCommand = (command: NativeLoginCommand, engine: EngineId) =>
   new Promise((resolve, reject) => {
     const child = spawn(command.command, command.args, {
       stdio: "inherit",
+      env: accountEnvironment(engine),
       shell: false,
     });
     child.once("error", reject);
@@ -168,7 +236,7 @@ export async function runNativeLogin(
   if (!native && !options.execute)
     throw new Error(t("auth.notInstalled", { name: agentManifest(engine).name }));
   const command = loginCommand(engine, native || agentManifest(engine).binary);
-  const code = await (options.execute || spawnLoginCommand)(command);
+  const code = await (options.execute ? options.execute(command) : spawnLoginCommand(command, engine));
   if (code !== 0)
     throw new Error(
       code === 130

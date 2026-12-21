@@ -1,3 +1,4 @@
+import { accountEnvironment } from "../../../../src/adapters/engines/account-environment";
 import type { TerminalFactory, TerminalPort, TerminalSpec } from "../ports/host-ports";
 import { randomUUID } from "node:crypto";
 import type { TerminalInfo } from "../../contracts/protocol";
@@ -56,7 +57,7 @@ export class Terminals implements TerminalPort {
     const id = randomUUID();
     const summary: TerminalInfo = {
       id,
-      title: options.title,
+      title: this.titleFor(options),
       kind: options.kind,
       engine: options.engine,
       rootId: options.rootId,
@@ -65,7 +66,8 @@ export class Terminals implements TerminalPort {
       ...(options.hidden && { hidden: true }),
     };
     const size = { cols: options.cols ?? 80, rows: options.rows ?? 24 };
-    const child = this.spawnProcess(id, options.command, options.cwd, size);
+    const environment = options.environment ?? (options.kind === "login" && options.engine ? accountEnvironment(options.engine) : undefined);
+    const child = this.spawnProcess(id, options.command, options.cwd, size, environment);
     this.running.set(id, {
       summary,
       workspaceId: options.workspaceId,
@@ -89,11 +91,18 @@ export class Terminals implements TerminalPort {
     this.onChange();
     return { terminal: summary, exited };
   }
-  private spawnProcess(id: string, command: string[], cwd: string, size: TerminalSize) {
+  private titleFor({ title, kind, workspaceId }: TerminalSpec) {
+    if (kind !== "shell") return title;
+    const taken = new Set(this.list(workspaceId).map((terminal) => terminal.title));
+    let candidate = title;
+    for (let ordinal = 2; taken.has(candidate); ordinal++) candidate = `${title} ${ordinal}`;
+    return candidate;
+  }
+  private spawnProcess(id: string, command: string[], cwd: string, size: TerminalSize, environment = process.env) {
     const decoder = new TextDecoder();
     return Bun.spawn(command, {
       cwd,
-      env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
+      env: { ...environment, TERM: "xterm-256color", COLORTERM: "truecolor" },
       terminal: {
         ...size,
         data: (_terminal, chunk) => this.appendOutput(id, decoder.decode(chunk, { stream: true })),

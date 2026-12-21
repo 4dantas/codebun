@@ -33,7 +33,7 @@ export function requiresAuthentication(error: unknown, engine: EngineId): boolea
   if (/\bmcp\b/i.test(message)) return false;
   const nativeErrorCode = (error as Error & { code?: number }).code;
   return (
-    ((engine === "antigravity" || engine === "cursor") && nativeErrorCode === -32000) ||
+    ((engine === "antigravity" || engine === "cursor" || engine === "opencode") && nativeErrorCode === -32000) ||
     /auth[_ -]?required|authentication[_ -]?(?:required|error)|not[_ -]?(?:logged|signed)[_ -]?in|please (?:run|use) [^\n]*\/login|oauth[^\n]*(?:expired|invalid)|(?:credentials?|token)[^\n]*expired|unauthenticated|login required|sign.?in required/i.test(
       message,
     )

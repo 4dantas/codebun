@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
@@ -37,6 +37,8 @@ mod projects;
 mod rename;
 mod rows;
 mod search;
+mod sections;
+mod spaces;
 #[cfg(test)]
 mod tests;
 mod time;
@@ -51,7 +53,8 @@ pub use time::*;
 pub use types::*;
 use marks::*;
 use navigation::SessionNavigation;
-use rename::InlineRename;
+use rename::{InlineRename, elsewhere_session_key, project_session_key};
+use spaces::ALL_PROJECTS;
 use pressure::PressureState;
 pub(crate) use groups::*;
 pub(crate) use row_menu::{SessionMenuTarget, session_menu_button};
@@ -59,9 +62,11 @@ use row_menu::{background_project_path, session_actions_menu};
 use row_menu::{held_elsewhere_label, session_row_tooltip, session_star_glyph, session_star_label};
 use dialogs::confirm_remove_project;
 use folder_summary::FolderSummary;
-use projects::no_conversations_hint;
+use sections::{SectionState, SidebarSections};
 use search::{ContentSearch, SearchRow};
 
+const STARRED_ROW_PREFIX: &str = "star:";
+const GROUPED_ROW_INDENT: Pixels = px(8.);
 const LIST_PAD_X: f32 = 6.0;
 const LIST_PAD_Y: f32 = 8.0;
 const NESTED_ROW_INDENT: Pixels = px(20.);
@@ -85,11 +90,17 @@ enum VirtualRow {
     ErrorRow(SharedString),
     EmptyFiltered,
     ShowMore {
-        project_path: Option<String>,
+        workspace_id: String,
         hidden: usize,
         expanded: bool,
     },
     ProjectHint(SharedString),
+    GroupHeader {
+        group_id: String,
+        name: SharedString,
+        count: usize,
+        is_expanded: bool,
+    },
     CurrentProject {
         name: SharedString,
         path: Option<String>,
@@ -99,7 +110,8 @@ enum VirtualRow {
         project: ProjectSummary,
         summary: FolderSummary,
     },
-    ProjectSession { session: SessionSummary, project: ProjectSummary },
+    ListedSession { session: SessionSummary, home: SessionHome },
+    SectionHeader(SidebarSection, SectionState),
     ElsewhereSession(BackgroundSession),
     UnlistedWorkspace(BackgroundSession),
     ArchivedProjectsToggle(usize),
@@ -111,14 +123,47 @@ impl VirtualRow {
     fn height(&self, controls: ControlHeights) -> Pixels {
         match self {
             Self::CurrentProject { .. } | Self::ProjectFolder { .. } => controls.md + PROJECT_TOP_GAP,
+            Self::SectionHeader(..) => controls.sm + PROJECT_TOP_GAP,
             Self::SkeletonRow => controls.xs + SKELETON_VERTICAL_PADDING * 2.,
             Self::ErrorRow(_) => error_row_height(controls),
             Self::EmptyFiltered => controls.lg,
-            Self::ShowMore { .. } => controls.sm,
+            Self::ShowMore { .. } | Self::GroupHeader { .. } => controls.sm,
             Self::Search(row) => row.height(controls),
             _ => controls.sm + ROW_GAP,
         }
     }
+}
+
+fn push_group_rows(
+    rows: &mut Vec<VirtualRow>,
+    sessions: Vec<ResolvedSession>,
+    folders: &[SessionFolder],
+    collapsed_groups: &HashSet<String>,
+    filtered: bool,
+    now_ms: i64,
+) -> Vec<ResolvedSession> {
+    let mut ungrouped = Vec::new();
+    for group in group_sessions(&sessions, SessionGrouping::Folder, folders, |_| String::new(), filtered, now_ms) {
+        if !group.folder {
+            ungrouped = group.sessions;
+            continue;
+        }
+        let is_expanded = !collapsed_groups.contains(&group.key);
+        rows.push(VirtualRow::GroupHeader {
+            name: group.label.unwrap_or_default().into(),
+            count: group.sessions.len(),
+            group_id: group.key,
+            is_expanded,
+        });
+        if is_expanded {
+            rows.extend(group.sessions.into_iter().map(session_row));
+        }
+    }
+    ungrouped
+}
+
+fn session_row(session: ResolvedSession) -> VirtualRow {
+    VirtualRow::SessionRow { row_key: SharedString::from(session.id.clone()), session }
 }
 
 fn error_row_height(controls: ControlHeights) -> Pixels {
@@ -132,12 +177,14 @@ pub struct SessionsView {
     workspace_menu: Option<crate::shell::Popup>,
     query: String,
     filter: SessionFilter,
-    shown_session_limits: HashMap<Option<String>, usize>,
+    shown_session_limits: HashMap<String, usize>,
+    sections: SidebarSections,
     is_current_project_collapsed: bool,
     is_command_pending: bool,
     sessions_requested_for_workspace: Option<String>,
     sessions_error: Option<String>,
     expanded_projects: HashSet<String>,
+    collapsed_groups: HashSet<String>,
     finished_elsewhere: Vec<BackgroundSession>,
     archived_projects_open: bool,
     hovered_row: Option<SharedString>,
@@ -215,6 +262,23 @@ impl SessionsView {
                             &next_slice.failed_background_sessions,
                             next_slice.conversation_id.as_deref(),
                         );
+                        let space_changed = this.sidebar_snapshot.project_spaces.selected_id != next_slice.project_spaces.selected_id;
+                        if space_changed {
+                            this.content_search = ContentSearch::new(&next_slice.project_spaces.selected_id);
+                            this.query.clear();
+                            this.search_input.update(cx, |state, cx| state.set_value("", window, cx));
+                            this.filter = SessionFilter::All;
+                            this.sections.expand(SidebarSection::Projects);
+                            this.is_current_project_collapsed = false;
+                            this.archived_projects_open = next_slice.lists_only_archived_projects();
+                            this.finished_elsewhere.clear();
+                        } else if projects_changed {
+                            this.finished_elsewhere.retain(|session| session.workspace_id == Model::INDEPENDENT_WORKSPACE_ID
+                                || next_slice.projects.iter().any(|project| project.workspace_id == session.workspace_id));
+                        }
+                        if ws_changed && !space_changed {
+                            this.remember_project_expansion();
+                        }
                         this.sidebar_snapshot = next_slice;
                         this.ensure_background_projects(cx);
                         model.update(cx, |model, cx| model.ensure_session_groups(cx));
@@ -231,9 +295,9 @@ impl SessionsView {
                         }
                         if ws_changed || projects_changed {
                             this.refresh_expanded_projects(cx);
+                            this.schedule_content_search(cx);
                         }
                         if ws_changed {
-                            this.schedule_content_search(cx);
                             this.sessions_error = None;
                             this.sessions_requested_for_workspace = None;
                         }
@@ -251,17 +315,20 @@ impl SessionsView {
 
         let mut view = Self {
             model,
+            content_search: ContentSearch::new(&initial_snapshot.project_spaces.selected_id),
             sidebar_snapshot: initial_snapshot,
             search_open: false,
             workspace_menu: None,
             query: String::new(),
             filter: SessionFilter::All,
             shown_session_limits: HashMap::new(),
+            sections: SidebarSections::load(),
             is_current_project_collapsed: false,
             is_command_pending: false,
             sessions_requested_for_workspace: None,
             sessions_error: None,
             expanded_projects: HashSet::new(),
+            collapsed_groups: HashSet::new(),
             finished_elsewhere: Vec::new(),
             archived_projects_open: false,
             hovered_row: None,
@@ -277,12 +344,12 @@ impl SessionsView {
             item_control_heights: Theme::global(cx).control,
             scroll_handle: VirtualListScrollHandle::new(),
             search_input,
-            content_search: ContentSearch::new(),
             _changes,
             _search_subscription,
             _duration_timer: None,
         };
         view.ensure_background_projects(cx);
+        view.ensure_independent_sessions(cx);
         view.model.update(cx, |model, cx| model.ensure_session_groups(cx));
         view.fetch_sessions_once_per_workspace(cx);
         view.rebuild_rows(cx);
@@ -424,58 +491,66 @@ impl SessionsView {
             })
             .collect();
 
-        let (starred, recents) = partition_sidebar_sections(&matches);
-
-        let mut session_rows = Vec::with_capacity(matches.len() + starred.len() + 2);
-
-        let has_starred = !starred.is_empty();
-        for session in starred {
-            session_rows.push(VirtualRow::SessionRow {
-                row_key: SharedString::from(format!("star:{}", session.id)),
-                session,
-            });
-        }
-
-        if let Some(err) = &self.sessions_error {
-            session_rows.push(VirtualRow::ErrorRow(SharedString::from(err.clone())));
-        } else if !has_sessions_list {
-            for _ in 0..LOADING_SKELETON_ROWS {
-                session_rows.push(VirtualRow::SkeletonRow);
-            }
-        } else if recents.is_empty() && !has_starred {
-            if filtered {
-                session_rows.push(VirtualRow::EmptyFiltered);
-            } else {
-                session_rows.push(VirtualRow::ProjectHint(no_conversations_hint(&self.sidebar_snapshot.locale)));
-            }
-        } else {
-            let (shown, hidden) = if filtered {
-                (recents, 0)
-            } else {
-                collapse_recents(recents, self.shown_session_limit(&None))
-            };
-            let shown_count = shown.len();
-            for session in shown {
-                session_rows.push(VirtualRow::SessionRow {
-                    row_key: SharedString::from(session.id.clone()),
-                    session,
-                });
-            }
-            if !filtered {
-                session_rows.extend(self.show_more_row(None, shown_count, hidden));
-            }
-        }
+        let session_rows = self.current_session_rows(&matches, has_sessions_list, filtered, cx);
 
         let summary = FolderSummary::from_current(&matches, has_sessions_list);
-        let rows = self.project_tree_rows(session_rows, summary, cx);
+        let rows = self.sidebar_tree_rows(session_rows, summary, cx);
 
-        self.row_focus.retain(|key, _| {
-            rows.iter()
-                .any(|row| matches!(row, VirtualRow::SessionRow { row_key, .. } if row_key == key))
-        });
+        self.row_focus.retain(|key, _| rows.iter().any(|row| row.focus_key().as_ref() == Some(key)));
 
         self.rows = self.with_search_rows(rows);
         self.resize_virtual_rows(Theme::global(cx).control);
+    }
+
+    fn current_session_rows(&self, matches: &[ResolvedSession], has_sessions_list: bool, filtered: bool, cx: &App) -> Vec<VirtualRow> {
+        let (starred, recents) = partition_sidebar_sections(matches);
+        let has_starred = !starred.is_empty();
+        let mut rows: Vec<VirtualRow> = starred
+            .into_iter()
+            .map(|session| VirtualRow::SessionRow {
+                row_key: SharedString::from(format!("{STARRED_ROW_PREFIX}{}", session.id)),
+                session,
+            })
+            .collect();
+        if let Some(error) = &self.sessions_error {
+            rows.push(VirtualRow::ErrorRow(SharedString::from(error.clone())));
+            return rows;
+        }
+        if !has_sessions_list {
+            rows.extend(std::iter::repeat_n(VirtualRow::SkeletonRow, LOADING_SKELETON_ROWS));
+            return rows;
+        }
+        let folders = self.current_groups(cx);
+        if recents.is_empty() && !has_starred && (folders.is_empty() || filtered) {
+            if filtered {
+                rows.push(VirtualRow::EmptyFiltered);
+            }
+            return rows;
+        }
+        let ungrouped = push_group_rows(&mut rows, recents, folders, &self.collapsed_groups, filtered, self.now_ms);
+        let (shown, hidden) = if filtered {
+            (ungrouped, 0)
+        } else {
+            collapse_recents(ungrouped, self.shown_session_limit(&self.sidebar_snapshot.workspace_id))
+        };
+        let shown_count = shown.len();
+        rows.extend(shown.into_iter().map(session_row));
+        if !filtered {
+            rows.extend(self.show_more_row(&self.sidebar_snapshot.workspace_id, shown_count, hidden));
+        }
+        rows
+    }
+
+    fn current_groups<'a>(&self, cx: &'a App) -> &'a [SessionFolder] {
+        self.model.read(cx).session_groups(&self.sidebar_snapshot.workspace_id).unwrap_or_default()
+    }
+
+    pub(super) fn toggle_group(&mut self, group_id: String, cx: &mut Context<Self>) {
+        if !self.collapsed_groups.remove(&group_id) {
+            self.collapsed_groups.insert(group_id);
+        }
+        self.rebuild_rows(cx);
+        cx.notify();
     }
 
     fn resize_virtual_rows(&mut self, controls: ControlHeights) {
@@ -495,12 +570,23 @@ impl SessionsView {
         }
         self.is_command_pending = true;
         cx.notify();
+        let added_section = SidebarSection::for_add_command(command, &input);
         let task = self.model.read(cx).call(command, input, cx);
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_command_pending = false;
+                if let Some(section) = added_section
+                    && let Ok(reply) = &result
+                    && reply != &Value::Bool(false)
+                {
+                    this.sections.expand(section);
+                    if section == SidebarSection::Projects {
+                        this.is_current_project_collapsed = false;
+                    }
+                    this.rebuild_rows(cx);
+                }
                 cx.notify();
                 if let Err(error) = result {
                     let _ = handle.update(cx, |_, window, cx| {

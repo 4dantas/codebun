@@ -56,7 +56,7 @@ test("Coordinator runs turns and incorporates only the reviewed revision through
       return checkpoint;
     },
     listCheckpoints: async () => [checkpoint],
-    reviewCheckpoint: async (_repository, _session, ref) => ref,
+    reviewCheckpoint: async (_repository, _session, ref) => ({ patch: ref, latin1Paths: [] }),
     restoreCheckpoint: async (_repository, session, ref) => {
       calls.push(`restore:${session}:${ref}`);
       return { status: "applied", backup: checkpoint };
@@ -120,8 +120,8 @@ test("Coordinator runs turns and incorporates only the reviewed revision through
     expect(await core.send("Principal work")).toBe(true);
     expect(calls).toContain(`checkpoint:${core.conversation.id}`);
     expect(await core.listCheckpoints()).toEqual([checkpoint]);
-    expect(await core.reviewCheckpoint(root.path, checkpoint.ref)).toBe(
-      checkpoint.ref,
+    expect(await core.reviewCheckpoint(root.path, checkpoint.ref)).toEqual(
+      { patch: checkpoint.ref, latin1Paths: [] },
     );
     expect(await core.restoreCheckpoint(checkpoint.ref)).toEqual({
       status: "applied",

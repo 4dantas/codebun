@@ -1,3 +1,4 @@
+import { MACHINE_WORKSPACE_ID } from "../../domain/workspace-scope";
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -12,7 +13,7 @@ export function selectWorkspace({ core, interfaceActions, argumentText, loadModa
 
 export function showSessions({ core, interfaceActions, runReportingErrors }: CommandInvocation) {
   interfaceActions.modal({
-    title: t("cmd.sessionsTitle"),
+    title: t(core.conversation.workspace.id === MACHINE_WORKSPACE_ID ? "host.sessions" : "cmd.sessionsTitle"),
     selectedValue: core.conversation.id,
     choices: core.store
       .conversations(core.conversation.workspace.id)
@@ -38,10 +39,12 @@ export function showSessions({ core, interfaceActions, runReportingErrors }: Com
   });
 }
 
-export async function openConversation({ core, interfaceActions }: CommandInvocation) {
+export async function openConversation({ core, interfaceActions, argumentText }: CommandInvocation) {
   await interfaceActions.open(
     core.conversation.workspace.source ||
       core.conversation.workspace.folders[0]!.path,
+    undefined,
+    argumentText,
   );
 }
 
@@ -71,8 +74,8 @@ async function openWorkspacePicker(
         const unavailable = folders.length - available;
         return {
           text: [
-            t("cmd.projectName", { name: workspace.name }),
-            ...(workspace.source
+            workspace.id === MACHINE_WORKSPACE_ID ? workspace.name : t("cmd.projectName", { name: workspace.name }),
+            ...(workspace.source && workspace.id !== MACHINE_WORKSPACE_ID
               ? [t("cmd.workspaceFile", { path: workspace.source })]
               : []),
             [

@@ -6,6 +6,7 @@ use crate::screens::files::{DocumentRef, open_document};
 
 const SCHEMES: [&str; 3] = ["https://", "http://", "file://"];
 const STOP: &[char] = &['"', '\'', '<', '>', '`'];
+const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}'];
 
 pub fn find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
@@ -24,9 +25,7 @@ pub fn find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
         while end < chars.len() && !chars[end].is_whitespace() && !STOP.contains(&chars[end]) {
             end += 1;
         }
-        while end > start + scheme.len() && TRAILING.contains(&chars[end - 1]) {
-            end -= 1;
-        }
+        end = trim_trailing(&chars, start, start + scheme.len(), end);
         if end > start + scheme.len() {
             found.push((start..end, chars[start..end].iter().filter(|c| **c != '\0').collect()));
             at = end;
@@ -36,6 +35,31 @@ pub fn find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     }
     append_file_paths(&chars, &mut found);
     found
+}
+
+fn trim_trailing(chars: &[char], start: usize, floor: usize, mut end: usize) -> usize {
+    let mut balances = None;
+    while end > floor && TRAILING.contains(&chars[end - 1]) {
+        if let Some(pair) = BRACKETS.iter().position(|(_, closing)| *closing == chars[end - 1]) {
+            let unmatched_openings = balances.get_or_insert_with(|| bracket_balances(&chars[start..end]));
+            if unmatched_openings[pair] >= 0 {
+                break;
+            }
+            unmatched_openings[pair] += 1;
+        }
+        end -= 1;
+    }
+    end
+}
+
+fn bracket_balances(text: &[char]) -> [isize; BRACKETS.len()] {
+    let mut balances = [0; BRACKETS.len()];
+    for character in text {
+        for (balance, (opening, closing)) in balances.iter_mut().zip(BRACKETS) {
+            *balance += isize::from(*character == opening) - isize::from(*character == closing);
+        }
+    }
+    balances
 }
 
 fn append_file_paths(chars: &[char], found: &mut Vec<(std::ops::Range<usize>, String)>) {
@@ -51,9 +75,7 @@ fn append_file_paths(chars: &[char], found: &mut Vec<(std::ops::Range<usize>, St
         while start < end && matches!(chars[start], '(' | '[' | '{') {
             start += 1;
         }
-        while end > start && TRAILING.contains(&chars[end - 1]) {
-            end -= 1;
-        }
+        end = trim_trailing(chars, start, start, end);
         let word: String = chars[start..end].iter().filter(|c| **c != '\0').collect();
         if word.contains("://") || found.iter().any(|(r, _)| r.start < end && start < r.end) {
             continue;
@@ -170,6 +192,24 @@ mod tests {
         assert!(find_links("https:// nothing").is_empty());
         assert_eq!(find_links("https://a/漢\0b")[0], (0..13, "https://a/漢b".to_owned()));
         assert!(is_web_url("HTTPS://x") && !is_web_url("file:///x"));
+    }
+
+    #[test]
+    fn keeps_closing_brackets_that_have_an_opening() {
+        let text = "https://x.invalid/a_(b) (https://x.invalid/c_(d)). [http://x.invalid/e[1]] http://x.invalid/f) see (/w/(g)/h.ts:2)";
+        let links: Vec<_> = find_links(text).into_iter().map(|(_, url)| url).collect();
+        assert_eq!(
+            links,
+            ["https://x.invalid/a_(b)", "https://x.invalid/c_(d)", "http://x.invalid/e[1]", "http://x.invalid/f", "/w/(g)/h.ts:2"],
+        );
+    }
+
+    #[test]
+    fn trims_a_long_run_of_unmatched_brackets_in_linear_time() {
+        let text = format!("https://a.dev/x{}", ")]}".repeat(40_000));
+        let started = std::time::Instant::now();
+        assert_eq!(find_links(&text)[0].1, "https://a.dev/x");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

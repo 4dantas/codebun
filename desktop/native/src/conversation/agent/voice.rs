@@ -1,6 +1,6 @@
 use crate::design::kit;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -136,14 +136,14 @@ impl Render for Recording {
                     div()
                         .w(px(3.))
                         .h(px((24. * scale).max(3.)))
-                        .rounded_full()
+                        .rounded(theme.radius_pill)
                         .bg(theme.accent.opacity(0.35 + 0.65 * scale))
                 })))
                 .child(
                     div()
                         .px(px(8.))
                         .py(px(1.))
-                        .rounded_full()
+                        .rounded(theme.radius_pill)
                         .bg(theme.hover)
                         .font_family(theme.mono.clone())
                         .text_size(theme.text_xs.size)
@@ -164,7 +164,7 @@ impl Render for Recording {
             .child(
                 kit::icon_button("dictation-discard", "X", pick(locale, "Descartar gravação (Esc)", "Discard recording (Esc)"), &theme)
                     .size(theme.control.sm)
-                    .rounded_full()
+                    .rounded(theme.radius_pill)
                     .on_click(cx.listener(|this, _, window, cx| {
                         super::run(&this.model, "dictationCancel", Value::Null, window, cx)
                     })),
@@ -180,7 +180,7 @@ impl Render for Recording {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_full()
+                        .rounded(theme.radius_pill)
                         .bg(theme.accent)
                         .hover(move |style| style.bg(hover))
                         .tooltip(crate::design::key_badge::tooltip(tip))
@@ -189,6 +189,34 @@ impl Render for Recording {
                 )
             })
     }
+}
+
+pub(crate) fn local_voice_model(voice: &Value) -> &'static str {
+    if voice["kokoro"].is_object() { "Kokoro 82M" } else { "Supertonic" }
+}
+
+fn setup_voice_names(voice: &Value) -> String {
+    voice.pointer("/kokoro/speakers").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_str)
+        .filter(|name| !name.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+pub(crate) fn download_action(model: &Entity<Model>, voice: &Value, locale: &str) -> Option<Button> {
+    let model = model.clone();
+    if voice["installing"].is_number() {
+        return Some(Button::new("voice-cancel-install").small().ghost()
+            .label(pick(locale, "Cancelar", "Cancel"))
+            .on_click(move |_, window, cx| super::run(&model, "voiceInstall", json!({"cancel":true}), window, cx)));
+    }
+    if voice["supported"] != true || voice["installed"] == true {
+        return None;
+    }
+    let size = super::context::file_size(voice["downloadBytes"].as_u64()? as usize, locale);
+    let download = pick(locale, "Baixar", "Download");
+    let engine = if voice["kokoro"].is_object() { "Kokoro" } else { "Supertonic" };
+    Some(Button::new("voice-download").small().primary()
+        .label(format!("{download} {engine} · {size}"))
+        .on_click(move |_, window, cx| super::run(&model, "voiceInstall", Value::Null, window, cx)))
 }
 
 struct Setup {
@@ -214,10 +242,10 @@ impl Render for Setup {
         let store = &self.model.read(cx).store;
         let locale = store.locale().to_owned();
         let locale = locale.as_str();
-        let bytes = store.snapshot.pointer("/voice/downloadBytes").and_then(Value::as_u64).unwrap_or(0);
         let installed = store.snapshot.pointer("/voice/installed") == Some(&json!(true));
         let progress = store.snapshot.pointer("/voice/installing").and_then(Value::as_f64);
-        let size = super::context::file_size(bytes as usize, locale);
+        let voice = &store.snapshot["voice"];
+        let names = setup_voice_names(voice);
         div()
             .flex()
             .flex_col()
@@ -227,16 +255,13 @@ impl Render for Setup {
                 "Reconhecimento e fala rodam neste computador: nada do que você diz sai dele. O download é feito uma vez.",
                 "Recognition and speech run on this computer: nothing you say leaves it. The download happens once.",
             ))
-            .when(!installed, |body| {
-                body.child(div().mt(px(8.)).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(format!(
-                    "{} {size}",
-                    pick(locale, "Download de", "Download:")
-                )))
-            })
+            .when(!names.is_empty(), |body| body.child(
+                div().mt(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.fg).child(names)
+            ))
             .when_some(progress, |body, progress| {
                 body.child(
-                    div().mt(px(12.)).h(px(6.)).w_full().rounded_full().bg(theme.hover).child(
-                        div().h_full().rounded_full().bg(theme.accent).w(relative(progress.clamp(0., 1.) as f32)),
+                    div().mt(px(12.)).h(px(6.)).w_full().rounded(theme.radius_pill).bg(theme.hover).child(
+                        div().h_full().rounded(theme.radius_pill).bg(theme.accent).w(relative(progress.clamp(0., 1.) as f32)),
                     ),
                 )
             })
@@ -257,26 +282,25 @@ impl Render for Setup {
                             })
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .when(!installed, |footer| {
-                        footer.child(
-                            Button::new("voice-download")
-                                .small()
-                                .primary()
-                                .disabled(progress.is_some())
-                                .label(pick(locale, "Baixar", "Download"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    super::run(&this.model, "voiceInstall", Value::Null, window, cx)
-                                })),
-                        )
-                    }),
+                    .children(download_action(&self.model, voice, locale)),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BARS, bar_scale, level};
+    use super::{BARS, bar_scale, level, local_voice_model, setup_voice_names};
     use serde_json::json;
+
+    #[test]
+    fn setup_shows_the_names_before_downloading_the_default_voice() {
+        let voice = json!({"installed":false,"kokoro":{"speakers":["Dora","","","","","Santa","Alex","","",""]}});
+        assert_eq!(local_voice_model(&voice), "Kokoro 82M");
+        assert_eq!(setup_voice_names(&voice), "Dora · Santa · Alex");
+        let other_language = json!({"installed":false});
+        assert_eq!(local_voice_model(&other_language), "Supertonic");
+        assert!(setup_voice_names(&other_language).is_empty());
+    }
 
     #[test]
     fn waveform_interpolates_neighboring_levels() {

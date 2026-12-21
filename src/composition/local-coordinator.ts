@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { Rtk } from "../adapters/rtk";
 import { Lightpanda } from "../adapters/browser/lightpanda";
 import { Codegraph } from "../adapters/codegraph";
+import { readAgentAccounts } from "../application/agent-accounts";
 import { agentManifest } from "../adapters/engines/manifest";
 import { memoryContext } from "../adapters/memory/context";
 import { memoryProposal } from "../adapters/memory/proposal";
@@ -40,13 +41,17 @@ export function createCoordinator(
     workspace,
     adapters,
     {
-      engineProfile: agentManifest,
+      engineProfile: (engine) => {
+        const manifest = agentManifest(engine);
+        const tag = readAgentAccounts(store).find(account => account.id === engine)?.tag;
+        return tag ? { ...manifest, name: `${manifest.name} · ${tag}` } : manifest;
+      },
       sessionReaders: { activeManagedMcps, activeManagedSkills, inheritedInstructions, loadMcpSources, memoryContext },
       readReviewGuide,
       proposeMemory: memoryProposal,
       changes: gitChangeIntegration(
         join(dirname(store.path), "worktrees"),
-        store,
+        store, store,
       ),
       sessionTools,
     },

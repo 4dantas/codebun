@@ -1,3 +1,5 @@
+import { resolveGitHubChoice, spaceGitHubChoice } from "../../../../src/application/github-accounts";
+import { githubApiEnvironment, githubGitEnvironment } from "../../../../src/adapters/github/account";
 import {
   realpathSync,
   watch as watchFiles,
@@ -9,6 +11,7 @@ import type { PipedSubprocess } from "bun";
 import { t } from "../../../../src/i18n/core";
 import type { Preferences } from "../../../../src/ports/persistence";
 import { killProcessGroup } from "../../../../src/adapters/process/process";
+import { trashEntry } from "../../../../src/adapters/workspace/trash";
 import { activeRoot } from "../../../../src/domain/workspace";
 import type { Events, Locale } from "../../contracts/protocol";
 import type {
@@ -308,6 +311,18 @@ export class FeatureServices {
       enabled: () => this.isStillEnabled(slot),
       root,
       workspace: () => session().current().workspace,
+      githubAccess: id === "git" ? (path) => {
+        const workspace = session().current().workspace;
+        const folder = workspace.folders.find((folder) => folder.path === path);
+        const choice = folder
+          ? resolveGitHubChoice(preferenceStore(), workspace.id, folder.id)
+          : spaceGitHubChoice(preferenceStore(), workspace.id);
+        return {
+          isDisabled: choice.mode === "disabled",
+          gitEnvironment: choice.mode === "account" ? githubGitEnvironment(choice) : {},
+          apiEnvironment: choice.mode === "account" ? () => githubApiEnvironment(choice.login) : undefined,
+        };
+      } : undefined,
       locale: () => {
         this.assertEnabled(slot);
         return host.locale();
@@ -363,6 +378,10 @@ export class FeatureServices {
         return host.metrics(filter);
       },
       rtkSavings: () => host.rtkSavings(root()),
+      trash: (path) => {
+        this.assertEnabled(slot);
+        return trashEntry(path);
+      },
       readOnlyTurn: (prompt, instructions) => {
         this.assertEnabled(slot);
         return host.readOnlyTurn(prompt, instructions);

@@ -317,7 +317,7 @@ impl CallPanel {
             .items_center()
             .h(theme.control.xs)
             .px(px(8.))
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .bg(tint.opacity(0.14))
             .text_color(tint)
             .text_size(theme.text_xs.size)
@@ -378,7 +378,7 @@ impl CallPanel {
         let state = field(&self.call, "state");
         let muted = self.call["muted"] == true;
         let can_interrupt = can_interrupt(state);
-        let round = |button: Stateful<Div>| button.size(theme.control.sm).rounded_full().bg(theme.raised);
+        let round = |button: Stateful<Div>| button.size(theme.control.sm).rounded(theme.radius_pill).bg(theme.raised);
         let mute_label = if muted { pick(locale, "Abrir o microfone", "Unmute") } else { pick(locale, "Fechar o microfone", "Mute") };
         let mute = round(kit::icon_button("call-mute", if muted { "MicOff" } else { "Mic" }, mute_label, theme))
             .when(muted, |button| button.bg(theme.warning.opacity(0.18)))
@@ -405,7 +405,7 @@ impl CallPanel {
         } else {
             ("ChevronDown", pick(locale, "Mostrar transcrição", "Show transcript"))
         };
-        let transcript = kit::icon_button("call-transcript", glyph, transcript_label, theme).size(theme.control.sm).rounded_full().on_click(
+        let transcript = kit::icon_button("call-transcript", glyph, transcript_label, theme).size(theme.control.sm).rounded(theme.radius_pill).on_click(
             cx.listener(|this, _, _, cx| {
                 this.transcript = !this.transcript;
                 cx.notify();
@@ -536,7 +536,7 @@ fn end_button(locale: &str, theme: &Theme) -> Stateful<Div> {
         .gap(px(4.))
         .h(theme.control.sm)
         .px(px(12.))
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .border_1()
         .border_color(transparent_black())
         .bg(theme.error)

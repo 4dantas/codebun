@@ -1,6 +1,6 @@
 {
   "name": "@codebun/cli",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -10,6 +10,7 @@
   "scripts": {
     "test": "LC_ALL=pt_BR.UTF-8 bun test",
     "typecheck": "tsc --noEmit",
+    "website:check": "astro check --root website",
     "website:build": "bun scripts/build-website.ts",
     "build": "bun scripts/build.ts",
     "release:version": "bun scripts/release-version.ts",
@@ -32,8 +33,10 @@
     "zod-to-json-schema": "3.25.2"
   },
   "devDependencies": {
+    "@astrojs/check": "0.9.12",
     "@resvg/resvg-js": "2.6.2",
     "@types/bun": "1.4.4",
+    "astro": "7.5.2",
     "prettier": "3.9.10",
     "typescript": "5.9.3"
   },

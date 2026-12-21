@@ -47,10 +47,10 @@ export async function storeMcpOAuthSecret(server: ManagedMcp, clientSecret?: str
     await store.write(account, clientSecret);
     return { ...server, oauth: { ...server.oauth, hasClientSecret: true } };
   }
-  if (server.oauth.hasClientSecret || await store.read(account)) {
-    return { ...server, oauth: { ...server.oauth, hasClientSecret: true } };
-  }
-  return server;
+  const isStored = !!await store.read(account);
+  const isRegisteredBySignIn = !server.oauth.hasClientSecret &&
+    !!await store.read(mcpSecretAccount(server.name, "oauth", "clientId"));
+  return { ...server, oauth: { ...server.oauth, hasClientSecret: isStored && !isRegisteredBySignIn } };
 }
 
 export async function removeUnusedMcpSecrets(previous: ManagedMcp, current?: ManagedMcp) {

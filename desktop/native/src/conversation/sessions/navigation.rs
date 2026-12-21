@@ -211,13 +211,13 @@ mod tests {
         matches.push(resolved("fav", true));
         let (starred, recents) = partition_sidebar_sections(&matches);
         let (shown, hidden) = collapse_recents(recents, RECENTS_SHOWN_BEFORE_SHOW_MORE);
-        assert_eq!(hidden, 5);
+        assert_eq!(hidden, 4);
         let mut rows: Vec<VirtualRow> = starred
             .into_iter()
             .chain(shown)
             .map(|session| VirtualRow::SessionRow { row_key: SharedString::from(session.id.clone()), session })
             .collect();
-        rows.push(VirtualRow::ShowMore { project_path: None, hidden, expanded: false });
+        rows.push(VirtualRow::ShowMore { workspace_id: "api".to_owned(), hidden, expanded: false });
         let sessions = navigable_sessions(&rows);
         assert_eq!(sessions.len(), 9);
         assert_eq!(session_to_open(&sessions, SessionStep::Jump(1)), Some("fav".to_owned()));

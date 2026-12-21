@@ -1,7 +1,21 @@
+import { useState } from "react";
+import {
+  DeliveryDetails,
+  DeliveryFilters,
+  ExecutionTarget,
+  GoalLimits,
+  deliveryGroups,
+  type Filter,
+} from "./delivery";
 import { Card } from "@heroui/react";
 import type { NativeAgent, Snapshot, Task } from "../../../contracts/protocol";
 import { call, useSnapshot } from "../../host/store";
-import { useT } from "../../i18n";
+import {
+  formatCompactNumber,
+  formatUsd,
+} from "../../../../../src/presentation/format";
+import { formatEffort } from "../../design/effort";
+import { i18n, useT } from "../../i18n";
 import {
   Badge,
   Button,
@@ -19,6 +33,45 @@ import { useExclusiveAction } from "../../host/exclusive-action";
 import { Goal } from "../../conversation/goal";
 import { Fold } from "../../conversation/fold";
 
+function ActorUsage({ actorId }: { actorId: string }) {
+  const t = useT();
+  const usage = useSnapshot((snapshot) => snapshot.usage[actorId]);
+  if (!usage) return null;
+  const measurements = [
+    usage.inputTokens !== undefined &&
+      t("remote.reply.inputTokens", {
+        count: formatCompactNumber(usage.inputTokens, i18n.locale),
+      }),
+    usage.outputTokens !== undefined &&
+      t("remote.reply.outputTokens", {
+        count: formatCompactNumber(usage.outputTokens, i18n.locale),
+      }),
+    usage.costUsd !== undefined && formatUsd(usage.costUsd, i18n.locale),
+  ].filter(Boolean);
+  if (!measurements.length) return null;
+  if (usage.estimated) measurements.push(t("remote.reply.estimated"));
+  return (
+    <p className="font-mono text-sm text-muted">{measurements.join(" · ")}</p>
+  );
+}
+
+function ActorDetails({
+  label,
+  model,
+  effort,
+}: {
+  label?: string;
+  model?: string;
+  effort?: string;
+}) {
+  const t = useT();
+  const details = [label, model, effort && formatEffort(effort, t)]
+    .filter(Boolean)
+    .join(" · ");
+  if (!details) return null;
+  return <Card.Description className="remote-pre">{details}</Card.Description>;
+}
+
 function PrincipalCard({
   snapshot,
   disabled,
@@ -28,7 +81,11 @@ function PrincipalCard({
 }) {
   const t = useT();
   const { engine, busy } = snapshot.principal;
-  const state = busy ? "running" : snapshot.sessionState === "failed" ? "failed" : "idle";
+  const state = busy
+    ? "running"
+    : snapshot.sessionState === "failed"
+      ? "failed"
+      : "idle";
   return (
     <Card>
       <Card.Header className="remote-head">
@@ -37,9 +94,11 @@ function PrincipalCard({
         </Tile>
         <div className="min-w-0 flex-1">
           <Card.Title className="truncate">{agentName(engine)}</Card.Title>
-          <Card.Description className="truncate">
-            {t("orchestrator.principal")}
-          </Card.Description>
+          <ActorDetails
+            label={t("orchestrator.principal")}
+            model={snapshot.principal.model ?? snapshot.model?.name}
+            effort={snapshot.principal.effort}
+          />
         </div>
         <Badge tone={stateTone[state] ?? "neutral"}>
           {t(`orchestrator.state.${state}`)}
@@ -47,6 +106,11 @@ function PrincipalCard({
       </Card.Header>
       <Card.Content className="gap-3">
         <p className="remote-pre text-md text-muted">{snapshot.notice}</p>
+        {snapshot.principal.machineName && (
+          <ExecutionTarget machine={snapshot.principal.machineName} />
+        )}
+        <ActorUsage actorId={snapshot.principal.id} />
+        {snapshot.goal && <GoalLimits goal={snapshot.goal} />}
         <Goal disabled={disabled} full />
         {snapshot.plan && (
           <div className="remote-inset">
@@ -84,23 +148,28 @@ function TaskCard({
           <Card.Title className="truncate">
             {task.name ?? agentName(task.engine)}
           </Card.Title>
-          {task.name && (
-            <Card.Description className="truncate">
-              {agentName(task.engine)}
-            </Card.Description>
-          )}
+          <ActorDetails
+            label={task.name ? agentName(task.engine) : undefined}
+            model={task.model}
+            effort={task.effort}
+          />
         </div>
         <Badge tone={stateTone[task.state] ?? "neutral"}>
           {t(`orchestrator.state.${task.state}`)}
         </Badge>
       </Card.Header>
       <Card.Content className="gap-3">
+        <DeliveryDetails task={task} />
         <Fold text={task.prompt} className="text-md" />
         {active && activityTitle !== undefined && (
           <p className="remote-now">
             <StatusDot tone="accent" pulse />
             <span className="truncate">{activityTitle}</span>
           </p>
+        )}
+        <ActorUsage actorId={task.id} />
+        {task.error && task.error !== task.result && (
+          <p className="remote-pre text-md text-error">{task.error}</p>
         )}
         {task.result && (
           <div className="remote-inset">
@@ -156,6 +225,10 @@ function NativeAgentCard({ agent }: { agent: NativeAgent }) {
 export function Orchestrator({ disabled }: { disabled: boolean }) {
   const t = useT();
   const snapshot = useSnapshot();
+  const [filter, setFilter] = useState<Filter>();
+  const groups = deliveryGroups(snapshot.tasks);
+  const visible =
+    filter && snapshot.tasks.length ? groups[filter] : snapshot.tasks;
   const { busy, error, run } = useExclusiveAction();
   return (
     <div className="remote-scroll">
@@ -169,7 +242,10 @@ export function Orchestrator({ disabled }: { disabled: boolean }) {
           title={t("remote.tasksEmpty")}
         />
       )}
-      {snapshot.tasks.map((task) => (
+      {!!snapshot.tasks.length && (
+        <DeliveryFilters groups={groups} filter={filter} select={setFilter} />
+      )}
+      {visible.map((task) => (
         <TaskCard
           key={task.id}
           task={task}
@@ -179,9 +255,10 @@ export function Orchestrator({ disabled }: { disabled: boolean }) {
           onStop={() => void run(() => call("taskStop", { id: task.id }))}
         />
       ))}
-      {snapshot.nativeAgents.map((agent) => (
-        <NativeAgentCard key={`${agent.actorId}:${agent.id}`} agent={agent} />
-      ))}
+      {(!filter || !snapshot.tasks.length) &&
+        snapshot.nativeAgents.map((agent) => (
+          <NativeAgentCard key={`${agent.actorId}:${agent.id}`} agent={agent} />
+        ))}
     </div>
   );
 }

@@ -50,7 +50,6 @@ for (const mode of ["auto", "plan"] as const) {
       window: () => {},
       openExternal: () => {},
       newWindow: () => {},
-      zoom: () => {},
       rtk: { executable: null, home: join(harness.directory, "home") },
       plugins: [
         {

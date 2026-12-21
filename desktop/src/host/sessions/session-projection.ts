@@ -1,3 +1,4 @@
+import { presentMessage } from "./message-mentions";
 import type { Locale } from "../../../../src/i18n";
 import { isDeepStrictEqual } from "node:util";
 import type { patchStats } from "../../../../src/application/best-of-n";
@@ -50,6 +51,7 @@ export interface TranscriptRead<Session extends DesktopSession> {
   ids: number[];
   appendableRows: Map<number, Message>;
   sequence: number;
+  limit: number;
 }
 
 export interface SessionProjectionContext<Session extends DesktopSession> {
@@ -87,6 +89,7 @@ export interface SessionProjectionContext<Session extends DesktopSession> {
   readonly pendingSettings:
     { core: Session; settings: CommandInput<"configure"> } | undefined;
   readonly locale: Locale;
+  readonly spaces: import("../sessions/project-spaces").WindowSpaces;
   readonly isWelcomeScreen: boolean;
   pickerModels: (
     core: Session,
@@ -363,7 +366,12 @@ export function transcript<Session extends DesktopSession>(
     }
   }
 
-  const rows = context.core.messages();
+  const limit = previous?.store === store && previous.conversationId === conversationId
+    ? previous.limit
+    : principalTranscriptRowLimit;
+  const newest = context.core.messages(limit + 1).map(presentMessage);
+  const hasEarlier = newest.length > limit;
+  const rows = hasEarlier ? newest.slice(1) : newest;
   const ids = rows.map((row) => row.id);
   const sequence = (previous?.sequence ?? 0) + 1;
   context.shouldResetTranscript = false;
@@ -374,8 +382,17 @@ export function transcript<Session extends DesktopSession>(
     ids,
     appendableRows: new Map(rows.filter(canAppendToRow).map((row) => [row.id, row])),
     sequence,
+    limit,
   };
-  return { conversationId, reset: true, rows, firstVisibleMessageId: ids[0], sequence };
+  return { conversationId, reset: true, rows, firstVisibleMessageId: ids[0], sequence, hasEarlier };
+}
+
+export function loadEarlierMessages<Session extends DesktopSession>(
+  context: SessionProjectionContext<Session>,
+): void {
+  if (!context.lastTranscriptRead) return;
+  context.lastTranscriptRead.limit += principalTranscriptRowLimit;
+  context.shouldResetTranscript = true;
 }
 
 function readTranscriptChanges<Session extends DesktopSession>(
@@ -388,13 +405,14 @@ function readTranscriptChanges<Session extends DesktopSession>(
   const firstId = ids[0] ?? 0;
   const lastId = ids.at(-1) ?? 0;
   const touchedVisibleIds = touchedIds.filter((id) => id >= firstId);
-  const rows = store.transcriptRows(conversationId, touchedVisibleIds);
+  const rows = store.transcriptRows(conversationId, touchedVisibleIds).map(presentMessage);
   const foundIds = new Set(rows.map((row) => row.id));
   if (touchedVisibleIds.some((id) => !foundIds.has(id) && ids.includes(id))) return;
 
   for (const { id } of rows) if (id > lastId) ids.push(id);
-  for (const id of ids.splice(0, Math.max(0, ids.length - principalTranscriptRowLimit)))
-    appendableRows.delete(id);
+  const expiredIds = ids.splice(0, Math.max(0, ids.length - read.limit));
+  for (const id of expiredIds) appendableRows.delete(id);
+  if (expiredIds.length) delta.hasEarlier = true;
   delta.firstVisibleMessageId = ids[0];
   for (const row of rows) {
     if (delta.firstVisibleMessageId !== undefined && row.id < delta.firstVisibleMessageId) continue;

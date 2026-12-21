@@ -1,0 +1,88 @@
+---
+import type { Scene } from "../features";
+import { example } from "../locales/en/site";
+
+interface Props {
+  scene: Scene;
+  step: number;
+}
+
+const { scene, step } = Astro.props;
+const providers = ["openai", "cursor", "antigravity"];
+const wave = [6, 12, 20, 7, 30, 52, 33, 40, 25, 12, 8, 30, 60, 56, 42, 27, 14, 8, 28, 22, 48, 24, 14, 30, 18, 12, 8];
+---
+{"screen" in scene ?
+  <a class="capture" href={`/assets/screens/${scene.screen}.webp`} target="_blank" rel="noopener" title={example.open}>
+    <img src={`/assets/screens/${scene.screen}.webp`} alt={scene.alt} />
+    <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight" /></svg>
+  </a>
+  :
+  <div class:list={["simulation", "view-" + scene.kind]}>
+    <div class="simulation-title">
+      <img src="/assets/codebun-mark-2.svg" alt="" width="21" height="21" />
+      <span>{scene.title}</span>
+      <span class="signal" aria-hidden="true"></span>
+    </div>
+    <div class="simulation-body">
+      {scene.kind === "browser" ?
+        <div class="store">
+          <div class="address">shop.example / checkout</div>
+          <div class="cart-line">
+            <svg width="54" height="60" viewBox="0 0 54 60" aria-hidden="true">
+              <path d="M18 19V12a9 9 0 0 1 18 0v7" stroke="#613926" stroke-width="3" fill="none"/>
+              <path d="M7 15h40l5 41H2z" fill="#e98c39"/><path d="M22 30h10l-5 11z" fill="#522107"/>
+            </svg>
+            <div>{example.shop}<small>{scene.lines[0]}</small></div>
+            <strong>$30.00</strong>
+          </div>
+          {step === 1 ?
+            <button type="button" class="coupon" data-remove={example.remove} aria-pressed="false">{scene.lines[1]}</button>
+            : <span class="coupon">{step === 0 ? example.empty : scene.lines[1]}</span>}
+          <div class="cart-total">{scene.lines[2]} <output>{step === 2 ? "$0.00" : "$30.00"}</output></div>
+        </div>
+        :
+        <>
+          {scene.kind === "team" &&
+            <div class="lead">
+              <img src="/assets/claude.svg" width="22" height="22" alt="" />
+              {example.lead} <small>Claude Code</small>
+            </div>}
+          {scene.kind === "diff" &&
+            <div class="compare" hidden>
+              {(["diff", "before", "after"] as const).map(mode =>
+                <button type="button" data-mode={mode} aria-pressed={mode === "diff"}>{example[mode]}</button>
+              )}
+            </div>}
+          {scene.kind === "speech" && <div class="sound" aria-hidden="true">{wave.map(height => <i style={`height:${height}px`}></i>)}</div>}
+          {scene.lines.map((line, position) => {
+            const [name, metric, note] = line.split("|");
+            const [label, detail] = line.split(" · ");
+            return (
+              <div class:list={["scene-line", { added: line.startsWith("+ ") || line.startsWith("PASS"), removed: line.startsWith("- ") || line.startsWith("FAIL") }]}>
+                {scene.kind === "bars" ?
+                  <><span>{name}</span><strong>{metric}%</strong><meter min="0" max="100" value={metric} aria-label={name}></meter></>
+                  : scene.kind === "workers" || scene.kind === "branches" ?
+                    <details name={"node-" + step}>
+                      <summary>
+                        <svg class="icon" aria-hidden="true"><use href={scene.kind === "branches" ? "#icon-Layers" : "#icon-SquareTerminal"} /></svg>
+                        <strong>{name}</strong>
+                        <small>{metric}</small>
+                      </summary>
+                      <code>{note}</code>
+                    </details>
+                  : scene.kind === "team" ?
+                    <details>
+                      <summary><img src={`/assets/${providers[position]}.svg`} alt="" width="22" height="22" /><strong>{label}</strong><small>{detail}</small></summary>
+                      <code>{["src/cart/total.ts", "src/checkout.tsx", "docs/pricing.md"][position]}</code>
+                    </details>
+                  : scene.kind === "tasks" ?
+                    <><svg class="icon" aria-hidden="true"><use href="#icon-Check" /></svg>{line}</>
+                  : scene.kind === "machines" ?
+                    <><svg class="icon" aria-hidden="true"><use href="#icon-SquareTerminal" /></svg><strong>{label}</strong><small>{detail}</small></>
+                  : line}
+              </div>
+            );
+          })}
+        </>}
+    </div>
+  </div>}

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="96" viewBox="0 0 144 96" fill="none" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="5" y="5" width="134" height="86" rx="12" stroke="var(--color-info)" fill="var(--color-info)" fill-opacity=".055"/>
+  <path d="M62 48h19q6 0 6-6V31q0-5 5-5h8m-19 22q6 0 6 6v11q0 5 5 5h8" stroke="var(--color-muted)"/>
+  <circle cx="87" cy="48" r="3.8" fill="var(--color-info)"/>
+  <rect x="16" y="26" width="54" height="44" rx="11" stroke="var(--color-info)" stroke-dasharray="4 5"/>
+  <g transform="translate(43 48)">
+    <rect x="-17" y="-13" width="34" height="26" rx="8" stroke="var(--color-info)" fill="var(--color-raised)"/>
+    <circle cx="0" cy="-4" r="4" fill="var(--color-info)"/>
+    <path d="M-8 7c0-8 16-8 16 0" fill="var(--color-info)"/>
+  </g>
+  <g transform="translate(112 26)" stroke="var(--color-info)">
+    <path d="M0-8v-4m-14 10v4m28-4v4"/>
+    <rect x="-11" y="-8" width="22" height="17" rx="5" fill="var(--color-raised)"/>
+    <path d="M-4-1v3m8-3v3" stroke="var(--color-fg)" stroke-width="2.8"/>
+  </g>
+  <g transform="translate(112 70)" stroke="var(--color-info)">
+    <path d="M0-8v-4m-14 10v4m28-4v4"/>
+    <rect x="-11" y="-8" width="22" height="17" rx="5" fill="var(--color-raised)"/>
+    <path d="M-4-1v3m8-3v3" stroke="var(--color-fg)" stroke-width="2.8"/>
+  </g>
+</svg>

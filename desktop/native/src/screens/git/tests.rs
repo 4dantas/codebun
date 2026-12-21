@@ -2,33 +2,54 @@ use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
 use gpui_kit::{App, AppContext as _, Context, Window, WindowOptions, platform};
 use serde_json::json;
 
-use super::repository::{Change, ConflictTarget, Status, ai_session_state, initial_selection, follow_selection, hunk_button_position, latest_local_review, parse_nullable};
+use super::repository::{self, Change, ConflictTarget, RawLineKind, Status, raw_diff_line_kinds, ai_session_state, initial_selection, follow_selection, hunk_button_position, latest_local_review, parse_nullable};
 use super::translations::translate;
 use super::views::commit_button_label;
-use super::{DiffView, FormFields, GitView, RepositoryState, workspace_scope, request_target};
+use super::{DiffView, Folder, FollowUp, FormFields, GitView, RepositoryState, Tab, workspace_scope, request_target};
 use crate::host::bridge::Bridge;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
 const PATCH: &str = "diff --git a/src/cart/totals.ts b/src/cart/totals.ts\nindex 1234567..abcdef0 100644\n--- a/src/cart/totals.ts\n+++ b/src/cart/totals.ts\n@@ -1,4 +1,4 @@\n export function total(price: number, quantity: number) {\n-  const amount = price * quantity;\n+  const amount = Math.round(price * quantity * 100) / 100;\n   return amount;\n }\n";
 
+type ViewStep = Box<dyn FnOnce(&mut GitView, &mut Window, &mut Context<GitView>)>;
+
 fn check_git_view(check: impl FnOnce(&mut GitView, &mut Window, &mut Context<GitView>) + 'static) {
+    check_answered_git_view(json!({}), Box::new(check), Box::new(|_, _, _| {}));
+}
+
+fn check_answered_git_view(answers: serde_json::Value, act: ViewStep, verify: ViewStep) {
     let (send, receive) = std::sync::mpsc::channel();
     platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         let assertion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             gpui_kit::init(cx);
             Theme::default().install(cx);
-            let (bridge, _) = Bridge::replay(json!({}), Vec::new(), std::time::Duration::ZERO);
+            let (bridge, _) = Bridge::replay(json!({"answers": answers}), Vec::new(), std::time::Duration::ZERO);
             let (_events, inbound) = futures::channel::mpsc::unbounded();
             let model = cx.new(|cx| Model::new(bridge, inbound, cx));
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                let git = cx.new(|cx| GitView::new(model, window, cx));
-                git.update(cx, |view, cx| check(view, window, cx));
-                git
+            let mut git = None;
+            let (handle, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let view = cx.new(|cx| GitView::new(model, window, cx));
+                git = Some(view.clone());
+                cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
             }).unwrap();
+            let git = git.unwrap();
+            handle.update(cx, |_, window, cx| git.update(cx, |view, cx| act(view, window, cx))).unwrap();
+            (handle, git)
         }));
-        send.send(assertion).unwrap();
-        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        cx.spawn(async move |cx| {
+            let assertion = match assertion {
+                Ok((handle, git)) => {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    cx.update(|cx| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        handle.update(cx, |_, window, cx| git.update(cx, |view, cx| verify(view, window, cx))).unwrap();
+                    })))
+                }
+                Err(panic) => Err(panic),
+            };
+            send.send(assertion).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
     });
     if let Err(panic) = receive.recv().unwrap() {
         std::panic::resume_unwind(panic);
@@ -82,7 +103,7 @@ fn staged_files_and_a_message_do_not_enable_commit_during_a_conflict() {
 }
 
 fn change(path: &str, index: &str, worktree: &str) -> Change {
-    Change { path: path.into(), index: index.into(), worktree: worktree.into(), conflict: false }
+    Change { path: path.into(), index: index.into(), worktree: worktree.into(), ..Change::default() }
 }
 
 #[test]
@@ -114,6 +135,225 @@ fn status_groups_staged_and_unstaged_files() {
 }
 
 #[test]
+fn a_status_built_from_the_host_contract_shows_the_pull_requests_tab() {
+    let contract = include_str!("../../../../src/features/git/shared.ts");
+    let declared = contract.split_once("export interface Status {").unwrap().1.split_once('}').unwrap().0;
+    let sample = |kind: &str| match kind {
+        "boolean" => json!(true),
+        "string" => json!("main"),
+        "Change[]" => json!([]),
+        _ => json!(null),
+    };
+    let answer: serde_json::Map<String, serde_json::Value> = declared
+        .lines()
+        .filter_map(|line| line.trim().trim_end_matches(';').split_once(": "))
+        .map(|(field, kind)| (field.trim_end_matches('?').to_owned(), sample(kind)))
+        .collect();
+    let status: Status = serde_json::from_value(answer.into()).unwrap();
+    assert!(GitView::visible_tabs(Some(&status)).iter().any(|(tab, ..)| *tab == Tab::Prs));
+    assert!(!GitView::visible_tabs(Some(&Status::default())).iter().any(|(tab, ..)| *tab == Tab::Prs));
+}
+
+#[test]
+fn amending_borrows_the_last_message_and_gives_the_draft_back() {
+    check_git_view(|view, window, cx| {
+        view.toggle_amend(window, cx);
+        view.apply_head_message("Last subject", window, cx);
+        assert_eq!(view.commit_message_text(cx), "Last subject");
+        assert_eq!(commit_button_label(0, view.repository.is_amending, "pt"), "Emendar");
+        view.toggle_amend(window, cx);
+        assert_eq!(view.commit_message_text(cx), "");
+        view.set_commit_message("Typed first", window, cx);
+        view.toggle_amend(window, cx);
+        view.apply_head_message("Last subject", window, cx);
+        view.toggle_amend(window, cx);
+        assert_eq!(view.commit_message_text(cx), "Typed first");
+    });
+}
+
+#[test]
+fn a_moved_head_leaves_amend_and_drops_the_untouched_message() {
+    for (typed_over, kept) in [(None, ""), (Some("Edited"), "Edited")] {
+        let answers = json!({"plugin:git.status": {"root": "/w", "head": "b"}});
+        check_answered_git_view(
+            answers,
+            Box::new(move |view, window, cx| {
+                view.repository.status = Some(Status { head: Some("a".into()), ..Status::default() });
+                view.toggle_amend(window, cx);
+                view.apply_head_message("Message of a", window, cx);
+                if let Some(typed) = typed_over {
+                    view.set_commit_message(typed, window, cx);
+                }
+                view.refresh_status(window, cx);
+            }),
+            Box::new(move |view, _, cx| {
+                assert!(!view.repository.is_amending);
+                assert_eq!(view.commit_message_text(cx), kept);
+            }),
+        );
+    }
+}
+
+#[test]
+fn an_edited_amend_message_survives_switching_repositories() {
+    check_git_view(|view, window, cx| {
+        let folder = |id: &str| Folder { id: id.into(), name: id.to_owned().into(), path: format!("/{id}").into(), available: true };
+        view.scope.folders = vec![folder("first"), folder("second")];
+        view.root = "first".into();
+        view.reload_from_scratch(window, cx);
+        view.toggle_amend(window, cx);
+        view.apply_head_message("Last subject", window, cx);
+        view.set_commit_message("Last subject, reworded", window, cx);
+        for root in ["second", "first"] {
+            view.root = root.into();
+            view.reload_from_scratch(window, cx);
+        }
+        assert_eq!(view.commit_message_text(cx), "Last subject, reworded");
+    });
+}
+
+#[test]
+fn a_tab_change_keeps_the_warning_and_the_follow_up_of_a_running_operation() {
+    let answers = json!({"plugin:git.stash": {"warning": "Conflicts"}, "plugin:git.commit": ""});
+    for (name, after) in [("stash", FollowUp::ShowOutput), ("commit", FollowUp::ClearCommitFields)] {
+        let is_commit = name == "commit";
+        check_answered_git_view(
+            answers.clone(),
+            Box::new(move |view, window, cx| {
+                view.set_commit_message("Committed", window, cx);
+                view.run_exclusive_request(name, json!({}), after, window, cx);
+                view.set_tab(Tab::History, window, cx);
+            }),
+            Box::new(move |view, _, cx| {
+                assert!(!view.repository.has_completed);
+                if is_commit {
+                    assert_eq!(view.commit_message_text(cx), "");
+                } else {
+                    assert_eq!(view.repository.warning.as_ref(), "Conflicts");
+                }
+            }),
+        );
+    }
+}
+
+#[test]
+fn checks_that_arrive_after_leaving_the_tab_are_dropped() {
+    check_answered_git_view(
+        json!({"plugin:git.checks": [{"name": "build", "state": "FAILURE", "link": ""}]}),
+        Box::new(|view, window, cx| {
+            view.run_exclusive_request("checks", json!({"number": 3}), FollowUp::ShowChecks(3), window, cx);
+            view.set_tab(Tab::History, window, cx);
+        }),
+        Box::new(|view, _, _| assert!(view.repository.checks.is_none())),
+    );
+}
+
+#[test]
+fn leaving_amend_cancels_a_message_still_being_written() {
+    check_git_view(|view, window, cx| {
+        view.toggle_amend(window, cx);
+        view.repository.commit_message_task = Some(cx.spawn_in(window, async |_, _| {}));
+        view.leave_amend(window, cx);
+        assert!(view.repository.commit_message_task.is_none());
+    });
+}
+
+#[test]
+fn continuing_an_operation_keeps_the_typed_message() {
+    check_answered_git_view(
+        json!({"plugin:git.operation": ""}),
+        Box::new(|view, window, cx| {
+            view.set_commit_message("Typed during the merge", window, cx);
+            view.continue_operation(repository::Operation::Merge, window, cx);
+        }),
+        Box::new(|view, _, cx| {
+            assert!(view.repository.has_completed);
+            assert_eq!(view.commit_message_text(cx), "Typed during the merge");
+        }),
+    );
+}
+
+#[test]
+fn binary_files_stay_out_of_the_text_diff_of_a_mixed_comparison() {
+    check_git_view(|view, _, cx| {
+        let mixed = format!("{PATCH}diff --git a/logo.png b/logo.png\nnew file mode 100644\nindex 0000000..1111111\nGIT binary patch\nliteral 1\nKcmZ\n\n");
+        let diff = DiffView::new(&mixed, false, &view.model, cx);
+        assert_eq!(diff.files.len(), 2);
+        assert_eq!(diff.state.as_ref().unwrap().read(cx).files().len(), 1);
+    });
+}
+
+#[test]
+fn each_repository_keeps_its_own_commit_draft() {
+    check_git_view(|view, window, cx| {
+        let folder = |id: &str| Folder { id: id.into(), name: id.to_owned().into(), path: format!("/{id}").into(), available: true };
+        view.scope.folders = vec![folder("first"), folder("second")];
+        let switch_to = |view: &mut GitView, root: &str, window: &mut Window, cx: &mut Context<GitView>| {
+            view.root = root.into();
+            view.reload_from_scratch(window, cx);
+        };
+        switch_to(view, "first", window, cx);
+        view.set_commit_message("About the first", window, cx);
+        switch_to(view, "second", window, cx);
+        assert_eq!(view.commit_message_text(cx), "");
+        view.toggle_amend(window, cx);
+        view.apply_head_message("Second HEAD", window, cx);
+        switch_to(view, "first", window, cx);
+        assert_eq!(view.commit_message_text(cx), "About the first");
+        switch_to(view, "second", window, cx);
+        assert_eq!(view.commit_message_text(cx), "");
+    });
+}
+
+#[test]
+fn generating_over_a_typed_message_waits_for_confirmation() {
+    check_git_view(|view, window, cx| {
+        view.repository.status = Some(Status { changes: vec![change("ready.rs", "M", " ")], ..Status::default() });
+        view.set_commit_message("Typed by hand", window, cx);
+        view.ask_to_generate_commit_message(window, cx);
+        assert!(view.repository.commit_message_task.is_none());
+        view.set_commit_message("", window, cx);
+        view.ask_to_generate_commit_message(window, cx);
+        assert!(view.repository.commit_message_task.is_some());
+    });
+}
+
+#[test]
+fn combined_diff_lines_are_coloured_by_their_marker_columns() {
+    let patch = "diff --cc a\n--- a/a\n+++ b/a\n@@@ -1 -1 +1,3 @@@\n++<<<<<<< HEAD\n +ours\n- theirs\n  kept";
+    let kinds: Vec<_> = raw_diff_line_kinds(patch).map(|(_, kind)| kind).collect();
+    use RawLineKind::{Added, HunkHeader, Other, Removed};
+    assert_eq!(kinds, [Other, Other, Other, HunkHeader, Added, Added, Removed, Other]);
+}
+
+#[test]
+fn refreshing_reads_the_open_checks_again() {
+    let answers = json!({"plugin:git.checks": [{"name": "build", "state": "FAILURE", "link": ""}]});
+    check_answered_git_view(
+        answers,
+        Box::new(|view, window, cx| {
+            view.repository.checks = Some((3, json!([])));
+            view.refresh_everything(window, cx);
+        }),
+        Box::new(|view, _, _| assert_eq!(view.repository.checks.as_ref().unwrap().1[0]["state"], "FAILURE")),
+    );
+}
+
+#[test]
+fn a_finished_git_operation_reads_the_repository_counts_again() {
+    let answers = json!({"plugin:git.repositories": [{"rootId": "r", "branch": "main", "changes": 1}]});
+    check_answered_git_view(
+        answers,
+        Box::new(|view, window, cx| {
+            view.repository_summaries = Vec::new();
+            view.summaries_task = None;
+            view.run_exclusive_request("commit", json!({}), FollowUp::ShowOutput, window, cx);
+        }),
+        Box::new(|view, _, _| assert_eq!(view.repository_summaries.first().and_then(|summary| summary.changes), Some(1))),
+    );
+}
+
+#[test]
 fn file_names_keep_the_directory_separate() {
     let nested = change("src/módulos/git/views.rs", "M", " ");
     let top_level = change("README.md", "?", "?");
@@ -124,8 +364,8 @@ fn file_names_keep_the_directory_separate() {
 #[test]
 fn commit_label_includes_only_a_nonzero_staged_count() {
     for ui_locale in ["pt", "en"] {
-        assert_eq!(commit_button_label(0, ui_locale), "Commit");
-        assert_eq!(commit_button_label(3, ui_locale), "Commit · 3");
+        assert_eq!(commit_button_label(0, false, ui_locale), "Commit");
+        assert_eq!(commit_button_label(3, false, ui_locale), "Commit · 3");
     }
 }
 
@@ -252,4 +492,48 @@ fn nullable_status_distinguishes_missing_and_malformed_responses() {
     assert!(matches!(parse_nullable::<Status>(json!(null)), Ok(None)));
     assert!(matches!(parse_nullable::<Status>(json!({"root": "/w"})), Ok(Some(status)) if status.root == "/w"));
     assert!(parse_nullable::<Status>(json!(3)).is_err());
+}
+
+#[test]
+fn repository_operations_control_commit_availability() {
+    let mut status = Status { operation: Some(repository::Operation::Merge), ..Status::default() };
+    assert!(status.has_committable_changes(false));
+    assert!(!status.has_committable_changes(true));
+    status.operation = Some(repository::Operation::Rebase);
+    status.changes.push(change("staged.txt", "M", " "));
+    assert!(!status.has_committable_changes(false));
+}
+
+#[test]
+fn directory_changes_keep_their_name_and_expose_applicable_actions() {
+    let nested: Change = serde_json::from_value(json!({
+        "path": "vendor/nested/", "index": "?", "worktree": "?", "conflict": false, "kind": "nestedRepository"
+    })).unwrap();
+    assert_eq!(nested.file_name_and_directory(), ("nested", Some("vendor")));
+    assert!(!nested.can_stage());
+    assert!(!nested.can_discard());
+    let mut submodule = Change { kind: Some(repository::ChangeKind::Submodule), ..change("vendor/sub", " ", "M") };
+    assert!(!submodule.can_stage());
+    assert!(!submodule.can_discard());
+    submodule.has_submodule_commit_change = true;
+    assert!(submodule.can_stage());
+}
+
+#[test]
+fn clearing_repository_feedback_keeps_the_mutation_busy() {
+    let mut state = RepositoryState {
+        is_busy: true,
+        error: "Failed".into(),
+        warning: "Warning".into(),
+        progress: Some("failed".into()),
+        has_completed: true,
+        ..RepositoryState::default()
+    };
+    state.clear_feedback();
+    assert!(state.is_busy);
+    assert!(state.error.is_empty());
+    assert!(state.warning.is_empty());
+    assert!(state.progress.is_none());
+    assert!(!state.has_completed);
+    assert_eq!(state.feedback_revision, 1);
 }

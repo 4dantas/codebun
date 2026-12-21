@@ -1,4 +1,3 @@
-import { sessionEnvironment } from "./session-environment";
 import { t } from "../../i18n/core";
 import type {
   CanUseTool,
@@ -135,6 +134,7 @@ export function claudeQueryOptions(
   options: SessionOptions,
   settings: ReturnType<typeof resolveSettings> | undefined,
   sink: EventSink,
+  environment?: NodeJS.ProcessEnv,
 ): Options {
   const askQuestion = claudeQuestionAsker(sink);
   return {
@@ -142,7 +142,7 @@ export function claudeQueryOptions(
     projectConfigRoot: options.originCwd,
     pathToClaudeCodeExecutable: executable,
     ...scopedClaudeSpawn(),
-    ...(options.rtkDirectory ? { env: sessionEnvironment(options) } : {}),
+    ...(environment ? { env: environment } : {}),
     model: options.model,
     ...(settings?.effort ? { effort: settings.effort as EffortLevel } : {}),
     ...(settings?.thinking
@@ -157,6 +157,7 @@ export function claudeQueryOptions(
     settingSources: ["user", "project", "local"],
     additionalDirectories: options.roots,
     includePartialMessages: true,
+    forwardSubagentText: true,
     ...(options.readOnly
       ? {
           tools: workspaceReadingTools(options),

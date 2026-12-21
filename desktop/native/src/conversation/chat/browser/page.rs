@@ -5,6 +5,7 @@ use gpui_kit::RenderImage;
 use serde_json::{Value, json};
 
 use super::chrome::{Chrome, ChromeMessage};
+use super::PreviewMode;
 
 const SAME_TAB_LINKS: &str = "window.open=function(url){if(url){location.href=new URL(url,location.href).href}return null};\
 document.addEventListener('click',function(event){var link=event.target.closest&&event.target.closest('a[href]');if(link){link.target='_self'}},true);";
@@ -16,7 +17,23 @@ pub enum PageChange {
     Loading(bool),
     Frame(Option<Arc<RenderImage>>),
     Copied(String),
+    History(History),
     Closed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct History {
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+const BLANK_PAGE: &str = "about:blank";
+
+pub fn read_history(result: &Value) -> Option<History> {
+    let entries = result["entries"].as_array()?;
+    let current = result["currentIndex"].as_u64().unwrap_or_default() as usize;
+    let first_page = usize::from(entries.first().is_some_and(|entry| entry["url"] == BLANK_PAGE));
+    Some(History { can_go_back: current > first_page, can_go_forward: current + 1 < entries.len() })
 }
 
 pub struct Viewport {
@@ -33,7 +50,9 @@ pub struct Page {
     create_request: u64,
     attach_request: Option<u64>,
     copy_request: Option<u64>,
+    history_request: Option<u64>,
     is_casting: bool,
+    preview_mode: Option<PreviewMode>,
 }
 
 pub fn dialog_answer(params: &Value) -> Value {
@@ -41,10 +60,15 @@ pub fn dialog_answer(params: &Value) -> Value {
     json!({ "accept": accepts })
 }
 
+fn frame_address(frame: &Value) -> Option<String> {
+    let requested = frame["unreachableUrl"].as_str().filter(|url| !url.is_empty());
+    requested.or_else(|| frame["url"].as_str()).map(str::to_owned)
+}
+
 pub fn event_change(method: &str, params: &Value, main_frame: &str) -> Option<PageChange> {
     let is_main_frame = params["frameId"].as_str() == Some(main_frame);
     match method {
-        "Page.frameNavigated" if params["frame"]["parentId"].is_null() => params["frame"]["url"].as_str().map(|url| PageChange::Address(url.to_owned())),
+        "Page.frameNavigated" if params["frame"]["parentId"].is_null() => frame_address(&params["frame"]).map(PageChange::Address),
         "Page.navigatedWithinDocument" if is_main_frame => params["url"].as_str().map(|url| PageChange::Address(url.to_owned())),
         "Page.frameStartedLoading" if is_main_frame => Some(PageChange::Loading(true)),
         "Page.frameStoppedLoading" if is_main_frame => Some(PageChange::Loading(false)),
@@ -54,9 +78,9 @@ pub fn event_change(method: &str, params: &Value, main_frame: &str) -> Option<Pa
 }
 
 impl Page {
-    pub fn launch(url: &str) -> Result<(Self, UnboundedReceiver<ChromeMessage>), String> {
-        let (mut chrome, messages) = Chrome::launch()?;
-        let create_request = chrome.send("Target.createTarget", json!({ "url": "about:blank" }), None);
+    pub fn launch(url: &str, preview_mode: Option<PreviewMode>) -> Result<(Self, UnboundedReceiver<ChromeMessage>), String> {
+        let (mut chrome, messages) = Chrome::launch(preview_mode)?;
+        let create_request = chrome.send("Target.createTarget", json!({ "url": BLANK_PAGE }), None);
         let page = Self {
             chrome,
             target: None,
@@ -65,7 +89,9 @@ impl Page {
             create_request,
             attach_request: None,
             copy_request: None,
+            history_request: None,
             is_casting: false,
+            preview_mode,
         };
         Ok((page, messages))
     }
@@ -108,6 +134,7 @@ impl Page {
         }
         self.is_casting = is_casting;
         match is_casting {
+            true if matches!(self.preview_mode, Some(PreviewMode::Static | PreviewMode::Interactive)) => self.send("Page.startScreencast", json!({ "format": "png" })),
             true => self.send("Page.startScreencast", json!({ "format": "jpeg", "quality": SCREENCAST_QUALITY })),
             false => self.send("Page.stopScreencast", json!({})),
         };
@@ -120,7 +147,13 @@ impl Page {
                 self.send("Page.handleJavaScriptDialog", dialog_answer(&params));
                 None
             }
-            ChromeMessage::Event { method, params } => event_change(&method, &params, self.target.as_deref().unwrap_or_default()),
+            ChromeMessage::Event { method, params } => {
+                let change = event_change(&method, &params, self.target.as_deref().unwrap_or_default());
+                if matches!(change, Some(PageChange::Address(_) | PageChange::Loading(false))) {
+                    self.history_request = self.send("Page.getNavigationHistory", json!({}));
+                }
+                change
+            }
             ChromeMessage::Frame { image, number } => {
                 self.send("Page.screencastFrameAck", json!({ "sessionId": number }));
                 Some(PageChange::Frame(image))
@@ -143,13 +176,23 @@ impl Page {
         } else if Some(id) == self.copy_request {
             self.copy_request = None;
             return result["result"]["value"].as_str().map(|text| PageChange::Copied(text.to_owned()));
+        } else if Some(id) == self.history_request {
+            self.history_request = None;
+            return read_history(&result).map(PageChange::History);
         }
         None
     }
 
     fn attached(&mut self, session: String) {
         self.chrome.send("Page.enable", json!({}), Some(&session));
-        self.chrome.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": SAME_TAB_LINKS }), Some(&session));
+        if let Some(mode) = self.preview_mode {
+            if mode == PreviewMode::Static {
+                self.chrome.send("Emulation.setScriptExecutionDisabled", json!({ "value": true }), Some(&session));
+            }
+            self.chrome.send("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), Some(&session));
+        } else {
+            self.chrome.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": SAME_TAB_LINKS }), Some(&session));
+        }
         self.chrome.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true }), Some(&session));
         self.session = Some(session);
         for (method, params) in std::mem::take(&mut self.queued) {
@@ -160,8 +203,27 @@ impl Page {
 
 #[cfg(test)]
 mod tests {
-    use super::{PageChange, dialog_answer, event_change};
+    use super::{History, PageChange, dialog_answer, event_change, read_history};
     use serde_json::json;
+
+    #[test]
+    fn the_blank_page_the_tab_started_on_is_not_part_of_the_history() {
+        let history = |current: u64, urls: &[&str]| {
+            let entries: Vec<_> = urls.iter().map(|url| json!({ "url": url })).collect();
+            read_history(&json!({ "currentIndex": current, "entries": entries })).unwrap()
+        };
+        assert_eq!(read_history(&json!(null)), None, "a refused query keeps the buttons as they were");
+        assert_eq!(history(1, &["about:blank", "http://a/"]), History { can_go_back: false, can_go_forward: false });
+        assert_eq!(history(2, &["about:blank", "http://a/", "http://b/"]), History { can_go_back: true, can_go_forward: false });
+        assert_eq!(history(1, &["about:blank", "http://a/", "http://b/"]), History { can_go_back: false, can_go_forward: true });
+        assert_eq!(history(1, &["http://a/", "http://b/"]), History { can_go_back: true, can_go_forward: false });
+    }
+
+    #[test]
+    fn a_page_that_failed_to_load_keeps_the_address_that_was_asked() {
+        let failed = json!({ "frame": { "id": "MAIN", "url": "chrome-error://chromewebdata/", "unreachableUrl": "http://localhost:3000/" } });
+        assert!(matches!(event_change("Page.frameNavigated", &failed, "MAIN"), Some(PageChange::Address(url)) if url == "http://localhost:3000/"));
+    }
 
     #[test]
     fn only_main_frame_events_move_the_address_and_the_loading_state() {

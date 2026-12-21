@@ -1,6 +1,8 @@
+import type { ReviewPatch } from "../domain/workspace-files";
 import type { ChangeSet, RootFolder } from "../domain/types";
 
 export interface Checkpoint {
+  undoesRestore?: boolean;
   ref: string;
   number: number;
   commit: string;
@@ -10,18 +12,23 @@ export interface Checkpoint {
 export interface CheckpointRestore {
   status: "applied" | "conflict" | "unknown";
   error?: string;
+  warning?: string;
   backup: Checkpoint;
 }
 
 export interface ChangeIntegration {
+  recipe?(root: string): import("../domain/project-recipe").ApprovedRecipe | undefined;
+  verifyGoal?(root: string, commands: string[][], signal: AbortSignal): Promise<import("../domain/types").VerificationCheck[]>;
   repositoryOf(path: string): Promise<string | undefined>;
-  prepare(root: RootFolder): Promise<ChangeSet>;
+  prepare(root: RootFolder, options?: { runActions?: boolean }): Promise<ChangeSet>;
   finish(change: ChangeSet, options?: { runActions?: boolean }): Promise<ChangeSet>;
   apply(
     change: ChangeSet,
     expectedRevision: string,
     operationId: string,
+    policy?: { verifyEligibility(): void; remotePrincipal: boolean; signal?: AbortSignal },
   ): Promise<ChangeSet>;
+  reviewChanges?(repository: string, base?: string, previous?: string): Promise<{diff: string; revision: string; delta?: string}>;
   workingDiff(repository: string, base?: string): Promise<string>;
   status(repository: string): Promise<string>;
   createCheckpoint(
@@ -36,7 +43,7 @@ export interface ChangeIntegration {
     repository: string,
     conversationId: string,
     ref: string,
-  ): Promise<string>;
+  ): Promise<ReviewPatch>;
   restoreCheckpoint(
     repository: string,
     conversationId: string,

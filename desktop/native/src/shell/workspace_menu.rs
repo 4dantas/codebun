@@ -24,7 +24,7 @@ pub(crate) fn build_workspace_menu(
     let workspace = &store.snapshot["conversation"]["workspace"];
     let project = ProjectTarget::current(&store.snapshot);
     let active = workspace["activeRootId"].clone();
-    let folders = workspace["folders"].as_array().cloned().unwrap_or_default();
+    let folders = workspace["folders"].as_array().filter(|_| project.is_some()).cloned().unwrap_or_default();
     let source = workspace["source"].as_str().map(str::to_owned);
     let current = folders.iter().find(|folder| folder["id"] == active);
     let open: Vec<&str> = source.as_deref().into_iter().chain(current.and_then(|folder| folder["path"].as_str())).collect();

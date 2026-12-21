@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,23 +28,19 @@ jobs:
             rust-toolchain rust-toolchain.toml .github/workflows/check.yml; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile
         working-directory: desktop
-      - id: chrome
-        uses: browser-actions/setup-chrome@v1
-        with:
-          install-dependencies: true
-      - name: Put Chrome on PATH under the name the tests look for
-        shell: bash
+      - name: Verify the runner's Chrome installation
         run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          ln -sf "${{ steps.chrome.outputs.chrome-path }}" "$RUNNER_TEMP/bin/google-chrome"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: google-chrome --version
+          google-chrome --version
+          google-chrome --headless --dump-dom about:blank
       - run: bun run typecheck
       - run: bun run typecheck
         working-directory: desktop

@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use crate::design::agents::Agents;
 use crate::design::art::{self, Art};
 use crate::host::model::{Model, ModelEvent};
 use crate::design::kit;
@@ -41,8 +42,6 @@ pub struct Welcome {
 }
 
 impl EventEmitter<WelcomeEvent> for Welcome {}
-
-use crate::design::i18n::LANGUAGES;
 
 impl Welcome {
     pub fn new(model: Entity<Model>, step: Step, cx: &mut Context<Self>) -> Self {
@@ -242,7 +241,7 @@ impl Welcome {
         div()
             .flex()
             .flex_col()
-            .child(self.steps(2, locale, theme))
+            .when(!crate::host::store::is_machine_session(&self.model.read(cx).store.snapshot), |view| view.child(self.steps(2, locale, theme)))
             .child(title(pick(locale, "Conecte seus agentes", "Connect your agents"), theme))
             .child(div().mt(px(4.)).text_color(theme.muted).child(pick(
                 locale,
@@ -293,7 +292,7 @@ pub fn connected(snapshot: &Value) -> bool {
     snapshot["plugins"].as_array().is_some_and(|plugins| plugins.iter().any(|plugin| plugin["connected"] == true))
 }
 
-fn pitch(locale: &str, art: Art, theme: &Theme) -> Div {
+fn pitch(locale: &str, art: Art, agents: &Agents, theme: &Theme) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -305,24 +304,19 @@ fn pitch(locale: &str, art: Art, theme: &Theme) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .child(pick(locale, "IDE agêntica. Leve e rápida.", "Agentic IDE. Light and fast.")),
         )
-        .child(div().mt(px(4.)).max_w(px(288.)).text_color(theme.muted).child(pick(
-            locale,
-            "Coordene Codex, Claude Code, Antigravity e Cursor em uma só janela, com as contas que você já tem.",
-            "Coordinate Codex, Claude Code, Antigravity and Cursor in one window, with the accounts you already have.",
-        )))
+        .child(div().mt(px(4.)).max_w(px(288.)).text_color(theme.muted).child(
+            pick(
+                locale,
+                "Coordene {agents} em uma só janela, com as contas que você já tem.",
+                "Coordinate {agents} in one window, with the accounts you already have.",
+            )
+            .replace("{agents}", &agents.product_list(locale)),
+        ))
         .child(div().mt(px(24.)).child(art::spot(art, false, theme)))
 }
 
 impl Welcome {
-    fn language_picker(&self, locale: &str, theme: &Theme) -> Div {
-        let model = self.model.clone();
-        let selected = LANGUAGES.into_iter().map(|(id, _)| id).find(|id| *id == locale);
-        kit::segmented("welcome-language", &LANGUAGES, selected, theme, move |id, window, cx| {
-            run_command(&model, "setLocale", json!({ "locale": id }), window, cx)
-        })
-    }
-
-    fn footer(&self, version: &str, locale: &str, theme: &Theme) -> Div {
+    fn footer(&self, version: &str, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         div()
             .h(theme.control.md)
             .flex_shrink_0()
@@ -334,7 +328,7 @@ impl Welcome {
             .text_size(theme.text_xs.size)
             .text_color(theme.subtle)
             .child(format!("v{version}"))
-            .child(self.language_picker(locale, theme))
+            .child(crate::screens::settings::ui::language_picker(&self.model, locale, cx))
     }
 }
 
@@ -346,6 +340,7 @@ impl Render for Welcome {
         let store = &self.model.read(cx).store;
         let locale = store.locale().to_owned();
         let version = store.snapshot["version"].as_str().unwrap_or_default().to_owned();
+        let agents = store.agents.clone();
         let art = match self.step {
             Step::Open => Art::OpenFolder,
             Step::Connect => Art::ConnectAgents,
@@ -379,11 +374,11 @@ impl Render for Welcome {
                             .flex()
                             .items_center()
                             .gap(px(64.))
-                            .when(wide, |el| el.child(pitch(locale, art, theme)))
+                            .when(wide, |el| el.child(pitch(locale, art, &agents, theme)))
                             .child(div().w(px(340.)).flex_shrink_0().child(body)),
                     ),
             )
-            .child(self.footer(&version, locale, theme))
+            .child(self.footer(&version, locale, theme, cx))
     }
 }
 

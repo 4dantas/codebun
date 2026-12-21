@@ -1,3 +1,4 @@
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -9,6 +10,15 @@ use crate::design::kit;
 use crate::design::theme::Theme;
 
 impl Files {
+    pub(super) fn scroll_to_active_tabs(&mut self) {
+        self.tab_strips.resize_with(self.panes.groups.len(), ScrollHandle::new);
+        for (group, strip) in self.panes.groups.iter().zip(&self.tab_strips) {
+            if let Some(position) = group.active.as_ref().and_then(|active| group.tabs.iter().position(|tab| tab == active)) {
+                strip.scroll_to_item(position);
+            }
+        }
+    }
+
     pub(super) fn pane(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::global(cx).clone();
         let ui_locale = self.ui_locale(cx);
@@ -24,7 +34,8 @@ impl Files {
             .bg(theme.surface)
             .border_b_1()
             .border_color(theme.line_subtle)
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_strips.get(index).cloned().unwrap_or_default());
         for (position, path) in group.tabs.iter().enumerate() {
             let chip = self.tab_chip(index, position, path, ui_locale, &theme, cx);
             strip = strip.child(with_tab_menu(chip, group.tabs.clone(), path.clone(), cx));
@@ -65,7 +76,7 @@ impl Files {
         let name = basename(path).to_owned();
         let active = group.active.as_deref() == Some(path);
         let preview = group.preview.as_deref() == Some(path);
-        let dirty = self.dirty.contains(path);
+        let dirty = self.dirty.contains(path) || self.storage.has_draft(path);
         let has_duplicate_name = group.tabs.iter().any(|other| other != path && basename(other) == name);
         let selected_path = path.to_owned();
         let id = ElementId::Name(format!("tab-{index}-{position}").into());
@@ -83,6 +94,7 @@ impl Files {
             .rounded(theme.radius_md)
             .border_1()
             .border_color(if active { theme.line } else { transparent_black() })
+            .when(preview, |this| this.border_dashed().border_color(theme.subtle))
             .cursor_pointer()
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size)
@@ -97,7 +109,7 @@ impl Files {
                 (false, false) => abbreviate_home(path),
             }))
             .child(file_icon(&name, theme.icon.sm, theme))
-            .child(div().truncate().when(preview, |this| this.italic()).child(name.clone()))
+            .child(div().truncate().child(name.clone()))
             .when(has_duplicate_name, |this| {
                 this.child(div().max_w(px(96.)).truncate().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(basename(dirname(path)).to_owned()))
             })
@@ -142,6 +154,15 @@ impl Files {
             ],
             theme,
         )
+    }
+
+    pub(super) fn should_cancel_close_question(&self, window: &mut Window, cx: &mut App) -> bool {
+        !window.has_focused_input(cx) || self.active()
+            .and_then(|tab| tab.read(cx).editor_state())
+            .is_some_and(|editor| {
+                let state = editor.read(cx);
+                state.focus_handle(cx).is_focused(window) && !state.search_session().open
+            })
     }
 
     pub(super) fn cancel_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {

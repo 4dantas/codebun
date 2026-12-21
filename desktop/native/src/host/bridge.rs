@@ -14,7 +14,19 @@ pub enum Inbound {
     Closed,
 }
 
-type PendingReplies = Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestError {
+    pub message: String,
+    pub code: Option<String>,
+}
+
+impl RequestError {
+    pub fn has_code(&self, code: &str) -> bool {
+        self.code.as_deref() == Some(code)
+    }
+}
+
+type PendingReplies = Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, RequestError>>>>>;
 
 const READY_CALL_ID: u64 = 0;
 
@@ -43,6 +55,19 @@ impl Bridge {
             recorded_replies: Arc::default(),
         };
         (bridge, lines)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reply_to_test_request(&self, requests: &std::sync::mpsc::Receiver<String>, command: &str, mut response: Value) -> Value {
+        loop {
+            let line = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["command"] == command {
+                response["id"] = request["id"].clone();
+                receive_host_message(&self.pending_replies, &response.to_string());
+                return request["input"].clone();
+            }
+        }
     }
 
     pub fn stdio() -> (Self, mpsc::UnboundedReceiver<Inbound>) {
@@ -94,6 +119,11 @@ impl Bridge {
     }
 
     pub fn call(&self, command: &str, input: Value) -> impl Future<Output = Result<Value, String>> + use<> {
+        let reply = self.call_with_error_code(command, input);
+        async move { reply.await.map_err(|error| error.message) }
+    }
+
+    pub fn call_with_error_code(&self, command: &str, input: Value) -> impl Future<Output = Result<Value, RequestError>> + use<> {
         let (reply_sender, reply_receiver) = oneshot::channel();
         match &self.requests {
             None => {
@@ -114,7 +144,7 @@ impl Bridge {
                 }
             }
         }
-        async move { reply_receiver.await.unwrap_or_else(|_| Err("CodeBun host closed".into())) }
+        async move { reply_receiver.await.unwrap_or_else(|_| Err(RequestError { message: "CodeBun host closed".into(), code: None })) }
     }
 }
 
@@ -173,14 +203,14 @@ fn receive_host_message(pending_replies: &PendingReplies, line: &str) -> Option<
     };
     if let Some(id) = message.get("id").and_then(Value::as_u64) {
         let result = match message.get("error").and_then(Value::as_str) {
-            Some(error) => Err(error.to_owned()),
+            Some(error) => Err(RequestError { message: error.to_owned(), code: message["errorCode"].as_str().map(str::to_owned) }),
             None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
         };
         if id == READY_CALL_ID {
             if let Some(answer) = pending_replies.lock().unwrap().as_mut().and_then(|pending_replies| pending_replies.remove(&READY_CALL_ID)) {
                 let _ = answer.send(result.clone());
             }
-            return Some(Inbound::Ready(result));
+            return Some(Inbound::Ready(result.map_err(|error| error.message)));
         }
         if let Some(answer) = pending_replies.lock().unwrap().as_mut().and_then(|pending_replies| pending_replies.remove(&id)) {
             let _ = answer.send(result);
@@ -256,9 +286,9 @@ mod tests {
         pending_replies.lock().unwrap().as_mut().unwrap().insert(1, success_sender);
         pending_replies.lock().unwrap().as_mut().unwrap().insert(2, failure_sender);
         assert_eq!(receive_host_message(&pending_replies, r#"{"id":1,"result":{"a":1}}"#), None);
-        assert_eq!(receive_host_message(&pending_replies, r#"{"id":2,"error":"nope"}"#), None);
+        assert_eq!(receive_host_message(&pending_replies, r#"{"id":2,"error":"Arquivo indisponível","errorCode":"ENOENT"}"#), None);
         assert_eq!(futures::executor::block_on(success_reply).unwrap(), Ok(json!({"a": 1})));
-        assert_eq!(futures::executor::block_on(failure_reply).unwrap(), Err("nope".into()));
+        assert_eq!(futures::executor::block_on(failure_reply).unwrap(), Err(RequestError { message: "Arquivo indisponível".into(), code: Some("ENOENT".into()) }));
         assert_eq!(
             receive_host_message(&pending_replies, r#"{"event":"snapshot","payload":{"revision":2}}"#),
             Some(Inbound::Event("snapshot".into(), json!({"revision": 2})))

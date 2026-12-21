@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod chat_effect_tests;
 mod commands;
 use commands::ago;
 pub(crate) use commands::theme_toggle;
@@ -14,12 +16,12 @@ use serde_json::{Value, json};
 
 use self::commands::{RowAction, Command, GitRef, Input, Row, Section, Session, SessionMatches, branch_sections, commands, label, project_rows, sections};
 use self::files::{Found, file_query};
-use self::fuzzy::{Query, Scope, parse};
+use self::fuzzy::{Query, Scope, read_query};
 use crate::design::fuzzy::{fold, marks};
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::{Model, ModelEvent};
-use crate::screens::files::{DocumentRef, open_document};
+use crate::screens::files::{DocumentRef, EditorCommand, open_document, run_in_editor};
 use crate::screens::terminal;
 use crate::design::key_badge::{key_hint, keys};
 use crate::shell::{navigate, new_session, open_agent, open_session, reload, run_command, toggle_inspector, toggle_panel};
@@ -61,13 +63,13 @@ pub fn open_symbols(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
-struct RecentFirst;
+struct RecentOnly;
 
-impl Global for RecentFirst {}
+impl Global for RecentOnly {}
 
 pub fn open_recent(model: &Entity<Model>, cx: &mut App) {
     if !model.read(cx).store.ui.palette {
-        cx.set_global(RecentFirst);
+        cx.set_global(RecentOnly);
         model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.palette = true));
     }
 }
@@ -97,7 +99,7 @@ pub struct Palette {
     index: usize,
     recent: Vec<String>,
     projects: Vec<terminal::projects::ProjectCommands>,
-    recent_first: bool,
+    recent_only: bool,
     commands: Vec<Command>,
     sessions: SessionMatches,
     asking: Option<Task<()>>,
@@ -124,22 +126,22 @@ impl Palette {
         let query_subscription = Self::observe_query_input(&field, window, cx);
         let snapshot_subscription = Self::observe_snapshot(&model, cx);
         let shortcuts_subscription = Self::intercept_palette_keys(window, cx);
+        let recent_only = Self::take_launch_flag::<RecentOnly>(cx);
         let native_model = model.read(cx);
-        let commands = commands(&native_model.store, &native_model.slash_commands, &[], false, &terminal::active_tab_and_count(&model, cx));
+        let commands = commands(&native_model.store, &native_model.slash_commands, &[], recent_only, &terminal::active_tab_and_count(&model, cx));
         let files_first = Self::take_launch_flag::<FilesFirst>(cx);
         let files = Found::stored(&model.read(cx).store.snapshot);
-        let recent_first = Self::take_launch_flag::<RecentFirst>(cx);
         let symbols_first = Self::take_launch_flag::<SymbolsFirst>(cx);
         let mut palette = Self {
             model,
             branches,
             field,
             query: String::new(),
-            only: symbols_first.then_some(Scope::Symbols).or(recent_first.then_some(Scope::Commands)),
+            only: symbols_first.then_some(Scope::Symbols).or(recent_only.then_some(Scope::Commands)),
             index: 0,
             recent: Vec::new(),
             projects: Vec::new(),
-            recent_first,
+            recent_only,
             commands,
             sessions: Default::default(),
             asking: None,
@@ -236,8 +238,10 @@ impl Palette {
     fn rebuild(&mut self, cx: &App) {
         let terminals = terminal::active_tab_and_count(&self.model, cx);
         let native_model = self.model.read(cx);
-        self.commands = commands(&native_model.store, &native_model.slash_commands, &self.recent, self.recent_first, &terminals);
-        self.commands.extend(project_rows(&self.projects, native_model.store.locale()));
+        self.commands = commands(&native_model.store, &native_model.slash_commands, &self.recent, self.recent_only, &terminals);
+        if !self.recent_only {
+            self.commands.extend(project_rows(&self.projects, native_model.store.locale()));
+        }
     }
 
     fn ask_projects(&mut self, cx: &mut Context<Self>) {
@@ -255,7 +259,7 @@ impl Palette {
     }
 
     fn ask_files(&mut self, cx: &mut Context<Self>) {
-        let (scope, text) = match parse(&self.query) {
+        let (scope, text) = match self.read_query() {
             Query::Search(scope, text) => (scope.or(self.only), text.to_owned()),
             _ => return,
         };
@@ -312,7 +316,7 @@ impl Palette {
             return;
         }
         self.ask_files(cx);
-        let text = match parse(&self.query) {
+        let text = match self.read_query() {
             Query::Search(None | Some(Scope::Sessions), text) => text.to_owned(),
             _ => return,
         };
@@ -347,6 +351,10 @@ impl Palette {
         }));
     }
 
+    fn read_query(&self) -> Query<'_> {
+        read_query(&self.query, self.recent_only)
+    }
+
     fn build(&self, cx: &App) -> Vec<Section> {
         let store = &self.model.read(cx).store;
         if let Some(refs) = &self.branches {
@@ -360,6 +368,7 @@ impl Palette {
             tasks: store.snapshot["tasks"].as_array().map_or(&[], Vec::as_slice),
             files: &self.files,
             files_first: self.files_first,
+            is_literal: self.recent_only,
             locale: store.locale(),
         })
     }
@@ -378,8 +387,7 @@ impl Palette {
                 return true;
             }
             "backspace" if self.query.is_empty() && self.only.is_some() => {
-                self.only = None;
-                self.ask_sessions(cx);
+                self.widen(cx);
                 0
             }
             _ => return false,
@@ -390,6 +398,14 @@ impl Palette {
         }
         cx.notify();
         true
+    }
+
+    fn widen(&mut self, cx: &mut Context<Self>) {
+        self.only = None;
+        if std::mem::take(&mut self.recent_only) {
+            self.rebuild(cx);
+        }
+        self.ask_sessions(cx);
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -436,7 +452,7 @@ impl Palette {
                 self.ask_sessions(cx);
             }
             RowAction::ShowRecent => {
-                self.recent_first = true;
+                self.recent_only = true;
                 self.rebuild(cx);
                 self.only = Some(Scope::Commands);
                 self.type_in(String::new(), window, cx);
@@ -447,15 +463,17 @@ impl Palette {
     }
 }
 
-fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: &mut Context<Palette>) {
+fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: &mut App) {
     match action {
         RowAction::View(view) => navigate(&model, &view, cx),
+        RowAction::Settings(section) if section == "execution" => crate::screens::orchestrator::show_execution(&model, cx),
         RowAction::Settings(section) => model.update(cx, |model, cx| {
             model.set_ui(cx, |ui| {
                 ui.view = "settings".into();
                 ui.settings_section = Some(section.into());
             })
         }),
+        RowAction::OpenExecution => crate::screens::orchestrator::show_execution(&model, cx),
         RowAction::Call(name, input) => run_command(&model, name, input, window, cx),
         RowAction::EditProject(project) => open_project_editor(model, project, window, cx),
         RowAction::NewSession => new_session(&model, window, cx),
@@ -469,10 +487,7 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
         RowAction::Reload => reload(&model, window, cx),
         RowAction::Open(path, line) => open_document(DocumentRef { path, line, reveal: false }, &model, cx),
         RowAction::OpenAgents => open_agent(&model, None, cx),
-        RowAction::Editor { rename } => window.defer(cx, move |window, cx| crate::screens::files::run_in_editor(rename, window, cx)),
-        RowAction::CallHierarchy => window.defer(cx, |window, cx| {
-            window.dispatch_action(Box::new(crate::screens::files::ShowCallHierarchy { offset: None }), cx);
-        }),
+        RowAction::Editor(command) => run_in_editor(command, &model, cx),
         RowAction::PickFiles => crate::screens::files::pick_and_open(&model, window, cx).detach(),
         RowAction::Whiteboard => crate::screens::whiteboard::open_dock(&model, cx),
         RowAction::RoundChanges => crate::screens::files::open_round_changes(&model, window, cx),
@@ -483,9 +498,9 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
                 ui.panel_tab = Some(tab.into());
             })
         }),
-        RowAction::Terminals(command) => terminal::run_panel_command(&model, command, cx),
-        RowAction::ToggleBlame => crate::screens::files::toggle_blame(cx),
-        RowAction::ClearTestRuns => crate::screens::files::TestRuns::clear(cx),
+        RowAction::Terminals(command) => terminal::run_panel_command(&model, command, window, cx),
+        RowAction::ToggleBlame => run_in_editor(EditorCommand::ToggleBlame, &model, cx),
+        RowAction::ClearTestRuns => run_in_editor(EditorCommand::ClearTestRuns, &model, cx),
         RowAction::Remote => crate::screens::settings::open_remote(&model, window, cx),
         RowAction::Zoom(step) => crate::screens::settings::zoom(&model, step, cx),
         RowAction::RunCommand(root_id, id) => terminal::run_project_command(&model, root_id, id, window, cx),
@@ -629,13 +644,14 @@ impl Palette {
 
     fn empty_message(&self, text: &str, locale: &str) -> String {
         match text.is_empty() {
-            _ if matches!(parse(&self.query), Query::Line(_)) => match self.files.active {
+            _ if matches!(self.read_query(), Query::Line(_)) => match self.files.active {
                 Some(_) => pick(locale, "Digite o número da linha.", "Type the line number.").to_owned(),
                 None => pick(locale, "Nenhum arquivo aberto.", "No file open.").to_owned(),
             },
-            _ if matches!(parse(&self.query), Query::Search(Some(Scope::Text), _)) && text.chars().count() < 2 => {
+            _ if matches!(self.read_query(), Query::Search(Some(Scope::Text), _)) && text.chars().count() < 2 => {
                 pick(locale, "Digite pelo menos 2 caracteres.", "Type at least 2 characters.").to_owned()
             }
+            true if self.recent_only => pick(locale, "Nenhum projeto recente.", "No recent projects.").to_owned(),
             true => pick(locale, "Nada para mostrar.", "Nothing to show.").to_owned(),
             false => format!("{} “{text}”.", pick(locale, "Nada encontrado para", "Nothing found for")),
         }
@@ -649,14 +665,13 @@ impl Palette {
             .flex()
             .items_center()
             .gap(px(4.))
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .bg(theme.hover)
             .text_size(theme.text_xs.size)
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.only = None;
-                this.ask_sessions(cx);
+                this.widen(cx);
                 cx.notify();
             }))
             .child(label(scope, locale))
@@ -664,7 +679,7 @@ impl Palette {
     }
 
     fn input_row(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let narrowed = match parse(&self.query) {
+        let narrowed = match self.read_query() {
             Query::Search(None, _) => self.only,
             _ => None,
         };
@@ -733,7 +748,7 @@ impl Render for Palette {
         let theme = &theme;
         let locale = self.model.read(cx).store.locale().to_owned();
         let locale = locale.as_str();
-        let text = match parse(&self.query) {
+        let text = match self.read_query() {
             _ if self.branches.is_some() => self.query.trim().to_owned(),
             Query::Search(_, text) | Query::Slash(text) | Query::Line(text) => text.to_owned(),
         };

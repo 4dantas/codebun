@@ -10,15 +10,19 @@ use crate::design::theme::Theme;
 
 use super::model::{self, Plugin};
 use super::parts::{self, col, row, text_sm};
-use super::Configuration;
+use super::{AvailabilityScope, Configuration};
 
 impl Configuration {
     fn save_availability(&self, current: &Value, next: Value, window: &mut Window, cx: &mut App) {
         if next == *current {
             return;
         }
-        let none = !self.session && next.get("agents").is_none() && next.get("models").is_none();
-        let scope = if self.session { "session" } else { "workspace" };
+        let none = self.scope != AvailabilityScope::Session && next.get("agents").is_none() && next.get("models").is_none();
+        let scope = match self.scope {
+            AvailabilityScope::Space => "space",
+            AvailabilityScope::Workspace => "workspace",
+            AvailabilityScope::Session => "session",
+        };
         let input = match none {
             true => json!({ "scope": scope }),
             false => json!({ "scope": scope, "availability": next }),
@@ -40,9 +44,13 @@ impl Configuration {
         let plugin = plugins.iter().find(|plugin| plugin.id == engine.as_str());
         let preferred = snapshot["delegation"] == engine.as_str();
         let agents = model::agents_of(value);
-        let on = agents.as_ref().is_none_or(|agents| agents.contains(&engine.as_str()));
+        let permitted = |scope: &str| model::agents_of(&snapshot["availability"][scope])
+            .is_none_or(|allowed| allowed.contains(&engine.as_str()));
+        let locked = (self.scope != AvailabilityScope::Space && !permitted("space"))
+            || (self.scope == AvailabilityScope::Session && !permitted("workspace"));
+        let on = !locked && agents.as_ref().is_none_or(|agents| agents.contains(&engine.as_str()));
         let last = on && agents.as_ref().is_some_and(|agents| agents.len() == 1);
-        let head = self.agent_head(engine, plugin, value, on, follows || last, locale, theme, cx);
+        let head = self.agent_head(engine, plugin, value, on, follows || last || locked, locale, theme, cx);
         let mut card = col()
             .relative()
             .rounded(theme.radius)
@@ -50,7 +58,7 @@ impl Configuration {
             .border_color(if preferred { theme.accent } else { theme.line_subtle })
             .bg(theme.raised)
             .child(head);
-        if on {
+        if on && self.scope != AvailabilityScope::Space {
             card = card.child(self.agent_models(engine, value, follows, locale, theme, cx));
         }
         (card, on)
@@ -74,6 +82,8 @@ impl Configuration {
         let (tone, label_pt, label_en) = model::connection(plugin).style();
         let connected = plugin.is_some_and(|plugin| plugin.connected);
         let name = theme.agents.label(engine);
+        let tag = theme.agents.account_tag(engine);
+        let label = tag.as_ref().and_then(|tag| name.strip_suffix(&format!(" · {tag}"))).unwrap_or(&name).to_owned();
         let model_handle = self.model.clone();
         let toggled = value.clone();
         let preferred_engine = engine.clone();
@@ -88,7 +98,8 @@ impl Configuration {
                 col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(row().child(div().truncate().font_weight(FontWeight::MEDIUM).child(label))
+                        .children(tag.map(|tag| parts::badge(tag, model::Tone::Info, theme))))
             )
             .child(parts::hinted((engine.clone(), 4usize), pick(locale, label_pt, label_en)).p(px(4.)).child(parts::dot(parts::tone(tone, theme))))
             .when(!connected, |this| {
@@ -227,24 +238,27 @@ impl Configuration {
     pub(super) fn agent_availability(&self, wide: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let snapshot = &self.model.read(cx).store.snapshot;
         let availability = snapshot["availability"].clone();
-        let session = self.session;
+        let session = self.scope == AvailabilityScope::Session;
         let follows = session && availability.get("session").is_none_or(Value::is_null);
-        let value = match availability.get("session").filter(|value| session && !value.is_null()) {
-            Some(value) => value.clone(),
-            None => availability.get("workspace").cloned().unwrap_or_else(|| json!({})),
+        let key = match self.scope {
+            AvailabilityScope::Space => "space",
+            AvailabilityScope::Session if !follows => "session",
+            _ => "workspace",
         };
+        let value = availability.get(key).cloned().unwrap_or_else(|| json!({}));
         let view = cx.entity();
         let scope = parts::segmented(
             "scope",
             &[
-                (false, pick(locale, "Este projeto", "This project")),
-                (true, pick(locale, "Esta sessão", "This session")),
+                (AvailabilityScope::Space, pick(locale, "Este espaço", "This space")),
+                (AvailabilityScope::Workspace, pick(locale, "Este projeto", "This project")),
+                (AvailabilityScope::Session, pick(locale, "Esta sessão", "This session")),
             ],
-            Some(session),
+            Some(self.scope),
             theme,
             move |next, _, cx| {
                 view.update(cx, |this, cx| {
-                    this.session = next;
+                    this.scope = next;
                     this.engines_with_models_cleared.clear();
                     cx.notify();
                 })
@@ -261,13 +275,16 @@ impl Configuration {
         col()
             .gap(px(8.))
             .min_w_0()
-            .child(row().flex_wrap().gap(px(12.)).child(scope).child(parts::hint_icon("scope-about", "Info", theme.icon.sm, theme.subtle, match session {
-                false => pick(
+            .child(row().flex_wrap().gap(px(12.)).child(scope).child(parts::hint_icon("scope-about", "Info", theme.icon.sm, theme.subtle, match self.scope {
+                AvailabilityScope::Space => pick(locale,
+                    "Agentes permitidos neste espaço para conversa e delegação.",
+                    "Agents allowed in this space for chat and delegation."),
+                AvailabilityScope::Workspace => pick(
                     locale,
                     "Agentes e modelos que as sessões deste projeto oferecem ao principal e à delegação.",
                     "Agents and models this project's sessions offer to the principal and to delegation.",
                 ),
-                true => pick(
+                AvailabilityScope::Session => pick(
                     locale,
                     "Só para esta sessão. Vale para o que for escolhido daqui em diante.",
                     "Only for this session. Applies to what is picked from now on.",

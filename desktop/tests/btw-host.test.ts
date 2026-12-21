@@ -42,7 +42,6 @@ async function setup() {
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     plugins: [],
     rtk: { executable: null, home: join(harness.directory, "home") },
     voice: {

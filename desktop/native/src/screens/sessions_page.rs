@@ -87,7 +87,7 @@ pub struct SessionsPage {
     grouping: Option<SessionGrouping>,
     recent: Option<Result<Vec<String>, String>>,
     error: Option<String>,
-    loaded: Option<String>,
+    loaded: Option<(String, String)>,
     workspaces_open: bool,
     pending: bool,
     tick: Option<Task<()>>,
@@ -151,11 +151,17 @@ impl SessionsPage {
             self.search.update(cx, |search, cx| search.set_placeholder(placeholder, window, cx));
         }
         let workspace = self.model.read(cx).current_workspace_id().to_owned();
-        if self.loaded.as_ref() == Some(&workspace) {
+        let space = self.model.read(cx).store.snapshot.pointer("/projectSpaces/selectedId")
+            .and_then(Value::as_str).unwrap_or_default().to_owned();
+        let scope = (workspace.clone(), space);
+        if self.loaded.as_ref() == Some(&scope) {
             return;
         }
         let missing = self.model.read(cx).store.sessions_here().is_none();
-        self.loaded = Some(workspace.clone());
+        if self.loaded.as_ref().is_some_and(|previous| previous.1 != scope.1) {
+            self.search.update(cx, |search, cx| search.set_value("", window, cx));
+        }
+        self.loaded = Some(scope);
         self.error = None;
         self.recent = None;
         self.model.update(cx, |model, cx| model.ensure_session_groups(cx));
@@ -166,7 +172,9 @@ impl SessionsPage {
     }
 
     fn load_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        ui::request(&self.model, "workspaces", Value::Null, window, cx, |this, answer, _, _| {
+        let requested = self.loaded.clone();
+        ui::request(&self.model, "workspaces", Value::Null, window, cx, move |this, answer, _, _| {
+            if this.loaded != requested { return; }
             this.recent = Some(answer.map(|list| {
                 list.as_array().into_iter().flatten().filter_map(|path| path.as_str().map(str::to_owned)).collect()
             }));
@@ -454,7 +462,7 @@ impl SessionsPage {
                     .tooltip(crate::shell::tooltip(missing_project_tooltip(locale)))
                     .child(missing_project_badge(locale, theme))
             })
-            .when(here && !is_missing, |row| row.child(ui::badge(pick(locale, "aberto", "open"), theme.muted, theme)))
+            .when(here && !is_missing, |row| row.child(ui::badge(pick(locale, "aberto", "open now"), theme.muted, theme)))
             .when(!busy && (!here || is_missing), |row| {
                 row.tab_index(0).hover(|style| style.bg(theme.hover)).on_click(cx.listener(move |this, _, window, cx| {
                     let command = if is_missing { "projectRelocate" } else { "workspaceOpen" };
@@ -472,7 +480,7 @@ impl SessionsPage {
             .p(px(12.))
             .border_t_1()
             .border_color(line_color)
-            .child(self.current_workspace(slice, busy, locale, cx))
+            .when(slice.workspace_id != Model::INDEPENDENT_WORKSPACE_ID, |panels| panels.child(self.current_workspace(slice, busy, locale, cx)))
             .child(self.recent_workspaces(slice, busy, locale, cx))
     }
 }
@@ -600,8 +608,9 @@ impl SessionsPage {
     }
 
     fn page_header(&self, workspace_name: &str, busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let in_project = !crate::host::store::is_machine_session(&self.model.read(cx).store.snapshot);
         let new = ui::primary("session-new", pick(locale, "Nova sessão", "New session"))
-            .tooltip(pick(locale, "Iniciar uma nova conversa neste projeto.", "Start a new conversation in this project."))
+            .when(in_project, |button| button.tooltip(pick(locale, "Iniciar uma nova conversa neste projeto.", "Start a new conversation in this project.")))
             .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.act("sessionNew", Value::Null, true, window, cx)));
         div()
@@ -610,7 +619,7 @@ impl SessionsPage {
             .gap(px(8.))
             .child(kit::page_header(pick(locale, "Sessões", "Sessions"), theme).w_auto().mb_0())
             .child(new.flex_shrink_0())
-            .child(ui::badge(workspace_name.to_owned(), theme.muted, theme).min_w_0().truncate())
+            .when(in_project, |header| header.child(ui::badge(workspace_name.to_owned(), theme.muted, theme).min_w_0().truncate()))
     }
 
     fn toolbar(&self, by: SessionGrouping, busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -699,7 +708,12 @@ impl SessionsPage {
         let theme = &theme;
         let locale = snapshot.locale.as_str();
         let count = sessions.map(|_| matches.len());
-        let mut here = ui::panel(theme).child(ui::panel_header(pick(locale, "Neste projeto", "In this project"), count, theme));
+        let heading = if snapshot.workspace_id == Model::INDEPENDENT_WORKSPACE_ID {
+            pick(locale, "Sessões", "Sessions")
+        } else {
+            pick(locale, "Neste projeto", "In this project")
+        };
+        let mut here = ui::panel(theme).child(ui::panel_header(heading, count, theme));
         let message = |text: &str| div().p(px(16.)).text_color(theme.muted).child(text.to_owned());
         here = match sessions {
             None => match &self.error {

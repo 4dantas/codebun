@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 import { t } from "../i18n/core";
+import type { NativeAgentConversations } from "./native-agent-conversations";
 import type { Actor } from "./actor";
 import { agentName, normalizeAgentName } from "../domain/agent-identity";
 import type { ChangedKeys } from "../domain/changed-keys";
@@ -54,6 +55,7 @@ export interface ActorEventsContext {
   identity: (actor: Actor) => NonNullable<Message["sender"]>;
   notify: () => void;
   nativeAgents: NativeAgent[];
+  readonly nativeAgentConversations: NativeAgentConversations;
   plan: string;
   readonly usageStreams: Map<string, { actorId: string; record: UsageRecord }>;
   readonly usage: Map<string, Usage>;
@@ -297,17 +299,65 @@ function recordNativeAgent(
         actor.metrics?.projectId ?? coordinator.conversation.workspace.activeRootId,
       nativeId: actor.metrics?.nativeId || actor.session?.id || undefined,
     });
+  coordinator.nativeAgentConversations.record(coordinator.conversation.id, agent, event);
   coordinator.nativeAgents = previous
     ? coordinator.nativeAgents.map((knownAgent) => (knownAgent === previous ? agent : knownAgent))
     : [...coordinator.nativeAgents, agent];
   let finishedToRemove =
     coordinator.nativeAgents.filter((agent) => agent.state !== "running").length -
     keptFinishedNativeAgents;
-  if (finishedToRemove > 0)
+  if (finishedToRemove > 0) {
     coordinator.nativeAgents = coordinator.nativeAgents.filter(
       (agent) => agent.state === "running" || finishedToRemove-- <= 0,
     );
+    coordinator.nativeAgentConversations.retain(coordinator.nativeAgents);
+  }
   coordinator.notify();
+}
+
+function sessionUsage(record: UsageRecord, engine: EngineId, nativeId: string | undefined): Usage {
+  return {
+    ...record.sessionTotal,
+    engine,
+    model: record.model,
+    effort: record.effort,
+    nativeId,
+    source: record.source,
+    cumulative: true,
+    estimated: record.approximate,
+    contextTokens: record.contextTokens,
+    contextWindow: record.contextWindow,
+  };
+}
+
+const usageStreamKey = (engine: EngineId, sessionIdentity: string) =>
+  JSON.stringify([engine, sessionIdentity]);
+
+export function restoreUsage(
+  saved: { actorId: string; record: UsageRecord }[],
+  main: Actor,
+  activeNativeId: string | undefined,
+): { usageByActor: Map<string, Usage>; usageStreams: ActorEventsContext["usageStreams"] } {
+  const latestByStream: ActorEventsContext["usageStreams"] = new Map();
+  for (const entry of saved) {
+    const key = usageStreamKey(entry.record.engine, entry.record.nativeId || entry.actorId);
+    latestByStream.delete(key);
+    latestByStream.set(key, entry);
+  }
+  const principals = [...latestByStream.values()].filter(
+    ({ actorId, record }) => actorId.startsWith("principal:") && record.engine === main.engine,
+  );
+  const resumedActorId = (
+    principals.find(({ record }) => !!activeNativeId && record.nativeId === activeNativeId) ?? principals.at(-1)
+  )?.actorId;
+  const usageByActor = new Map<string, Usage>();
+  const usageStreams: ActorEventsContext["usageStreams"] = new Map();
+  for (const [key, { actorId, record }] of latestByStream) {
+    const restoredActorId = actorId === resumedActorId ? main.id : actorId;
+    usageByActor.set(restoredActorId, sessionUsage(record, record.engine, record.nativeId));
+    if (record.nativeId) usageStreams.set(key, { actorId: restoredActorId, record });
+  }
+  return { usageByActor, usageStreams };
 }
 
 function recordUsage(
@@ -316,7 +366,7 @@ function recordUsage(
   event: Extract<EngineEvent, { type: "usage" }>,
 ): void {
   const nativeId = actor.metrics?.nativeId || actor.session?.id || undefined;
-  const key = JSON.stringify([actor.engine, nativeId || actor.id]);
+  const key = usageStreamKey(actor.engine, nativeId || actor.id);
   const previousUsageStream = coordinator.usageStreams.get(key);
   const previous =
     previousUsageStream?.record ??
@@ -338,6 +388,12 @@ function recordUsage(
     effort: actor.session?.capabilities.effort ?? actor.metrics?.effort,
   });
   addReplyUsage(actor, record);
+  const goal = coordinator.conversation.goal;
+  if (coordinator.conversation.mode === "goal" && goal?.status === "active" && goal.budget) {
+    const { inputTokens = 0, outputTokens = 0, costUsd } = record.delta;
+    goal.tokens = (goal.tokens ?? 0) + inputTokens + outputTokens;
+    goal.costUsd = (goal.costUsd ?? 0) + (costUsd ?? 0);
+  }
   coordinator.usageStreams.set(key, { actorId: actor.id, record });
   if (nativeId && previousUsageStream && previousUsageStream.actorId !== actor.id) {
     const staleUsage = coordinator.usage.get(previousUsageStream.actorId);
@@ -346,18 +402,7 @@ function recordUsage(
       coordinator.usageChanges.mark(previousUsageStream.actorId);
     }
   }
-  const usage: Usage = {
-    ...record.sessionTotal,
-    engine: actor.engine,
-    model: record.model,
-    effort: record.effort,
-    nativeId,
-    source: record.source,
-    cumulative: true,
-    estimated: record.approximate,
-    contextTokens: record.contextTokens,
-    contextWindow: record.contextWindow,
-  };
+  const usage = sessionUsage(record, actor.engine, nativeId);
   if (!isDeepStrictEqual(coordinator.usage.get(actor.id), usage)) {
     coordinator.usage.set(actor.id, usage);
     coordinator.usageChanges.mark(actor.id);

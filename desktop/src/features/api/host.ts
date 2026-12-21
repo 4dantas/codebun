@@ -93,6 +93,11 @@ export interface HostContext<E extends EventMap<E> = EventMap> extends Backgroun
   callback?(work: () => unknown): void;
   root(): string;
   workspace(): Workspace;
+  githubAccess?(folder: string): {
+    isDisabled: boolean;
+    gitEnvironment: Record<string, string>;
+    apiEnvironment?(): Promise<Record<string, string>>;
+  };
   locale(): Locale;
   preference(key: string): string | undefined;
   setPreference(key: string, value: string): void;
@@ -118,6 +123,7 @@ export interface HostContext<E extends EventMap<E> = EventMap> extends Backgroun
   ): Promise<{ code: number; stdout: string; stderr: string }>;
   watch(path: string, listener: (paths: string[]) => void): () => void;
   spawn(command: string[], options?: { cwd?: string; env?: Record<string, string> }): Child;
+  trash(path: string): Promise<void>;
   which(name: string): string | undefined;
   didCommandSucceed(command: string[]): boolean;
   hold(): () => void;

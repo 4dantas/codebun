@@ -7,9 +7,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::lsp::{apply_edits, lsp_position};
+use super::lsp::lsp_position;
+use super::workspace_edits::FileChange;
+use crate::design::kit;
 use super::model::relative;
-use super::ui::{Tone, button, file_icon};
+use super::ui::file_icon;
 use super::Files;
 use crate::design::i18n::pick;
 use crate::design::theme::Theme;
@@ -33,17 +35,10 @@ pub(super) fn word_at(text: &str, offset: usize) -> Option<(Range<usize>, String
     (!word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit())).then(|| (start..end, word.to_owned()))
 }
 
-struct FileRename {
-    path: String,
-    edits: Vec<Value>,
-    original_text: String,
-    disk_mtime: Option<f64>,
-}
-
 enum RenameStage {
     Typing,
     Waiting,
-    Review(Vec<FileRename>),
+    Review(Vec<FileChange>),
 }
 
 pub struct Rename {
@@ -56,11 +51,12 @@ pub struct Rename {
     focus: FocusHandle,
     locale: String,
     rename_request: Option<Task<()>>,
-    _subscription: Subscription,
+    _subscription: Option<Subscription>,
 }
 
 impl Files {
     pub(super) fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refactoring.is_busy || self.rename.is_some() { return }
         let Some(tab) = self.active() else { return };
         let locale = self.model.read(cx).store.locale().to_owned();
         let Some((editor, _)) = tab.read(cx).language_server().filter(|_| tab.read(cx).takes_edits()) else {
@@ -99,14 +95,14 @@ impl Files {
                 focus: cx.focus_handle(),
                 locale,
                 rename_request: None,
-                _subscription: subscription,
+                _subscription: Some(subscription),
             }
         });
         self.rename = Some(view);
         cx.notify();
     }
 
-    fn rename_changes(&mut self, path: &str, new_name: &str, cx: &mut Context<Self>) -> Option<Task<Result<Vec<FileRename>, String>>> {
+    fn rename_changes(&mut self, path: &str, new_name: &str, cx: &mut Context<Self>) -> Option<Task<Result<Vec<FileChange>, String>>> {
         let tab = self.tabs.get(path)?.clone();
         let (editor, client) = tab.read(cx).language_server()?;
         for other in self.tabs.values() {
@@ -117,69 +113,73 @@ impl Files {
         let editor_state = editor.read(cx);
         let (line, character) = lsp_position(editor_state.text(), editor_state.cursor());
         let reply = client.request("rename", json!({ "path": path, "line": line, "character": character, "newName": new_name }), cx);
+        Some(self.prepare_changes(reply, cx))
+    }
+
+    fn prepare_changes(&self, reply: Task<Result<Value, String>>, cx: &mut Context<Self>) -> Task<Result<Vec<FileChange>, String>> {
         let open_texts = self.open_tab_texts(cx);
         let model = self.model.clone();
         let locale = model.read(cx).store.locale().to_owned();
-        Some(cx.spawn(async move |_, cx| {
+        cx.spawn(async move |_, cx| {
             let edits_by_path = reply.await?;
             let mut changes = Vec::new();
             for (path, edits) in edits_by_path.as_object().into_iter().flatten() {
                 let Some(edits) = edits.as_array().filter(|edits| !edits.is_empty()).cloned() else { continue };
-                let (original_text, disk_mtime) = match open_texts.get(path) {
-                    Some(text) => (text.clone(), None),
+                let (original_text, disk_mtime, format) = match open_texts.get(path) {
+                    Some(text) => (text.clone(), None, None),
                     None => {
                         let read = cx.update(|cx| model.read(cx).call("fileRead", json!({ "path": path }), cx));
                         let disk = read.await?;
-                        read_rename_target(path, &disk, &locale)?
+                        let (text, mtime) = read_rename_target(path, &disk, &locale)?;
+                        (text, mtime, serde_json::from_value(disk["format"].clone()).ok())
                     }
                 };
-                changes.push(FileRename { path: path.clone(), edits, original_text, disk_mtime });
+                let change = FileChange::from_edits(path.clone(), edits, original_text, disk_mtime).map_err(|path| {
+                    let note = pick(&locale, "Alterações incompatíveis", "Conflicting edits");
+                    format!("{note} · {path}")
+                })?;
+                changes.push(change.with_disk_format(format));
             }
             changes.sort_by(|a, b| a.path.cmp(&b.path));
             Ok(changes)
-        }))
+        })
     }
 
-    fn apply_rename(&mut self, changes: Vec<FileRename>, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.model.read(cx).store.locale().to_owned();
-        let has_stale_change = changes.iter().any(|change| {
-            let Some(tab) = self.tabs.get(&change.path) else { return change.disk_mtime.is_none() };
-            let tab = tab.read(cx);
-            !tab.takes_edits() || tab.text(cx).is_some_and(|text| text != change.original_text)
+    pub(super) fn review_code_action(&mut self, tab: &Entity<super::FileTab>, action: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.is_some() || self.refactoring.is_busy { return }
+        let source = tab.read(cx);
+        let Some((editor, client)) = source.language_server().filter(|_| source.takes_edits()) else { return };
+        client.sync(&editor.read(cx).value(), cx);
+        let reply = client.request("codeActionApply", json!({"path": source.path, "action": action}), cx);
+        self.review_edits(tab, reply, window, cx);
+    }
+
+    pub(super) fn review_edits(&mut self, tab: &Entity<super::FileTab>, reply: Task<Result<Value, String>>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.is_some() || self.refactoring.is_busy { return }
+        let tab = tab.read(cx);
+        let Some(editor) = tab.editor_state().filter(|_| tab.takes_edits()) else { return };
+        let state = editor.read(cx);
+        let bounds = state.range_to_bounds(&(state.cursor()..state.cursor())).unwrap_or_default();
+        let position = point(bounds.left(), bounds.bottom() + px(4.));
+        let path = tab.path.clone();
+        let changes = self.prepare_changes(reply, cx);
+        let files = cx.weak_entity();
+        let locale = self.ui_locale(cx).to_owned();
+        let view = cx.new(|cx| {
+            let mut review = Rename {
+                files, path, locale, position,
+                original_name: String::new(),
+                field: cx.new(|cx| InputState::new(window, cx)),
+                stage: RenameStage::Waiting,
+                focus: cx.focus_handle(),
+                rename_request: None,
+                _subscription: None,
+            };
+            review.wait_for_changes(changes, window, cx);
+            review
         });
-        if has_stale_change {
-            let message = pick(&locale, "Nada foi renomeado: um arquivo aberto mudou ou não aceita edição.", "Nothing renamed: an open file changed or is read-only.");
-            window.push_notification(Notification::error(message), cx);
-            return;
-        }
-        let mut writes = Vec::new();
-        for change in changes {
-            let after = apply_edits(&change.original_text, &change.edits);
-            let editor = self.tabs.get(&change.path).and_then(|tab| tab.read(cx).editor_state());
-            if let Some(editor) = editor {
-                editor.update(cx, |editor, cx| {
-                    let at = editor.cursor_position();
-                    let scroll = editor.scroll_offset();
-                    editor.replace_all(after, window, cx);
-                    editor.set_cursor_position(at, window, cx);
-                    editor.set_scroll_offset(scroll, cx);
-                });
-            } else {
-                let Some(mtime) = change.disk_mtime else { continue };
-                let input = json!({ "path": change.path, "text": after, "expectedMtimeMs": mtime });
-                writes.push((change.path, self.model.read(cx).call("fileSave", input, cx)));
-            }
-        }
-        self.focus_active(window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            for (path, write) in writes {
-                if let Err(error) = write.await {
-                    this.update_in(cx, |_, window, cx| window.push_notification(Notification::error(format!("{path}: {error}")), cx)).ok();
-                }
-            }
-            this.update_in(cx, |this, window, cx| this.refresh_from_disk(window, cx)).ok();
-        })
-        .detach();
+        self.rename = Some(view);
+        cx.notify();
     }
 }
 
@@ -204,17 +204,23 @@ impl Rename {
         let Ok(Some(changes)) = self.files.update(cx, |files, cx| files.rename_changes(&path, &new_name, cx)) else {
             return self.close(true, window, cx);
         };
+        self.wait_for_changes(changes, window, cx);
+    }
+
+    fn wait_for_changes(&mut self, changes: Task<Result<Vec<FileChange>, String>>, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = RenameStage::Waiting;
         self.focus.focus(window, cx);
         self.rename_request = Some(cx.spawn_in(window, async move |this, cx| {
             let reply = changes.await;
             this.update_in(cx, |this, window, cx| match reply {
-                Ok(changes) if changes.len() > 1 => {
+                Ok(changes) if changes.len() > 1 || changes.first().is_some_and(|change| change.path != this.path) => {
                     this.stage = RenameStage::Review(changes);
                     cx.notify();
                 }
                 Ok(changes) if changes.is_empty() => {
-                    window.push_notification(Notification::info(pick(&this.locale, "Nada para renomear aqui.", "Nothing to rename here.")), cx);
+                    if !this.original_name.is_empty() {
+                        window.push_notification(Notification::info(pick(&this.locale, "Nada para renomear aqui.", "Nothing to rename here.")), cx);
+                    }
                     this.close(true, window, cx);
                 }
                 Ok(changes) => this.finish(changes, window, cx),
@@ -228,13 +234,13 @@ impl Rename {
         cx.notify();
     }
 
-    fn finish(&mut self, changes: Vec<FileRename>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish(&mut self, changes: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
         let files = self.files.clone();
         window.defer(cx, move |window, cx| {
             files
                 .update(cx, |files, cx| {
                     files.rename = None;
-                    files.apply_rename(changes, window, cx);
+                    files.apply_changes(changes, window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -242,6 +248,9 @@ impl Rename {
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.stage, RenameStage::Review(changes) if changes.iter().all(|change| change.selected_count() == 0)) {
+            return;
+        }
         match std::mem::replace(&mut self.stage, RenameStage::Waiting) {
             RenameStage::Review(changes) => self.finish(changes, window, cx),
             other => self.stage = other,
@@ -284,19 +293,24 @@ impl Rename {
                 .child(self.key_hints(pick(&self.locale, "renomeia", "renames"), theme)),
             RenameStage::Waiting => div().w(px(280.)).child(
                 div().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle)
-                    .child(pick(&self.locale, "Renomeando…", "Renaming…")),
+                    .child(pick(&self.locale, "Preparando alterações…", "Preparing changes…")),
             ),
             RenameStage::Review(changes) => self.review_body(changes, theme, cx),
         }
     }
 
-    fn review_body(&self, changes: &[FileRename], theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let edit_count: usize = changes.iter().map(|change| change.edits.len()).sum();
-        let title = pick(&self.locale, "{count} mudanças em {files} arquivos", "{count} changes in {files} files")
-            .replace("{count}", &edit_count.to_string())
-            .replace("{files}", &changes.len().to_string());
+    fn review_body(&self, changes: &[FileChange], theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let edit_count: usize = changes.iter().map(FileChange::selected_count).sum();
+        let selected_files = changes.iter().filter(|change| change.selected_count() > 0).count();
+        let heading = match (edit_count, selected_files) {
+            (1, 1) => pick(&self.locale, "1 mudança em 1 arquivo", "1 change in 1 file"),
+            (_, 1) => pick(&self.locale, "{count} mudanças em 1 arquivo", "{count} changes in 1 file"),
+            _ => pick(&self.locale, "{count} mudanças em {files} arquivos", "{count} changes in {files} files"),
+        };
+        let title = heading.replace("{count}", &edit_count.to_string()).replace("{files}", &selected_files.to_string());
         let root = self.files.upgrade().map(|files| files.read(cx).active_root.clone()).unwrap_or_default();
-        let rows = changes.iter().map(|change| Self::review_row(change, &root, theme));
+        let selection = Theme { muted: theme.accent, ..theme.clone() };
+        let rows = changes.iter().enumerate().map(|(index, change)| self.review_row(index, change, &root, &selection, cx));
         div()
             .flex()
             .flex_col()
@@ -304,40 +318,50 @@ impl Rename {
             .w(px(420.))
             .child(div().font_weight(FontWeight::MEDIUM).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(title))
             .child(div().id("rename-files").flex().flex_col().max_h(px(240.)).overflow_y_scroll().children(rows))
-            .child(self.review_actions(theme, cx))
+            .child(self.review_actions(edit_count == 0, theme, cx))
     }
 
-    fn review_row(change: &FileRename, root: &str, theme: &Theme) -> Div {
+    fn review_row(&self, index: usize, change: &FileChange, root: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let name = relative(&change.path, root).to_owned();
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(6.))
-            .h(theme.control.xs)
-            .font_family(theme.mono.clone())
-            .text_size(theme.text_sm.size)
-            .line_height(theme.text_sm.line)
+        let selected = change.selected_count();
+        let label = format!("{} ({selected}/{})", name, change.edits.len());
+        let icon = if selected == 0 { "Square" } else if selected == change.edits.len() { "Check" } else { "Minus" };
+        let header = div().flex().items_center().gap(px(6.)).h(theme.control.xs)
+            .child(kit::icon_button(("toggle-file", index), icon, name.clone(), theme)
+                .aria_label(label.clone())
+                .aria_toggled(if selected == 0 { Toggled::False } else if selected == change.edits.len() { Toggled::True } else { Toggled::Mixed })
+                .on_click(cx.listener(move |this, _, _, cx| this.select_change(index, None, cx))))
             .child(file_icon(&name, theme.icon.sm, theme))
-            .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(div().text_color(theme.subtle).child(change.edits.len().to_string()))
+            .child(div().flex_1().min_w_0().truncate().child(label));
+        let rows = change.previews.iter().enumerate().map(|(edit_index, preview)| {
+            let selected = change.selected[edit_index];
+            let preview = preview.clone();
+            let button_id = SharedString::from(format!("select-{index}-{edit_index}"));
+            div().flex().items_center().gap(px(6.)).pl(px(12.)).text_size(theme.text_xs.size)
+                .child(kit::icon_button(button_id, if selected { "Check" } else { "Square" }, preview.clone(), theme)
+                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_change(index, Some(edit_index), cx))))
+                .child(div().flex_1().min_w_0().truncate().text_color(if selected { theme.fg } else { theme.subtle }).child(preview))
+        });
+        div().flex().flex_col().flex_shrink_0().font_family(theme.mono.clone()).text_size(theme.text_sm.size)
+            .child(header).children(rows)
     }
 
-    fn review_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(8.))
+    fn select_change(&mut self, index: usize, edit: Option<usize>, cx: &mut Context<Self>) {
+        if let RenameStage::Review(changes) = &mut self.stage {
+            changes[index].toggle(edit);
+            cx.notify();
+        }
+    }
+
+    fn review_actions(&self, empty: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let action_theme = Theme { muted: theme.accent, ..theme.clone() };
+        let apply = kit::IconButton::new("rename-apply", "Check", pick(&self.locale, "Aplicar", "Apply"), &action_theme);
+        div().flex().items_center().justify_end().gap(px(8.))
             .child(div().flex_1().child(self.key_hints(pick(&self.locale, "aplica", "applies"), theme)))
-            .child(
-                button("rename-cancel", pick(&self.locale, "Cancelar", "Cancel"), Tone::Ghost, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.close(true, window, cx))),
-            )
-            .child(
-                button("rename-apply", pick(&self.locale, "Aplicar", "Apply"), Tone::Primary, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
-            )
+            .child(kit::icon_button("rename-cancel", "X", pick(&self.locale, "Cancelar", "Cancel"), theme)
+                .on_click(cx.listener(|this, _, window, cx| this.close(true, window, cx))))
+            .child(kit::disabled_icon_button(apply, empty, cx.listener(|this, _, window, cx| this.confirm(window, cx))))
     }
 }
 
@@ -398,6 +422,7 @@ mod tests {
         let replay_answers = json!({"answers": {
             "fileRead": {"size": 12, "mtimeMs": 1, "binary": false, "truncated": false, "text": "let tot = 1;"},
             "plugin:lsp.open": {"server": "typescript"},
+            "plugin:lsp.codeActionApply": {"/nowhere/a.ts": edit.clone(), "/nowhere/b.ts": edit.clone()},
             "plugin:lsp.rename": {"/nowhere/a.ts": edit.clone(), "/nowhere/b.ts": edit},
             "fileSave": 2,
         }});
@@ -458,6 +483,29 @@ mod tests {
                     assert!(files.read(cx).rename.is_none());
                     assert_eq!(files.read(cx).tabs[&path].read(cx).text(cx).as_deref(), Some("let sum = 1;"));
                     assert!(files.read(cx).tabs[&path].read(cx).dirty);
+                    window.update(cx, |_, window, cx| files.update(cx, |files, cx| files.undo_refactoring(window, cx))).unwrap();
+                });
+                pause().await;
+                cx.update(|cx| {
+                    assert_eq!(files.read(cx).tabs[&path].read(cx).text(cx).as_deref(), Some("let tot = 1;"));
+                    window.update(cx, |_, window, cx| files.update(cx, |files, cx| {
+                        let tab = files.tabs[&path].clone();
+                        files.review_code_action(&tab, &json!({"title":"Fix"}), window, cx);
+                    })).unwrap();
+                });
+                pause().await;
+                cx.update(|cx| {
+                    draw(cx);
+                    let view = files.read(cx).rename.clone().expect("code actions use the same review");
+                    window.update(cx, |_, window, cx| view.update(cx, |view, cx| {
+                        view.select_change(0, Some(0), cx);
+                        view.confirm(window, cx);
+                    })).unwrap();
+                });
+                pause().await;
+                cx.update(|cx| {
+                    assert!(files.read(cx).rename.is_none());
+                    assert_eq!(files.read(cx).tabs[&path].read(cx).text(cx).as_deref(), Some("let tot = 1;"));
                     done.send(()).unwrap();
                     cx.quit();
                 });

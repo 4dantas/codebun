@@ -36,7 +36,5 @@ export function createHostPressurePorts(sources: HostPressureSources): HostPress
       else if (actor === coordinator.main) await coordinator.stopMain();
       else await actor.session?.interrupt();
     },
-    workspacePaths: () =>
-      sources.coordinators().flatMap((coordinator) => coordinator.conversation.workspace.folders.map((folder) => folder.path)),
   };
 }

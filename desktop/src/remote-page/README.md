@@ -1,6 +1,6 @@
-# Phone page
+# Remote page
 
-`src/remote-page/` is the page a phone opens to follow the app over the LAN. The app's own interface is
+`src/remote-page/` is the page a browser opens to follow the app over the LAN. The app's own interface is
 native (`native/src`, Rust/GPUI); nothing here draws it. React and Vite build this page into
 `dist/remote.html` + `dist/assets`, and the host serves it (see "Build and serve").
 
@@ -8,13 +8,19 @@ The page shows a subset of what the native window shows (sessions, the conversat
 and usage), from the same snapshot and with the same rules. Its folders carry the names and the order
 of the native layers (`native/src`), so a screen is found in the same place on both sides.
 
+Phones use tabs. At 52 rem the conversation stays open beside a single panel. At 76 rem the session list
+and the Orchestrator or Usage fit beside it. The conversation stays mounted when resizing. The model picker
+uses the host's catalogue for the selected agent and the existing `configure` command. See
+[Phone access](../../../docs/interface.md#phone-access) for controls and shortcuts.
+
 ## Layers
 
 Each folder imports only the ones above it in this list. `tests/architecture-guards.test.ts` at the
 repository root fails when an import points the other way.
 
 ```
-i18n/           dictionary.pt|en.ts compose the area files (<area>.pt.ts, <area>.en.ts); registry.ts loads one language
+i18n/           dictionaries combine strings for Portuguese, English, Spanish, French and German.
+                registry.ts loads each language on demand.
 design/         tokens (index.css, tokens-reset.css), primitives (index.ts exports them), icons and icon packs,
                 agents.ts + EngineMark.tsx (how an agent is named and drawn), appearance.ts (theme and icon pack of the host)
 host/           the link with the Bun host:
@@ -23,10 +29,10 @@ host/           the link with the Bun host:
   store.ts          snapshot, transcript and `call`, fed by the bridge
   snapshot-delta.ts merges a pushed snapshot delta
   task-status.ts · exclusive-action.ts   what a task row shows; one request at a time per action
-shell/          app-chrome.tsx: header, tabs, connection banner
-conversation/   chat-thread.tsx, composer.tsx, pending-question.tsx, goal.tsx, fold.tsx, rich.tsx (replies: paragraphs, code)
+shell/          app-chrome.tsx, workspace-layout.ts, viewport.ts (header, tabs, panels, connection banner, keyboard viewport)
+conversation/   chat-thread.tsx, thread-search.tsx, message-actions.tsx, composer.tsx, model-picker.tsx, rich.tsx
 screens/        sessions/, orchestrator/, usage/ — one folder per screen
-root/           RemoteApp.tsx composes the page; remote.css holds its layout and HeroUI at touch sizes under `.remote-client`
+root/           RemoteApp.tsx composes the page; remote.css and workspace.css style the layout and controls under `.remote-client`
 remote.html, remote.tsx   entry: registers the agent icons, boots the store, loads the locale, mounts RemoteApp
                           (or a retry screen when boot fails)
 public/assets/  icon-licenses.txt
@@ -66,8 +72,8 @@ public/assets/  icon-licenses.txt
 
 ## Rules
 
-- **Strings**: every visible string is a key in `i18n/<area>.pt.ts` and `i18n/<area>.en.ts` (a key
-  missing or extra in `en` fails the typecheck). Prefix keys with the area (`chat.send`). In components
+- **Strings**: each visible string has a key in `i18n/<area>.<locale>.ts` for every supported locale. The typecheck
+  compares keys with the Portuguese dictionary. Prefix keys with the area (`chat.send`). In components
   `const t = useT()`; outside React `import { t } from "../i18n"`. Placeholders: `"{count} na fila"` with
   `t(key, { count })`. A key no code reads fails `tests/remote-page-dictionary-use.test.ts`; a key built
   by a template is declared there.

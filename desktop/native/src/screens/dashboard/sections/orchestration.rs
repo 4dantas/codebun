@@ -119,7 +119,7 @@ impl DashboardPainter<'_> {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(figure("total", "Network", "Total", total, theme.subtle))
+            .child(figure("total", "Network", self.translate("Total", "Total"), total, theme.subtle))
             .child(figure("done", "CheckCircle2", done, outcomes.completed.to_string(), theme.success));
         for (count, key, name, label, color) in [
             (outcomes.failed, "failed", "CircleAlert", self.translate("Falharam", "Failed"), theme.error),

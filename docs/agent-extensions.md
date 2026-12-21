@@ -1,123 +1,78 @@
-# Extensões para os agentes
+# Agent extensions
 
-Lightpanda e CodeGraph ficam na tela **Extensões**, junto das conexões dos agentes e das
-funcionalidades da IDE. São ferramentas opcionais; não são provedores de modelos.
+Open **Extensions** to manage agent connections, desktop features and optional tools. Lightpanda and CodeGraph provide tools to agents. Neither supplies a model.
 
-| Extensão | Uso |
+| Tool | Purpose |
 | --- | --- |
-| [Lightpanda](lightpanda.md) | Navegar e inspecionar páginas por MCP. |
-| [CodeGraph](codegraph.md) | Consultar símbolos, referências e dependências de um projeto indexado localmente. |
+| [Lightpanda](lightpanda.md) | Browse and inspect pages through MCP. Its screenshots show text. Check visual design in a graphical browser. |
+| [CodeGraph](codegraph.md) | Look up symbols, references and dependencies in a locally indexed project. |
 
-Cada cartão mostra instalação, versão, erros e ativação. **Instalar** baixa uma distribuição
-oficial e verifica seu SHA-256. Cancelar conserva a instalação anterior. Um executável
-compatível já disponível no PATH pode ser usado sem reinstalação.
+Each card shows installation status, version, errors and whether the tool is enabled. **Install** downloads an official distribution and checks its SHA-256 digest. Cancelling preserves the previous installation. CodeBun can also use a compatible executable on `PATH`.
 
-**Usar nas sessões** controla a integração nas próximas sessões abertas pelo CodeBun.
-Não reinicia nem altera as ferramentas de uma sessão em andamento. Uma configuração MCP
-própria do usuário tem precedência. Os arquivos de configuração dos agentes não são reescritos.
+**Use in sessions** takes effect when CodeBun opens a new agent session. Existing sessions keep their tools. Your MCP configuration takes precedence and CodeBun leaves the agent's files untouched.
 
-Para CodeGraph, selecione a pasta no workspace e use **Indexar pasta** no cartão. O índice
-é local à pasta e não é criado apenas por abrir Extensões ou ativar a ferramenta. A interface
-mostra a pasta escolhida e diferencia a instalação global do estado do índice. Pode-se
-cancelar a operação ou atualizar um índice existente.
+For CodeGraph, select the workspace folder and choose **Index folder**. Opening Extensions or enabling the tool leaves the folder alone. The card distinguishes the global installation from the selected folder's index. You can cancel indexing or update an existing index. CodeGraph's own watcher and daemon keep the index current while its MCP clients are active.
 
-Um índice incompleto oferece **Recuperar índice**, com orientação para reabrir as
-sessões que o estavam usando após a reconstrução. Atualizações normais usam `sync`
-e preservam as consultas em andamento. Falhas mostram detalhes da ferramenta para
-distinguir falta de acesso, outro processo indexando e dados incompatíveis.
+**Rebuild index** repairs an incomplete index. Reopen sessions that were using it after the rebuild. Normal updates use `sync` and preserve active queries. Error details distinguish access issues, competing indexers and incompatible data. A session needs a complete index at its exact working directory. A separate worktree needs its own index.
 
-O MCP gerenciado do CodeGraph só entra numa sessão quando há um índice concluído na pasta
-exata daquela sessão. Um worktree separado precisa de seu próprio índice: o CodeBun não
-substitui silenciosamente seus arquivos pelos resultados do checkout original.
+Installation and indexing start no paid tasks and leave the provider, model and permissions unchanged. Managed bundles support Linux and macOS on x64 and arm64. Use the Linux bundle under WSL. Native Windows ZIP installation is outside this integration.
 
-Instalação e indexação não iniciam tarefas pagas nem alteram provedor, modelo ou permissões.
-As distribuições gerenciadas funcionam em Linux e macOS x64/arm64; a instalação nativa por
-ZIP no Windows não faz parte desta integração. No WSL usa-se o bundle Linux.
+## MCP and skill registry
 
-Lightpanda produz capturas textuais; use navegador gráfico para conferir o design visual.
-CodeGraph mantém atualização pelo watcher/daemon oficial quando seus clientes MCP estão
-em uso. Veja as respectivas páginas para limites de processos, indexação e compatibilidade.
+CodeBun writes `mcps.json` and `skills.json` with mode `0600`. The [secret store](../src/adapters/mcp/secret-store.ts) keeps literal environment variables and header values in the system keychain or a private file when the keychain is unavailable. The registry JSON retains the key names and empty fields. Opening an old registry migrates its literal values. When editing through the host API, leave a stored value blank to retain it. OAuth client secrets use the same store. Pass `null` to delete a client secret.
 
-## Registro de MCPs e skills
+Commands, arguments, URLs, environment variables and headers accept `${NAME}`, `${NAME:-default}`, `${env:NAME}` and `${workspaceFolder}`. CodeBun resolves them when a session opens. A missing required variable skips that server and produces a system warning. Disabling a server or skill for a project also applies to its worktrees.
 
-O registro do CodeBun grava `mcps.json` e `skills.json` com permissões `0600`. Valores
-literais de variáveis e cabeçalhos MCP ficam no chaveiro do sistema ou em um arquivo privado
-quando o chaveiro não está disponível. O JSON guarda os nomes das chaves e campos vazios.
-Deixe o campo vazio ao editar uma chave já guardada para conservar seu valor. Ao abrir um
-registro antigo, o CodeBun transfere os valores literais para o chaveiro. O segredo do
-cliente OAuth também fica no chaveiro. Deixe o campo vazio ao editar para conservar o
-segredo guardado. Na API do host, envie `null` para apagar esse segredo.
+The host tests a managed server by listing its tools with an eight-second timeout. Discovery reads Claude Code, Codex, Cursor and Antigravity configurations. It preserves simple variable references and asks you to supply literal environment and header values when adding a server.
 
-Comandos, argumentos, URLs, variáveis e cabeçalhos MCP aceitam `${NAME}`,
-`${NAME:-padrão}`, `${env:NAME}` e `${workspaceFolder}`. Os valores são resolvidos
-na abertura da sessão. Quando uma variável necessária está ausente, a sessão abre sem
-aquele servidor e exibe um aviso de sistema. Desligar um MCP ou uma skill para um projeto
-aplica-se às sessões daquele projeto, inclusive em seus worktrees.
+## Managing skills
 
-O host pode testar um MCP gerenciado listando suas ferramentas com um limite de oito
-segundos. Também pode descobrir MCPs nas configurações do Claude, Codex, Cursor e
-Antigravity. A descoberta preserva referências simples a variáveis e pede que valores
-literais de variáveis e cabeçalhos sejam preenchidos ao adicionar o servidor ao registro.
+**Extensions → Skills** opens the [skills.sh](https://skills.sh) catalog. The general extensions list shows installed skills and an **Explore catalog** shortcut. The composer’s **Manage → Skills** opens the same section.
 
-## Servidores MCP na tela Extensões
+**Explore** loads popular, trending, hot or official entries. Enter at least two characters to search across rankings. The [catalog client](../src/adapters/mcp/skill-catalog.ts) keeps recent responses in memory and marks saved results when a refresh fails. **Installed** works offline.
 
-Em **Extensões → Servidores MCP**, os servidores ficam agrupados por estado de login. **Testar**
-consulta as ferramentas disponíveis para a pasta selecionada. Clique na contagem para ver
-os nomes e descrições. Atualizar a lista conserva os resultados dos servidores inalterados.
-Em **Detalhes**, use **Entrar** para autenticar pelo navegador ou **Sair**
-para encerrar o login. O controle **Ligado neste projeto** permite ajustar um servidor global
-para a pasta indicada ao lado dele.
+Selecting a skill or an extension with a known GitHub repository loads public metadata without credentials. The [metadata service](../src/adapters/github/extension-metadata.ts) keeps the catalog description when present and reads skill summaries from matching `SKILL.md` manifests. It caches each repository, manifest list and requested README separately for 24 hours under the registry’s `cache/github` directory. Saved results remain available if refresh fails. Opening **README** loads the repository document with external images and links disabled.
 
-O grupo **Sugestões** reúne os servidores do catálogo e os que já estão configurados no
-Claude Code, Codex, Cursor ou Antigravity e ainda não estão no CodeBun. Cada servidor aparece
-uma vez, com a linha "Já configurado no …" indicando os agentes. A busca nos agentes ocorre ao
-abrir Extensões e no botão de atualizar do grupo. **Adicionar** abre uma cópia para revisão.
-Preencha as chaves destacadas antes de salvar. O proxy `codebun-proxy` não aparece na lista.
-Em **Configurações**, valores guardados no chaveiro aparecem mascarados. Mantenha a máscara
-para conservar o valor, digite um substituto ou apague o valor ou a linha para remover a chave.
-Prefira referências como `${NOME}` para variáveis de ambiente. Servidores HTTP também aceitam
-cabeçalhos e credenciais OAuth opcionais. Marque **Remover client secret** e salve para solicitar
-a exclusão dessa credencial.
+**Review and install** retrieves the skill folder from a public GitHub repository at a fixed commit. Review the Markdown and file list before confirming. For other sources, follow the provider link. The **+** button imports a local folder containing `SKILL.md`. Packages with symbolic links or unsafe paths are rejected.
 
-## Servidores MCP configurados por agentes
+The [skill library](../src/adapters/mcp/skill-library.ts) installs the reviewed files into the CodeBun registry. New skills start enabled globally. Switch a skill off for one project to keep it active elsewhere. **Check for update** compares a GitHub package with the installed version. Updates preserve project preferences and refuse to overwrite local edits or another publisher’s package. **Remove** deletes the managed copy across all projects.
 
-O agente principal e os delegados podem adicionar, editar e remover servidores gerenciados
-com `update_mcp_server`. O escopo `project` usa a raiz do projeto da sessão do
-agente quando `projectPath` é omitido. Adições e remoções aparecem no chat como mensagens
-de sistema. A configuração fica disponível nas próximas sessões.
+## Managing MCP servers
 
-Quando o servidor precisa de uma credencial, `request_secret` abre um cartão privado
-na janela nativa. Digite o valor no campo mascarado e escolha **Salvar com segurança**
-ou **Cancelar**. O valor fica no chaveiro e não entra no histórico da conversa. O agente
-recebe uma referência que só ele pode usar, uma vez, em `env` ou `headers` de
-`update_mcp_server`, dentro de 30 minutos. Se o registro falhar, a referência pode ser
-usada em uma nova tentativa até expirar. Ela é válida na instância atual do CodeBun.
+Open `/mcp` in chat and select a server, or enter `/mcp server-name`. For a managed HTTP server, choose **Sign in with browser**, **Test connection** or **Sign out**. An unambiguous HTTP server found in the active agent’s configuration can be added to the project before sign-in. Use Extensions to review servers with headers or multiple configurations.
 
-## Chamadas de ferramentas MCP no chat
+**Extensions → MCP servers** groups servers by sign-in state. **Test** lists tools for the selected folder. Select the count to inspect names and descriptions. Refreshing keeps results for unchanged servers. Under **Details**, choose **Sign in** for browser authentication or **Sign out** to end it. **Enabled in this project** overrides a global server for the displayed folder.
 
-`src/domain/mcp-tool-presentation.ts` normaliza nomes como `mcp__servidor__ferramenta`, `functions.mcp__servidor__ferramenta`, `mcp_servidor_ferramenta` e `codebun-spawn_agent`. Na grafia com sublinhado simples, o ACP usa os nomes do catálogo e dos servidores da sessão para reconhecer nomes compostos. O Codex informa o servidor e a ferramenta em campos separados. Quando o ACP informa o tipo de atividade e a localização, o evento conserva o tipo, o caminho e a linha. O caminho vira o alvo usado na lista de arquivos editados.
+**Available to** lists the accounts allowed by the current space, project and conversation. **Sessions** shows which agents received the managed server and their workspaces. Use **Refresh list** to update these reports. **Connected** means the agent reports a connection. **Tools available** means Codex lists tools. **Connection unconfirmed** means the agent did not provide a connection status. A saved login and a successful test are separate from session status.
 
-As ferramentas do CodeBun têm verbos em pt/en (`mcp.<ferramenta>.now` e `.done` em `src/i18n/core.pt.ts` e `src/i18n/core.en.ts`) e um alvo extraído dos argumentos. `tool_call` apresenta a ferramenta interna com os argumentos encaminhados. `tool_search` exibe a consulta com o verbo de busca de ferramentas. O chat resolve o nome do agente quando o alvo é uma referência explícita, como o `task_id` de `wait_agent` ou o `target` de `send_message`.
+After you change a server in Extensions, affected principal sessions reload their configuration on the next message. Running turns continue. Use `/mcp server-name` to check the current agent and workspace in chat.
 
-O `ToolStep` guarda o título da conclusão em `title` e usa os campos opcionais `progress` para o texto em andamento e `server` para o servidor. Ferramentas de terceiros recebem o título `servidor · Ferramenta humanizada`. O Rust escolhe o ícone com `mcp_server_glyph` (`desktop/native/src/design/glyph.rs`), a mesma tabela da tela Extensões. Para dar apresentação própria a uma ferramenta do CodeBun, inclua-a em `codebunToolNames`, em `targetArguments` quando tiver alvo e nos dois dicionários.
+**Suggestions** combines catalog entries with servers already configured in an agent but missing from CodeBun. Each server appears once with its source agents. Opening Extensions or refreshing this group triggers discovery. **Add** opens a copy for review. Fill in the highlighted keys before saving. The list excludes `codebun-proxy`.
 
-## Servidores MCP com login OAuth
+In **Settings**, keep a stored value's mask to retain it, enter a replacement, or clear the value or row to remove the key. Prefer environment references such as `${NAME}`. HTTP servers also accept optional headers and OAuth credentials. Select **Remove client secret** and save to delete that credential.
 
-Um servidor MCP HTTP que pede login usa **Entrar** em Extensões → Servidores MCP
-(comando do host `mcpOAuthStart`). O CodeBun descobre o servidor de autorização pela URL do
-servidor (`.well-known/oauth-protected-resource` e `.well-known/oauth-authorization-server`),
-registra um client dinâmico quando o servidor não tem `oauth.clientId`, abre o navegador com
-PKCE S256 e `state`, e escuta o retorno em `http://127.0.0.1:<porta aleatória>/callback` só
-durante o login (até 5 minutos). O listener fecha depois do retorno válido. **Sair**
-(`mcpOAuthSignOut`) apaga os tokens.
+## Agent-managed servers
 
-Tokens, expiração, client registrado e client secret ficam no chaveiro do sistema, nas contas
-`mcp/<servidor>/oauth/{accessToken,refreshToken,expiresAt,clientId,clientSecret}`
-(`src/adapters/mcp/oauth/`). Credenciais só vão para endereços `https://` ou `http://` da
-própria máquina.
+The principal and delegates can use `update_mcp_server` to add, edit or remove managed servers. For `project` scope, omitting `projectPath` selects the agent session's project root. Additions and removals appear as system messages. New sessions pick up the configuration.
 
-Nas sessões, o servidor chega aos agentes como MCP stdio `codebun mcp-relay <servidor>`. O
-relay conecta ao servidor remoto, põe `Authorization: Bearer` só nesse último salto e renova o
-token cinco minutos antes de expirar ou depois de um 401; o token nunca entra na configuração
-dos agentes. Sem login válido, o servidor fica fora da sessão e o chat recebe o aviso
-"O servidor MCP X precisa de login" ao abrir a sessão.
+When a server needs credentials, `request_secret` opens a private card in the native window. Type into the masked field and choose **Save securely** or **Cancel**. The value goes to the secret store and stays out of chat history. Only the requesting agent can redeem the returned reference, once, within 30 minutes, in `env` or `headers` of `update_mcp_server`. A failed registration can retry until expiry. References live only in the current CodeBun instance.
+
+## How MCP calls appear in chat
+
+[Tool presentation](../src/domain/mcp-tool-presentation.ts) normalizes `mcp__server__tool`, `functions.mcp__server__tool`, `mcp_server_tool` and `codebun-spawn_agent`. For single underscores, ACP uses the catalog and session server names to parse compound names. Codex supplies separate server and tool fields. ACP activity events retain the reported kind, path and line. The edited files list uses that path as its target.
+
+CodeBun verbs use `mcp.<tool>.now` and `.done` in the [core dictionaries](../src/i18n) for every supported language. Arguments supply the target. `tool_call` displays the underlying tool and forwarded arguments. `tool_search` displays the query and search action. Chat resolves agent names for explicit references such as `wait_agent`'s `task_id` or `send_message`'s `target`.
+
+`ToolStep.title` holds the completed action. The optional `progress` and `server` fields hold the running label and server. Third-party titles use the form “server · Read file”. Rust selects the icon with [mcp_server_glyph](../desktop/native/src/design/glyph.rs), shared with Extensions. To customize a CodeBun tool, add it to `codebunToolNames`, to `targetArguments` if it has a target, and to both dictionaries.
+
+## OAuth sign-in for HTTP servers
+
+For a new HTTP server, **Save and sign in** opens the browser even when the OAuth fields are empty. The form converts a multiword name like `Agent Space` to `agent-space` and previews the identifier. Adding a server preserves existing registrations with the same name.
+
+**Sign in** sends `mcpOAuthStart`. CodeBun discovers the authorization server using `.well-known/oauth-protected-resource` and `.well-known/oauth-authorization-server`. Explicit scopes take precedence over the server’s Bearer challenge. If `oauth.clientId` is missing it registers a dynamic client. It opens the browser with PKCE S256 and `state` and listens at `http://127.0.0.1:<random-port>/callback` until a valid response or a five-minute timeout. **Sign out** (`mcpOAuthSignOut`) deletes the tokens. After sign-in or sign-out, the active conversation reloads its tools on the next message.
+
+The [OAuth adapter](../src/adapters/mcp/oauth/) stores credentials under `mcp/<server>/oauth/{accessToken,refreshToken,expiresAt,clientId,clientSecret}`. It sends credentials only over HTTPS or to loopback HTTP destinations.
+
+Agents see a stdio server running the `mcp-relay <server>` subcommand. Each new process reuses the saved login. It receives the registry location and, on Linux, the desktop session settings needed to access the keychain. Tokens stay out of agent configuration. The relay adds the bearer token on the final hop to the remote endpoint.
+
+On use, the relay renews refreshable credentials within five minutes of expiry or after a 401. **Test connection** uses the same renewal path. If the remote server rejects an existing MCP session ID with HTTP 404, the relay starts a fresh session and retries the request once. It does not replay tool calls after ambiguous network failures. If the provider revokes access, use `/mcp server-name` to sign in again.

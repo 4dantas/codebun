@@ -1,133 +1,238 @@
-# Interface
+# Desktop interface
 
-Referência do que a interface nativa (`desktop/native`) oferece. As telas ficam em `desktop/native/src/screens`; a conversa, o compositor e a lista de sessões, nas demais pastas de `desktop/native/src/conversation`. O host (`desktop/src/host`) valida o acesso a arquivos e executa as operações.
+The title bar switches between **Sessions** and **Editor**. Use the menu, command palette or shortcuts to open other screens. **Extensions** lets you turn features such as source control, the dashboard and the whiteboard on or off.
 
-## Telas e atalhos
+## Screens and shortcuts
 
-A barra de título alterna entre **Sessões** (a conversa) e **Editor**. As outras telas abrem pelo menu, pela paleta de comandos ou por atalho.
+On macOS the workspace also accepts Command for Ctrl shortcuts. The terminal and dialogs can capture shortcuts while focused.
 
-| Atalho | Ação |
-|---|---|
-| `Ctrl+K`, `F10` | Paleta de comandos |
-| `Ctrl+P` | Ir para um arquivo |
-| `Ctrl+T` | Ir para um símbolo |
-| `F2` | Workspace e pastas |
-| `F3` | Sessões |
-| `F5` | Orquestrador ao lado do chat |
-| `F6` | Uso |
-| `F7` | Agente |
-| `F8` | Arquivos |
-| `Ctrl+B` | Barra lateral |
-| `` Ctrl+` `` | Painel inferior |
-| `Ctrl+O` / `Ctrl+Shift+O` | Abrir arquivo / pasta |
-| `Ctrl+Shift+N` | Nova janela |
-| `Ctrl+Shift+X` | Extensões |
-| `Ctrl+,` | Configurações |
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K`, `F10` | Open the command palette |
+| `Ctrl+P` | Go to a file |
+| `Ctrl+T` | Go to a symbol |
+| `F2` | Open the workspace menu outside the editor, or rename a focused session |
+| `F3` | Open sessions outside the editor |
+| `F4` | Open the agent |
+| `F5` | Show the Orchestrator beside chat |
+| `F6` | Check usage |
+| `F7` | Switch to the agent view |
+| `F8` | Open files |
+| `Ctrl+B` | Toggle the sidebar |
+| `Ctrl+Alt+1` through `Ctrl+Alt+9` | Switch to a space by its position in the sidebar menu |
+| `Ctrl+Alt+0` | Show all projects |
+| `` Ctrl+` `` | Toggle the bottom panel |
+| `Ctrl+O` / `Ctrl+Shift+O` | Open a file / folder |
+| `Ctrl+Shift+N` | Open a new window |
+| `Ctrl+Shift+X` | Manage extensions |
+| `Ctrl+,` | Open settings |
 
-Há ainda Controle de versão, o Painel (métricas) e o **Quadro**, que são funcionalidades que podem ser desligadas em Extensões.
+## Sessions and projects
 
-## Conversa
+**New session** opens a conversation in **Sessions**. You can start here without choosing a folder. Each conversation has its own working directory under the CodeBun state directory, its own draft and its own terminals. The agent can work with other paths when its existing permissions allow it. The working directory does not restrict the agent's access to your computer. Git checkpoints and editing delegates require a repository.
 
-- **Links locais:** um link para arquivo local abre uma prévia ao lado da conversa; referências de código podem incluir a linha. Links HTTP(S) abrem na aba **Navegador** do painel lateral. Arquivos fora do workspace precisam da autorização pelo seletor de arquivos. Imagens geradas pelo Codex também podem ser abertas a partir da pasta de imagens dele, em modo de leitura. Links relativos de um delegado são resolvidos na pasta de trabalho dele.
-- **Imagens no chat.** O desktop mostra miniaturas das imagens geradas pelo Codex e das imagens locais inseridas em um parágrafo Markdown próprio. Um clique abre a imagem no painel lateral. Em um anexo PNG ou JPEG do rascunho, clique em **Anotar…** para desenhar sobre a imagem no quadro à direita. **Aplicar** exibe a cópia anotada no painel e substitui o anexo do rascunho. **Cancelar** descarta os traços.
-- **Recursos da conversa.** A aba Recursos reúne os arquivos das respostas, as escritas e edições concluídas, os itens apresentados com `show_in_panel` e os anexos enviados na conversa. Clique em um item para reabri-lo. Na prévia de um arquivo, o clipe o acrescenta ao rascunho.
-- **Criar com o chat.** Documento, planilha, apresentação, gráfico e design acrescentam um pedido editável ao rascunho do agente selecionado. Quadro branco abre a área de desenho. Ao alternar entre conversas na mesma janela, cada uma recupera o próprio desenho. **Anexar ao chat** acrescenta ao rascunho uma imagem PNG e uma cópia editável dos elementos visíveis em `.excalidraw`. O botão Salvar exporta o desenho editável em `.excalidraw`.
-- **Painel lateral:** o botão ao lado da ligação abre o painel à direita da conversa, com largura ajustável e opção de maximizar. **Alterações** e **Navegador** aparecem quando abertas e podem ser fechadas individualmente. O menu **Mais ações** dá acesso às duas. A aba **Alterações** mostra os arquivos alterados desde o checkpoint mais antigo guardado da sessão (só em projetos Git), com o diff de cada um; diagramas, arquivos `.excalidraw`, Markdown, PDF, HTML e imagens abrem como prévia em abas ao lado. A comparação só roda com a aba visível. A aba **Navegador** usa o Google Chrome ou o Chromium instalado, sem janela própria (headless, perfil em `~/.cache/codebun/browser`; navegadores abertos ao mesmo tempo usam `browser-1`, `browser-2`…): a página chega como imagem e o painel repassa clique, rolagem e teclado. Tem endereço, voltar, avançar, recarregar e **Abrir no navegador do sistema**; aceita só `http` e `https`, e texto que não é endereço vira busca no DuckDuckGo. Links que abririam outra aba abrem na mesma. Alertas da página são aceitos; confirmações e prompts são recusados. Links HTTP(S) clicados na conversa abrem nela. O Chrome sobe na primeira navegação, só envia imagens com a aba visível e é encerrado ao fechar a aba ou o painel. O **Quadro**, aberto por Recursos, pelo compositor ou pela paleta, entra no painel como a aba **Quadro**, que só existe enquanto ele está aberto; maximizar leva o quadro à tela inteira. O agente abre coisas no painel com a ferramenta MCP `show_in_panel`: uma URL na aba **Navegador** ou um arquivo em prévia (diagramas vão como `.mmd`, `.svg`, `.html`, `.md` ou `.excalidraw`).
-- **Contexto enviado:** o compositor lista arquivos e trechos separadamente, com prévia, remoção e edição do trecho. Citar uma mensagem ou seleção cria contexto explícito. Abrir um arquivo não o anexa.
-- **Revisão:** o cabeçalho e as respostas do principal abrem a comparação com um ponto de retorno. Ela compara o ponto com os arquivos salvos agora, inclusive edições posteriores do usuário ou de outros agentes; buffers não salvos ficam de fora. Restaurar pede confirmação e pode ser desfeito.
-- **Busca e fixadas:** `Ctrl+F` busca nas mensagens carregadas (até 400). Mensagens fixadas ficam guardadas neste computador, por conversa.
-- **Ações de mensagem:** citar prepara contexto; editar e reenviar leva a mensagem ao compositor sem enviar (com rascunho existente, escolhe-se anexar ou substituir); criar uma conversa a partir de uma mensagem leva o histórico até ela para um rascunho não enviado, completo, sem resumo nem truncamento. Compartilha os arquivos do projeto e não clona a sessão nativa do agente.
+Use **+** beside a project to start a conversation in that project. The context menu in the composer also lets you start a session in a different context. To keep a conversation's history and continue working in a project, choose **Move to project** from its session menu once the work has stopped. The agent starts in the new folder. Files stay in their original locations.
 
-### Desenhar no quadro pelo chat
+## Spaces
 
-Peça o desenho na própria conversa, escrevendo ou ditando: **“desenhe no quadro um fluxo de login”** ou **“desenha a arquitetura do host no quadro”**. Uma mensagem de uma linha que começa pedindo um desenho no quadro (ou no Excalidraw) abre o **Quadro** ao lado do chat e vai direto para ele, sem ocupar o agente da sessão; a mensagem fica registrada na conversa. Pedidos sobre código, como **“desenhe um gráfico no canvas”** ou **“implemente um botão que desenhe no quadro”**, seguem para o agente. O agente também desenha no quadro com a ferramenta MCP `draw_on_whiteboard`, quando o pedido chega de outro jeito ou quando ele quer ilustrar algo.
+Use the selector above **Projects** to separate work, personal projects and other contexts. Existing projects start in **General**. Select **Create space** to choose a name, icon and color. Use **Move to space** in a project's menu to move it with its sessions and groups. Moving the current project follows it into its new space.
 
-Quem desenha recebe o pedido, os elementos existentes e o resumo da sessão (workspace, objetivo, plano, tarefas e mensagens recentes). Quando o pedido é sobre o projeto, pode ler os arquivos do workspace em modo somente leitura antes de desenhar.
+Selecting an empty space opens a folder picker. Cancel to stay where you are. A space whose projects are all missing or archived shows them instead, so you can locate the folder or unarchive the project. New projects join the selected space. In **All projects** they join the default space. Use **Manage spaces** to edit or reorder spaces, open a space with an available project in another window at its last session, or delete a space. Deleting a space returns its projects to the default space, which can be renamed but cannot be deleted.
 
-Um degradê suave acompanha a preparação e o desenho, e o rodapé do quadro mostra **Preparando desenho…** e **Desenhando…**. O cursor **IA** desliza de uma forma para a próxima enquanto elas aparecem em sequência e esmaece ao terminar. Com movimento reduzido, o desenho aparece de uma vez. Use Ctrl+Z no quadro para desfazer o último pedido aplicado.
+Each window remembers its last session in each space. Agents keep running when you switch. An alert in the selector indicates a pending request in another space. The sidebar, recent projects and session search follow the selected space. Choose **All projects** to search across spaces. Spaces share the local database.
 
-Durante uma ligação, diga **“desenhe no quadro um fluxo de login”** ou **“desenha um círculo no quadro”**. O pedido abre o quadro e a ligação continua escutando. Os outros pedidos seguem para o agente da ligação, mesmo com o quadro aberto.
+Select **Configure the orchestrator** in the space selector. It opens **This space**, where you can choose which agents can chat and receive tasks in the current project's space.
 
-## Ditado
+Select **Sessions** or **Projects** in the sidebar to collapse or expand each section independently. Empty sections start collapsed. The **+** button stays available to start an independent session or add a project.
 
-Durante a gravação, `Esc` descarta e `Ctrl+M` encerra a captura e transcreve para o rascunho. Confirmar não envia a mensagem.
+Starred sessions stay at the top of the current project, followed by its groups and then the ungrouped sessions. Select a group header to collapse it. Right-click a session for the same menu as its **…** button. Deleting a session or a project also removes its checkpoints, delegate worktrees and saved session settings.
 
-## Arquivos e documentos
+### Agent accounts
 
-Documentos abrem na mesma área de abas e painéis usada para editar código.
+Open **Extensions → Claude Code or Codex → Settings → Add account**. Give the account a unique tag for that provider and complete sign-in in the terminal. The original login keeps its existing configuration and can stay untagged. The pencil edits a tag without changing the account or its sessions. A tag has 1 to 24 characters and starts with a letter or number. When the CLI is not installed, **Add account** offers the installation first. An account is kept only if its sign-in starts; after a cancelled sign-in it stays as disconnected, with **Sign in** to try again.
 
-| Formato | Experiência |
-|---|---|
-| `.md`, `.mdx`, `.markdown` | Leitura formatada, com diagramas em blocos `mermaid`. MDX é tratado como Markdown; componentes não são executados. |
-| `.mmd`, `.mermaid` | Diagrama. |
-| `.pdf` | Páginas, zoom, ajuste à largura ou à página e cópia do texto. Não há OCR; PDFs protegidos precisam de uma cópia sem proteção. |
-| `.html`, `.htm`, `.xhtml` | Prévia estática: sem scripts, links, rede, assets locais nem o CSS da página; imagens `data:` aparecem. |
-| `.csv`, `.tsv` | Tabela com filtro de linhas. |
-| `.excalidraw` | Quadro. |
+**Remove account…** asks for confirmation, forgets the account's choices and deletes its CLI configuration directory. Its sessions move to the original account. An account with an agent working cannot be removed, and the original account is never removed.
 
-Em Markdown e HTML, **Código**, **Dividir** e **Prévia** alternam o modo; a prévia acompanha o texto ainda não salvo.
+Each additional login has its own CLI configuration directory. The agent picker shows the tag beside the provider name. Switching between accounts of the same provider in a conversation with messages starts a new conversation. Reopen the previous conversation to return to its original login.
 
-Ao anexar Markdown ou PDF (seletor, arrastar ou colar), o host extrai o texto e inclui nome e caminho. A extração aceita até 500 páginas e 500.000 caracteres; conteúdo incompleto não é enviado como se fosse o documento inteiro. Se não der para extrair, o arquivo original continua anexado e uma mensagem explica a razão. A leitura de documentos e de PDF aceita até 20 MiB por arquivo.
+An additional account starts in the current project's space. In **Orchestrator configuration → This space**, turn individual accounts on or off for chat and delegation. **This project** and **This session** can narrow the selection further. Disabling an account for a space leaves its login intact. **All projects** respects each project's space.
 
-### Rascunhos
+## Conversation
 
-Edições mantêm um rascunho local com o texto e a versão-base (até 1.048.576 caracteres somados). Ao reabrir, escolhe-se recuperar ou descartar; se o disco mudou, recuperar preserva o aviso de conflito. Falha ao guardar o rascunho fica visível. Se o original sumiu ou foi movido, **Salvar como…** pede nome e pasta e nunca substitui um arquivo existente.
+Press `Ctrl+F` or `Cmd+F` to search the conversation. Press `Alt+PageUp` or `Alt+PageDown` to move between questions and answers. Expand an activity group to inspect its steps. Tool durations appear only for operations with a recorded start and end.
 
-Mandar para a lixeira resolve antes todas as alterações não salvas dos arquivos afetados: salvar, descartar ou cancelar.
+Hover over the duration beside the reply actions to see available timing, token and cost details. Estimates carry an approximation mark. Expand the latest turn’s changed files to review edits.
 
-### Busca e substituição
+Select text in a reply to copy or quote it. The message menu prepares an explanation or a side question. A reply cut short by you reads as interrupted and one the agent could not finish reads as failed. For either, choose **Resume reply** from its menu to prepare an editable continuation. Review the draft before sending it.
 
-Substituir exige revisar os arquivos listados e os textos antes e depois; arquivos fora da revisão não mudam. A revisão aceita até 100 arquivos, 1 MB por arquivo e 4 MB somados. O host confere o conteúdo de novo antes de aplicar ou desfazer. Desfazer vale durante a execução do aplicativo e não substitui o Git.
+During a turn, `Enter` queues a new request. Use **Steer now** or `Ctrl+Enter` for supported text messages. **Interrupt and send** prioritizes a queued message. With an empty composer, `Ctrl+Enter` prioritizes the first queued request.
 
-### Explorador
+**Links and images.** Local links open a preview beside chat. Code references can include a line number. Relative links from a delegate resolve in its working folder. Grant access to outside files through the file picker. CodeBun can also read generated images from Codex's image folder. Codex images and local images in their own Markdown paragraph appear as clickable thumbnails.
 
-Seleção múltipla, copiar, recortar, colar e **Mover para…**, sem substituir destinos existentes. **Acompanhar arquivo ativo** e **Abrir arquivos em aba de prévia** são opções; editar ou dar duplo clique fixa a aba de prévia.
+Right-click a local file in a message, draft, Resources, preview or editor tab to **Copy file** and paste it into a file manager. In the explorer, **Copy** also puts the selection on the system clipboard. **Copy image** puts the picture on the clipboard for pasting into a document. For animated images, it copies the first frame. You can also right-click a Mermaid diagram to copy the rendered picture. The button above the diagram copies its source code.
 
-## Painel inferior: Terminal, Comandos e Containers
+Choose **Enlarge image** to inspect a picture in a larger window. The preview and editor also have controls to zoom in, zoom out, fit the picture or return to 100%. Drag a zoomed image to see the edges.
 
-Os comandos são descobertos lendo os manifests de cada pasta do workspace, sem executar código:
+Choose **Annotate…** on a draft PNG or JPEG to draw on it in the whiteboard. **Apply** shows the annotated copy in the panel and replaces the draft attachment. **Cancel** discards the strokes.
 
-- `package.json`: scripts com npm, pnpm, Yarn ou Bun, respeitando `packageManager` e os lockfiles.
-- `pyproject.toml`: `project.scripts` e `tool.poetry.scripts`, com uv, Poetry ou o executável já instalado no `.venv/bin` ou no PATH.
-- `tool.poe.tasks`: tarefas públicas, executadas com Poe no ambiente do projeto.
+**Resources** collects files from replies, completed writes and edits, content presented with `show_in_panel` and sent attachments. Select a resource to reopen it. The paperclip in a file preview attaches it to the draft.
 
-Ambiente, dependências e executáveis precisam estar disponíveis. Um manifest inválido não impede listar os outros projetos. Executar abre um PTY na pasta do projeto, depois de reler a definição; um clique repetido seleciona a execução existente. Fechar uma execução ativa sinaliza o grupo de processos.
+**Create with chat** adds an editable request for a document, spreadsheet, presentation, chart or design to the selected agent's draft. Choosing the whiteboard opens a drawing surface. Each conversation in a window keeps its own drawing. **Attach to chat** adds a PNG and an editable `.excalidraw` copy of the visible elements to the draft. **Save** exports the editable drawing.
 
-Em **Containers**, Docker e Podman são detectados separadamente. A lista traz containers em execução ou parados, imagem, portas e o projeto (pelos labels do Compose). Os botões iniciam e param o container, validando de novo ID, runtime e projeto. Não cria serviços, não remove containers nem altera volumes.
+### Prompt suggestions
 
-### Ações de projeto
+At the end of a draft, press `Tab` to accept the suggested text or `Esc` to dismiss it. You can edit the result before sending. **Settings → Appearance → Suggest prompts while typing** also controls [learned dictation corrections](voice.md#dictation). The setting shows how many recent suggestions you kept in full and how many characters inserted with `Tab` remained when you sent the message.
 
-Cada pasta do workspace pode declarar ações em `.codebun/actions.json`:
+The [local predictor](../desktop/native/src/conversation/composer/prompt_model.rs) uses Portuguese and English examples and up to 500 recent user messages from projects in the open project's space, even in **All projects**. It favors the current conversation and project. It uses up to six preceding words, recent conversation terms, and attachment names to rank continuations. Messages from calls and delegated tasks stay out of the training history. The predictor makes no network requests.
+
+CodeBun stores the last 256 feedback signals per project in SQLite. A signal includes a fingerprint of the context and next word, ranking features, the fraction retained, and a character count. Typing a matching suggestion manually counts toward feedback and saves zero characters. Turning suggestions off leaves existing history and feedback in place.
+
+### Side panel
+
+Use the button beside the call control to open the panel. Resize or maximize it. Open **Changes** and **Browser** from **More actions** and close each tab independently.
+
+- Use the panel button above code, a table or a diagram to inspect it beside the conversation. The code viewer supports wrapping, copying and attaching excerpts. Search keys and values in a JSON tree, or filter and sort table rows and plot a numeric column. Opening another block replaces the block preview and preserves file tabs.
+- **Changes** compares saved files with the session's oldest retained checkpoint in Git projects. Select a file to inspect its diff. Comparison runs only while visible. Diagrams, drawings, Markdown, PDFs, HTML and images open in adjacent preview tabs.
+- **Browser** opens HTTP and HTTPS links from chat. Enter an address or search DuckDuckGo. Use back, forward, reload or **Open in system browser**. New tabs stay in the current view. The browser accepts alerts and dismisses confirmations and prompts.
+- **Whiteboard** opens from Resources, the composer or command palette. Its tab lasts while the board is open. Maximize for a full-screen canvas.
+
+The browser starts installed Chrome or Chromium headlessly on first navigation. It sends images while visible, forwards clicks, scrolling and keyboard input, and stops when the tab or panel closes. The profile lives under `~/.cache/codebun/browser`. Concurrent browsers use `browser-1`, `browser-2` and so on. Agents can use `show_in_panel` to open a URL or preview a file, including diagrams in `.mmd`, `.svg`, `.html`, `.md` or `.excalidraw`.
+
+### Live view
+
+For isolated work, open **Orchestrator → Monitor** to see the principal’s and delegates’ private displays. Use **Maximize** on a preview or in a delegate’s **Live** tab. These displays are view-only.
+
+When a desktop delegate uses `live_browser`, its card shows **Live**. Click the card or the delegate icon in chat to watch that browser in the inspector. **Take control** lets you click, scroll and type while the delegate's browser commands are blocked. **Return control** lets the delegate continue. The delegate can see the resulting page. Keep passwords and other secrets out of this browser.
+
+Each delegate starts a separate Chrome or Chromium profile on demand. [Live browser setup](live-browser.md) covers simultaneous previews and the optional remote browser worker. Switching away stops the feed and releases control. Closing the browser or ending the task discards the temporary profile. For standard delegates, the inspector shows the browser page only. Lightpanda, the **Browser** panel and system windows use separate sessions.
+
+### Context and review
+
+- The composer lists files and snippets separately. Preview or remove either, or edit a snippet. Quote a message or selection to supply context explicitly. Opening a file alone leaves it out of the draft.
+- Use the header or a principal reply to compare a checkpoint with files currently saved on disk. The comparison includes later edits by you or other agents and excludes unsaved buffers. Restoring requires confirmation and can be undone.
+- A long conversation opens with its newest 400 messages. **Load earlier messages** at the top brings 400 more, and `Ctrl+F` searches the loaded ones. Pins are local to this computer and conversation.
+- Editing and resending puts the message back in the composer. If you have a draft, choose whether to append or replace. Starting a conversation from a message copies history through that message into a full, unsent draft. Both conversations share project files and have separate native agent sessions.
+
+### Drawing from chat
+
+Type or dictate “Draw a login flow on the whiteboard” or “Draw the host architecture on the whiteboard.” A single-line message that starts with a drawing request for the whiteboard or Excalidraw opens the board beside chat. CodeBun records the message and routes it directly to the board, leaving the session agent free. Coding requests such as “Draw a chart on a canvas” or “Implement a button that draws on the whiteboard” go to the agent. Agents can also call `draw_on_whiteboard`.
+
+The drawing task receives the request, current elements and a summary of the workspace, goal, plan, tasks and recent messages. For project questions it can read workspace files before drawing.
+
+A soft gradient and the footer indicate preparation and drawing. The AI cursor moves between shapes as they appear, then fades. Reduced motion shows the drawing all at once. Press `Ctrl+Z` on the board to undo the last applied request.
+
+During a call, say “Draw a circle on the whiteboard.” The board opens and the call keeps listening. Other requests continue to reach the call agent even with the board open.
+
+## Dictation
+
+During recording, press `Esc` to discard or `Ctrl+M` to stop and transcribe into your draft. Review the draft before sending.
+
+## Files and documents
+
+Documents share the code editor's tabs and panes.
+
+| Format | Viewer |
+| --- | --- |
+| `.md`, `.mdx`, `.markdown` | Formatted Markdown with diagrams in `mermaid` or `mmd` blocks. MDX components never run. |
+| `.mmd`, `.mermaid` | Diagram with zoom, fit-to-width and fit-to-screen controls. |
+| `.pdf` | Pages, zoom, fit width or page, and text copying. No OCR. Protected PDFs require an unprotected copy. |
+| `.html`, `.htm`, `.xhtml` | Chrome or Chromium displays embedded styles, workspace CSS and `data:` images. The preview starts with scripts off. Without a browser, CodeBun shows a basic preview without CSS or JavaScript. |
+| `.csv`, `.tsv` | Table with row filtering |
+| `.excalidraw` | Whiteboard |
+
+In Files, the toolbar icons switch between **Code**, **Split** and **Preview** for Markdown and HTML. The preview follows unsaved text. Hover over an icon to see its action.
+
+For a trusted HTML file, choose **Run JavaScript** to play animations and interact with the page. The preview accepts keyboard input immediately. If you move focus back to the editor, click the preview to use the arrow keys again. Inline scripts and workspace `.js` and `.mjs` files can run in the sandbox. External requests stay blocked. Choose **Stop JavaScript** to return to the static preview.
+
+In Files or the conversation panel, click a Markdown heading, paragraph, list item or table cell to edit it in place. The active field shows its inline Markdown. Click a task checkbox to toggle it. Choose **Save** to write your changes to the file. Both views share the same draft.
+
+In a Markdown preview, open **Table of contents** to jump to a heading. Links to sections in the same document also scroll there. Relative file links and images use the document’s folder.
+
+Click a diagram to enlarge it. Use **Fit width** to read a long sequence from the top or **Fit to window** to see the whole diagram. **Show source** reveals the Mermaid code without leaving the page. If a diagram cannot be drawn, the preview shows its source automatically.
+
+When you pick, drop or paste Markdown or a PDF, CodeBun extracts text and includes the file name and path. Extraction supports up to 500 pages and 500,000 characters. If extraction cannot finish, the original stays attached with an explanation. CodeBun never presents a partial extraction as the whole document. The document and PDF readers accept files up to 20 MiB.
+
+### Drafts
+
+The editor saves a local draft with the text and base version, up to 1,048,576 characters combined. Recover or discard it when reopening. If the disk copy changed, recovery keeps the conflict warning. Draft save failures remain visible. **Save as…** asks for a name and folder, refuses to overwrite an existing file, and keeps any unsaved edits and draft on the original tab. The editor preserves UTF-8 or Latin-1 and an existing byte-order mark when saving.
+
+Moving a file in the explorer carries its stored draft to the new path. Before moving files to the trash, save or explicitly discard affected edits and drafts, or cancel the operation.
+
+### Find and replace
+
+Review the changed lines of each listed file, side by side, before replacing. Only reviewed files change. Review accepts up to 100 files, 1 MB each and 4 MB total. CodeBun rechecks content before applying or undoing. Undo lasts for the current app process. Use Git for longer-term recovery.
+
+### Explorer
+
+Select multiple files, copy, cut, paste or use **Move to…**. Existing destinations are preserved. You can follow the active file and open files in a preview tab. Edit the file or double-click its tab to pin a preview. A single click opens a file and leaves the keyboard in the explorer, so `F2` renames and `Delete` trashes it. Double-click or press `Enter` to move to the editor.
+
+## Terminal, commands and containers
+
+Switching projects or independent sessions hides the active terminal and leaves its processes running. Return to the original project or session and press `` Ctrl+` `` to show it again. Switching conversations within one project keeps the terminal open. With the terminal focused, use `Ctrl+PageUp` and `Ctrl+PageDown` to switch tabs.
+
+The bottom panel discovers commands by reading each workspace folder's manifests without executing project code.
+
+- `package.json` supplies scripts for npm, pnpm, Yarn or Bun, respecting `packageManager` and lockfiles.
+- `pyproject.toml` supplies `project.scripts` and `tool.poetry.scripts` through uv, Poetry or an executable in `.venv/bin` or on `PATH`.
+- `tool.poe.tasks` supplies public tasks run through Poe in the project environment.
+
+Prepare the environment, dependencies and executables first. An invalid manifest leaves other projects available. Running a command rereads its definition and opens a pseudo-terminal in the project folder. Selecting a running command again focuses it. Closing an active run signals its process group.
+
+**Containers** detects Docker and Podman separately. It lists running and stopped containers with image, ports and project from Compose labels. Start and stop revalidate the ID, runtime and project. These controls leave services, container definitions and volumes intact.
+
+### Project actions
+
+Each workspace folder can declare actions in `.codebun/actions.json`.
 
 ```json
 {
   "actions": {
-    "setup": { "command": ["bun", "install"], "description": "Instala dependências" },
+    "setup": { "command": ["bun", "install"], "description": "Install dependencies" },
     "dev": { "command": "bun run dev" },
-    "test": { "command": ["bun", "test"], "description": "Suíte" }
+    "test": { "command": ["bun", "test"], "description": "Test suite" }
   },
   "runOnWorktreeCreate": ["setup"],
   "runOnFinish": ["test"]
 }
 ```
 
-`command` é um argv ou uma string (executada com `sh -c`). As ações aparecem em **Comandos**. Sem arquivo, nada acontece; um arquivo inválido é reportado no painel e nos logs.
+A `command` accepts an argument array or a string executed by `sh -c`. Actions appear under **Commands**. Missing files have no effect. Invalid files produce a panel error and a log entry.
 
-Nos delegados que editam, o arquivo é lido do próprio worktree e as ações rodam na pasta correspondente, com `CODEBUN_ORIGIN_ROOT` e `CODEBUN_WORKTREE`, com limite de 10 minutos por passo:
+Editing delegates read the file from their own worktree. Actions run in the corresponding folder with `CODEBUN_ORIGIN_ROOT` and `CODEBUN_WORKTREE` set and a ten-minute limit per step.
 
-- `runOnWorktreeCreate` roda depois de `.codebun/worktree-setup`; uma falha faz a tarefa falhar antes do envio. A saída fica em `setupLog`.
-- `runOnFinish` roda quando o delegado conclui, depois do snapshot do resultado (o que as ações geram não entra no diff). Não roda em tarefa cancelada ou com falha. Uma falha não derruba a tarefa: `review_changes` devolve `worktreeFinishLog` e `didWorktreeFinishFail`.
+- `runOnWorktreeCreate` runs after `.codebun/worktree-setup`. A failure stops dispatch. Output goes to `setupLog`.
+- `runOnFinish` runs after the result snapshot for a successful task. Its output files stay out of the diff. Failed and cancelled tasks skip it. Failure here leaves the task complete and appears in `review_changes` as `worktreeFinishLog` and `didWorktreeFinishFail`.
 
-## Controle de versão
+## Source control
 
-A tela tem seletor próprio de projeto, independente da pasta ativa do agente. Status, diff, stage, commits, branches, worktrees, histórico, stash, remotos e a gestão por IA valem para a pasta selecionada; o host valida a pasta e a mantém durante operações assíncronas, então uma confirmação atrasada não migra para outro repositório.
+The project selector is independent of the agent's active folder. Status, diffs, staging, commits, branches, worktrees, history, stash, remotes and AI management use the selected folder. CodeBun validates and retains that selection throughout asynchronous operations, so a delayed confirmation still targets the original repository.
 
-## Conexão pelo celular
+Source control can initialize Git in the selected folder. When a merge, rebase, cherry-pick or revert is in progress, the repository banner provides Continue and Abort. Staging a conflicted file that still contains conflict markers requires confirmation.
 
-O botão do celular na barra de título (ou "Controlar pelo celular" na paleta) abre o QR Code com a conexão já ativa. Em **Configurações → Conexão remota** o mesmo painel permite escolher a interface de rede. O celular precisa estar na mesma rede, e o aplicativo do computador, aberto.
+A branch with an upstream shows how many commits it is ahead and behind. Diverged branches can integrate remote changes with Merge or Rebase. Push and Publish branch always send the current branch to a remote branch of the same name, never forced, to `branch.<name>.pushRemote` or `remote.pushDefault` when set, else to the upstream's remote, else to the only configured remote or `origin`. The branch then tracks that remote branch, unless a push remote is set and it already has an upstream.
 
-A página móvel oferece conversa, Orquestrador, Sessões e Uso: enviar pedidos, interromper, responder perguntas, acompanhar a fila, abrir ou criar sessões e escolher a pasta do workspace. A sessão selecionada é compartilhada com o computador; o rascunho é separado. Agente, modelo e permissões continuam sendo da sessão.
+Discarding an untracked file moves it to the system trash. If the trash is unavailable, permanent deletion requires its own confirmation.
 
-A conexão nasce desligada a cada execução. O servidor HTTP escuta só no endereço IPv4 privado escolhido, em uma porta livre. Um token aleatório de 256 bits vai no fragmento do link, é removido do histórico da página, fica em `sessionStorage` e é enviado no cabeçalho `Authorization`. Fechar a conexão ou o aplicativo encerra o servidor; reativar gera outro token. O servidor valida origem, endereço do cliente, token e uma lista explícita de operações, sem expor arquivos, terminal, plugins, configuração ou sistema; pedidos com sessão ou projeto desatualizados são recusados, e repetir a mesma requisição não repete a ação.
+## Phone access
 
-HTTP local não criptografa o transporte: use uma rede privada e compartilhe o link só com aparelhos de confiança. Não há túnel público, ajuste de firewall nem certificados; redes que isolam clientes Wi-Fi podem impedir o acesso.
+Select the phone button in the title bar or **Control from your phone** in the palette to start the connection and display a QR code. Choose the network interface under **Settings → Phone**. Keep the desktop app open and the phone on the same network.
+
+The link also opens on a tablet or computer. Phones use tabs for Sessions, Agent, Orchestrator and Usage. Wider browsers keep chat open beside the session list. On medium screens, opening Orchestrator or Usage replaces the session list until you close the panel. Large screens fit both side panels. Use the sidebar button or `Ctrl+B` to toggle Sessions.
+
+Search the current project's sessions by title, folder, project or agent within the active, snoozed or archived list. Open or create a session and choose a workspace folder. Both devices share the selected session, agent, model, effort, mode and permissions. Each browser tab keeps a separate draft for each session. Reconnecting updates the conversation without resending the draft.
+
+Use the search button or `Ctrl+F` to find messages in the loaded conversation. `Enter` and `Shift+Enter` move between matching messages. `Alt+PageUp` and `Alt+PageDown` move between questions and answers. Copy or quote a message, or select part of the text first. Quoting appends to the draft. Tap the reply time for usage details. Expand an activity, jump to a failed step or inspect tables, JSON, equations and diagrams.
+
+Select the model in the composer to search the agent's available models and adjust effort or Ultra Code when supported. On desktop with a mouse or trackpad, `Enter` sends and `Shift+Enter` adds a line. Touch devices keep `Enter` for line breaks. During a turn, sending adds to the queue. `Ctrl+Enter` steers supported agents or, with an empty draft, interrupts the current turn to send the first queued request. Command also works in place of Ctrl.
+
+You can stop requests, answer or decline questions, run a proposed plan in Auto or Goal or keep planning. Open Orchestrator from the active agent count to see task status, models, usage and results.
+
+Remote access starts off on every launch. The HTTP server listens on the selected private IPv4 address and an available port. A random 256-bit token travels in the URL fragment. The page removes it from history, keeps it in `sessionStorage` and sends it in the `Authorization` header. Closing the connection or app stops the server. Reconnecting generates a new token.
+
+The server checks origin, client address, token and an explicit operation list. It excludes file, terminal, plugin, configuration and system commands. Stale session or project requests are rejected. Repeating the same request does not repeat the action.
+
+Local HTTP traffic is unencrypted. Use a private network and share the link only with trusted devices. There is no public tunnel, firewall change or certificate setup. Wi-Fi client isolation can prevent access.
+
+## Execution
+
+**Orchestrator configuration → Execution and environments** selects the mode, the remote machines, resource limits and permissions globally, for the current space or for the open project. The preview shows how the next message will run. **Hybrid** keeps the principal on this computer and shares subagents with the enabled machines. **Dedicated** runs everything on them. **Remote machines** shows a card per machine, with a **Receives tasks** switch and, in Hybrid, the choice between **Automatic** and **On request**, plus **Add machine**, an SSH form with address, user, port and name that also imports a certificate-based worker. Each card has **Configure** to toggle agents (`Codex`, `Claude Code`, `OpenCode`), sign in through the bottom terminal and manage advanced options alongside the included base tools (`Git`, `Bun`, `Node.js` and a virtual display). On an SSH machine **Configure** has two tabs: **Agents** lists the agent CLIs installed on the machine with their versions and accounts, installs or updates them together with RTK and signs in to them through the bottom terminal, and **Isolation (optional)** holds the Podman setup. The card of an SSH machine lists those agents, with **Sign in** on the ones without an account and **Prepare agents** while one connected on this computer is missing there. An enabled SSH card also has **Direct task**, which sends one task to work directly in a folder of that machine. See [Execution and remote machines](execution.md) for inheritance, pairing and executor setup.

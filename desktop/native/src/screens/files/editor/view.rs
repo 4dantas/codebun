@@ -5,26 +5,71 @@ use serde_json::Value;
 
 use super::file_kind::is_markdown;
 use super::*;
-use crate::design::i18n::pick;
 use crate::design::kit;
-use crate::screens::files::model::{abbreviate_home, breadcrumbs, is_inside, language_label};
+use crate::screens::files::references::notify_no_language_server;
+use crate::screens::files::model::{abbreviate_home, is_inside, language_label, project_breadcrumbs};
 use crate::screens::files::ui::{Tone, bar, button, file_icon, file_size, fill, toggle_icon_button};
-use crate::screens::files::{Complete, FormatDocument, GoDefinition, Hover, blame, call_hierarchy, commands, review, set_editor_preferences, sticky, test_gutter, toggle_wrap};
+use crate::screens::files::{Complete, FormatDocument, GoDefinition, Hover, blame, call_hierarchy, commands, review, sticky, test_gutter};
+
+const MIN_BREADCRUMB_WIDTH: f32 = 120.;
 
 impl Render for FileTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let ui_locale = self.ui_locale(cx);
+        if self.model.read(cx).store.ui.view == "agent" && is_markdown(&self.name) {
+            return self.markdown_panel(ui_locale, &theme, window, cx);
+        }
         let header = Media::new(&self.model, &self.path).with_menu(self.header(ui_locale, &theme, cx).id("file-header"));
         let bars = self.notice_bars(ui_locale, &theme, cx);
         let body = self.body(ui_locale, &theme, window, cx);
+        let options = self.options_bar(ui_locale, &theme, cx);
         let status = self.status_bar(ui_locale, &theme, cx);
         let ask = self.ask_overlay(cx);
-        div().track_focus(&self.focus_handle).flex().flex_col().size_full().child(header).children(bars).child(body).children(status).children(ask)
+        div().track_focus(&self.focus_handle).flex().flex_col().size_full().child(header).children(bars).child(body).children(options).children(status).children(ask)
     }
 }
 
 impl FileTab {
+    fn markdown_panel(&mut self, locale: &'static str, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let body = match self.load {
+            Load::Text { .. } => self.preview_pane(locale, theme, window, cx),
+            _ => self.body(locale, theme, window, cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .key_context("Files")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &super::super::Save, window, cx| this.save(None, window, cx).detach()))
+            .children(self.notice_bars(locale, theme, cx))
+            .child(body)
+    }
+
+    pub(crate) fn panel_buttons(&self, show_contents: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut buttons = div().flex().items_center().gap(px(2.));
+        if let Some(document) = &self.preview {
+            if show_contents {
+                buttons = buttons.child(document.read(cx).contents_button(cx));
+            } else {
+                buttons = buttons.child(div().w(theme.control.xs));
+            }
+        }
+        if self.editable() {
+            buttons = buttons.child(self.save_button(self.ui_locale(cx), theme, cx));
+        }
+        buttons
+    }
+
+    fn save_button(&self, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        kit::disabled_icon_button(
+            kit::IconButton::new("save", "Save", text::save(locale), theme).stop_mouse_down_propagation(),
+            !self.dirty || self.recovery.is_some(),
+            cx.listener(|this, _, window, cx| this.save(None, window, cx).detach()),
+        ).into_any_element()
+    }
+
     fn header(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let editable = self.editable();
         let mut header = div()
@@ -40,15 +85,17 @@ impl FileTab {
             .border_color(theme.line_subtle)
             .child(file_icon(&self.name, theme.icon.sm, theme))
             .child(self.breadcrumb_trail(theme, cx))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(4.))
-                    .text_size(theme.text_sm.size)
-                    .line_height(theme.text_sm.line)
-                    .text_color(theme.info)
-                    .when(self.updated, |this| this.child(text::updated(ui_locale))),
-            )
+            .when(self.updated, |header| {
+                header.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(4.))
+                        .text_size(theme.text_sm.size)
+                        .line_height(theme.text_sm.line)
+                        .text_color(theme.info)
+                        .child(text::updated(ui_locale)),
+                )
+            })
             .child(
                 kit::icon_button("ask", "MessageSquareText", text::ask(ui_locale), theme)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -60,26 +107,9 @@ impl FileTab {
                 header = header.child(document.read(cx).contents_button(cx));
             }
         }
+        header = self.with_secondary_actions(header, ui_locale, theme, cx);
         if editable {
-            header = self.with_view_toggles(header, ui_locale, theme, cx);
-        }
-        header = self.with_path_buttons(header, ui_locale, theme, cx);
-        if editable && !self.missing {
-            header = header.child(
-                kit::icon_button("history", "History", text::history_title(ui_locale), theme)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
-            );
-        }
-        if editable {
-            let is_disabled = !self.dirty || self.recovery.is_some();
-            header = header.child(
-                kit::disabled_icon_button(
-                    kit::IconButton::new("save", "Save", text::save(ui_locale), theme).stop_mouse_down_propagation(),
-                    is_disabled,
-                    cx.listener(|this, _, window, cx| this.save(None, window, cx).detach()),
-                ),
-            );
+            header = header.child(self.save_button(ui_locale, theme, cx));
         }
         header
     }
@@ -104,63 +134,6 @@ impl FileTab {
         group
     }
 
-    fn with_view_toggles(&self, mut header: Div, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let preferences = cx.try_global::<EditorPreferences>().cloned().unwrap_or_default();
-        header = header.child(toggle_icon_button("wrap", "WrapText", text::wrap(ui_locale), preferences.wrap, theme).on_click(cx.listener(|_, _, _, cx| {
-            toggle_wrap(cx);
-        })));
-        header = header.child(toggle_icon_button("sticky", "Pin", text::sticky(ui_locale), !preferences.hide_sticky, theme).on_click(cx.listener(|_, _, _, cx| {
-            set_editor_preferences(cx, |preferences| preferences.hide_sticky = !preferences.hide_sticky);
-        })));
-        let label = pick(ui_locale, "Autor da linha atual (blame)", "Current line's author (blame)");
-        header = header.child(
-            toggle_icon_button("blame", "GitBranch", label, !preferences.hide_blame, theme).on_click(cx.listener(|_, _, _, cx| blame::toggle(cx))),
-        );
-        let label = text::error_lens(ui_locale);
-        header = header.child(
-            toggle_icon_button("error-lens", "CircleAlert", label, !preferences.hide_error_lens, theme).on_click(cx.listener(|_, _, _, cx| {
-                set_editor_preferences(cx, |preferences| preferences.hide_error_lens = !preferences.hide_error_lens);
-            })),
-        );
-        let locale = ui_locale;
-        header
-            .child(toggle_icon_button("code-lens", "Focus", "Code Lens", preferences.code_lens, theme)
-                .on_click(cx.listener(|_, _, _, cx| set_editor_preferences(cx, |preferences| preferences.code_lens = !preferences.code_lens))))
-            .child(toggle_icon_button("inlay-hints", "Type", pick(locale, "Dicas de código", "Inlay hints"), preferences.inlay_hints, theme)
-                .on_click(cx.listener(|_, _, _, cx| set_editor_preferences(cx, |preferences| preferences.inlay_hints = !preferences.inlay_hints))))
-    }
-
-    fn with_path_buttons(&self, header: Div, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        header
-            .child(
-                kit::icon_button("copy-path", if self.copied { "Check" } else { "Copy" }, text::copy_path(ui_locale, self.copied), theme)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_path(cx))),
-            )
-            .child(
-                kit::disabled_icon_button(
-                    kit::IconButton::new("reveal", "Locate", text::reveal(ui_locale), theme).stop_mouse_down_propagation(),
-                    self.is_outside_workspace,
-                    cx.listener(|this, _, _, cx| cx.emit(TabEvent::Reveal(this.path.clone()))),
-                ),
-            )
-    }
-
-    fn copy_path(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.path.clone()));
-        self.copied = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CONFIRMATION_FLASH).await;
-            this.update(cx, |this, cx| {
-                this.copied = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn workspace_root_paths(&self, cx: &App) -> Vec<String> {
         self.model
             .read(cx)
@@ -178,16 +151,23 @@ impl FileTab {
             .unwrap_or_default()
     }
 
+    fn go_to_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.language_server() {
+            Some((editor, _)) => editor.focus_handle(cx).dispatch_action(&GoToDefinition, window, cx),
+            None => notify_no_language_server(self.ui_locale(cx), window, cx),
+        }
+    }
+
     fn breadcrumb_trail(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let workspace_roots = self.workspace_root_paths(cx);
-        let crumbs = breadcrumbs(&self.path);
+        let crumbs = project_breadcrumbs(&self.path, &workspace_roots);
         let last = crumbs.len().saturating_sub(1);
-        let mut folders = div().flex().min_w_0().items_center().overflow_hidden();
+        let mut folders = div().flex().min_w_0().items_center().justify_end().overflow_hidden();
         let trail = div()
             .ml(px(4.))
             .flex()
             .flex_1()
-            .min_w(px(160.))
+            .min_w(px(MIN_BREADCRUMB_WIDTH))
             .items_center()
             .font_family(theme.mono.clone())
             .text_size(theme.text_sm.size).line_height(theme.text_sm.line);
@@ -197,8 +177,8 @@ impl FileTab {
             let crumb = cx.listener(move |_, _, _, cx| cx.emit(TabEvent::Reveal(target.clone())));
             let segment = div()
                 .id(("crumb", index))
-                .min_w_0()
-                .truncate()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .px(px(2.))
                 .rounded(theme.radius_sm)
                 .when(!reachable, |this| this.text_color(theme.subtle))
@@ -210,10 +190,10 @@ impl FileTab {
                 })
                 .child(name);
             if index == last {
-                file = Some(segment.flex_shrink_0().max_w_full());
+                file = Some(segment.max_w_full().truncate());
             } else {
                 if index > 0 {
-                    folders = folders.child(div().px(px(2.)).text_color(theme.disabled).child("/"));
+                    folders = folders.child(div().flex_shrink_0().px(px(2.)).text_color(theme.disabled).child("/"));
                 }
                 folders = folders.child(segment);
             }
@@ -276,14 +256,18 @@ impl FileTab {
         if !self.missing || self.recovery.is_some() {
             return None;
         }
+        let (message, actions) = if self.is_access_lost {
+            (fill(text::outside_access_lost(ui_locale), &[("name", &self.name)]), vec![])
+        } else {
+            let save_copy = button("missing-save-as", text::save_as(ui_locale), Tone::Default, true, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))
+                .into_any_element();
+            (text::draft_missing(ui_locale).to_string(), vec![save_copy])
+        };
         Some(bar(
             true,
-            text::draft_missing(ui_locale),
-            vec![
-                button("missing-save-as", text::save_as(ui_locale), Tone::Default, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))
-                    .into_any_element(),
-            ],
+            message,
+            actions,
             theme,
         )
         .into_any_element())
@@ -402,7 +386,7 @@ impl FileTab {
         let annotations = annotations::annotation_overlay(self, cx);
         let diagnostic_card = self.diagnostic_card_overlay(cx);
         self.editor.clone().map(|editor| {
-            let (definition, complete, hover) = (editor.clone(), editor.clone(), editor.clone());
+            let (complete, hover) = (editor.clone(), editor.clone());
             let menu_editor = editor.clone();
             div()
                 .relative()
@@ -411,9 +395,7 @@ impl FileTab {
                 .min_h_0()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.track_pointer_over_squiggle(event.position, cx)))
                 .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| this.leave_pointer_from_editor(cx)))
-                .on_action(move |_: &GoDefinition, window, cx| {
-                    definition.focus_handle(cx).dispatch_action(&GoToDefinition, window, cx)
-                })
+                .on_action(cx.listener(|this, _: &GoDefinition, window, cx| this.go_to_definition(window, cx)))
                 .on_action(move |_: &Complete, window, cx| {
                     complete.focus_handle(cx).dispatch_action(&ShowCompletions, window, cx)
                 })
@@ -463,7 +445,13 @@ impl FileTab {
                 .into_any_element()
         } else {
             if self.document.is_none() {
-                let view = crate::screens::previews::document(&self.path, self.model.clone(), window, cx);
+                use crate::screens::previews::{Kind, document, html::HtmlPreview, kind};
+                let view = match (kind(std::path::Path::new(&self.path)), &self.editor) {
+                    (Some(Kind::Html), Some(editor)) if self.editable() => {
+                        Some(cx.new(|cx| HtmlPreview::from_editor(self.path.clone().into(), self.model.clone(), editor, cx)).into())
+                    }
+                    _ => document(&self.path, self.model.clone(), window, cx),
+                };
                 self.watch_board(view.as_ref(), window, cx);
                 self.document = Some(view);
             }
@@ -515,9 +503,10 @@ impl FileTab {
                 .child(position)
                 .on_click(cx.listener(|this, _, window, cx| this.open_go_to_line(window, cx))),
         )
+        .when(self.editable() && !self.project_key.is_empty(), |bar| bar.child(self.options_button(ui_locale, theme, cx)))
         .child(indent)
         .child(if self.crlf { "CRLF" } else { "LF" })
-        .child("UTF-8")
+        .child(self.base.format.unwrap_or_default().label())
         .child(language_label(&self.name).unwrap_or(text::plain(ui_locale))))
 }
 

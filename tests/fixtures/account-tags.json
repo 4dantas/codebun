@@ -1,0 +1,28 @@
+{
+ "accepted": [
+  "Trabalho",
+  "S\u00e3o Paulo",
+  "Sa\u0303o Paulo",
+  "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301",
+  "2\u00aa conta",
+  "\u5de5\u4f5c",
+  "a.b_c-d",
+  "xxxxxxxxxxxxxxxxxxxxxxxx",
+  "  Casa  ",
+  "\ufeffCasa",
+  "\u0939\u093f\u0928\u094d\u0926\u0940"
+ ],
+ "refused": [
+  "\ud83d\ude80",
+  "Casa \ud83d\ude80",
+  "a\u2014b",
+  "a/b",
+  "-x",
+  "_x",
+  "xxxxxxxxxxxxxxxxxxxxxxxxx",
+  "\u0301a",
+  "a\u00a0b",
+  "a\tb",
+  "\u0085Casa"
+ ]
+}

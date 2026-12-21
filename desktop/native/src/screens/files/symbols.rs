@@ -20,13 +20,14 @@ fn kind_label(kind: Kind, ui_locale: &'static str) -> &'static str {
         Kind::Type => text::kind_type(ui_locale),
         Kind::Function => text::kind_function(ui_locale),
         Kind::Method => text::kind_method(ui_locale),
+        Kind::Property => crate::design::i18n::pick(ui_locale, "Propriedade", "Property"),
         Kind::Module => text::kind_module(ui_locale),
         Kind::Section => text::kind_section(ui_locale),
     }
 }
 
 pub fn row(id: impl Into<ElementId>, symbol: &Symbol, ui_locale: &'static str, theme: &Theme) -> Stateful<Div> {
-    let icon = if symbol.kind == Kind::Section { "Hash" } else { "Code2" };
+    let icon = match symbol.kind { Kind::Section => "Hash", Kind::Property => "List", Kind::Type => "FileCode", _ => "Code2" };
     div()
         .id(id)
         .role(Role::Button)

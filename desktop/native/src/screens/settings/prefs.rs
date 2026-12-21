@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::host::local_state::write_native_preferences;
 use crate::host::model::Model;
 use crate::design::theme::{AppearancePreferences, Style};
 
@@ -23,7 +24,6 @@ pub(crate) struct Prefs {
     pub code_size: f64,
     pub style: String,
     pub reduce_motion: bool,
-    pub show_reasoning: bool,
     pub shows_prompt_suggestions: bool,
 }
 
@@ -38,7 +38,6 @@ impl Default for Prefs {
             code_size: DEFAULT_CODE_SIZE,
             style: "default".into(),
             reduce_motion: false,
-            show_reasoning: false,
             shows_prompt_suggestions: true,
         }
     }
@@ -102,7 +101,6 @@ impl Prefs {
                 _ => Style::Default,
             },
             reduce_motion: self.reduce_motion,
-            show_reasoning: self.show_reasoning,
             shows_prompt_suggestions: self.shows_prompt_suggestions,
         }
     }
@@ -222,7 +220,40 @@ pub(crate) fn zoom(model: &Entity<Model>, step: ZoomStep, cx: &mut App) {
     model.update(cx, |model, cx| model.set_appearance(prefs.appearance_preferences(), cx));
 }
 
+const LEGACY_REASONING_KEY: &str = "showReasoning";
+const CHAT_REASONING_KEY: &str = "reasoning";
+
+fn adopt_legacy_reasoning(appearance_path: &Path, chat_path: &Path) -> std::io::Result<()> {
+    let Ok(text) = std::fs::read_to_string(appearance_path) else { return Ok(()) };
+    let Ok(mut appearance) = serde_json::from_str::<Value>(&text) else { return Ok(()) };
+    let Some(legacy) = appearance.as_object_mut().and_then(|fields| fields.remove(LEGACY_REASONING_KEY)) else {
+        return Ok(());
+    };
+    keep_as_chat_reasoning(chat_path, legacy == Value::Bool(true))?;
+    Prefs::save_json(appearance_path, &appearance, Some(&text));
+    Ok(())
+}
+
+fn keep_as_chat_reasoning(chat_path: &Path, legacy: bool) -> std::io::Result<()> {
+    let mut chat = match std::fs::read_to_string(chat_path) {
+        Ok(text) => serde_json::from_str::<Map<String, Value>>(&text)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(error) => return Err(error),
+    };
+    if chat.contains_key(CHAT_REASONING_KEY) {
+        return Ok(());
+    }
+    chat.insert(CHAT_REASONING_KEY.into(), Value::Bool(legacy));
+    write_native_preferences(chat_path, &chat)
+}
+
 pub fn restore(model: &Entity<Model>, cx: &mut App) {
+    if let Some((appearance, chat)) = Prefs::preferences_path().zip(crate::conversation::chat::prefs::path())
+        && let Err(error) = adopt_legacy_reasoning(&appearance, &chat)
+    {
+        eprintln!("codebun-ui: old reasoning preference not moved: {error}");
+    }
+    crate::conversation::chat::prefs::init(cx);
     restore_preferences(Prefs::load(), model, cx);
 }
 
@@ -261,6 +292,37 @@ mod tests {
         });
         let commands: Vec<_> = requests.try_iter().map(|line| serde_json::from_str::<Value>(&line).unwrap()).collect();
         assert!(commands.iter().all(|request| request["command"] != "setNotificationsEnabled"), "{commands:?}");
+    }
+
+    #[test]
+    fn the_old_reasoning_switch_moves_to_the_chat_preferences_only_when_they_say_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let appearance = directory.path().join("native-appearance.json");
+        let chat = directory.path().join("native-chat.json");
+        let stored = |path| serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for (chat_before, chat_after) in [
+            (r#"{"pins":{"a":[2]}}"#, json!({"pins":{"a":[2]},"reasoning":true})),
+            (r#"{"reasoning":false}"#, json!({"reasoning":false})),
+        ] {
+            std::fs::write(&appearance, r#"{"showReasoning":true,"reduceMotion":true}"#).unwrap();
+            std::fs::write(&chat, chat_before).unwrap();
+            super::adopt_legacy_reasoning(&appearance, &chat).unwrap();
+            assert_eq!(stored(&chat), chat_after);
+            assert_eq!(stored(&appearance), json!({"reduceMotion":true}));
+        }
+    }
+
+    #[test]
+    fn the_old_reasoning_switch_stays_when_the_chat_preferences_cannot_be_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let appearance = directory.path().join("native-appearance.json");
+        std::fs::write(&appearance, r#"{"showReasoning":true}"#).unwrap();
+        assert!(super::adopt_legacy_reasoning(&appearance, directory.path()).is_err());
+        let unreadable = directory.path().join("native-chat.json");
+        std::fs::write(&unreadable, "{\"pins\":").unwrap();
+        assert!(super::adopt_legacy_reasoning(&appearance, &unreadable).is_err());
+        assert_eq!(std::fs::read_to_string(&unreadable).unwrap(), "{\"pins\":");
+        assert_eq!(std::fs::read_to_string(&appearance).unwrap(), r#"{"showReasoning":true}"#);
     }
 
     #[test]

@@ -1,4 +1,9 @@
-import { basename } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { sessionGitHubAccount } from "../../../../src/application/github-accounts";
+import { sessionEnvironment } from "../../../../src/adapters/engines/session-environment";
+import { terminalScope } from "../sessions/machine-workspace";
+import { basename, parse } from "node:path";
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { isLocale } from "../../../../src/i18n";
 import { t } from "../../../../src/i18n/core";
 import type { DesktopSession } from "../ports/session-port";
@@ -25,7 +30,6 @@ export function lifecycleCommands<Session extends DesktopSession>(
       context.isPageListening = true;
       context.markSeen(context.core.conversation.id);
       context.unsavedFileCount = 0;
-      context.unretainedDrafts.clear();
       if (!context.hasAskedForUpdates) {
         context.hasAskedForUpdates = true;
         context.guarded("check updates", () => context.checkUpdates(true));
@@ -49,14 +53,22 @@ export function terminalCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
   return {
-    terminalOpen: ({ cols, rows, rootId }) => {
+    terminalOpen: async ({ cols, rows, rootId }) => {
       const root = context.project(rootId);
       const shell = selectTerminalShell();
+      const { store, conversation } = context.core;
+      const readGitHubAccount = () => sessionGitHubAccount(store, conversation.workspace.id, root.id);
+      const githubAccount = readGitHubAccount();
+      const environment = githubAccount && await sessionEnvironment({ githubAccount });
+      if (conversation.workspace.id !== context.core.conversation.workspace.id || context.project(root.id).path !== root.path ||
+          !isDeepStrictEqual(readGitHubAccount(), githubAccount))
+        throw new Error(t("host.spaceUnavailable"));
       return context.terminals.open({
         command: [shell],
-        cwd: root.path,
+        ...(environment && { environment }),
+        cwd: conversation.workspace.id === MACHINE_WORKSPACE_ID ? parse(root.path).root : root.path,
         rootId: root.id,
-        workspaceId: context.core.conversation.workspace.id,
+        workspaceId: terminalScope(conversation.workspace),
         title: `${root.name} · ${basename(shell)}`,
         kind: "shell",
         cols,
@@ -64,24 +76,24 @@ export function terminalCommands<Session extends DesktopSession>(
       }).terminal;
     },
     terminalAttach: ({ id }) =>
-      context.terminals.attach(id, context.core.conversation.workspace.id),
+      context.terminals.attach(id, terminalScope(context.core.conversation.workspace)),
     terminalReveal: ({ id }) =>
-      context.terminals.reveal(id, context.core.conversation.workspace.id),
+      context.terminals.reveal(id, terminalScope(context.core.conversation.workspace)),
     terminalWrite: ({ id, inputText }) =>
       context.terminals.write(
         id,
         inputText,
-        context.core.conversation.workspace.id,
+        terminalScope(context.core.conversation.workspace),
       ),
     terminalResize: ({ id, cols, rows }) =>
       context.terminals.resize(
         id,
         cols,
         rows,
-        context.core.conversation.workspace.id,
+        terminalScope(context.core.conversation.workspace),
       ),
     terminalClose: ({ id }) =>
-      context.terminals.close(id, context.core.conversation.workspace.id),
+      context.terminals.close(id, terminalScope(context.core.conversation.workspace)),
   } satisfies Partial<Handlers>;
 }
 
@@ -93,7 +105,6 @@ export function windowCommands<Session extends DesktopSession>(
       if (!isLocale(locale)) throw new Error(t("host.localeUnsupported"));
       context.setLocale(locale);
     },
-    windowAction: ({ action }) => context.options.window(action),
     windowNew: async (input) => {
       const workspace = input ? await loadWorkspace(input.path) : undefined;
       await context.options.newWindow(
@@ -101,14 +112,6 @@ export function windowCommands<Session extends DesktopSession>(
           ? (workspace.source ?? activeRoot(workspace).path)
           : undefined,
       );
-    },
-    setWindowZoom: ({ level }) =>
-      context.options.zoom(Math.min(2, Math.max(0.5, Number(level) || 1))),
-    fileDraftWindows: () => context.options.draftWindows?.() ?? [],
-    fileDraftRisk: ({ workspaceId, path, atRisk }) => {
-      if (workspaceId !== context.core.conversation.workspace.id) return;
-      if (atRisk) context.unretainedDrafts.add(path);
-      else context.unretainedDrafts.delete(path);
     },
     setUnsavedFileCount: ({ count }) => {
       context.unsavedFileCount = count > 0 ? count : 0;

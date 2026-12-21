@@ -56,7 +56,7 @@ pub(crate) fn all_views(snapshot: &Value, locale: &str, is_registered: impl Fn(&
         item("agent", "MessageSquareText", "Agente", "Agent", Some("F7"), ""),
         item("sessions", "History", "Sessões", "Sessions", Some("F3"), ""),
         item("files", "Files", "Arquivos", "Files", Some("F8"), "files arquivos explorer"),
-        item("orchestrator", "Orchestrator", "Orquestrador", "Orchestrator", None, "configuração agentes settings routing nodes"),
+        item("orchestrator", "Orchestrator", "Orquestrador", "Orchestrator", None, "configuração agentes settings routing nodes execução execution ambientes environments virtual remote remoto ssh"),
         ViewItem {
             settings: true,
             ..item("plugins", "LayoutGrid", "Extensões", "Extensions", Some("Ctrl Shift X"), "lightpanda panda codegraph indexação mcp skills extensions extensões")

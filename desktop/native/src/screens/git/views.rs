@@ -2,7 +2,7 @@ use crate::screens::files::{DocumentRef, open_document};
 use crate::screens::orchestrator::parts::{fire, hint_icon, hinted};
 use crate::screens::terminal::links;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffGutterMarker};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffGutterMarker};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -12,7 +12,7 @@ use gpui_kit::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::repository::{self, Branch, Change, Check, Commit, Finding, PullRequest, Stash, Status, Worktree};
+use super::repository::{self, Branch, Change, Check, Commit, Finding, PullRequest, RawLineKind, Stash, Status, Worktree};
 use super::translations::translate;
 use super::{FollowUp, DiffView, GitView, TABS, Tab};
 use crate::conversation::agent::comments::LineComments;
@@ -25,6 +25,7 @@ mod changes;
 mod commit_composer;
 mod conflicts;
 mod pull_requests;
+mod operations;
 mod repository_tabs;
 mod review_panel;
 
@@ -32,6 +33,7 @@ mod review_panel;
 pub(super) use commit_composer::commit_button_label;
 
 const WIDE_LAYOUT_MIN_WIDTH: f32 = 880.;
+const MAX_BINARY_NOTICES_HEIGHT_SHARE: f32 = 0.4;
 
 fn svg_icon(name: &str) -> Icon {
     Icon::default().path(kit::icon_path(name))
@@ -136,9 +138,12 @@ impl GitView {
     pub(super) fn diff_body(&self, diff: &DiffView, stage: Option<(&WeakEntity<Self>, &str, bool)>, cx: &App) -> AnyElement {
         let theme = Theme::global(cx);
         let Some(state) = &diff.state else {
-            let text = if diff.raw_patch.trim().is_empty() { self.translate("diffEmpty").into() } else { diff.raw_patch.clone() };
-            return mono_text(theme).id("git-raw-diff").size_full().overflow_scroll().text_color(theme.subtle).child(text).into_any_element();
+            return self.raw_diff_body(&diff.raw_patch, theme);
         };
+        let binary_files: Vec<_> = diff.files.iter().filter(|file| file.is_binary()).collect();
+        if !binary_files.is_empty() && binary_files.len() == diff.files.len() {
+            return self.binary_diff_body(&binary_files, theme).size_full().into_any_element();
+        }
         let mut element = Diff::new(state);
         if let (Some((view, path, staged)), Some(file), Some(patch)) = (stage, diff.files.first(), &self.repository.patch) {
             let markers = patch.hunks.iter().enumerate().filter_map(|(index, hunk)| {
@@ -150,7 +155,50 @@ impl GitView {
         if let Some(comments) = &diff.line_comments {
             element = LineComments::wire(comments, element, Vec::new(), |_, _, _| div().into_any_element(), cx);
         }
-        div().size_full().rounded(theme.radius_md).border_1().border_color(theme.line).overflow_hidden().child(element.size_full()).into_any_element()
+        let framed = div().rounded(theme.radius_md).border_1().border_color(theme.line).overflow_hidden().child(element.size_full());
+        if binary_files.is_empty() {
+            return framed.size_full().into_any_element();
+        }
+        let notices = self.binary_diff_body(&binary_files, theme).flex_shrink_0().max_h(relative(MAX_BINARY_NOTICES_HEIGHT_SHARE));
+        div().size_full().flex().flex_col().child(notices).child(framed.flex_1().min_h_0()).into_any_element()
+    }
+
+    fn raw_diff_body(&self, patch: &str, theme: &Theme) -> AnyElement {
+        let body = mono_text(theme).id("git-raw-diff").size_full().overflow_scroll().text_color(theme.subtle);
+        if patch.trim().is_empty() {
+            return body.child(self.translate("diffEmpty")).into_any_element();
+        }
+        let highlights: Vec<_> = repository::raw_diff_line_kinds(patch)
+            .filter_map(|(line, kind)| {
+                let tone = match kind {
+                    RawLineKind::Added => theme.success,
+                    RawLineKind::Removed => theme.error,
+                    RawLineKind::HunkHeader => theme.info,
+                    RawLineKind::Other => return None,
+                };
+                let start = line.as_ptr() as usize - patch.as_ptr() as usize;
+                Some((start..start + line.len(), HighlightStyle { color: Some(tone), ..Default::default() }))
+            })
+            .collect();
+        body.child(StyledText::new(patch.to_owned()).with_highlights(highlights)).into_any_element()
+    }
+
+    fn binary_diff_body(&self, files: &[&DiffFile], theme: &Theme) -> Stateful<Div> {
+        div()
+            .id("git-binary-diff")
+            .overflow_y_scroll()
+            .children(files.iter().map(|file| {
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(mono_text(theme).child(file.path().clone()))
+                    .child(ui::note(self.translate("binaryChanged"), theme))
+            }))
+    }
+
+    pub(super) fn visible_tabs(status: Option<&Status>) -> &'static [(Tab, &'static str, &'static str)] {
+        let has_github_cli = status.is_some_and(|status| status.has_github_cli);
+        if has_github_cli { &TABS } else { &TABS[..TABS.len() - 1] }
     }
 
     fn hunk_button_renderer(
@@ -192,7 +240,10 @@ impl GitView {
             .map(|folder| {
                 let summary = self.repository_summaries.iter().find(|summary| summary.root_id == folder.id);
                 let hint = match summary.and_then(|summary| Some((summary.branch.as_deref()?, summary.changes.unwrap_or(0)))) {
-                    Some((branch, changes)) => format!("{branch} · {}", self.translate("changeCount").replace("{count}", &changes.to_string())),
+                    Some((branch, changes)) => {
+                        let key = if changes == 1 { "changeCountOne" } else { "changeCount" };
+                        format!("{branch} · {}", self.translate(key).replace("{count}", &changes.to_string()))
+                    }
                     None => folder.path.to_string(),
                 };
                 (folder.id.clone(), format!("{}  —  {hint}", folder.name), folder.available, folder.id == self.root)
@@ -239,18 +290,29 @@ impl GitView {
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_color(theme_muted).when_some(status, |this, status| {
                 this.child(kit::icon("GitBranch", theme.icon.sm, theme_muted))
                     .child(truncated(status.branch.clone()).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
+                    .when_some(status.tracking.as_ref(), |this, tracking| {
+                        let counts = |key| self.translate(key)
+                            .replace("{ahead}", &tracking.ahead.to_string())
+                            .replace("{behind}", &tracking.behind.to_string());
+                        this.child(hinted("git-tracking-counts", counts("trackingCountsHint"))
+                            .flex_shrink_0().text_size(theme.text_xs.size).child(counts("trackingCounts")))
+                    })
             }))
             .child(actions)
     }
 
     fn repository_actions(&self, cx: &mut Context<Self>) -> Div {
         let status = self.repository.status.as_ref();
-        let can_run_actions = !self.repository.is_busy && status.is_some();
+        let can_run_actions = !self.repository.is_busy && !self.scope.switching && status.is_some();
+        let can_sync = can_run_actions && status.is_some_and(|status| status.operation.is_none());
+        let is_diverged = status.is_some_and(|status| self.is_diverged(status));
+        let can_publish = status.is_some_and(|status| status.can_publish);
+        let has_commit = status.is_some_and(|status| status.head.is_some());
         let theme = Theme::global(cx).clone();
-        let remote = |action: &'static str, name: &str, this: &Self, cx: &mut Context<Self>| {
+        let remote = |action: &'static str, name: &str, disabled: bool, this: &Self, cx: &mut Context<Self>| {
             icon_action(
                 kit::IconButton::new(action, name, this.translate(action), &theme),
-                !can_run_actions,
+                disabled,
                 cx.listener(move |this, _, window, cx| this.run_exclusive_request("remote", json!({"action": action}), FollowUp::ShowOutput, window, cx)),
             )
         };
@@ -263,28 +325,45 @@ impl GitView {
                 !can_run_actions || self.scope.switching,
                 cx.listener(|this, _, window, cx| this.open_ai(window, cx)),
             ))
-            .child(remote("fetch", "Download", self, cx))
-            .child(remote("pull", "ArrowDown", self, cx))
-            .child(remote("push", "ArrowUp", self, cx))
+            .child(kit::small_button("github-settings", self.scope.github_logins.get(&self.root)
+                .filter(|login| !login.is_empty()).map_or_else(|| "GitHub".into(), |login| format!("@{login}")))
+                .icon(Icon::default().path("providers/github.svg"))
+                .tooltip(crate::design::i18n::pick(self.scope.ui_locale, "Conta do GitHub", "GitHub account"))
+                .disabled(!can_run_actions)
+                .on_click(cx.listener(|view, _, window, cx| {
+                    crate::shell::github::open_repository_account(view.model.clone(), &view.root, window, cx);
+                })))
+            .child(remote("fetch", "Download", !can_run_actions, self, cx))
+            .when(!is_diverged, |actions| actions.child(remote("pull", "ArrowDown", !can_sync, self, cx)))
+            .map(|actions| {
+                if can_publish {
+                    actions.child(self.remote_button("publish", "publishBranch", !can_sync || !has_commit, cx))
+                } else {
+                    actions.child(remote("push", "ArrowUp", !can_sync || is_diverged, self, cx))
+                }
+            })
             .child(icon_action(
                 kit::IconButton::new("git-refresh", "RefreshCw", self.translate("refresh"), &theme),
                 self.repository.is_busy,
-                cx.listener(|this, _, window, cx| {
-                    this.repository.error = SharedString::default();
-                    this.load_repository_summaries(cx);
-                    this.refresh_status(window, cx);
-                }),
+                cx.listener(|this, _, window, cx| this.refresh_everything(window, cx)),
             ))
+    }
+
+    pub(super) fn refresh_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.repository.clear_feedback();
+        self.load_repository_summaries(cx);
+        match self.repository.checks {
+            Some((number, _)) => self.run_exclusive_request("checks", json!({"number": number}), FollowUp::ShowChecks(number), window, cx),
+            None => self.refresh_status(window, cx),
+        }
     }
 
     fn tab_bar(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx);
         let status = self.repository.status.as_ref();
-        let has_github_cli = status.is_some_and(|status| status.has_github_cli);
         let count = status.map_or(0, |status| status.changes.len());
-        let shown = if has_github_cli { TABS.len() } else { TABS.len() - 1 };
         let selected = TABS.iter().position(|(tab, ..)| *tab == self.tab).unwrap_or(0);
-        let bar = TABS[..shown].iter().fold(TabBar::new("git-tabs").underline().selected_index(selected), |bar, (tab, key, name)| {
+        let bar = Self::visible_tabs(status).iter().fold(TabBar::new("git-tabs").underline().selected_index(selected), |bar, (tab, key, name)| {
             let name_of = self.translate(key);
             let counted = (*tab == Tab::Changes && count > 0).then(|| count.to_string());
             let label = match (wide, &counted) {
@@ -424,7 +503,10 @@ impl Render for GitView {
         let view = cx.entity().downgrade();
         let notice = self.repository.status.as_ref().and_then(|status| status.ai_session.as_ref()).map(|session| self.ai_notice(session, &view, cx));
         let review = self.review_panel(cx);
-        let tabs = self.tab_bar(wide, cx);
+        let tabs = self.repository.status.is_some().then(|| self.tab_bar(wide, cx));
+        let empty = self.repository.is_outside_repository.then(|| self.no_repository_state(cx));
+        let operation = self.repository.status.as_ref().and_then(|status| self.operation_banner(status, cx));
+        let divergence = self.repository.status.as_ref().and_then(|status| self.divergence_banner(status, cx));
         let theme = Theme::global(cx);
         let progress = self.progress_line(theme);
         let error = self.error_banner(theme);
@@ -433,10 +515,15 @@ impl Render for GitView {
         base.child(header)
             .children(notice.map(|notice| div().px(px(16.)).py(px(8.)).border_b_1().border_color(theme.line_subtle).child(notice)))
             .children(review)
-            .child(tabs)
+            .children(operation)
+            .children(divergence)
+            .children(tabs)
             .children(error)
+            .when(!self.repository.warning.is_empty(), |page| {
+                page.child(self.warning_line(self.repository.warning.clone(), theme))
+            })
             .children(progress)
-            .child(div().flex_1().min_h_0().children(content).when(
+            .child(div().flex_1().min_h_0().children(content).children(empty).when(
                 self.repository.status.is_none() && self.repository.status_task.is_some(),
                 |body| body.child(empty_note(self.translate("statusLoading"), theme)),
             ))

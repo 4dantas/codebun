@@ -1,0 +1,46 @@
+---
+import { packages, downloads, installCommand, releases, repository, desktopBuilds } from "../locales/en/downloads";
+---
+<div class="installer">
+  <fieldset hidden>
+    <legend class="sr-only">{downloads.label}</legend>
+    {packages.map(target =>
+      <label>
+        <input type="radio" name="platform" value={target.platform} />
+        <span>{target.name}</span>
+      </label>
+    )}
+  </fieldset>
+  <div aria-live="polite">
+    <p class="choose-platform" hidden>{downloads.fallback}</p>
+    {packages.map(target =>
+      <div data-platform={target.platform}>
+        <p><strong>{target.name}</strong> · <code>{target.archive}</code></p>
+        {target.platform === "linux" &&
+          <div class="snippet">
+            <code tabindex="0"><b>$</b> {installCommand}</code>
+            <button type="button" data-copied={downloads.copied} aria-label={downloads.copy}>
+              <svg class="icon" aria-hidden="true"><use href="#icon-Copy"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-Check"/></svg>
+            </button>
+          </div>}
+        <p class="instructions">{target.instructions}</p>
+        <p class="release-status" hidden></p>
+        <a class="button primary download" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#icon-Download"/></svg>
+          {downloads.download} {target.name}
+        </a>
+      </div>
+    )}
+  </div>
+  <div class="actions">
+    <a class="button primary builds" hidden href={desktopBuilds}>{downloads.builds}</a>
+    <a class="button primary latest" href={releases}>{downloads.latest}</a>
+    <a class="button" href={repository}>View on GitHub</a>
+  </div>
+</div>
+<script>
+  import { enableInstaller } from "../installer";
+  const installer = document.querySelector<HTMLElement>(".installer")!;
+  enableInstaller(installer);
+</script>

@@ -9,6 +9,7 @@ import { Store } from "../src/adapters/storage/store";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { fixture, fakeAdapters, until } from "./helpers";
 import { join, resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 test("MCP bridge reaches the same coordinator and rejects superseded-principal authority", async () => {
   const sandbox = await fixture();
   const core = createCoordinator(
@@ -36,9 +37,10 @@ test("MCP bridge reaches the same coordinator and rejects superseded-principal a
     expect(spawnTool.inputSchema.properties!.name).toMatchObject({ type: "string" });
     expect(spawnTool.inputSchema.required || []).not.toContain("name");
     const engineSchema = tools.find((tool) => tool.name === "spawn_agent")!
-      .inputSchema.properties!.engine as { anyOf: [{ enum: string[] }, { pattern: string }] };
+      .inputSchema.properties!.engine as { anyOf: [{ enum: string[] }, { pattern: string }, { pattern: string }] };
     expect(engineSchema.anyOf[0].enum).toEqual([...engines]);
     expect(new RegExp(engineSchema.anyOf[1].pattern).test("acp:goose")).toBe(true);
+    expect(new RegExp(engineSchema.anyOf[2].pattern).test("claude@" + "a".repeat(32))).toBe(true);
     const contextTool = tools.find((tool) => tool.name === "get_context")!;
     expect(contextTool.inputSchema.properties!.after_message_id).toMatchObject({ type: "number" });
     const recordMessage = (text: string) => core.store.addMessage(core.conversation.id, core.main.id, "user", text);
@@ -66,6 +68,15 @@ test("MCP bridge reaches the same coordinator and rejects superseded-principal a
     const task = JSON.parse(result.content[0].text);
     expect(core.tasks[0]!.id).toBe(task.id);
     expect(task.name).toBe("Lia");
+    const waited: any = await client.callTool({
+      name: "wait_agent", arguments: { task_id: task.id, preview: true },
+    });
+    expect(JSON.parse(waited.content[0].text).result).toBe("Reply claude");
+    const page: any = await client.callTool({
+      name: "get_context", arguments: { task_id: task.id, offset: 6, limit: 3 },
+    });
+    expect(JSON.parse(page.content[0].text)).toMatchObject({ text: "cla", next_offset: 9 });
+    expect(spawnTool.inputSchema.properties!.context_task_ids).toMatchObject({ type: "array" });
     const list: any = await client.callTool({ name: "list_agents", arguments: {} });
     expect(JSON.parse(list.content[0].text)).toMatchObject({
       principal: { id: core.main.id, name: "Principal", engine: "codex" },
@@ -83,6 +94,96 @@ test("MCP bridge reaches the same coordinator and rejects superseded-principal a
     expect(stale.content[0].text).toContain("anterior");
   } finally {
     await client?.close();
+    await core.shutdown();
+    await server.close();
+    await sandbox.cleanup();
+  }
+}, 15000);
+
+test("MCP requires applied changes before starting from the same root's updated code", async () => {
+  const sandbox = await fixture();
+  const nestedRoot = join(sandbox.repo, "nested");
+  await mkdir(nestedRoot);
+  const manifest = join(sandbox.directory, "roots.code-workspace");
+  await writeFile(manifest, JSON.stringify({ folders: [{ path: sandbox.repo }, { path: nestedRoot }] }));
+  const adapters = fakeAdapters();
+  adapters.codex.hold = true;
+  const core = createCoordinator(
+    new Store(join(sandbox.directory, "state/db")),
+    await loadWorkspace(manifest, { focus: sandbox.repo }),
+    adapters,
+  );
+  core.setReviewDeliveries(false);
+  const server = new ControlServer(core, {
+    command: process.env.CODEBUN_TEST_BINARY
+      ? resolve(process.env.CODEBUN_TEST_BINARY)
+      : process.execPath,
+    args: process.env.CODEBUN_TEST_BINARY ? [] : [resolve("src/cli.ts")],
+  });
+  const client = new Client({ name: "applied-dependencies", version: "1" });
+  async function callTool(name: string, args: Record<string, unknown>) {
+    const reply = await client.callTool({ name, arguments: args });
+    const [content] = reply.content as { text: string }[];
+    return { isError: reply.isError === true, text: content!.text };
+  }
+  try {
+    await server.start();
+    const bridge = core.bridgeFor!(core.main);
+    await client.connect(new StdioClientTransport({ ...bridge, env: { ...bridge.env, CODEBUN_CONTROL_ENGINE: "claude" }, stderr: "pipe" }));
+    const spawnTool = (await client.listTools()).tools.find((tool) => tool.name === "spawn_agent")!;
+    expect(spawnTool.inputSchema.properties!.requires_applied).toMatchObject({ type: "array" });
+    expect(spawnTool.inputSchema.required || []).not.toContain("requires_applied");
+
+    const source = await callTool("spawn_agent", { prompt: "Edit main.txt", engine: "codex", editing: true, write_paths: ["main.txt"] });
+    expect(source.isError).toBe(false);
+    const prerequisiteId = JSON.parse(source.text).id;
+    const dependent = { prompt: "Read the incorporated code", engine: "claude", editing: true, requires_applied: [prerequisiteId] };
+    await until(() => !!adapters.codex.sessions[0]?.wait);
+    const overlap = await callTool("spawn_agent", { prompt: "Competing change", editing: true, write_paths: ["main.txt"] });
+    expect(overlap.isError).toBeTrue();
+    expect(overlap.text).toContain("main.txt");
+    expect(overlap.text).toContain(prerequisiteId);
+    const originFile = join(sandbox.repo, "main.txt");
+    const original = await readFile(originFile, "utf8");
+    const incorporated = "incorporated\nsecond\nthird\n";
+    const expectPendingRefusal = async () => {
+      const refused = await callTool("spawn_agent", dependent);
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain(prerequisiteId);
+      expect(refused.text).toContain("apply_changes");
+      expect(core.tasks).toHaveLength(1);
+      expect(adapters.claude.sessions).toHaveLength(0);
+    };
+    await expectPendingRefusal();
+    const editor = adapters.codex.sessions[0]!;
+    await writeFile(join(editor.options.cwd, "main.txt"), incorporated);
+    editor.wait!.resolve({ status: "completed", text: "Updated main.txt" });
+    expect((await core.waitTask(core.main.id, prerequisiteId)).changeSet?.status).toBe("pending");
+    await expectPendingRefusal();
+
+    const review = await callTool("review_changes", { task_id: prerequisiteId });
+    const applyArguments = { task_id: prerequisiteId, revision: JSON.parse(review.text).revision };
+    await writeFile(originFile, "conflicting edit\nsecond\nthird\n");
+    expect(JSON.parse((await callTool("apply_changes", applyArguments)).text).status).toBe("conflict");
+    await expectPendingRefusal();
+    await writeFile(originFile, original);
+    expect(JSON.parse((await callTool("apply_changes", applyArguments)).text).status).toBe("applied");
+
+    const wrongRoot = await callTool("spawn_agent", { ...dependent, root_id: "nested" });
+    expect(wrongRoot.isError).toBe(true);
+    expect(wrongRoot.text).toContain("same workspace root");
+    expect(core.tasks).toHaveLength(1);
+    const spawned = await callTool("spawn_agent", dependent);
+    expect(spawned.isError).toBe(false);
+    const dependentId = JSON.parse(spawned.text).id;
+    const finished = await callTool("wait_agent", { task_id: dependentId });
+    expect(JSON.parse(finished.text).state).toBe("completed");
+    expect(core.taskList.get(dependentId)?.requiresApplied).toEqual([prerequisiteId]);
+    const workingDirectory = adapters.claude.sessions[0]!.options.cwd;
+    expect(workingDirectory).not.toBe(sandbox.repo);
+    expect(await readFile(join(workingDirectory, "main.txt"), "utf8")).toBe(incorporated);
+  } finally {
+    await client.close();
     await core.shutdown();
     await server.close();
     await sandbox.cleanup();

@@ -9,10 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use crate::design::format::bytes;
+use crate::conversation::agent::voice::{download_action, local_voice_model};
 use super::ui;
 use crate::design::i18n::{effort_label, pick};
-use crate::design::kit;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
@@ -30,6 +29,9 @@ const NORMAL_SENSITIVITY_THRESHOLD: f64 = 0.004;
 const HIGH_SENSITIVITY_THRESHOLD: f64 = 0.002;
 const READS_AS_LOW_FROM: f64 = 0.008;
 const READS_AS_HIGH_UP_TO: f64 = 0.003;
+const SPEAKER_COUNT: u64 = 10;
+const FIRST_FEMALE_SPEAKER: u64 = 0;
+const FIRST_MALE_SPEAKER: u64 = 5;
 
 fn sensitivity_level_name(value: f64) -> &'static str {
     if value >= READS_AS_LOW_FROM {
@@ -43,6 +45,27 @@ fn sensitivity_level_name(value: f64) -> &'static str {
 
 fn option(value: impl Into<SharedString>, label: impl Into<SharedString>) -> (SharedString, SharedString) {
     (value.into(), label.into())
+}
+
+fn has_speaker(speaker_id: u64, names: &[&str]) -> bool {
+    names.get(speaker_id as usize).is_some_and(|name| !name.is_empty())
+}
+
+fn available_speaker(saved_speaker: u64, names: &[&str]) -> u64 {
+    if has_speaker(saved_speaker, names) {
+        saved_speaker
+    } else if saved_speaker >= FIRST_MALE_SPEAKER && has_speaker(FIRST_MALE_SPEAKER, names) {
+        FIRST_MALE_SPEAKER
+    } else {
+        FIRST_FEMALE_SPEAKER
+    }
+}
+
+fn named_speakers(names: &[&str]) -> Vec<(SharedString, SharedString)> {
+    names.iter().enumerate()
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(speaker_id, name)| option(speaker_id.to_string(), name.to_string()))
+        .collect()
 }
 
 struct CallAgentSelection {
@@ -222,9 +245,6 @@ impl Voice {
             cx,
         );
         let speaker = self.speaker_picker(settings, is_voice_ready, locale, cx);
-        let speed = ui::stepper(
-            "voice-speed", settings["speed"].as_f64().unwrap_or(1.), (0.5, 2., 0.05), locale, Self::change_number_setting("speed", 1.), cx,
-        );
         let language = self.spoken_language_picker(settings, locale, cx);
         let tones = self.tone_controls(settings, locale, &theme, cx);
         let sensitivity = self.sensitivity_picker(settings, locale, cx);
@@ -236,7 +256,6 @@ impl Voice {
         div().flex().flex_col()
             .child(ui::row(pick(locale, "Detalhe da resposta", "Answer detail"), None, &theme).child(detail))
             .child(ui::row(pick(locale, "Voz", "Voice"), None, &theme).child(speaker))
-            .child(ui::row(pick(locale, "Velocidade", "Speed"), None, &theme).child(speed))
             .child(ui::row(pick(locale, "Idioma falado", "Spoken language"), None, &theme).child(language))
             .child(ui::row(pick(locale, "Sinais sonoros", "Tones"), None, &theme).child(tones))
             .child(ui::row(pick(locale, "Sensibilidade do microfone", "Microphone sensitivity"), None, &theme).child(sensitivity))
@@ -263,28 +282,42 @@ impl Voice {
 
     fn speaker_picker(&self, settings: &Value, is_voice_ready: bool, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
-        let speaker = settings["speaker"].as_u64().unwrap_or(0);
-        let speed = settings["speed"].as_f64().unwrap_or(1.);
-        let speakers = (0..10u64).map(|speaker_id| {
-            let label = if speaker_id < 5 {
-                format!("{} {}", pick(locale, "Feminina", "Female"), speaker_id + 1)
-            } else {
-                format!("{} {}", pick(locale, "Masculina", "Male"), speaker_id - 4)
-            };
-            option(speaker_id.to_string(), label)
-        }).collect();
+        let saved_speaker = settings["speaker"].as_u64().unwrap_or(FIRST_MALE_SPEAKER);
+        let names: Vec<&str> = self.model.read(cx).store.snapshot.pointer("/voice/kokoro/speakers")
+            .and_then(Value::as_array).into_iter().flatten()
+            .map(|name| name.as_str().unwrap_or_default()).collect();
+        let is_kokoro = names.iter().any(|name| !name.is_empty());
+        let speaker = if is_kokoro { available_speaker(saved_speaker, &names) } else { saved_speaker };
+        let speakers = if is_kokoro {
+            named_speakers(&names)
+        } else {
+            (0..SPEAKER_COUNT).map(|speaker_id| {
+                let label = if speaker_id < FIRST_MALE_SPEAKER {
+                    format!("{} {}", pick(locale, "Feminina", "Female"), speaker_id + 1)
+                } else {
+                    format!("{} {}", pick(locale, "Masculina", "Male"), speaker_id - FIRST_MALE_SPEAKER + 1)
+                };
+                option(speaker_id.to_string(), label)
+            }).collect()
+        };
         let pick_speaker = ui::pick_handler(|view: &mut Self, selected_speaker: SharedString, window, cx| {
             view.update_voice_settings(json!({"speaker": selected_speaker.parse::<u64>().unwrap_or(0)}), window, cx);
         });
         let sample = ui::icon_action(
             "voice-sample", "Play", pick(locale, "Ouvir", "Listen"), !is_voice_ready, &theme,
             cx.listener(move |view, _, window, cx| {
-                ui::run(&view.model, "voiceSample", json!({"speaker": speaker, "speed": speed}), window, cx);
+                ui::run(&view.model, "voiceSample", json!({"speaker": speaker}), window, cx);
             }),
         );
-        div().flex().items_center().gap(px(8.))
-            .child(ui::select("voice-speaker", speakers, &speaker.to_string(), false, pick_speaker, cx))
-            .child(sample)
+        let controls = div().flex().items_center().gap(px(8.));
+        let controls = if !is_kokoro {
+            controls.child(ui::select("voice-speaker", speakers, &speaker.to_string(), false, pick_speaker, cx))
+        } else if speakers.len() == 1 {
+            controls.child(speakers[0].1.clone())
+        } else {
+            controls.child(ui::segmented("voice-speaker", speakers, &speaker.to_string(), pick_speaker, cx))
+        };
+        controls.child(sample)
     }
 
     fn spoken_language_picker(&self, settings: &Value, locale: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -333,32 +366,26 @@ impl Voice {
 }
 
 impl Voice {
-    fn local_voice_status(supported: bool, installed: bool, installing: Option<f64>, locale_code: &str, theme: &Theme) -> Div {
-        let status: SharedString = match installing {
-            Some(progress) if supported => format!("{}: {}%", pick(locale_code, "Baixando a voz", "Downloading the voice"), (progress * 100.).round()).into(),
-            _ if !supported => pick(locale_code, "A voz local não tem versão para este sistema", "Local voice has no build for this system").into(),
-            _ if installed => pick(locale_code, "Instalado", "Installed").into(),
-            _ => pick(locale_code, "Não baixado", "Not downloaded").into(),
-        };
-        let row = ui::row(pick(locale_code, "Voz local", "Local voice"), None, theme);
-        let row = if supported && !installed { row } else { row.border_b_0() };
-        row.child(ui::badge(status, if supported && installed { theme.success } else { theme.muted }, theme))
-    }
-
-    fn local_voice_setup(&self, voice: &Value, installing: Option<f64>, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let size = bytes(voice["downloadBytes"].as_f64().unwrap_or(0.), locale_code);
-        let mut setup = div().p(px(12.)).flex().flex_col().items_start().gap(px(12.))
-            .child(div().flex().items_center().gap(px(8.))
-                .child(kit::icon("ShieldCheck", theme.icon.md, theme.success))
-                .child(pick(locale_code, "Roda neste computador", "Runs on this computer"))
-                .child(ui::info_hint("voice-private", pick(locale_code,
-                    "Reconhecimento e fala rodam neste computador: nada do que você diz sai daqui.",
-                    "Recognition and speech run on this computer: nothing you say leaves it."), theme)));
-        if let Some(progress) = installing {
-            setup = setup.child(Progress::new("voice-download").value(progress as f32 * 100.));
+    fn local_voice_status(&self, voice: &Value, locale: &str, theme: &Theme) -> Div {
+        let supported = voice["supported"] == true;
+        let installed = voice["installed"] == true;
+        let progress = voice["installing"].as_f64();
+        let description = supported.then(|| local_voice_model(voice).into());
+        let mut row = ui::row(pick(locale, "Voz local", "Local voice"), description, theme).border_b_0();
+        if let Some(fraction) = progress {
+            let label = pick(locale, "Baixando a voz", "Downloading the voice");
+            row = row.child(ui::note(format!("{label} · {:.0}%", fraction * 100.), theme));
+        } else if !supported {
+            row = row.child(ui::badge(pick(locale, "A voz local não tem versão para este sistema", "Local voice has no build for this system"), theme.muted, theme));
+        } else if installed {
+            row = row.child(ui::badge(pick(locale, "Instalado", "Installed"), theme.success, theme));
+        } else {
+            row = row.child(ui::info_hint("voice-private", pick(locale,
+                "Reconhecimento e fala rodam neste computador: nada do que você diz sai daqui.",
+                "Recognition and speech run on this computer: nothing you say leaves it."), theme));
         }
-        setup.child(ui::primary("voice-install", format!("{} · {size}", pick(locale_code, "Baixar", "Download"))).disabled(installing.is_some())
-            .on_click(cx.listener(|this, _, window, cx| ui::run(&this.model, "voiceInstall", Value::Null, window, cx))))
+        row.children(download_action(&self.model, voice, locale))
+            .children(progress.map(|fraction| Progress::new("voice-download").value(fraction as f32 * 100.)))
     }
 }
 
@@ -377,24 +404,29 @@ impl Render for Voice {
 
         let supported = voice["supported"] == true;
         let installed = voice["installed"] == true;
-        let installing = voice["installing"].as_f64();
         let ready = supported && installed;
 
         let mut panel = ui::panel(&theme).child(self.agent_rows(&voice, &connected, locale_code, cx));
         if let Some(settings) = self.settings.clone() {
             panel = panel.child(self.setting_rows(&settings, ready, locale_code, cx));
         }
-        panel = panel.child(Self::local_voice_status(supported, installed, installing, locale_code, &theme));
-        if supported && !installed {
-            panel = panel.child(self.local_voice_setup(&voice, installing, locale_code, &theme, cx));
-        }
-        panel
+        panel.child(self.local_voice_status(&voice, locale_code, &theme))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::sensitivity_level_name;
+    use super::{available_speaker, named_speakers, sensitivity_level_name};
+
+    #[test]
+    fn missing_speakers_fall_back_to_the_same_gender_when_it_exists() {
+        let portuguese = ["Dora", "", "", "", "", "Santa", "Alex", "", "", ""];
+        assert_eq!([0, 6, 2, 8].map(|saved| available_speaker(saved, &portuguese)), [0, 6, 0, 5]);
+        let female_only = ["Heart", "", "", "", "", "", "", "", "", ""];
+        assert_eq!(available_speaker(7, &female_only), 0);
+        let shown: Vec<String> = named_speakers(&portuguese).iter().map(|(id, name)| format!("{id}:{name}")).collect();
+        assert_eq!(shown, ["0:Dora", "5:Santa", "6:Alex"]);
+    }
 
     #[test]
     fn sensitivity_thresholds_map_to_low_normal_and_high() {

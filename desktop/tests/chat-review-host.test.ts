@@ -18,7 +18,6 @@ test("chat review only accepts retained checkpoints from this session and an ava
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit() {},
   });
   try {
@@ -32,6 +31,10 @@ test("chat review only accepts retained checkpoints from this session and an ava
       ref: checkpoint.ref,
     });
     expect(review.truncated).toBe(false);
+    expect(review.latin1Paths).toEqual([]);
+    await expect(
+      (async () => host.handlers.fileSave({ path: "/outside/the/project", text: "x", expectedMtimeMs: 1 }))(),
+    ).rejects.toMatchObject({ code: "FILE_OUTSIDE_PROJECT" });
     expect(review.patch).toContain("+# From the chat");
     await expect(
       host.handlers.checkpointReview({
@@ -71,7 +74,6 @@ test("the disabled Git feature leaves editing delegates and chat checkpoints ava
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit() {},
   });
   try {

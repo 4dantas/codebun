@@ -31,13 +31,33 @@ impl Board {
             palette = palette.child(tool(id, icon, label, self.tool == drawing_tool, true, theme)
                 .size(theme.control.sm)
                 .on_click(cx.listener(move |board, _, window, cx| {
-                    board.commit_text(cx);
-                    board.tool = drawing_tool;
+                    board.choose_tool(drawing_tool, cx);
                     board.focus.focus(window, cx);
-                    cx.notify();
                 })));
         }
+        let repeat_label = pick(&self.locale, "Repetir formas e linhas (Q)", "Repeat shapes and lines (Q)");
+        palette = palette.child(separator(theme)).child(
+            tool("wb-repeat", "Pin", repeat_label, self.keep_drawing, true, theme)
+                .size(theme.control.sm)
+                .aria_toggled(self.keep_drawing.into())
+                .on_click(cx.listener(|board, _, window, cx| {
+                    board.toggle_repeated_drawing(cx);
+                    board.focus.focus(window, cx);
+                })),
+        );
         Some(div().absolute().top(TOOLBAR_TOP).w_full().px(ISLAND_MARGIN).flex().justify_center().child(palette))
+    }
+
+    fn drawing_hint(&self, theme: &Theme) -> Option<Div> {
+        if self.bounds.size.width < px(680.) || self.ai_activity || self.read_only {
+            return None;
+        }
+        let hint = match self.tool {
+            Tool::Rectangle | Tool::Diamond | Tool::Ellipse => pick(&self.locale, "Shift para manter a proporção", "Hold Shift for equal sides"),
+            Tool::Arrow | Tool::Line => pick(&self.locale, "Shift para alinhar a cada 45°", "Hold Shift to snap to 45°"),
+            _ => return None,
+        };
+        Some(div().absolute().bottom(px(8.)).w_full().text_center().text_size(theme.text_xs.size).text_color(theme.muted).child(hint))
     }
 
     fn zoom_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -46,7 +66,13 @@ impl Board {
         tool_group(theme)
             .child(tool("wb-out", "Minus", pick(locale, "Diminuir zoom", "Zoom out"), false, true, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.zoom_at(ZOOM_OUT_FACTOR, this.center(), cx))))
-            .child(div().min_w(ZOOM_LABEL_MIN_WIDTH).text_center().font_family(theme.mono.clone())
+            .child(div().id("wb-reset-zoom").min_w(ZOOM_LABEL_MIN_WIDTH).text_center().font_family(theme.mono.clone())
+                .role(Role::Button).tab_index(0).cursor_pointer().rounded(theme.radius_sm)
+                .aria_label(pick(locale, "Voltar a 100%", "Reset to 100%"))
+                .tooltip(crate::design::key_badge::tooltip(pick(locale, "Voltar a 100%", "Reset to 100%")))
+                .hover(|style| style.bg(theme.hover))
+                .focus_visible(|style| style.shadow(crate::design::kit::focus_ring(theme)))
+                .on_click(cx.listener(|board, _, _, cx| board.zoom_at(1. / board.zoom, board.center(), cx)))
                 .text_size(theme.text_xs.size).text_color(theme.fg).child(percent))
             .child(tool("wb-in", "Plus", pick(locale, "Aumentar zoom", "Zoom in"), false, true, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.zoom_at(ZOOM_IN_FACTOR, this.center(), cx))))
@@ -77,6 +103,7 @@ impl Board {
     pub(super) fn canvas_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         div().absolute().bottom(ISLAND_MARGIN).w_full().px(ISLAND_MARGIN).flex().flex_wrap()
             .justify_between().items_end().gap(px(4.))
+            .children(self.drawing_hint(theme))
             .child(self.zoom_controls(theme, cx))
             .when(!self.read_only, |row| row.child(self.edit_controls(theme, cx)))
     }

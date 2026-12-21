@@ -1,3 +1,4 @@
+mod accounts;
 mod agent_registry;
 mod catalog;
 mod catalog_view;
@@ -7,20 +8,25 @@ mod hub_components;
 mod language_servers;
 mod managed_tool_commands;
 mod managed_tool_state;
+mod mcp_access;
 mod mcp_servers;
 mod models;
 mod registry_controls;
 mod mcp_discovered;
 mod registry_forms;
 mod settings;
+mod repository;
+mod skeletons;
+mod skills;
 pub mod ui;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use crate::host::model::Model;
+use crate::host::model::{Model, ModelEvent};
 use crate::shell::watch;
 use crate::host::store::Store;
 use crate::design::theme::Theme;
@@ -29,8 +35,10 @@ use self::catalog::{Extension, Filter, Kind, Tab, Verb};
 use self::managed_tool_state::{Request, ManagedToolState};
 
 pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView {
-    if std::env::var("CODEBUN_UI_HUB").is_ok_and(|hub| hub == "mcps") {
-        show_mcp_servers(&model, cx);
+    match std::env::var("CODEBUN_UI_HUB").as_deref() {
+        Ok("mcps") => show_mcp_servers(&model, cx),
+        Ok("skills") => show_skills(&model, cx),
+        _ => {}
     }
     cx.new(|cx| ExtensionsScreen::new(model, window, cx)).into()
 }
@@ -55,19 +63,22 @@ fn run_host_command(
 
 fn dialog(title: SharedString, width: f32, body: AnyView, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
-        let theme = Theme::global(cx);
-        dialog
-            .centered()
-            .w(px(width))
-            .bg(theme.overlay)
-            .border_color(theme.line)
-            .rounded(theme.radius_xl)
-            .font_family(theme.sans.clone())
-            .text_size(theme.text_base.size)
-            .text_color(theme.fg)
+        style_dialog(dialog, width, Theme::global(cx))
             .title(title.clone())
             .child(body.clone())
     });
+}
+
+fn style_dialog(dialog: Dialog, width: f32, theme: &Theme) -> Dialog {
+    dialog
+        .centered()
+        .w(px(width))
+        .bg(theme.overlay)
+        .border_color(theme.line)
+        .rounded(theme.radius_xl)
+        .font_family(theme.sans.clone())
+        .text_size(theme.text_base.size)
+        .text_color(theme.fg)
 }
 
 fn footer() -> Div {
@@ -150,6 +161,11 @@ struct KindFilterRequest(Option<Kind>);
 
 impl Global for KindFilterRequest {}
 
+pub fn show_skills(model: &Entity<Model>, cx: &mut App) {
+    cx.set_global(KindFilterRequest(Some(Kind::Skill)));
+    model.update(cx, |model, cx| model.navigate("plugins", cx));
+}
+
 pub fn show_mcp_servers(model: &Entity<Model>, cx: &mut App) {
     cx.set_global(KindFilterRequest(Some(Kind::Mcp)));
     model.update(cx, |model, cx| model.navigate("plugins", cx));
@@ -171,11 +187,14 @@ struct ExtensionsScreen {
     rtk: ManagedToolState,
     followed_rtk_snapshot: Value,
     language_servers: language_servers::LanguageServers,
+    repositories: repository::Repositories,
+    skills: skills::Skills,
     mcp: mcp_servers::McpServers,
     discovery: mcp_discovered::Discovery,
     tests: registry_controls::ServerTests,
     polls: [Option<Task<()>>; 3],
     agent_registry: Option<Entity<agent_registry::AgentRegistry>>,
+    is_checking_agents: bool,
     agent_busy: bool,
     agent_error: String,
     feature: Option<(String, AnyView)>,
@@ -204,11 +223,14 @@ impl ExtensionsScreen {
             rtk: ManagedToolState::default(),
             followed_rtk_snapshot: shown.rtk.clone(),
             language_servers: Default::default(),
+            repositories: Default::default(),
+            skills: Default::default(),
             mcp: Default::default(),
             discovery: Default::default(),
             tests: Default::default(),
             polls: [None, None, None],
             agent_registry: None,
+            is_checking_agents: false,
             agent_busy: false,
             agent_error: String::new(),
             feature: None,
@@ -219,6 +241,9 @@ impl ExtensionsScreen {
             model,
         };
         this.load_initial_extensions(window, cx);
+        if requested_kind == Some(Kind::Skill) {
+            this.search_skills(cx);
+        }
         this
     }
 
@@ -228,6 +253,9 @@ impl ExtensionsScreen {
         let search_changes = cx.subscribe(search, |this: &mut Self, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = input.read(cx).value().to_string();
+                if this.kind_filter == Some(Kind::Skill) {
+                    this.search_skills(cx);
+                }
                 cx.notify();
             }
         });
@@ -237,25 +265,24 @@ impl ExtensionsScreen {
             this.follow_language_feature(cx);
             this.follow_rtk_snapshot(cx);
         });
-        let kind_requests = cx.observe_global_in::<KindFilterRequest>(window, |this, _, cx| {
+        let kind_requests = cx.observe_global_in::<KindFilterRequest>(window, |this, window, cx| {
             if cx.global::<KindFilterRequest>().0.is_some()
                 && let Some(kind) = cx.global_mut::<KindFilterRequest>().0.take()
             {
-                this.kind_filter = Some(kind);
-                cx.notify();
+                this.change_kind(Some(kind), window, cx);
             }
         });
         let server_notices = Self::observe_language_servers(model, cx);
-        let oauth_return = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() && this.mcp.awaiting_oauth {
-                this.mcp.awaiting_oauth = false;
+        let registry_changes = cx.subscribe(model, |this: &mut Self, _, event: &ModelEvent, cx| {
+            if matches!(event, ModelEvent::Other(name, _) if name == "mcpRegistryChanged") {
                 this.reload_mcp_registry(cx);
             }
         });
-        [oauth_return, search_changes, snapshot_changes, workspace_changes, kind_requests, server_notices]
+        [registry_changes, search_changes, snapshot_changes, workspace_changes, kind_requests, server_notices]
     }
 
     fn load_initial_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_skills(cx);
         self.graph.select_root(self.index_root());
         self.reload_discovery(cx);
         self.reload_mcp_registry(cx);
@@ -265,7 +292,15 @@ impl ExtensionsScreen {
         self.follow_language_feature(cx);
         let has_unprobed_agent = self.shown.plugins.as_array().is_some_and(|plugins| plugins.iter().any(|plugin| plugin["probe"].is_null()));
         if has_unprobed_agent {
-            run_host_command(&self.model, "pluginsRefresh", Value::Null, window, cx).detach();
+            self.is_checking_agents = true;
+            let refresh = run_host_command(&self.model, "pluginsRefresh", Value::Null, window, cx);
+            cx.spawn(async move |screen, cx| {
+                refresh.await;
+                let _ = screen.update(cx, |screen, cx| {
+                    screen.is_checking_agents = false;
+                    cx.notify();
+                });
+            }).detach();
         }
     }
 
@@ -277,8 +312,10 @@ impl ExtensionsScreen {
             self.graph.status.as_ref(),
             &self.shown.locale,
         );
+        list.extend(self.skills.local_extensions());
         list.extend(catalog::mcp_extensions(&self.mcp.registry(&self.discovery.servers)));
         list.extend(catalog::language_extensions(&self.language_servers.listed, &self.shown.locale));
+        self.repositories.fill_descriptions(&mut list);
         list
     }
 
@@ -311,7 +348,7 @@ impl ExtensionsScreen {
             if let Some(result) = answer.await {
                 if verb == Verb::Install
                     && let Some(url) = result["homepage"].as_str()
-                    && let Ok(open) = cx.update(|window, cx| run_host_command(&model, "openExternal", json!({ "url": url }), window, cx))
+                    && let Ok(open) = cx.update(|window, cx| crate::shell::open_external(&model, url, window, cx))
                 {
                     open.await;
                 }
@@ -340,6 +377,7 @@ impl ExtensionsScreen {
 
     fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.selected != id {
+            self.skills.clear_preview();
             self.selected = id.to_owned();
             self.agent_error.clear();
             cx.notify();

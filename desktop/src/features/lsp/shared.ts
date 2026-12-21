@@ -132,7 +132,19 @@ export interface CompletionItem {
   detail?: string;
   insertText?: string;
   textEdit?: TextEdit;
+  filterText?: string;
+  sortText?: string;
+  additionalTextEdits?: TextEdit[];
   documentation?: string;
+}
+
+export interface DocumentSymbol {
+  name: string;
+  kind: number;
+  range?: Range;
+  location?: { uri: string; range: Range };
+  selectionRange?: Range;
+  children?: DocumentSymbol[];
 }
 
 export interface Requests {
@@ -145,6 +157,7 @@ export interface Requests {
   open: { input: { path: string; text: string }; output: { server: string; semanticTokens?: true } | undefined };
   change: { input: { path: string; text: string }; output: void };
   close: { input: { path: string }; output: void };
+  documentSymbols: { input: { path: string }; output: DocumentSymbol[] | undefined };
   completion: { input: Position; output: CompletionItem[] };
   hover: { input: Position; output: { contents: string; range?: Range } | undefined };
   semanticTokens: { input: { path: string; range: Range }; output: SemanticTokens | undefined };
@@ -160,7 +173,7 @@ export interface Requests {
   rename: { input: Position & { newName: string }; output: Record<string, TextEdit[]> };
   format: { input: { path: string; tabSize: number; insertSpaces: boolean }; output: TextEdit[] };
   symbols: { input: { query: string }; output: WorkspaceSymbol[] | undefined };
-  codeAction: { input: { path: string; range: Range }; output: CodeAction[] };
+  codeAction: { input: { path: string; range: Range; only?: string }; output: CodeAction[] };
   codeActionApply: { input: { path: string; action: CodeAction }; output: Record<string, TextEdit[]> };
   codeLens: { input: { path: string }; output: CodeLens[] };
   codeLensResolve: { input: { path: string; lens: CodeLens }; output: CodeLens };

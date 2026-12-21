@@ -48,7 +48,6 @@ function makeWindow(
     window: () => {},
     newWindow: () => {},
     openExternal: () => {},
-    zoom: () => {},
     rtk: { executable: null, home: harness.directory },
     reportError: (operation, error) => {
       reports.push(`${operation}: ${error}`);
@@ -84,6 +83,7 @@ function makeWindow(
     voice: {
       voiceSupported: () => true,
       voiceInstalled: () => true,
+      kokoroState: () => undefined,
       warmSpeech: () => {},
       stopSpeechEngine: () => {
         speechStops++;
@@ -250,7 +250,7 @@ for (const order of ["A", "B"] as const) {
         ),
       ).toHaveProperty("result");
 
-      for (const locale of ["es", "fr", "en"] as const) {
+      for (const locale of ["es", "fr", "de", "en"] as const) {
         first.host.handlers.setLocale({ locale });
         expect(other.host.snapshot().locale).toBe(locale);
         const preferences = new Store(join(windows.f.directory, "state/db"));
@@ -386,7 +386,7 @@ test("each window retains its own call after the other hangs up", async () => {
   }
 });
 
-test("startup falls back to welcome if opening the remembered session fails outside workspace loading", async () => {
+test("startup falls back to a new session if opening the remembered session fails outside workspace loading", async () => {
   const harness = await fixture();
   const saved = makeWindow(harness);
   const returning = makeWindow(harness, { workspace: undefined });
@@ -401,7 +401,8 @@ test("startup falls back to welcome if opening the remembered session fails outs
       .mockImplementation(original);
     try {
       await returning.host.start();
-      expect(returning.host.snapshot().welcome).toBe(true);
+      expect(returning.host.snapshot().welcome).toBe(false);
+      expect(returning.host.core.conversation.workspace.id).toBe("machine");
       expect(returning.reports).toContain(
         "open remembered workspace: Error: remembered session failed",
       );

@@ -1,3 +1,5 @@
+import { machineWorkspace } from "./machine-workspace";
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { randomUUID } from "node:crypto";
 import { automaticModelKey } from "../../../../src/application/models";
 import type {
@@ -69,7 +71,9 @@ export function createDerivedConversation(
   );
   const conversation: Conversation = {
     id: randomUUID(),
-    workspace: structuredClone(source.workspace),
+    workspace: source.workspace.id === MACHINE_WORKSPACE_ID
+      ? machineWorkspace(store.path)
+      : structuredClone(source.workspace),
     title: translate(shouldDuplicate ? "derived.copyTitle" : "derived.title", {
       title: source.title,
     }),

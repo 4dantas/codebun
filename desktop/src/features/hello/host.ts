@@ -3,6 +3,7 @@ import type { Notices, Requests } from "./shared";
 
 const messages: Record<Locale, { greeting: (name: string) => string }> = {
   pt: { greeting: (name) => `Olá, ${name}!` },
+  de: { greeting: (name) => `Hallo, ${name}!` },
   en: { greeting: (name) => `Hello, ${name}!` },
   es: { greeting: (name) => `¡Hola, ${name}!` },
   fr: { greeting: (name) => `Bonjour, ${name} !` },

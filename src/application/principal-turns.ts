@@ -1,6 +1,12 @@
+import { indexMentions, withoutMentions, type SentPrompt } from "../domain/message-mentions";
+import {
+  applyGoalBudget,
+  exhaustedLimit,
+  limitReachedNotice,
+} from "./goal-verification";
 import { createHash, randomUUID } from "node:crypto";
 import { t, variants } from "../i18n/core";
-import { beginReply, finishReply } from "./reply-metrics";
+import { beginReply, finishReply, type ReplyEnding } from "./reply-metrics";
 import type { Actor } from "./actor";
 import { authenticationError } from "./authentication";
 import {
@@ -11,7 +17,13 @@ import {
   startGoal,
 } from "../domain/goal";
 import type { GoalTurnsContext } from "./goal-turns";
-import { errorMessage, OutcomeUnknownError, type QueuedMessage, type TurnResult } from "../domain/types";
+import { rememberSentAttachments } from "./sent-attachments";
+import {
+  errorMessage,
+  OutcomeUnknownError,
+  type QueuedMessage,
+  type TurnResult,
+} from "../domain/types";
 import { activeRoot } from "../domain/workspace";
 
 function saveQueue(coordinator: GoalTurnsContext): void {
@@ -27,15 +39,35 @@ export function removeQueuedMessage(
   messageId: string,
 ): QueuedMessage | undefined {
   const message = dequeue(coordinator, messageId);
-  if (message?.questionId) coordinator.settleAsk(message.questionId, "cancelled");
+  if (message?.questionId)
+    coordinator.settleAsk(message.questionId, "cancelled");
   return message;
 }
 
-function dequeue(coordinator: GoalTurnsContext, messageId: string): QueuedMessage | undefined {
-  const message = coordinator.queuedMessages.find((queuedMessage) => queuedMessage.id === messageId);
-  coordinator.queuedMessages = coordinator.queuedMessages.filter((queuedMessage) => queuedMessage.id !== messageId);
+function dequeue(
+  coordinator: GoalTurnsContext,
+  messageId: string,
+): QueuedMessage | undefined {
+  const message = coordinator.queuedMessages.find(
+    (queuedMessage) => queuedMessage.id === messageId,
+  );
+  coordinator.queuedMessages = coordinator.queuedMessages.filter(
+    (queuedMessage) => queuedMessage.id !== messageId,
+  );
   saveQueue(coordinator);
   return message;
+}
+
+function takeQueuedMessageForDelivery(
+  coordinator: GoalTurnsContext,
+  message: QueuedMessage,
+) {
+  dequeue(coordinator, message.id);
+  rememberSentAttachments(
+    coordinator.store,
+    coordinator.conversation.id,
+    message.attachments,
+  );
 }
 
 export async function submitMessage(
@@ -43,14 +75,21 @@ export async function submitMessage(
   text: string,
   editable?: Pick<QueuedMessage, "draft" | "attachments" | "questionId">,
 ): Promise<boolean> {
-  if (coordinator.closing || coordinator.switching) throw new Error(t("core.waitSwitch"));
+  if (coordinator.closing || coordinator.switching)
+    throw new Error(t("core.waitSwitch"));
   if (coordinator.main.busy || coordinator.queuedMessages.length) {
     coordinator.queuedMessages.push({ id: randomUUID(), text, ...editable });
     saveQueue(coordinator);
-    if (!coordinator.main.busy && coordinator.main.state !== "unknown") await resumeQueue(coordinator);
+    if (!coordinator.main.busy && coordinator.main.state !== "unknown")
+      await resumeQueue(coordinator);
     return true;
   }
-  return send(coordinator, text, false, editable?.questionId);
+  rememberSentAttachments(
+    coordinator.store,
+    coordinator.conversation.id,
+    editable?.attachments,
+  );
+  return send(coordinator, text, editable);
 }
 
 export async function steer(
@@ -86,9 +125,17 @@ export async function steer(
       coordinator.notify();
       return true;
     }
-    coordinator.queuedMessages.unshift({ id: randomUUID(), text, displayedMessageId });
+    coordinator.queuedMessages.unshift({
+      id: randomUUID(),
+      text,
+      displayedMessageId,
+    });
     saveQueue(coordinator);
-    if (!coordinator.main.busy && !coordinator.queuePaused && coordinator.main.state !== "unknown")
+    if (
+      !coordinator.main.busy &&
+      !coordinator.queuePaused &&
+      coordinator.main.state !== "unknown"
+    )
       await resumeQueue(coordinator);
   }
   return true;
@@ -98,7 +145,9 @@ export async function sendNow(
   coordinator: GoalTurnsContext,
   messageId: string,
 ): Promise<void> {
-  const prioritizedMessage = coordinator.queuedMessages.find((message) => message.id === messageId);
+  const prioritizedMessage = coordinator.queuedMessages.find(
+    (message) => message.id === messageId,
+  );
   if (!prioritizedMessage) throw new Error(t("core.alreadySent"));
   coordinator.queuedMessages = [
     prioritizedMessage,
@@ -109,23 +158,43 @@ export async function sendNow(
   await resumeQueue(coordinator);
 }
 
-export async function resumeQueue(coordinator: GoalTurnsContext): Promise<void> {
-  if (coordinator.main.busy || coordinator.closing || coordinator.switching) return;
+export async function resumeQueue(
+  coordinator: GoalTurnsContext,
+): Promise<void> {
+  if (coordinator.main.busy || coordinator.closing || coordinator.switching)
+    return;
   if (coordinator.main.state === "unknown")
     throw new Error(t("core.reconcileBeforeQueue"));
   coordinator.queuePaused = false;
   const nextMessage = coordinator.queuedMessages[0];
   if (!nextMessage) return;
-  dequeue(coordinator, nextMessage.id);
+  takeQueuedMessageForDelivery(coordinator, nextMessage);
+  const recordedBefore = coordinator.lastRecordedPromptId;
   if (
-    !(await send(coordinator, nextMessage.text, false, nextMessage.questionId, nextMessage.displayedMessageId)) &&
+    !(await send(coordinator, nextMessage.text, nextMessage)) &&
     coordinator.main.state !== "unknown"
   ) {
-    const alreadyReportedToAttendant = !!nextMessage.questionId && !!coordinator.attendant && !coordinator.handoffs.has(nextMessage.questionId);
-    if (!alreadyReportedToAttendant) coordinator.queuedMessages.unshift(nextMessage);
-    coordinator.queuePaused = true;
-    saveQueue(coordinator);
+    const wasRecorded = coordinator.lastRecordedPromptId !== recordedBefore;
+    returnToPausedQueue(coordinator, {
+      ...nextMessage,
+      ...(wasRecorded
+        ? { displayedMessageId: coordinator.lastRecordedPromptId }
+        : {}),
+    });
   }
+}
+
+function returnToPausedQueue(
+  coordinator: GoalTurnsContext,
+  message: QueuedMessage,
+): void {
+  const alreadyReportedToAttendant =
+    !!message.questionId &&
+    !!coordinator.attendant &&
+    !coordinator.handoffs.has(message.questionId);
+  if (!alreadyReportedToAttendant) coordinator.queuedMessages.unshift(message);
+  coordinator.queuePaused = true;
+  saveQueue(coordinator);
 }
 
 const goalReminder =
@@ -136,43 +205,56 @@ const goalContextPreference = (coordinator: GoalTurnsContext, actor: Actor) =>
 
 function prepareGoalInstructions(coordinator: GoalTurnsContext, actor: Actor) {
   const instructions = goalInstructions(
-    coordinator.conversation.mode === "goal" ? coordinator.conversation.goal : undefined,
+    coordinator.conversation.mode === "goal"
+      ? coordinator.conversation.goal
+      : undefined,
   );
   const session = actor.session!;
   const digest = createHash("sha256").update(instructions).digest("hex");
   const savedDigest =
-    actor.goalContext?.session === session
+    !session.isStateless && actor.goalContext?.session === session
       ? actor.goalContext.digest
       : session.id
-        ? coordinator.store.preference(goalContextPreference(coordinator, actor))
+        ? coordinator.store.preference(
+            goalContextPreference(coordinator, actor),
+          )
         : undefined;
   return {
-    text: !instructions ? "" : savedDigest === digest ? goalReminder : instructions,
+    text: !instructions
+      ? ""
+      : savedDigest === digest
+        ? goalReminder
+        : instructions,
     remember() {
       if (!instructions) return;
       actor.goalContext = { session, digest };
       if (session.id && savedDigest !== digest)
-        coordinator.store.setPreference(goalContextPreference(coordinator, actor), digest);
+        coordinator.store.setPreference(
+          goalContextPreference(coordinator, actor),
+          digest,
+        );
     },
   };
 }
 
-function beginGoal(coordinator: GoalTurnsContext, text: string): void {
+function beginGoal(coordinator: GoalTurnsContext, prompt: SentPrompt): void {
   const goal = coordinator.conversation.goal;
   coordinator.conversation.goal =
-    !goal || goal.status === "complete" ? startGoal(text, new Date()) : resumedGoal(goal);
+    !goal || goal.status === "complete"
+      ? { ...startGoal(prompt.text, new Date()), ...(prompt.mentionRanges && { mentionRanges: prompt.mentionRanges }) }
+      : resumedGoal(goal);
   coordinator.store.saveConversation(coordinator.conversation);
 }
 
 export async function send(
   coordinator: GoalTurnsContext,
   text: string,
-  isNativeCommand = false,
-  questionId?: string,
-  displayedMessageId?: number,
+  options: Pick<QueuedMessage, "questionId" | "displayedMessageId" | "draft" | "attachments"> & { isNativeCommand?: boolean } = {},
 ): Promise<boolean> {
+  const { isNativeCommand = false, questionId, displayedMessageId } = options;
   if (coordinator.restoring) throw new Error(t("core.processRunning"));
-  if (coordinator.switching || coordinator.closing) throw new Error(t("core.waitSwitch"));
+  if (coordinator.switching || coordinator.closing)
+    throw new Error(t("core.waitSwitch"));
   if (coordinator.main.busy) throw new Error(t("core.agentBusy"));
   if (coordinator.main.state === "unknown")
     throw new Error(t("core.reconcileBeforeRun"));
@@ -180,32 +262,49 @@ export async function send(
   const refusal = coordinator.refusal(principal.engine);
   if (refusal) {
     await coordinator.closePrincipalSession(principal);
-    pauseAndSaveGoal(coordinator);
+    pauseAndSaveGoal(coordinator, refusal);
     coordinator.notice = refusal;
     coordinator.log(principal, coordinator.notice);
     return false;
   }
 
   coordinator.queuePaused = false;
-  if (!isNativeCommand && coordinator.planProposal) coordinator.planProposal = undefined;
-  if (coordinator.conversation.mode === "goal" && !isNativeCommand) beginGoal(coordinator, text);
-  const messageId = recordPrincipalPrompt(coordinator, principal, text, questionId, displayedMessageId);
+  if (!isNativeCommand && coordinator.planProposal)
+    coordinator.planProposal = undefined;
+  const sentPrompt = indexMentions(text, options.draft, options.attachments);
+  if (coordinator.conversation.mode === "goal" && !isNativeCommand)
+    beginGoal(coordinator, sentPrompt);
+  const messageId = recordPrincipalPrompt(
+    coordinator,
+    principal,
+    sentPrompt,
+    questionId,
+    displayedMessageId,
+  );
   coordinator.resetTurn(principal);
   principal.state = "starting";
   coordinator.notice = t("activity.connecting");
   coordinator.notify();
 
-  const batch = { prompt: text, isNativeCommand, questionId, messageId, didReceiveTurnResult: false };
+  const batch: PrincipalBatch = {
+    prompt: text,
+    isNativeCommand,
+    questionId,
+    messageId,
+    didReceiveTurnResult: false,
+  };
   const run = runPrincipalTurns(coordinator, principal, batch);
   principal.busy = run;
   await run;
+  if (batch.unansweredQueuedMessage && coordinator.main.state !== "unknown")
+    returnToPausedQueue(coordinator, batch.unansweredQueuedMessage);
   return batch.didReceiveTurnResult;
 }
 
 function recordPrincipalPrompt(
   coordinator: GoalTurnsContext,
   principal: Actor,
-  text: string,
+  prompt: SentPrompt,
   questionId: string | undefined,
   displayedMessageId: number | undefined,
 ): number {
@@ -215,13 +314,20 @@ function recordPrincipalPrompt(
       coordinator.conversation.id,
       principal.id,
       "user",
-      text,
+      prompt,
       principal.engine,
     );
-  if (variants("core.newConversation").includes(coordinator.conversation.title)) {
+  coordinator.lastRecordedPromptId = messageId;
+  if (
+    variants("core.newConversation").includes(coordinator.conversation.title)
+  ) {
+    const text = withoutMentions(prompt);
     coordinator.conversation.title = (
       questionId ? text.slice(text.indexOf("\n") + 1) : text
-    ).replace(/\s+/g, " ").trim().slice(0, 70);
+    )
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 70);
     coordinator.store.saveConversation(coordinator.conversation);
   }
   return messageId;
@@ -260,26 +366,57 @@ interface PrincipalPrompt {
   messageId: number;
 }
 
-function hasChangedWorkspaceRoots(coordinator: GoalTurnsContext, principal: Actor) {
-  const previous = principal.sessionRoots;
-  if (!previous) return false;
-  const available = coordinator.conversation.workspace.folders.filter((folder) => folder.available);
-  return available.length !== previous.length || available.some((folder, index) => folder.path !== previous[index]);
+interface PrincipalBatch extends PrincipalPrompt {
+  didReceiveTurnResult: boolean;
+  unansweredQueuedMessage?: QueuedMessage;
 }
 
-async function preparePrincipalSession(coordinator: GoalTurnsContext, principal: Actor, questionId?: string) {
-  if (principal.session && hasChangedWorkspaceRoots(coordinator, principal))
+function hasChangedWorkspaceRoots(
+  coordinator: GoalTurnsContext,
+  principal: Actor,
+) {
+  const previous = principal.sessionRoots;
+  if (!previous) return false;
+  const available = coordinator.conversation.workspace.folders.filter(
+    (folder) => folder.available,
+  );
+  return (
+    available.length !== previous.length ||
+    available.some((folder, index) => folder.path !== previous[index])
+  );
+}
+
+async function preparePrincipalSession(
+  coordinator: GoalTurnsContext,
+  principal: Actor,
+  questionId?: string,
+) {
+  if (
+    principal.session &&
+    (principal.pendingMcpChanges?.size ||
+      principal.session.isExecutionCurrent?.() === false ||
+      hasChangedWorkspaceRoots(coordinator, principal))
+  )
     await coordinator.closePrincipalSession(principal);
   if (!principal.session) {
+    principal.pendingMcpChanges = undefined;
     const requestedModel = coordinator.requestedModel();
     const openedSettings = await coordinator.open(
       principal,
       coordinator.conversation.mode,
       requestedModel,
       undefined,
-      { ...coordinator.conversation, allowSavedFallback: coordinator.unconfirmed },
+      {
+        ...coordinator.conversation,
+        allowSavedFallback: coordinator.unconfirmed,
+      },
     );
-    if (principal.state === "cancelling" || coordinator.queuePaused || coordinator.closing || coordinator.switching) {
+    if (
+      principal.state === "cancelling" ||
+      coordinator.queuePaused ||
+      coordinator.closing ||
+      coordinator.switching
+    ) {
       await coordinator.closePrincipalSession(principal);
       settleInterruptedTurn(coordinator, principal, questionId);
       return false;
@@ -296,22 +433,48 @@ async function preparePrincipalSession(coordinator: GoalTurnsContext, principal:
 async function runPrincipalTurns(
   coordinator: GoalTurnsContext,
   principal: Actor,
-  batch: PrincipalPrompt & { didReceiveTurnResult: boolean },
+  batch: PrincipalBatch,
 ): Promise<void> {
   let { prompt, isNativeCommand, questionId } = batch;
   const { messageId } = batch;
-  const firstCheckpoint = checkpointPrincipalRepositories(coordinator, messageId).then(
+  const firstCheckpoint = checkpointPrincipalRepositories(
+    coordinator,
+    messageId,
+  ).then(
     () => ({ error: undefined }),
     (error: unknown) => ({ error }),
   );
+  let unfinishedReplyEnding: ReplyEnding = "interrupted";
+  let hasUnsettledTurn = false;
   try {
     const root = activeRoot(coordinator.conversation.workspace);
     let isFirstTurn = true;
     let consecutiveTurnsWithoutWork = 0;
     do {
       if (!isFirstTurn && coordinator.queuePaused) break;
-      if (!await preparePrincipalSession(coordinator, principal, questionId)) return;
-      const turnContext = preparePrincipalTurn(coordinator, principal, { prompt, isNativeCommand, questionId, messageId });
+      const goal =
+        coordinator.conversation.mode === "goal" &&
+        !isNativeCommand &&
+        coordinator.conversation.goal;
+      if (goal && goal.status === "active") {
+        applyGoalBudget(coordinator, goal);
+        const limit = exhaustedLimit(goal);
+        if (limit) {
+          coordinator.notice = limitReachedNotice(limit);
+          pauseAndSaveGoal(coordinator, coordinator.notice);
+          coordinator.queuePaused = true;
+          principal.state = "idle";
+          break;
+        }
+      }
+      if (!(await preparePrincipalSession(coordinator, principal, questionId)))
+        return;
+      const turnContext = preparePrincipalTurn(coordinator, principal, {
+        prompt,
+        isNativeCommand,
+        questionId,
+        messageId,
+      });
       if (coordinator.closing) throw new Error(t("core.sessionClosing"));
       if (isFirstTurn) {
         const checkpointResult = await firstCheckpoint;
@@ -322,27 +485,85 @@ async function runPrincipalTurns(
         settleInterruptedTurn(coordinator, principal, questionId, true);
         break;
       }
-      const delivery = preparePrincipalDelivery(coordinator, principal, turnContext.promptPrefix, prompt, isNativeCommand);
+      const delivery = preparePrincipalDelivery(
+        coordinator,
+        principal,
+        turnContext.promptPrefix,
+        prompt,
+        isNativeCommand,
+      );
       beginReply(principal, coordinator.lastRow());
-      const turnResult = await coordinator.runActorTurn(principal, delivery.prompt);
+      hasUnsettledTurn = true;
+      const turnResult = await coordinator.runActorTurn(
+        principal,
+        delivery.prompt,
+      );
       await coordinator.flush();
-      const keptPromptContext = rememberDeliveredContext(coordinator, principal, delivery, turnResult, isNativeCommand);
+      const keptPromptContext = rememberDeliveredContext(
+        coordinator,
+        principal,
+        delivery,
+        turnResult,
+        isNativeCommand,
+      );
       batch.didReceiveTurnResult = true;
+      batch.unansweredQueuedMessage = undefined;
       if (!isNativeCommand && keptPromptContext) principal.needsHandoff = false;
-      const didWork = settlePrincipalResult(coordinator, principal, root, turnContext, turnResult, questionId, isNativeCommand);
-      await finishReply(coordinator, principal, turnResult.status === "cancelled");
-      consecutiveTurnsWithoutWork = didWork ? 0 : consecutiveTurnsWithoutWork + 1;
+      const settledGoal =
+        coordinator.conversation.mode === "goal" &&
+        !isNativeCommand &&
+        coordinator.conversation.goal;
+      if (settledGoal) settledGoal.turns++;
+      hasUnsettledTurn = false;
+      const didWork = settlePrincipalResult(
+        coordinator,
+        principal,
+        root,
+        turnContext,
+        turnResult,
+        questionId,
+        isNativeCommand,
+      );
+      await finishReply(
+        coordinator,
+        principal,
+        turnResult.status === "cancelled" ? "interrupted" : "completed",
+      );
+      consecutiveTurnsWithoutWork = didWork
+        ? 0
+        : consecutiveTurnsWithoutWork + 1;
 
-      if (turnResult.status === "cancelled" || coordinator.closing || coordinator.switching) break;
+      if (
+        turnResult.status === "cancelled" ||
+        coordinator.closing ||
+        coordinator.switching
+      )
+        break;
       isFirstTurn = false;
-      const queuedMessage = !coordinator.queuePaused && coordinator.queuedMessages[0];
+      const queuedMessage =
+        !coordinator.queuePaused && coordinator.queuedMessages[0];
       questionId = queuedMessage ? queuedMessage.questionId : undefined;
       if (queuedMessage) {
-        dequeue(coordinator, queuedMessage.id);
+        takeQueuedMessageForDelivery(coordinator, queuedMessage);
         prompt = queuedMessage.text;
+        const sentPrompt = indexMentions(prompt, queuedMessage.draft, queuedMessage.attachments);
         isNativeCommand = false;
-        if (queuedMessage.displayedMessageId === undefined) coordinator.log(principal, prompt, "user");
-        if (coordinator.conversation.mode === "goal") beginGoal(coordinator, prompt);
+        const displayedMessageId =
+          queuedMessage.displayedMessageId ??
+          coordinator.store.addMessage(
+            coordinator.conversation.id,
+            principal.id,
+            "user",
+            sentPrompt,
+            principal.engine,
+          );
+        batch.unansweredQueuedMessage = {
+          ...queuedMessage,
+          displayedMessageId,
+        };
+        coordinator.notify();
+        if (coordinator.conversation.mode === "goal")
+          beginGoal(coordinator, sentPrompt);
         consecutiveTurnsWithoutWork = 0;
         continue;
       }
@@ -350,11 +571,15 @@ async function runPrincipalTurns(
         isNativeCommand ||
         coordinator.conversation.mode !== "goal" ||
         coordinator.conversation.goal?.status !== "active"
-      ) break;
+      )
+        break;
       const reply = (principal.text || turnResult.text || "").trim();
-      if (!didWork && (reply.includes("?") || consecutiveTurnsWithoutWork >= 2)) {
-        pauseAndSaveGoal(coordinator);
+      if (
+        !didWork &&
+        (reply.includes("?") || consecutiveTurnsWithoutWork >= 2)
+      ) {
         coordinator.notice = t("core.goalAwaitingInput");
+        pauseAndSaveGoal(coordinator, coordinator.notice);
         coordinator.notify();
         break;
       }
@@ -362,12 +587,21 @@ async function runPrincipalTurns(
       await new Promise((resolve) => setTimeout(resolve, 20));
     } while (!coordinator.closing && !coordinator.switching);
   } catch (error) {
-    if (principal.state === "cancelling") settleInterruptedTurn(coordinator, principal, questionId);
-    else await recordPrincipalFailure(coordinator, principal, questionId, error);
+    if (principal.state === "cancelling")
+      settleInterruptedTurn(coordinator, principal, questionId);
+    else {
+      unfinishedReplyEnding = "failed";
+      const goal =
+        coordinator.conversation.mode === "goal" &&
+        !isNativeCommand &&
+        coordinator.conversation.goal;
+      if (goal && hasUnsettledTurn) goal.turns++;
+      await recordPrincipalFailure(coordinator, principal, questionId, error);
+    }
   } finally {
     await firstCheckpoint;
     await coordinator.flush();
-    await finishReply(coordinator, principal, true);
+    await finishReply(coordinator, principal, unfinishedReplyEnding);
     principal.busy = undefined;
     coordinator.activity.delete(principal.id);
     coordinator.endNativeAgents(principal);
@@ -381,7 +615,8 @@ function rememberOpenedModel(
   requestedModel: string | undefined,
   openedSettings: Awaited<ReturnType<GoalTurnsContext["open"]>>,
 ): void {
-  const selectedModel = principal.session!.capabilities.selectedModel ?? openedSettings.model;
+  const selectedModel =
+    principal.session!.capabilities.selectedModel ?? openedSettings.model;
   if (
     selectedModel !== coordinator.conversation.model ||
     openedSettings.effort !== coordinator.conversation.effort ||
@@ -393,13 +628,21 @@ function rememberOpenedModel(
       effort: openedSettings.effort,
       ultracode: !!openedSettings.ultracode,
     };
-    coordinator.remember(!requestedModel || openedSettings.model !== requestedModel);
+    coordinator.remember(
+      !requestedModel || openedSettings.model !== requestedModel,
+    );
   }
 }
 
-function pauseAndSaveGoal(coordinator: GoalTurnsContext): void {
+function pauseAndSaveGoal(
+  coordinator: GoalTurnsContext,
+  pauseReason: string,
+): void {
   if (!coordinator.conversation.goal) return;
-  coordinator.conversation.goal = pausedGoal(coordinator.conversation.goal);
+  coordinator.conversation.goal = pausedGoal(
+    coordinator.conversation.goal,
+    pauseReason,
+  );
   coordinator.store.saveConversation(coordinator.conversation);
 }
 
@@ -411,9 +654,13 @@ function settleInterruptedTurn(
 ): void {
   principal.state = "idle";
   coordinator.notice = t("core.turnInterrupted");
-  if (questionId && !saveOperationFirst) coordinator.settleAsk(questionId, "cancelled");
-  coordinator.store.saveOperation(`principal:${coordinator.conversation.id}`, { status: "settled" });
-  if (questionId && saveOperationFirst) coordinator.settleAsk(questionId, "cancelled");
+  if (questionId && !saveOperationFirst)
+    coordinator.settleAsk(questionId, "cancelled");
+  coordinator.store.saveOperation(`principal:${coordinator.conversation.id}`, {
+    status: "settled",
+  });
+  if (questionId && saveOperationFirst)
+    coordinator.settleAsk(questionId, "cancelled");
 }
 
 function preparePrincipalTurn(
@@ -424,7 +671,9 @@ function preparePrincipalTurn(
   if (!isNativeCommand) coordinator.refreshDelegationUsage();
   coordinator.resetTurn(principal);
   const taskCountBeforeTurn = coordinator.tasks.length;
-  const goalStepsBeforeTurn = JSON.stringify(coordinator.conversation.goal?.steps ?? null);
+  const goalStepsBeforeTurn = JSON.stringify(
+    coordinator.conversation.goal?.steps ?? null,
+  );
   coordinator.turnHadSignal = false;
   principal.state = "running";
   coordinator.notice = t("state.running");
@@ -438,14 +687,26 @@ function preparePrincipalTurn(
   const rowBeforeQuestion = questionId ? coordinator.lastRow() : 0;
   if (questionId) coordinator.handoff(questionId, "running");
   const handoff =
-    principal.needsHandoff && !isNativeCommand
-      ? coordinator.context(principal, principal.handoffAfter ?? 0, messageId) + "\n\n"
+    (principal.needsHandoff || principal.session?.isStateless) &&
+    !isNativeCommand
+      ? coordinator.context(principal, principal.handoffAfter ?? 0, messageId, { pendingReports: principal.pendingReports }) +
+        "\n\n"
       : "";
   const inbox = principal.inbox.splice(0).join("\n");
+  principal.pendingReports = undefined;
   const orchestrationPolicy = coordinator.orchestration();
-  const orchestration = principal.orchestration === orchestrationPolicy ? "" : orchestrationPolicy + "\n";
+  const orchestration =
+    principal.session?.isStateless ||
+    principal.orchestration === orchestrationPolicy
+      ? ""
+      : orchestrationPolicy + "\n";
   principal.orchestration = orchestrationPolicy;
-  return { taskCountBeforeTurn, goalStepsBeforeTurn, rowBeforeQuestion, promptPrefix: orchestration + handoff + inbox };
+  return {
+    taskCountBeforeTurn,
+    goalStepsBeforeTurn,
+    rowBeforeQuestion,
+    promptPrefix: orchestration + handoff + inbox,
+  };
 }
 
 function preparePrincipalDelivery(
@@ -455,13 +716,22 @@ function preparePrincipalDelivery(
   prompt: string,
   isNativeCommand: boolean,
 ) {
-  const sessionInstructions = isNativeCommand ? undefined : coordinator.sessionInstructions(principal);
-  const goalInstructions = isNativeCommand ? undefined : prepareGoalInstructions(coordinator, principal);
+  const sessionInstructions = isNativeCommand
+    ? undefined
+    : coordinator.sessionInstructions(principal);
+  const goalInstructions = isNativeCommand
+    ? undefined
+    : prepareGoalInstructions(coordinator, principal);
   const compactionsBeforeTurn = principal.compactions ?? 0;
   return {
     prompt: isNativeCommand
       ? prompt
-      : goalInstructions!.text + "\n" + sessionInstructions!.text + promptPrefix + "\n" + prompt,
+      : goalInstructions!.text +
+        "\n" +
+        sessionInstructions!.text +
+        promptPrefix +
+        "\n" +
+        prompt,
     sessionInstructions,
     goalInstructions,
     compactionsBeforeTurn,
@@ -476,22 +746,39 @@ function rememberDeliveredContext(
   isNativeCommand: boolean,
 ): boolean {
   const keptPromptContext =
-    turnResult.status === "completed" && (principal.compactions ?? 0) === delivery.compactionsBeforeTurn;
+    turnResult.status === "completed" &&
+    (principal.compactions ?? 0) === delivery.compactionsBeforeTurn;
   if (delivery.sessionInstructions && keptPromptContext)
-    coordinator.rememberSessionInstructions(principal, delivery.sessionInstructions);
+    coordinator.rememberSessionInstructions(
+      principal,
+      delivery.sessionInstructions,
+    );
   if (keptPromptContext) delivery.goalInstructions?.remember();
-  if (isNativeCommand && turnResult.status === "completed") clearNativePromptContext(coordinator, principal);
+  if (isNativeCommand && turnResult.status === "completed")
+    clearNativePromptContext(coordinator, principal);
   return keptPromptContext;
 }
 
-function clearNativePromptContext(coordinator: GoalTurnsContext, principal: Actor): void {
+function clearNativePromptContext(
+  coordinator: GoalTurnsContext,
+  principal: Actor,
+): void {
   principal.conversationContext = undefined;
   const conversationPreference = `conversation-context:${coordinator.conversation.id}:${principal.engine}:${principal.session!.id}`;
-  if (principal.session!.id && coordinator.store.preference(conversationPreference) !== undefined)
+  if (
+    principal.session!.id &&
+    coordinator.store.preference(conversationPreference) !== undefined
+  )
     coordinator.store.setPreference(conversationPreference, "");
   principal.goalContext = undefined;
-  if (principal.session!.id && coordinator.store.preference(goalContextPreference(coordinator, principal)))
-    coordinator.store.setPreference(goalContextPreference(coordinator, principal), "");
+  if (
+    principal.session!.id &&
+    coordinator.store.preference(goalContextPreference(coordinator, principal))
+  )
+    coordinator.store.setPreference(
+      goalContextPreference(coordinator, principal),
+      "",
+    );
 }
 
 function settlePrincipalResult(
@@ -508,16 +795,21 @@ function settlePrincipalResult(
   const didWork =
     coordinator.turnHadSignal ||
     coordinator.tasks.length > turnContext.taskCountBeforeTurn ||
-    JSON.stringify(coordinator.conversation.goal?.steps ?? null) !== turnContext.goalStepsBeforeTurn;
+    JSON.stringify(coordinator.conversation.goal?.steps ?? null) !==
+      turnContext.goalStepsBeforeTurn;
   if (questionId)
     coordinator.settleAsk(
       questionId,
       turnResult.status,
-      coordinator.said(principal, turnContext.rowBeforeQuestion).at(-1) ?? turnResult.text,
+      coordinator.said(principal, turnContext.rowBeforeQuestion).at(-1) ??
+        turnResult.text,
     );
   savePrincipalNativeSession(coordinator, principal, root);
-  if (coordinator.conversation.mode === "goal" && !isNativeCommand && coordinator.conversation.goal) {
-    coordinator.conversation.goal.turns++;
+  if (
+    coordinator.conversation.mode === "goal" &&
+    !isNativeCommand &&
+    coordinator.conversation.goal
+  ) {
     if (turnResult.status === "cancelled")
       coordinator.conversation.goal = pausedGoal(coordinator.conversation.goal);
     coordinator.store.saveConversation(coordinator.conversation);
@@ -526,7 +818,8 @@ function settlePrincipalResult(
   coordinator.notice =
     turnResult.status === "cancelled"
       ? t("core.turnInterrupted")
-      : coordinator.conversation.goal?.status === "complete" && coordinator.conversation.mode === "goal"
+      : coordinator.conversation.goal?.status === "complete" &&
+          coordinator.conversation.mode === "goal"
         ? t("core.goalComplete")
         : t("state.idle");
   coordinator.store.saveOperation(`principal:${coordinator.conversation.id}`, {
@@ -543,7 +836,8 @@ function savePrincipalNativeSession(
   principal: Actor,
   root: ReturnType<typeof activeRoot>,
 ): void {
-  const latestMessageId = coordinator.store.messages(coordinator.conversation.id, 1)[0]?.id || 0;
+  const latestMessageId =
+    coordinator.store.messages(coordinator.conversation.id, 1)[0]?.id || 0;
   if (principal.session!.id)
     coordinator.store.saveNative(
       coordinator.conversation.id,
@@ -562,8 +856,11 @@ async function recordPrincipalFailure(
   error: unknown,
 ): Promise<void> {
   coordinator.queuePaused = true;
-  pauseAndSaveGoal(coordinator);
-  const loginError = authenticationError(error, principal.engine, coordinator.engineProfile(principal.engine).name);
+  const loginError = authenticationError(
+    error,
+    principal.engine,
+    coordinator.engineProfile(principal.engine).name,
+  );
   if (loginError)
     coordinator.requestLogin(principal.engine, {
       engine: principal.engine,
@@ -584,6 +881,7 @@ async function recordPrincipalFailure(
     }
   }
   const message = errorMessage(failure);
+  pauseAndSaveGoal(coordinator, message);
   if (questionId) coordinator.settleAsk(questionId, "failed", message);
   coordinator.notice = message;
   coordinator.log(principal, message);
@@ -595,8 +893,11 @@ async function recordPrincipalFailure(
     state: principal.state,
   });
   if (principal.state !== "unknown")
-    coordinator.store.saveOperation(`principal:${coordinator.conversation.id}`, {
-      status: "settled-error",
-      message,
-    });
+    coordinator.store.saveOperation(
+      `principal:${coordinator.conversation.id}`,
+      {
+        status: "settled-error",
+        message,
+      },
+    );
 }

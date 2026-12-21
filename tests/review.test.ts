@@ -182,6 +182,7 @@ test("a delivery with changes gets a read-only review on another agent, with its
       expect.objectContaining({ severity: "bug", file: "main.txt", line: 1, title: "Lost lines", state: "open" }),
     ]);
 
+    await expect(harness.core.apply(harness.core.main.id, task.id, reviewed.revision)).rejects.toThrow();
     const id = done.review!.findings[0]!.id;
     harness.adapters.codex.hold = false;
     const principalPrompts = () => harness.adapters.codex.sessions.flatMap((candidate) => candidate.prompts).join("\n");
@@ -197,6 +198,7 @@ test("a delivery with changes gets a read-only review on another agent, with its
     await until(() => harness.core.tasks.find((candidate) => candidate.id === again.id)!.state === "completed");
     expect(harness.core.latestReview(task.id)!.review!.findings[0]!.state).toBe("fixed");
     expect(harness.core.review(harness.core.main.id, task.id).findings).toEqual([]);
+    await expect(harness.core.apply(harness.core.main.id, task.id, reviewed.revision)).rejects.toThrow("delegate-check");
   } finally {
     await harness.core.shutdown();
     await harness.cleanup();
@@ -244,6 +246,73 @@ test("a folder's local changes are reviewed on demand; an unstructured reply bec
     await harness.core.decideReviewFinding(review.id, review.review!.findings[0]!.id, "invalidate");
     expect(harness.core.latestReview("local", rootId)!.review!.findings[0]!.state).toBe("invalid");
     await expect(harness.core.decideReviewFinding(review.id, "missing", "fix")).rejects.toThrow();
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+const fileDiff = (path: string, lines: number) =>
+  `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,${lines} @@\n-old\n${"+new line of code\n".repeat(lines)}`;
+
+test("a repeated review sends the delta and a file summary instead of the whole diff, keeping findings and checks", () => {
+  const diff = fileDiff("src/a.ts", 600) + fileDiff("src/b.ts", 600);
+  const since = { text: fileDiff("src/b.ts", 2), baseline: "base", revision: "next" };
+  const round = {
+    diff,
+    directory: ".",
+    subject: "s",
+    checks: [{ kind: "test" as const, command: "bun test", origin: "project" as const, passed: false, output: "1 fail" }],
+    previous: [finding({ id: "keep" })],
+  };
+  const whole = reviewPrompt(round);
+  const repeated = reviewPrompt({ ...round, since });
+  expect(repeated).not.toContain(diff);
+  expect(repeated).toContain(since.text);
+  expect(repeated).toContain("src/a.ts +600 -1\n");
+  expect(repeated).toContain("src/b.ts +600 -1 (changed since last review)");
+  expect(repeated).toContain("git diff --no-ext-diff --no-textconv base next -- <path>");
+  expect(repeated).toContain('"id":"keep"');
+  expect(repeated).toContain("The loop skips the last item.");
+  expect(repeated).toContain("1 fail");
+  expect(repeated.length).toBeLessThan(whole.length / 10);
+  const spaced = reviewPrompt({ ...round, diff: fileDiff("docs/Team b/index.md", 600), since });
+  expect(spaced).toContain("docs/Team b/index.md +600 -1");
+
+  const tiny = { ...round, diff: fileDiff("a", 1) };
+  expect(reviewPrompt({ ...tiny, since })).toBe(reviewPrompt(tiny));
+  const oversized = reviewPrompt({ ...round, since: { ...since, text: "+x\n".repeat(40_000) } });
+  expect(oversized).toBe(whole);
+  expect(reviewPrompt({ ...round, since: { ...since, text: "" } })).toContain("No lines changed since");
+});
+
+test("only a conclusive review of the same baseline replaces the whole diff with a delta", async () => {
+  const harness = await setup();
+  try {
+    harness.adapters.claude.hold = true;
+    const task = await deliver(harness);
+    const promptOfRound = async (index: number, reply: string) => {
+      await until(() => !!harness.adapters.claude.sessions[index]?.wait);
+      const session = harness.adapters.claude.sessions[index]!;
+      const reviewer = harness.core.latestReview(task.id)!;
+      session.wait!.resolve({ text: reply, status: "completed" });
+      await until(() => harness.core.tasks.find((candidate) => candidate.id === reviewer.id)!.state === "completed");
+      return session.prompts[0]!;
+    };
+    const repeat = async (index: number, reply = reviewerReply([])) => {
+      await harness.core.requestReview({ taskId: task.id });
+      return promptOfRound(index, reply);
+    };
+    const worktree = harness.core.taskList.get(task.id)!.changeSet!.worktree;
+    await writeFile(join(worktree, "context.txt"), "more context\n".repeat(100));
+    await promptOfRound(0, "I could not finish.");
+    expect(await repeat(1)).toContain("+delegate output");
+    expect(await repeat(2)).toContain("No lines changed since");
+    const latest = harness.core.latestReview(task.id)!;
+    latest.review = { ...latest.review!, baseline: "another" } as typeof latest.review;
+    const afterBaselineChange = await repeat(3);
+    expect(afterBaselineChange).toContain("+delegate output");
+    expect(afterBaselineChange).not.toContain("since the last completed review");
   } finally {
     await harness.core.shutdown();
     await harness.cleanup();

@@ -49,8 +49,13 @@ export async function hasOAuthToken(serverName: string): Promise<boolean> {
   return !!refreshToken || isAccessTokenValid;
 }
 
+export async function isClientRegisteredBySignIn(server: ManagedMcp): Promise<boolean> {
+  if (server.oauth?.clientId) return false;
+  return !!await secretStore().read(oauthAccount(server.name, "clientId"));
+}
+
 export async function removeOAuthSignIn(server: ManagedMcp) {
-  const keepsConfiguredSecret = !!server.oauth?.clientId && !!server.oauth.hasClientSecret;
+  const keepsConfiguredSecret = !!server.oauth?.hasClientSecret && !await isClientRegisteredBySignIn(server);
   await writeOAuthCredentials(server.name, {
     accessToken: undefined,
     refreshToken: undefined,

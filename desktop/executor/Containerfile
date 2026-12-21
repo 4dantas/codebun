@@ -1,0 +1,30 @@
+FROM docker.io/oven/bun:1.4.3@sha256:ec06c3b6cea04192ae6770c434f668ca41d343ad19fa6472216c7b48be39c598 AS runtime
+FROM docker.io/library/node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+COPY --from=runtime /usr/local/bin/bun /usr/local/bin/bun
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates xvfb xterm xfonts-base fonts-dejavu-core imagemagick inotify-tools netsurf-gtk && rm -rf /var/lib/apt/lists/*
+ARG CODEBUN_IMAGE_ENGINE=codex
+ARG CODEBUN_IMAGE_ENGINES
+RUN set -efu; \
+    for engine in ${CODEBUN_IMAGE_ENGINES:-$CODEBUN_IMAGE_ENGINE}; do \
+    case "$engine" in \
+      codex) package='@openai/codex@0.177.4' ;; \
+      claude) package='@anthropic-ai/claude-code@2.1.349' ;; \
+      opencode) \
+        case "$(dpkg --print-architecture)" in \
+          amd64) platform=x64-baseline ;; \
+          arm64) platform=arm64 ;; \
+          *) exit 1 ;; \
+        esac; \
+        package="@opencode/cli-linux-$platform@2.5.1" ;; \
+      *) exit 1 ;; \
+    esac; \
+    npm install --global --no-audit --no-fund "$package"; \
+    if [ "$engine" = opencode ]; then \
+      ln -s "/usr/local/lib/node_modules/${package%@*}/bin/opencode" /usr/local/bin/opencode; \
+    fi; \
+    "$engine" --version; \
+    done; \
+    npm cache clean --force
+COPY agent.mjs /opt/agent.mjs
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/bun", "/opt/agent.mjs"]

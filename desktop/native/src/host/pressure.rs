@@ -4,7 +4,6 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase")]
 pub enum PressureKind {
     Memory,
-    Disk,
     Cpu,
     Io,
 }
@@ -38,12 +37,6 @@ pub struct HostPressure {
     pub memory_available_bytes: Option<u64>,
     #[serde(default)]
     pub memory_total_bytes: Option<u64>,
-    #[serde(default)]
-    pub disk_free_bytes: Option<u64>,
-    #[serde(default)]
-    pub disk_total_bytes: Option<u64>,
-    #[serde(default)]
-    pub disk_path: Option<String>,
     #[serde(default)]
     pub heaviest_agent: Option<HeaviestAgent>,
 }

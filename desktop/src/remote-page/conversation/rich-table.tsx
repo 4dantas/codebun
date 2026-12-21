@@ -1,6 +1,7 @@
 import { Input } from "@heroui/react";
 import { useMemo, useState } from "react";
 import { Button } from "../design/Button";
+import { searchText } from "../design/search";
 import { i18n, useT } from "../i18n";
 import { readInlineText, renderInlineMarkup } from "./inline-markup";
 import type { TableBlock } from "./text-blocks";
@@ -43,10 +44,6 @@ function sortRows(rows: TableRow[], sort: Sort, collator: Intl.Collator) {
     if (!leftCell || !rightCell) return Number(!leftCell) - Number(!rightCell);
     return direction * compareCells(leftCell, rightCell, collator);
   });
-}
-
-function normalizeFilter(text: string, locale: string) {
-  return text.toLocaleLowerCase(locale).normalize("NFD").replace(/\p{M}/gu, "");
 }
 
 function prepareTable(block: TableBlock) {
@@ -234,12 +231,12 @@ export function RichTable({
     () => new Intl.Collator(locale, { sensitivity: "base", numeric: true }),
     [locale],
   );
-  const needle = normalizeFilter(filter.trim(), locale);
+  const needle = searchText(filter, locale);
   const matching =
     interactive && needle
       ? rows.filter(({ displayed }) =>
           displayed.some((cell) =>
-            normalizeFilter(cell, locale).includes(needle),
+            searchText(cell, locale).includes(needle),
           ),
         )
       : rows;

@@ -66,11 +66,11 @@ async function open(extra: Partial<SessionOptions> = {}) {
 
 const read = (params: object) => ({ method: "fs/read_text_file", params });
 const write = (params: object) => ({ method: "fs/write_text_file", params });
-const draft = async (path: string, text: string, mtimeMs: number) => {
+const draft = async (path: string, text: string, mtimeMs: number, baseText = "old") => {
   await mkdir(drafts, { recursive: true });
   await writeFile(
     join(drafts, stateFileName(`codebun.files.draft.v1:${path}`)),
-    JSON.stringify({ schema: 1, path, text, base: { text: "old", mtimeMs }, updatedAt: Date.now() }),
+    JSON.stringify({ schema: 1, path, text, base: { text: baseText, mtimeMs }, updatedAt: Date.now() }),
   );
 };
 
@@ -130,6 +130,18 @@ test("an open tab's unsaved text wins over the disk while its draft is over the 
   await draft(file, "stale", mtimeMs - 1000);
   const [disk] = await agent.calls(read({ path: file }));
   expect(disk).toEqual({ result: { content: "one\ntwo\n" } });
+});
+
+test("ACP reads a legacy BOM draft and writes edits in the original encoding", async () => {
+  const file = join(project, "latin.txt");
+  await writeFile(file, Buffer.from([0xef, 0xbb, 0xbf, 0xe7]));
+  const { mtimeMs } = await stat(file);
+  await draft(file, "Q\uFEFFç", mtimeMs, "\uFEFFç");
+  const agent = await open();
+  const [buffer, saved] = await agent.calls(read({ path: file }), write({ path: file, content: "Xç" }));
+  expect(buffer).toEqual({ result: { content: "Qç" } });
+  expect(saved).toEqual({ result: {} });
+  expect(await readFile(file)).toEqual(Buffer.from([0xef, 0xbb, 0xbf, 0x58, 0xe7]));
 });
 
 test("a write goes to disk with its before and after, keeps CRLF and creates new files", async () => {

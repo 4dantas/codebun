@@ -4,6 +4,7 @@ import { readMetrics } from "../../../src/adapters/metrics";
 import type { MetricsFilter } from "../../../src/domain/metrics";
 import { maintainDatabase, type DatabasePhase } from "../../../src/adapters/storage/maintenance";
 import { cleanStateFiles, cleanWorktrees } from "../../../src/adapters/workspace/cleanup";
+import { enableWriteAheadLog } from "../../../src/adapters/storage/schema";
 import { dirname, join } from "node:path";
 
 type Request =
@@ -30,6 +31,7 @@ const lockKey = "maintenance:lock";
 async function maintain(path: string) {
   using db = new Database(path);
   db.exec("PRAGMA busy_timeout=250");
+  enableWriteAheadLog(db);
   const lease = `${process.pid}:${crypto.randomUUID()}`;
   const stored = db.query<{ value: string }, [string]>("SELECT value FROM preferences WHERE key=?");
   const current = stored.get(lockKey)?.value;
@@ -41,9 +43,9 @@ async function maintain(path: string) {
   if (!acquired.changes) return false;
   try {
     await permit("files");
-    await cleanStateFiles(dirname(path));
     const store = new Store(path);
     try {
+      await cleanStateFiles(dirname(path), Date.now(), store.attachmentCitations());
       await cleanWorktrees(join(dirname(path), "worktrees"), store, Date.now(), false);
     } finally {
       store.close();

@@ -94,6 +94,39 @@ export async function discoverModels(
   return { modelsInModes, listed };
 }
 
+export function acpSessionRequest(
+  agent: AcpAgent,
+  options: SessionOptions,
+  capabilities: { sessionCapabilities?: { resume?: object; additionalDirectories?: object } } | undefined,
+  resume: boolean,
+) {
+  const support = capabilities?.sessionCapabilities;
+  const useResume = agent.engine === "opencode" && support?.resume;
+  const additionalDirectories = options.roots.filter(root => root !== options.cwd);
+  const directories = agent.engine === "opencode" && support?.additionalDirectories
+    ? { additionalDirectories }
+    : (agent.multiRoot ?? true) && options.roots.length > 1 ? { roots: options.roots } : {};
+  return {
+    method: resume ? useResume ? "session/resume" : "session/load" : "session/new",
+    params: { cwd: options.cwd, ...directories, ...(resume ? { sessionId: options.resume } : {}) },
+  };
+}
+
+export async function configureOpenCodeMode(rpc: RpcProcess, state: AcpSessionState, options: SessionOptions) {
+  const mode = state.configOptions.find(option => option.category === "mode" || option.id === "mode");
+  if (!mode) return;
+  const wanted = options.readOnly || options.mode === "plan" ? "plan" : "build";
+  const choices = configChoices(mode);
+  if (!choices.some(choice => choice.value === wanted))
+    throw new Error(t(wanted === "plan" ? "acp.noPlanMode" : "opencode.noBuild"));
+  if (mode.currentValue !== wanted) {
+    await configSetter(rpc, state)(mode.id, wanted);
+    if (!state.configOptions.some(option => option.id === mode.id && option.currentValue === wanted))
+      throw new Error(t(wanted === "plan" ? "acp.noPlanMode" : "opencode.noBuild"));
+  }
+  return { hasPlan: choices.some(choice => choice.value === "plan") };
+}
+
 export async function selectMode(
   rpc: RpcProcess,
   agent: AcpAgent,

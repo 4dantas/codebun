@@ -115,6 +115,15 @@ fn fill_reference_lines(places: Vec<Place>, texts: HashMap<String, String>) -> V
         .collect::<Vec<_>>()
 }
 
+pub(super) fn notify_no_language_server(ui_locale: &'static str, window: &mut Window, cx: &mut App) {
+    let message = pick(
+        ui_locale,
+        "Sem servidor de linguagem neste arquivo. Use Ctrl+D ou a busca (Ctrl+Shift+F).",
+        "No language server for this file. Use Ctrl+D or search (Ctrl+Shift+F).",
+    );
+    window.push_notification(crate::design::key_badge::key_notice(message), cx);
+}
+
 pub struct References {
     symbol: String,
     places: Option<Vec<Place>>,
@@ -140,12 +149,7 @@ impl Files {
     fn show_references(&mut self, tab: Entity<FileTab>, lens: Option<&LensReferences>, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.model.read(cx).store.locale();
         let Some((editor, client)) = tab.read(cx).language_server() else {
-            let message = pick(
-                locale,
-                "Sem servidor de linguagem neste arquivo. Use Ctrl+D ou a busca (Ctrl+Shift+F).",
-                "No language server for this file. Use Ctrl+D or search (Ctrl+Shift+F).",
-            );
-            window.push_notification(crate::design::key_badge::key_notice(message), cx);
+            notify_no_language_server(locale, window, cx);
             return;
         };
         let editor_state = editor.read(cx);

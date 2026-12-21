@@ -64,7 +64,6 @@ test("the native interface reaches the real host over its stdin and stdout", asy
     resyncedReply: seen.reply,
     resync: "ok",
     document: "object",
-    window: "minimize",
     pick: { pickId: 1, directory: false, multiple: true },
     picked: [picked],
   });

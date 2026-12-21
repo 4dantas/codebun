@@ -11,7 +11,9 @@ import {
   sep,
 } from "node:path";
 import { t } from "../../i18n/core";
+import type { TextFormat } from "../../domain/workspace-files";
 import type { EventSink, SessionOptions } from "../../domain/types";
+import { decodeFileText } from "../workspace/text-format";
 import { saveFile } from "../workspace/files";
 import { NativeRpcError } from "./rpc";
 
@@ -60,7 +62,7 @@ interface Draft {
   schema: number;
   path: string;
   text: string;
-  base: { text: string; mtimeMs: number };
+  base: { text: string; mtimeMs: number; format?: TextFormat | null };
 }
 
 export async function unsavedText(
@@ -80,8 +82,11 @@ export async function unsavedText(
       draft.path === path &&
       draft.base?.mtimeMs === mtimeMs &&
       typeof draft.text === "string"
-    )
-      return draft.text;
+    ) {
+      return draft.base.format == null && draft.base.text?.startsWith("\uFEFF")
+        ? draft.text.replace("\uFEFF", "")
+        : draft.text;
+    }
   } catch {}
 }
 
@@ -142,13 +147,7 @@ async function readTextFile(path: string) {
   const bytes = await readFile(path);
   if (bytes.subarray(0, binarySniffBytes).includes(0))
     throw refusedError(t("acp.fs.binary", { path }));
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw refusedError(t("acp.fs.binary", { path }));
-  }
-  return { text, mtimeMs: fileStat.mtimeMs };
+  return { ...decodeFileText(bytes), mtimeMs: fileStat.mtimeMs };
 }
 
 const agentControlFilePattern =
@@ -193,12 +192,13 @@ export function acpFiles(
           id: `acp:fs:${randomUUID()}`,
           title: t("acp.fs.askTitle", { path: displayedPath }),
           detail: t("acp.fs.askDetail", { path }),
+          operation: { file: path, directory: options.cwd },
         });
         if (!answer.allow) throw refusedError(t("acp.fs.declined", { path }));
       }
       const disk = await readTextFile(path);
       const after = keepLineEndings(disk?.text, params.content);
-      if (disk) await saveFile(path, after, disk.mtimeMs);
+      if (disk) await saveFile(path, after, disk.mtimeMs, disk.format);
       else {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, after, { flag: "wx" });

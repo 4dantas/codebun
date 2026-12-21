@@ -38,6 +38,7 @@ impl Render for Explorer {
             .size_full()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
             .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::rename_under_cursor))
             .on_drag_move::<Dragged>(cx.listener(|this, event: &DragMoveEvent<Dragged>, _, cx| {
                 if !event.bounds.contains(&event.event.position) && this.drop_target.take().is_some() {
                     cx.notify();

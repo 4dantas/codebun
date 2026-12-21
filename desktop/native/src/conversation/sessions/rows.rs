@@ -18,16 +18,20 @@ impl SessionsView {
             VirtualRow::SkeletonRow => self.render_skeleton_row(cx).into_any_element(),
             VirtualRow::ErrorRow(error) => self.render_error_row(error, cx).into_any_element(),
             VirtualRow::EmptyFiltered => self.render_empty_filtered(cx).into_any_element(),
-            VirtualRow::ShowMore { project_path, hidden, expanded } => {
-                self.render_show_more(project_path, hidden, expanded, cx).into_any_element()
+            VirtualRow::ShowMore { workspace_id, hidden, expanded } => {
+                self.render_show_more(workspace_id, hidden, expanded, cx).into_any_element()
             }
             VirtualRow::ProjectHint(text) => self.render_project_hint(text, cx).into_any_element(),
             VirtualRow::CurrentProject { name, path, summary } => self.render_current_project(name, path, summary, window, cx).into_any_element(),
             VirtualRow::ProjectFolder { project, summary } => {
                 self.render_project_header(&project, summary, window, cx).into_any_element()
             }
-            VirtualRow::ProjectSession { session, project } => self.render_project_session_row(&session, &project, cx).into_any_element(),
-            VirtualRow::ElsewhereSession(session) => self.render_elsewhere_row(&session, cx).into_any_element(),
+            VirtualRow::ListedSession { session, home } => self.render_listed_session_row(&session, &home, window, cx).into_any_element(),
+            VirtualRow::SectionHeader(section, state) => self.render_section_header(section, state, cx).into_any_element(),
+            VirtualRow::ElsewhereSession(session) => self.render_elsewhere_row(&session, window, cx).into_any_element(),
+            VirtualRow::GroupHeader { group_id, name, count, is_expanded } => {
+                self.render_group_header(group_id, name, count, is_expanded, cx).into_any_element()
+            }
             VirtualRow::UnlistedWorkspace(first) => self.render_unlisted_workspace(&first, cx).into_any_element(),
             VirtualRow::ArchivedProjectsToggle(count) => {
                 self.render_archived_projects_toggle(count, cx).into_any_element()
@@ -73,14 +77,19 @@ impl SessionsView {
             &row_key, &session, &open_focus, title, tooltip, displayed_time, theme, cx,
         );
         let actions = self.render_session_actions(&row_key, &session, &actions_focus, show_actions, theme, cx);
-        div().h(theme.control.sm + ROW_GAP).w_full().pb(ROW_GAP).pl(NESTED_ROW_INDENT).child(
+        let marks_star = session.starred && !show_actions;
+        let menu_target = SessionMenuTarget::current(&self.model, &session, &self.sidebar_snapshot.workspace_id, cx);
+        let indent = if self.is_listed_in_group(&row_key, &session, cx) { NESTED_ROW_INDENT + GROUPED_ROW_INDENT } else { NESTED_ROW_INDENT };
+        div().h(theme.control.sm + ROW_GAP).w_full().pb(ROW_GAP).pl(indent).child(
             render_session_row_frame(row_key, session.current, is_focused, theme, cx)
                 .child(open_button)
-                .child(actions),
+                .when(marks_star, |row| row.child(kit::icon(session_star_glyph(true), theme.icon.xs, theme.warning)))
+                .child(actions)
+                .context_menu(move |menu, window, cx| session_actions_menu(menu, &menu_target, window, cx)),
         )
     }
 
-    fn session_row_focus(&mut self, row_key: &SharedString, cx: &App) -> &SessionRowFocus {
+    pub(super) fn session_row_focus(&mut self, row_key: &SharedString, cx: &App) -> &SessionRowFocus {
         self
             .row_focus
             .entry(row_key.clone())
@@ -105,8 +114,7 @@ impl SessionsView {
         let disabled = self.is_busy() || held;
         let is_current = session.current;
         let open_id = session.id.clone();
-        let rename_id = session.id.clone();
-        let rename_title = session.title.clone();
+        let rename_target = SessionMenuTarget::current(&self.model, session, &self.sidebar_snapshot.workspace_id, cx);
         let rename_key = row_key.clone();
         let rename_input = self.render_rename_input(cx).filter(|_| self.is_renaming(row_key));
         let is_renaming = rename_input.is_some();
@@ -129,7 +137,7 @@ impl SessionsView {
             .when(!held && !is_renaming, |element| {
                 element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() >= 2 {
-                        this.start_rename(rename_key.clone(), rename_id.clone(), rename_title.clone(), window, cx);
+                        this.start_rename(rename_key.clone(), rename_target.clone(), window, cx);
                     } else if !is_current && !this.is_busy() {
                         this.run_act(
                             "sessionOpen",
@@ -380,27 +388,61 @@ impl SessionsView {
             .child(text)
     }
 
-    pub(super) fn shown_session_limit(&self, project_path: &Option<String>) -> usize {
-        self.shown_session_limits.get(project_path).copied().unwrap_or(RECENTS_SHOWN_BEFORE_SHOW_MORE)
+    fn is_listed_in_group(&self, row_key: &SharedString, session: &ResolvedSession, cx: &App) -> bool {
+        !row_key.starts_with(STARRED_ROW_PREFIX)
+            && self.current_groups(cx).iter().any(|group| session.folder.as_deref() == Some(group.id.as_str()))
     }
 
-    pub(super) fn show_more_row(&self, project_path: Option<String>, shown: usize, hidden: usize) -> Option<VirtualRow> {
-        let expanded = hidden == 0 && shown > RECENTS_SHOWN_BEFORE_SHOW_MORE && self.shown_session_limit(&project_path) > RECENTS_SHOWN_BEFORE_SHOW_MORE;
-        (hidden > 0 || expanded).then_some(VirtualRow::ShowMore { project_path, hidden, expanded })
+    fn render_group_header(&self, group_id: String, name: SharedString, count: usize, is_expanded: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = Theme::global(cx);
+        div()
+            .id(SharedString::from(format!("group:{group_id}")))
+            .group("sessions-disclosure")
+            .role(Role::Button)
+            .tab_index(0)
+            .focus_visible(|style| style.bg(theme.active))
+            .aria_label(format!("{name} ({count})"))
+            .aria_expanded(is_expanded)
+            .h(theme.control.sm)
+            .w_full()
+            .pl(NESTED_ROW_INDENT + px(8.0))
+            .pr(px(8.0))
+            .rounded(theme.radius)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .text_size(theme.text_xs.size)
+            .line_height(theme.text_xs.line)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted)
+            .hover(|style| style.text_color(theme.fg).bg(theme.hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group_id.clone(), cx)))
+            .child(disclosure_indicator(is_expanded, theme.subtle, theme))
+            .child(div().min_w_0().truncate().child(name))
+            .child(div().flex_shrink_0().text_color(theme.subtle).child(count.to_string()))
     }
 
-    fn show_more_sessions(&mut self, project_path: Option<String>, expanded: bool, cx: &mut Context<Self>) {
+    pub(super) fn shown_session_limit(&self, workspace_id: &str) -> usize {
+        self.shown_session_limits.get(workspace_id).copied().unwrap_or(RECENTS_SHOWN_BEFORE_SHOW_MORE)
+    }
+
+    pub(super) fn show_more_row(&self, workspace_id: &str, shown: usize, hidden: usize) -> Option<VirtualRow> {
+        let expanded = hidden == 0 && shown > RECENTS_SHOWN_BEFORE_SHOW_MORE && self.shown_session_limit(workspace_id) > RECENTS_SHOWN_BEFORE_SHOW_MORE;
+        (hidden > 0 || expanded).then(|| VirtualRow::ShowMore { workspace_id: workspace_id.to_owned(), hidden, expanded })
+    }
+
+    fn show_more_sessions(&mut self, workspace_id: String, expanded: bool, cx: &mut Context<Self>) {
         if expanded {
-            self.shown_session_limits.remove(&project_path);
+            self.shown_session_limits.remove(&workspace_id);
         } else {
-            let limit = self.shown_session_limit(&project_path) + RECENTS_SHOWN_BEFORE_SHOW_MORE;
-            self.shown_session_limits.insert(project_path, limit);
+            let limit = self.shown_session_limit(&workspace_id) + RECENTS_SHOWN_BEFORE_SHOW_MORE;
+            self.shown_session_limits.insert(workspace_id, limit);
         }
         self.rebuild_rows(cx);
         cx.notify();
     }
 
-    pub(super) fn render_show_more(&self, project_path: Option<String>, hidden: usize, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_show_more(&self, workspace_id: String, hidden: usize, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
         let locale = &self.sidebar_snapshot.locale;
         let text = if expanded {
@@ -409,7 +451,7 @@ impl SessionsView {
             format!("{} ({hidden})", pick(locale, "Mostrar mais", "Show more"))
         };
         div()
-            .id(SharedString::from(format!("recents-more:{}", project_path.as_deref().unwrap_or_default())))
+            .id(SharedString::from(format!("recents-more:{workspace_id}")))
             .group("sessions-disclosure")
             .role(Role::Button)
             .aria_label(text.clone())
@@ -426,7 +468,7 @@ impl SessionsView {
             .line_height(theme.text_xs.line)
             .text_color(theme.subtle)
             .hover(|style| style.text_color(theme.fg).bg(theme.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.show_more_sessions(project_path.clone(), expanded, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_more_sessions(workspace_id.clone(), expanded, cx)))
             .child(disclosure_indicator(expanded, theme.subtle, theme))
             .child(text)
     }
@@ -460,18 +502,7 @@ fn render_session_row_frame(
                 cx.notify();
             }
         }))
-        .when(is_current, |row| row.child(current_session_marker(theme)))
-}
-
-fn current_session_marker(theme: &Theme) -> Div {
-    div()
-        .absolute()
-        .left(px(2.0))
-        .top(px(6.0))
-        .bottom(px(6.0))
-        .w(px(2.0))
-        .rounded_full()
-        .bg(theme.accent)
+        .when(is_current, |row| row.child(kit::selection_marker(theme)))
 }
 
 pub(super) fn session_status_tooltip(session: &ResolvedSession, locale: &str, now_ms: i64) -> Option<String> {

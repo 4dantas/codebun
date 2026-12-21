@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::catalog::{self, Verb};
 use super::{ExtensionsScreen, run_host_command};
+use crate::design::i18n::pick;
 use crate::host::model::{Model, ModelEvent};
 
 const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -12,8 +13,15 @@ const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub(super) struct LanguageServers {
     pub listed: Vec<Value>,
+    pub(super) error: Option<String>,
     is_feature_on: Option<bool>,
     pending_load: Option<Task<()>>,
+}
+
+impl LanguageServers {
+    pub(super) fn is_loading(&self) -> bool {
+        self.pending_load.is_some() && self.listed.is_empty()
+    }
 }
 
 fn is_server_notice(event: &ModelEvent) -> bool {
@@ -37,13 +45,13 @@ impl ExtensionsScreen {
         if is_feature_on {
             self.reload_language_servers(Duration::ZERO, cx);
         } else {
-            self.language_servers.pending_load = None;
-            self.language_servers.listed.clear();
+            self.language_servers = LanguageServers { is_feature_on: Some(false), ..Default::default() };
             cx.notify();
         }
     }
 
     fn reload_language_servers(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.language_servers.error = None;
         self.language_servers.pending_load = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let Ok(answer) = this.update(cx, |this, cx| {
@@ -54,12 +62,21 @@ impl ExtensionsScreen {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| this.accept_language_servers(answer, cx));
         }));
+        if self.language_servers.is_loading() {
+            cx.notify();
+        }
     }
 
     fn accept_language_servers(&mut self, answer: Result<Value, String>, cx: &mut Context<Self>) {
-        if let Ok(Value::Array(servers)) = answer {
-            self.language_servers.listed = servers;
-        }
+        self.language_servers.pending_load = None;
+        self.language_servers.error = match answer {
+            Ok(Value::Array(servers)) => {
+                self.language_servers.listed = servers;
+                None
+            }
+            Ok(_) => Some(pick(&self.shown.locale, "Lista de servidores indisponível.", "Server list unavailable.").into()),
+            Err(error) => Some(error),
+        };
         if self.language_servers.listed.iter().any(|server| server["installing"] == true) {
             self.reload_language_servers(INSTALL_POLL_INTERVAL, cx);
         }

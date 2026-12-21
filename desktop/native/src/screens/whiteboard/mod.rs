@@ -53,7 +53,7 @@ fn board(model: &Entity<Model>, cx: &mut App) -> Entity<Whiteboard> {
                 cx.notify();
             }
         }).detach();
-        Whiteboard { model, board, board_changes, conversation, scenes: HashMap::new(), locale, status: None, attaching: false, drawings: speech::DrawingQueue::default() }
+        Whiteboard { model, board, board_changes, conversation, scenes: HashMap::new(), locale, status: None, attached_ids: Vec::new(), attaching: false, drawings: speech::DrawingQueue::default() }
     });
     cx.default_global::<Boards>().0.insert(key, (entity.clone(), false));
     entity
@@ -92,7 +92,15 @@ pub fn close_dock(model: &Entity<Model>, cx: &mut App) {
     set_docked(model, false, cx);
 }
 
-fn attach_to_draft(model: &Entity<Model>, conversation: String, png: Vec<u8>, drawing: String, cx: &mut App) -> Task<Result<(), String>> {
+pub fn forget_sent_attachments(model: &Entity<Model>, is_drafted: impl Fn(&str, &App) -> bool, cx: &mut App) {
+    let Some((whiteboard, _)) = cx.try_global::<Boards>().and_then(|boards| boards.0.get(&model.entity_id())).cloned() else { return };
+    let is_any_gone = !whiteboard.read(cx).attached_ids.iter().all(|id| is_drafted(id, cx));
+    if is_any_gone {
+        whiteboard.update(cx, Whiteboard::forget_sent_attachments);
+    }
+}
+
+fn attach_to_draft(model: &Entity<Model>, conversation: String, png: Vec<u8>, drawing: String, cx: &mut App) -> Task<Result<Vec<String>, String>> {
     let prefix = pick(model.read(cx).store.locale(), "quadro", "whiteboard");
     let name = format!("{prefix}-{}", chrono::Local::now().format("%Y-%m-%dT%H-%M-%S-%3f"));
     let attach_copy = |extension: &str, bytes: &[u8]| {
@@ -104,15 +112,23 @@ fn attach_to_draft(model: &Entity<Model>, conversation: String, png: Vec<u8>, dr
     let model = model.clone();
     cx.spawn(async move |cx| {
         let (image, drawing) = futures::try_join!(image, editable)?;
+        let ids = [&image, &drawing].iter().filter_map(|attachment| attachment["id"].as_str().map(str::to_owned)).collect();
         model.update(cx, |_, cx| cx.emit(ModelEvent::Other("agent:attachments".into(), json!({
             "conversationId": conversation, "attachments": [image, drawing],
         }))));
-        Ok(())
+        Ok(ids)
     })
 }
 
 pub fn file(path: PathBuf, model: Entity<Model>, _window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Board::open(path, model, cx)).into()
+}
+
+fn chosen_path<E: std::fmt::Display, C>(reply: Result<Result<Option<PathBuf>, E>, C>) -> Result<Option<PathBuf>, String> {
+    match reply {
+        Ok(picked) => picked.map_err(|error| error.to_string()),
+        Err(_) => Ok(None),
+    }
 }
 
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
@@ -129,7 +145,38 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_atomic;
+    use super::{chosen_path, write_atomic};
+
+    #[test]
+    fn a_failing_file_dialog_is_reported_and_cancelling_stays_silent() {
+        let failed: Result<Result<Option<std::path::PathBuf>, &str>, ()> = Ok(Err("no portal"));
+        assert_eq!(chosen_path(failed), Err("no portal".to_owned()));
+        assert_eq!(chosen_path::<&str, ()>(Ok(Ok(None))), Ok(None));
+        assert_eq!(chosen_path::<&str, ()>(Err(())), Ok(None));
+    }
+
+    #[test]
+    fn the_attached_notice_leaves_with_the_attachments() {
+        use super::*;
+        use crate::host::bridge::Bridge;
+        gpui_kit::platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), std::time::Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let whiteboard = board(&model, cx);
+            whiteboard.update(cx, |whiteboard, cx| {
+                whiteboard.show_status("attached".into(), cx);
+                whiteboard.attached_ids = vec!["a".into(), "b".into()];
+            });
+            forget_sent_attachments(&model, |_, _| true, cx);
+            assert!(whiteboard.read(cx).status.is_some());
+            forget_sent_attachments(&model, |id, _| id == "a", cx);
+            assert!(whiteboard.read(cx).status.is_none());
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 
     #[test]
     fn switching_conversations_restores_only_their_own_drawing() {
@@ -179,6 +226,7 @@ pub struct Whiteboard {
     scenes: HashMap<String, scene::Scene>,
     locale: String,
     status: Option<String>,
+    attached_ids: Vec<String>,
     attaching: bool,
     drawings: speech::DrawingQueue,
 }
@@ -198,6 +246,7 @@ impl Whiteboard {
         self.board_changes = cx.observe(&self.board, Whiteboard::drawing_updated);
         self.conversation = conversation;
         self.status = None;
+        self.attached_ids.clear();
         self.attaching = false;
         self.drawings = speech::DrawingQueue::default();
     }
@@ -224,19 +273,42 @@ impl Whiteboard {
         let locale = self.locale.clone();
         let board_id = self.board.entity_id();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(path))) = path.await else { return };
+            let path = match chosen_path(path.await) {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.board.entity_id() == board_id {
+                            this.show_status(error, cx);
+                        }
+                    });
+                    return;
+                }
+            };
             let target = path.clone();
             let written = cx.background_spawn(async move { write_atomic(&target, &json) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.board.entity_id() != board_id { return; }
-                this.status = Some(match written {
+                let message = match written {
                     Ok(()) => format!("{} {}.", pick(&locale, "Salvo em", "Saved to"), path.display()),
                     Err(error) => error.to_string(),
-                });
-                cx.notify();
+                };
+                this.show_status(message, cx);
             });
         })
         .detach();
+    }
+
+    fn show_status(&mut self, message: String, cx: &mut Context<Self>) {
+        self.status = Some(message);
+        self.attached_ids.clear();
+        cx.notify();
+    }
+
+    fn forget_sent_attachments(&mut self, cx: &mut Context<Self>) {
+        self.attached_ids.clear();
+        self.status = None;
+        cx.notify();
     }
 
     fn attach(&mut self, cx: &mut Context<Self>) {
@@ -261,11 +333,12 @@ impl Whiteboard {
                 if this.board.entity_id() != board_id { return; }
                 this.attaching = false;
                 match sent {
-                    Ok(()) => {
-                        this.status = Some(pick(&this.locale, "Quadro anexado ao rascunho", "Whiteboard attached to draft").into());
+                    Ok(ids) => {
+                        this.show_status(pick(&this.locale, "Quadro anexado ao rascunho", "Whiteboard attached to draft").into(), cx);
+                        this.attached_ids = ids;
                         if this.maximized(cx) { open_dock(&this.model, cx); }
                     }
-                    Err(error) => this.status = Some(error),
+                    Err(error) => this.show_status(error, cx),
                 }
                 cx.notify();
             });

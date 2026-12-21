@@ -19,25 +19,26 @@ export const voiceWorkerThreads = Math.max(
 
 interface VoiceCommandOptions {
   shell?: boolean;
+  timeoutMs?: number;
   started?: (child: ChildProcess) => void;
 }
 export const runVoiceCommand = (
   commandArguments: string[],
-  { shell = false, started }: VoiceCommandOptions = {},
+  { shell = false, started, timeoutMs }: VoiceCommandOptions = {},
 ) =>
   new Promise<string>((resolve, reject) => {
-    const processLabel = commandArguments[0]!.includes(
-      "sherpa-onnx-offline-tts",
-    )
-      ? "codebun-tts"
-      : commandArguments[0]!.includes("sherpa-onnx-offline")
-        ? "codebun-stt"
-        : "codebun-audio";
+    const processLabel =
+      commandArguments[0]!.includes("sherpa-onnx-offline-tts")
+        ? "codebun-tts"
+        : commandArguments[0]!.includes("sherpa-onnx-offline")
+          ? "codebun-stt"
+          : "codebun-audio";
     const command = shell
       ? { cmd: commandArguments, argv0: undefined }
       : namedTool(processLabel, commandArguments);
     const child = spawn(command.cmd[0]!, command.cmd.slice(1), {
       shell,
+      timeout: timeoutMs,
       argv0: command.argv0,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -64,6 +65,7 @@ interface VoiceWorker {
   pendingReplies: ReturnType<typeof Promise.withResolvers<string>>[];
   idleTimer?: ReturnType<typeof setTimeout>;
   isHeld?: boolean;
+  kokoroRoot?: string;
 }
 
 export interface AudioWorkers {

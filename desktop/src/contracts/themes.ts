@@ -1,5 +1,5 @@
 export type ThemeScheme = "dark" | "light";
-export type ThemeScope = "global" | "workspace";
+export type ThemeScope = "global" | "space";
 export type ThemeId =
   | "codebun"
   | "codebun-light"
@@ -18,6 +18,7 @@ export interface ThemeLocalizedText {
   en: string;
   es?: string;
   fr?: string;
+  de?: string;
 }
 
 export interface ThemeColors {
@@ -108,13 +109,14 @@ export interface ThemeDefinition {
 export interface ThemeSnapshot {
   active: ThemeId;
   global?: ThemeId;
-  workspace?: ThemeId;
+  space?: ThemeId;
   installed: ThemeId[];
 }
 
 export const defaultThemeId: ThemeId = "codebun";
 export const workspaceThemeKey = (workspaceId: string) =>
   `theme:workspace:${workspaceId}`;
+export const spaceThemeKey = (spaceId: string) => `theme:space:${spaceId}`;
 
 const codebunTheme: ThemeDefinition = {
   id: "codebun",
@@ -127,48 +129,49 @@ const codebunTheme: ThemeDefinition = {
     en: "CodeBun's default dark theme.",
     es: "Tema oscuro predeterminado de CodeBun.",
     fr: "Thème sombre par défaut de CodeBun.",
+    de: "Dunkles Standardtheme von CodeBun.",
   },
-  preview: ["#0b0f14", "#161c24", "#e4e8ee", "#f2f5f0", "#9aa4ae"],
+  preview: ["#08090a", "#101114", "#ece9e2", "#f5f3ee", "#a5a7ab"],
   colors: {
-    app: "#0b0f14",
-    surface: "#161c24",
-    raised: "#1c232d",
-    overlay: "#222a35",
-    hover: "#28313d",
-    active: "#303a47",
-    fg: "#f2f5f0",
-    muted: "#9aa4ae",
-    subtle: "#88929c",
-    disabled: "#5a6470",
-    "line-subtle": "#1f2630",
-    line: "#2a323d",
-    "line-strong": "#3e4856",
-    accent: "#e4e8ee",
+    app: "#08090a",
+    surface: "#101114",
+    raised: "#17181b",
+    overlay: "#1b1c20",
+    hover: "#212327",
+    active: "#2a2c31",
+    fg: "#f5f3ee",
+    muted: "#a5a7ab",
+    subtle: "#8b8d92",
+    disabled: "#5c5e63",
+    "line-subtle": "#1a1b1e",
+    line: "#26282c",
+    "line-strong": "#3b3d43",
+    accent: "#ece9e2",
     "accent-hover": "#ffffff",
-    "on-accent": "#0b0f14",
-    chrome: "#222832",
-    "chrome-line": "#697787",
-    teal: "#a7b1be",
+    "on-accent": "#08090a",
+    chrome: "#1d1f23",
+    "chrome-line": "#6f7279",
+    teal: "#b1b3b7",
     error: "#ff7a85",
     success: "#8fd694",
-    warning: "#ff9248",
+    warning: "#ffb627",
     info: "#7db8f7",
-    reasoning: "#a7b1be",
-    scrim: "rgb(4 6 9 / 0.66)",
+    reasoning: "#b1b3b7",
+    scrim: "rgb(0 0 0 / 0.7)",
   },
   syntax: {
     keyword: "#cf9fff",
     string: "#8fd694",
     string2: "#ffbc81",
     number: "#ffac87",
-    comment: "#929eaa",
+    comment: "#8f9197",
     type: "#7cdbce",
     definition: "#7db8f7",
-    variable: "#f2f5f0",
+    variable: "#f5f3ee",
     variable2: "#f4bd76",
     property: "#c3b2eb",
-    operator: "#b8c3ce",
-    punctuation: "#9aa4ae",
+    operator: "#bfc0c4",
+    punctuation: "#a5a7ab",
     deleted: "#ff7a85",
     invalid: "#ff7a85",
     link: "#7db8f7",
@@ -186,6 +189,7 @@ const codebunLightTheme: ThemeDefinition = {
     en: "CodeBun's default light theme with crisp neutral surfaces.",
     es: "Tema claro predeterminado de CodeBun con tonos neutros.",
     fr: "Thème clair par défaut de CodeBun aux tons neutres.",
+    de: "Helles Standardtheme von CodeBun mit klaren, neutralen Flächen.",
   },
   preview: ["#f5f7fa", "#ffffff", "#18181b", "#101828", "#475467"],
   colors: {
@@ -268,6 +272,7 @@ const githubLightTheme: ThemeDefinition = {
     en: "Crisp light IDE theme inspired by GitHub Light Default.",
     es: "Tema claro inspirado en GitHub Light Default.",
     fr: "Thème clair inspiré de GitHub Light Default.",
+    de: "Helles IDE-Theme nach dem Vorbild von GitHub Light Default.",
   },
   preview: ["#f6f8fa", "#ffffff", "#0969da", "#1f2328", "#cf222e"],
   colors: {
@@ -350,6 +355,7 @@ const solarizedLightTheme: ThemeDefinition = {
     en: "Warm Solarized light palette tuned for long daylight reading sessions.",
     es: "Paleta clara y cálida de Solarized para largas sesiones de lectura.",
     fr: "Palette claire et chaleureuse de Solarized pour les longues séances de lecture.",
+    de: "Warme, helle Solarized-Farben für längeres Lesen bei Tageslicht.",
   },
   preview: ["#fdf6e3", "#eee8d5", "#1b6ca8", "#2aa198", "#859900"],
   colors: {
@@ -432,6 +438,7 @@ const catppuccinLatteTheme: ThemeDefinition = {
     en: "Soothing pastel light theme from Catppuccin Latte.",
     es: "Tema claro en tonos pastel de Catppuccin Latte.",
     fr: "Thème clair aux tons pastel de Catppuccin Latte.",
+    de: "Helles Theme in sanften Pastellfarben von Catppuccin Latte.",
   },
   preview: ["#eff1f5", "#e6e9ef", "#1e66f5", "#8839ef", "#40a02b"],
   colors: {
@@ -514,6 +521,7 @@ const quietLightTheme: ThemeDefinition = {
     en: "Minimal daylight IDE theme with calm lavender and forest accents.",
     es: "Tema claro minimalista con detalles en lavanda y verde bosque.",
     fr: "Thème clair minimaliste aux accents lavande et vert forêt.",
+    de: "Schlichtes, helles IDE-Theme mit Akzenten in Lavendel und Waldgrün.",
   },
   preview: ["#f5f5f5", "#ffffff", "#7a3e9d", "#448c27", "#325cc0"],
   colors: {
@@ -596,6 +604,7 @@ const oneDarkTheme: ThemeDefinition = {
     en: "Classic Atom One Dark Pro palette across UI, editor and terminal.",
     es: "Paleta clásica de Atom One Dark Pro para la interfaz, el editor y la terminal.",
     fr: "Palette classique d’Atom One Dark Pro pour l’interface, l’éditeur et le terminal.",
+    de: "Klassische Farben von Atom One Dark Pro für Oberfläche, Editor und Terminal.",
   },
   preview: ["#21252b", "#282c34", "#61afef", "#c678dd", "#98c379"],
   colors: {
@@ -678,6 +687,7 @@ const tokyoNightTheme: ThemeDefinition = {
     en: "Tokyo Night dark indigo theme inspired by downtown Tokyo at night.",
     es: "Tema índigo oscuro de Tokyo Night inspirado en el centro de Tokio de noche.",
     fr: "Thème indigo sombre de Tokyo Night inspiré du centre de Tokyo la nuit.",
+    de: "Dunkles Tokyo-Night-Theme in Indigo, inspiriert vom nächtlichen Zentrum Tokios.",
   },
   preview: ["#16161e", "#1a1b26", "#7aa2f7", "#bb9af7", "#9ece6a"],
   colors: {
@@ -760,6 +770,7 @@ const catppuccinMochaTheme: ThemeDefinition = {
     en: "Warm pastel dark theme from Catppuccin Mocha.",
     es: "Tema oscuro en tonos pastel cálidos de Catppuccin Mocha.",
     fr: "Thème sombre aux tons pastel chauds de Catppuccin Mocha.",
+    de: "Dunkles Theme in warmen Pastellfarben von Catppuccin Mocha.",
   },
   preview: ["#181825", "#1e1e2e", "#89b4fa", "#cba6f7", "#a6e3a1"],
   colors: {
@@ -842,6 +853,7 @@ const githubDarkTheme: ThemeDefinition = {
     en: "Balanced dark IDE theme inspired by GitHub Dark Default.",
     es: "Tema oscuro inspirado en GitHub Dark Default.",
     fr: "Thème sombre inspiré de GitHub Dark Default.",
+    de: "Ausgewogenes dunkles IDE-Theme nach dem Vorbild von GitHub Dark Default.",
   },
   preview: ["#0d1117", "#161b22", "#58a6ff", "#e6edf3", "#ff7b72"],
   colors: {
@@ -926,6 +938,7 @@ const draculaTheme: ThemeDefinition = {
     en: "Dracula dark theme for the interface, editor and terminal.",
     es: "Tema oscuro Dracula para la interfaz, el editor y la terminal.",
     fr: "Thème sombre Dracula pour l’interface, l’éditeur et le terminal.",
+    de: "Dunkles Dracula-Theme für Oberfläche, Editor und Terminal.",
   },
   preview: ["#282a36", "#bd93f9", "#ff79c6", "#50fa7b", "#8be9fd"],
   colors: {

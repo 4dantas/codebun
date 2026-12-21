@@ -4,6 +4,7 @@ import { Button } from "../design/Button";
 import { useT } from "../i18n";
 import type { CodeBlock } from "./text-blocks";
 import { Diagram, Formula } from "./rich-visuals";
+import { copyText } from "./clipboard";
 import styles from "./rich.module.css";
 
 type JsonValue =
@@ -90,46 +91,6 @@ function JsonBranch({
   );
 }
 
-function copyWithSelection(code: string) {
-  const previousFocus = document.activeElement;
-  const selection = window.getSelection();
-  const previousRanges = selection
-    ? Array.from({ length: selection.rangeCount }, (_, index) =>
-        selection.getRangeAt(index),
-      )
-    : [];
-  const field = document.createElement("textarea");
-  field.className = styles.clipboard!;
-  field.value = code;
-  field.readOnly = true;
-  document.body.append(field);
-  try {
-    field.focus({ preventScroll: true });
-    field.select();
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    field.remove();
-    if (previousFocus instanceof HTMLElement)
-      previousFocus.focus({ preventScroll: true });
-    if (selection && previousRanges.length) {
-      selection.removeAllRanges();
-      for (const range of previousRanges) selection.addRange(range);
-    }
-  }
-}
-
-async function copyCode(code: string) {
-  if (!navigator.clipboard?.writeText) return copyWithSelection(code);
-  try {
-    await navigator.clipboard.writeText(code);
-    return true;
-  } catch {
-    return copyWithSelection(code);
-  }
-}
-
 function JsonExplorer({ entry }: { entry: JsonContainer }) {
   const t = useT();
   const [query, setQuery] = useState("");
@@ -207,7 +168,7 @@ export function RichCode({
             size="sm"
             variant="ghost"
             onClick={async () =>
-              setStatus({ code, copied: await copyCode(code) })
+              setStatus({ code, copied: await copyText(code) })
             }
           >
             {t("rich.copyCode")}

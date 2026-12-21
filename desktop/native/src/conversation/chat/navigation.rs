@@ -10,7 +10,7 @@ fn message_anchors(blocks: &[Block]) -> Vec<i64> {
 
 fn adjacent_message(anchors: &[i64], current: Option<i64>, forward: bool) -> Option<i64> {
     if forward {
-        anchors.iter().copied().find(|id| current.is_none_or(|current| *id > current))
+        anchors.iter().copied().find(|id| current.is_some_and(|current| *id > current))
     } else {
         anchors.iter().copied().rev().find(|id| current.is_none_or(|current| *id < current))
     }
@@ -38,6 +38,7 @@ mod tests {
     fn navigation_skips_tool_rows_and_does_not_wrap() {
         let anchors = [3, 9, 11];
         assert_eq!(adjacent_message(&anchors, None, false), Some(11));
+        assert_eq!(adjacent_message(&anchors, None, true), None);
         assert_eq!(adjacent_message(&anchors, Some(9), false), Some(3));
         assert_eq!(adjacent_message(&anchors, Some(3), true), Some(9));
         assert_eq!(adjacent_message(&anchors, Some(11), true), None);

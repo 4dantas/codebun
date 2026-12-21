@@ -97,38 +97,36 @@ export function callPending(coordinator: VoiceHandoffsContext): boolean {
   return !!coordinator.attendant?.inbox.length;
 }
 
+export function requestCallEnd(coordinator: VoiceHandoffsContext, actorId: string) {
+  const actor = coordinator.requireActor(actorId);
+  if (actor !== coordinator.attendant || actor.sideQuestion)
+    throw new Error(t("call.onlyAttendant"));
+  if (!actor.spokenTurn || actor.state !== "running")
+    throw new Error(t("control.unknownOperation"));
+  actor.spokenTurn.shouldEndCall = true;
+  return { endingAfterReply: true };
+}
+
 export async function callTurn(
   coordinator: VoiceHandoffsContext,
   heard: string,
-): Promise<string> {
+): Promise<{ answer: string; shouldEndCall: boolean }> {
   const actor = coordinator.attendant;
   if (!actor?.session) throw new Error(t("call.ended"));
   if (actor.busy) throw new Error(t("core.agentBusy"));
-  let answer = "";
-  const run = (async () => {
+  const turn = (async () => {
     try {
+      if (actor.session?.isExecutionCurrent?.() === false) {
+        const { model, effort } = actor.metrics ?? {};
+        await actor.session.close();
+        if (coordinator.attendant !== actor) throw new Error(t("call.ended"));
+        await coordinator.open(actor, "plan", model, undefined, { effort });
+      }
       coordinator.resetTurn(actor);
       actor.state = "running";
-      if (heard) coordinator.log(actor, heard, "user");
-      const replyAfterRow = lastRow(coordinator);
-      const questionCountBeforeTurn = actor.forwardedQuestionCount ?? 0;
-      if (actor.sideQuestion) await coordinator.flush();
-      const turnResult = await coordinator.runActorTurn(
-        actor,
-        [
-          actor.sideQuestion ? coordinator.context(actor) : "",
-          actor.inbox.splice(0).join("\n"),
-          heard ||
-            "(The person said nothing new: tell them what arrived above, in one sentence.)",
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-      );
-      if (coordinator.attendant !== actor || actor.state === "cancelling") return;
-      await coordinator.flush();
-      if (turnResult.status === "cancelled") return;
-      answer = recordCallAnswer(coordinator, actor, replyAfterRow, questionCountBeforeTurn, turnResult.text);
+      return await answerCall(coordinator, actor, heard);
     } finally {
+      actor.spokenTurn = undefined;
       actor.busy = undefined;
       if (coordinator.attendant === actor) {
         await coordinator.flush();
@@ -140,19 +138,41 @@ export async function callTurn(
       }
     }
   })();
-  actor.busy = run.catch(() => {});
-  await run;
-  return answer;
+  actor.busy = turn.then(() => {}, () => {});
+  return turn;
+}
+
+async function answerCall(coordinator: VoiceHandoffsContext, actor: Actor, heard: string) {
+  if (heard) coordinator.log(actor, heard, "user");
+  const beforeTurn = {
+    row: lastRow(coordinator),
+    forwardedQuestions: actor.forwardedQuestionCount ?? 0,
+  };
+  if (actor.sideQuestion) await coordinator.flush();
+  else if (heard.trim()) actor.spokenTurn = { shouldEndCall: false };
+  const prompt = [
+    actor.sideQuestion ? coordinator.context(actor) : "",
+    actor.inbox.splice(0).join("\n"),
+    heard || "(The person said nothing new: tell them what arrived above, in one sentence.)",
+  ].filter(Boolean).join("\n\n");
+  const turn = await coordinator.runActorTurn(actor, prompt);
+  if (coordinator.attendant !== actor || actor.state === "cancelling")
+    return { answer: "", shouldEndCall: false };
+  await coordinator.flush();
+  if (turn.status === "cancelled") return { answer: "", shouldEndCall: false };
+  return {
+    answer: recordCallAnswer(coordinator, actor, beforeTurn, turn.text),
+    shouldEndCall: actor.spokenTurn?.shouldEndCall ?? false,
+  };
 }
 
 function recordCallAnswer(
   coordinator: VoiceHandoffsContext,
   actor: Actor,
-  replyAfterRow: number,
-  questionCountBeforeTurn: number,
+  beforeTurn: { row: number; forwardedQuestions: number },
   replyText: string,
 ): string {
-  const replies = assistantReplies(coordinator, actor, replyAfterRow);
+  const replies = assistantReplies(coordinator, actor, beforeTurn.row);
   if (!replies.length && replyText.trim()) {
     coordinator.store.addMessage(
       coordinator.conversation.id,
@@ -164,11 +184,11 @@ function recordCallAnswer(
     );
     replies.push(replyText.trim());
   }
-  if ((actor.forwardedQuestionCount ?? 0) === questionCountBeforeTurn)
+  if ((actor.forwardedQuestionCount ?? 0) === beforeTurn.forwardedQuestions)
     return replies.at(-1) ?? "";
   return (
-    assistantReplies(coordinator, actor, lastHandoffRow(coordinator)).at(-1) ??
-    handOffPhrasing(coordinator, actor)
+    assistantReplies(coordinator, actor, Math.max(beforeTurn.row, lastHandoffRow(coordinator))).at(-1) ??
+    (actor.spokenTurn?.shouldEndCall ? "" : handOffPhrasing(coordinator, actor))
   );
 }
 

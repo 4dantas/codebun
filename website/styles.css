@@ -1,5 +1,5 @@
-@font-face { font-family: "DM Sans"; src: url("assets/dm-sans.woff2") format("woff2"); font-weight: 100 1000; font-display: swap; }
-@font-face { font-family: "DM Mono"; src: url("assets/dm-mono.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("/assets/dm-sans.woff2") format("woff2"); font-weight: 100 1000; font-display: swap; }
+@font-face { font-family: "DM Mono"; src: url("/assets/dm-mono.woff2") format("woff2"); font-display: swap; }
 :root {
   --background: #000; --app: #08090a; --panel: #101114; --panel-raised: #17181b; --text: #f5f3ee; --muted: #a5a7ab; --line: #ffffff1c;
   --amber: #ffb627; --ember: #ff6a1a; --rust: #b8380f; --green: #8fd694;
@@ -56,8 +56,8 @@ nav a:hover { color: var(--amber); }
 .links { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke: #ffb627c7; stroke-width: 1.75; stroke-dasharray: 2 7; stroke-linecap: round; }
 .links .pulse { stroke: var(--amber); stroke-width: 2.5; stroke-dasharray: .14 2; stroke-dashoffset: .14; }
 .mascot-stage { position: relative; aspect-ratio: 1.35; }
-.mascot-stage::before { content: ""; position: absolute; inset: 0; background: center / 78% no-repeat url("assets/mascot-poster.webp"); }
-.mascot-stage.is-turning-poster::before { background: 0 0 / calc(var(--poster-frames) * 100%) 100% no-repeat url("assets/mascot-turns.webp"); background-position-x: calc(var(--poster-frame) / (var(--poster-frames) - 1) * 100%); }
+.mascot-stage::before { content: ""; position: absolute; inset: 0; background: center / 78% no-repeat url("/assets/mascot-poster.webp"); }
+.mascot-stage.is-turning-poster::before { background: 0 0 / calc(var(--poster-frames) * 100%) 100% no-repeat url("/assets/mascot-turns.webp"); background-position-x: calc(var(--poster-frame) / (var(--poster-frames) - 1) * 100%); }
 .mascot-stage.is-rendered::before { display: none; }
 .mascot-stage canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; opacity: 0; }
 .mascot-stage.is-rendered canvas { opacity: 1; }
@@ -71,7 +71,7 @@ nav a:hover { color: var(--amber); }
 .agent-card:nth-child(1) { left: 0; top: 2%; } .agent-card:nth-child(2) { left: 5%; top: 51%; }
 .agent-card:nth-child(3) { right: 0; top: 2%; } .agent-card:nth-child(4) { right: 5%; top: 51%; }
 .agent-avatar { position: relative; width: 28px; height: 28px; border-radius: 50%; background: var(--doodle-background); }
-.agent-avatar::before { content: ""; position: absolute; inset: 11%; background: var(--doodle-position) / 200% 200% url("assets/agent-doodles.webp"); }
+.agent-avatar::before { content: ""; position: absolute; inset: 11%; background: var(--doodle-position) / 200% 200% url("/assets/agent-doodles.webp"); }
 .agent-avatar .logo { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; padding: 3px; border-radius: 50%; background: var(--panel); } .agent-avatar .logo-mono { background: #efeeeb; }
 .laptop { --doodle-background: #dce8d8; --doodle-position: 0 0; } .bulb { --doodle-background: #fbe59a; --doodle-position: 100% 0; }
 .wrench { --doodle-background: #a5e8d8; --doodle-position: 0 100%; } .rocket { --doodle-background: #e4def3; --doodle-position: 100% 100%; }
@@ -163,12 +163,31 @@ nav a:hover { color: var(--amber); }
 .closing-copy p { color: var(--muted); margin-block: 14px 26px; } .closing h2 { font-size: clamp(2.2rem, 4.6vw, 4.1rem); }
 .snippet { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 100%; margin-top: 30px; padding: 8px 8px 8px 20px; border-radius: 16px; background: #000; box-shadow: inset 0 0 0 1px var(--line); }
 .snippet code { overflow-x: auto; white-space: nowrap; font-size: .83rem; letter-spacing: -.01em; scrollbar-width: none; } .snippet b { color: var(--amber); font-weight: 400; }
+.installer { margin-top: 28px; }
+.installer [hidden] { display: none; }
+.installer fieldset { display: flex; flex-wrap: wrap; gap: 6px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.installer label { position: relative; cursor: pointer; }
+.installer input { position: absolute; opacity: 0; inset: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+.installer label span { display: block; background: #232327; border-radius: 12px; font-size: .91rem; padding: 11px 14px; }
+.installer input:checked + span { background: #382819; color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
+.installer input:focus-visible + span { outline: 2px solid var(--amber); outline-offset: 3px; }
+.installer p { margin-block: 14px; overflow-wrap: anywhere; }
+.installer code { font-size: .84rem; }
+.installer strong { color: var(--text); }
+.installer .snippet { margin-top: 12px; }
+.installer .actions { margin-top: 16px; }
+.installer .button { max-width: 100%; white-space: normal; text-align: center; }
+.installer .download { margin-top: 6px; }
+@media (max-width: 560px) {
+  .installer fieldset:not([hidden]) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .installer label span { display: grid; place-items: center; text-align: center; font-size: .82rem; padding: 8px 4px; height: 100%; min-height: 44px; }
+}
 .snippet .icon:last-child, .snippet .is-copied .icon:first-child { display: none; } .snippet .is-copied .icon:last-child { display: block; color: var(--green); }
 .snippet button { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border: 0; border-radius: 11px; background: var(--panel-raised); cursor: pointer; }
 
 footer { overflow: hidden; } .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 32px; padding-block: 12px 40px; color: var(--muted); } .foot nav { display: flex; flex-wrap: wrap; gap: 4px 28px; } .foot nav a { padding-block: 0; }
 .stack { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
-.wordmark { width: min(1280px, 100% - var(--gutter) * 2); margin: 0 auto 32px; }
+.wordmark { width: 132px; margin: 0 auto 32px; }
 
 @media (max-width: 1080px) {
   .agent-card { width: 236px; } .agent-card strong { overflow: hidden; text-overflow: ellipsis; } .agent-card small { display: none; } .agent-card:nth-child(2) { left: 0; } .agent-card:nth-child(4) { right: 0; }
@@ -187,7 +206,7 @@ footer { overflow: hidden; } .foot { display: flex; flex-wrap: wrap; justify-con
 @media (max-width: 620px) {
   h1 { font-size: clamp(1.8rem, 9.6vw, 3rem); } h2 { font-size: clamp(1.75rem, 8.8vw, 2.6rem); }
   .statement h2 { font-size: clamp(1.6rem, 8.2vw, 2.8rem); }
-  .tile-worktrees .notch { display: none; } .tile-board img { padding-bottom: 72px; }
+  .tile-board img { padding-bottom: 72px; }
   .tile { padding: 24px; } .tile-worktrees, .tile-board { grid-template-columns: minmax(0, 1fr); } .tile-worktrees { padding-bottom: 0; } .tile-worktrees > div { padding-bottom: 0; } .tile-worktrees img { border-radius: 16px 16px 0 0; }
   .tile-phone, .tile-voice, .tile-modes { grid-column: span 12; }
   .tile-board { padding: 0; gap: 0; } .tile-board > div { padding: 24px 24px 18px; } .tile-review img { width: calc(100% + 24px); height: 110px; object-fit: cover; object-position: left top; }
@@ -199,3 +218,18 @@ footer { overflow: hidden; } .foot { display: flex; flex-wrap: wrap; justify-con
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .marquee ul { animation: none; } .marquee { overflow-x: auto; } }
 
 .not-found { padding-block: 20svh; } .not-found .actions { margin-top: 28px; }
+
+.nav-actions { display: flex; gap: 12px; align-items: center; }
+.nav-actions button { display: none; }
+.navbar a[aria-current] { color: var(--amber); }
+@media (max-width: 820px) {
+  .nav-actions button { display: block; color: var(--text); background: none; border: 0; min-height: 44px; cursor: pointer; }
+  .navbar.expanded, .navbar.expanded nav { background: var(--app); }
+  .navbar.expanded nav { display: grid; gap: 0; position: absolute; inset: 100% 0 auto; padding: 0 var(--gutter) 18px; border-bottom: 1px solid var(--line); }
+  .navbar.expanded nav a { padding: 12px 0; }
+}
+@media (max-width: 380px) { .nav-actions a { display: none; } }
+
+.explore { margin-bottom: 32px; }
+.tile h3 a::after { position: absolute; inset: 0; content: ""; }
+.tile h3 a:hover { color: var(--amber); }

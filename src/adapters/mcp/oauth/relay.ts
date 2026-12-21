@@ -1,7 +1,7 @@
 import { CODEBUN_VERSION } from "../../../domain/version";
 import { auth, UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -9,6 +9,7 @@ import {
   McpError,
   ResultSchema,
   type JSONRPCRequest,
+  type Result,
 } from "@modelcontextprotocol/sdk/types.js";
 import { InvalidClientError, InvalidGrantError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { ManagedMcp } from "../../../domain/mcp-registry";
@@ -24,6 +25,7 @@ const RELAY_REDIRECT_URL = "http://127.0.0.1/callback";
 
 class OAuthUpstream {
   private client?: Promise<Client>;
+  private preparingCredentials?: Promise<void>;
 
   constructor(
     private readonly server: ManagedMcp,
@@ -34,15 +36,34 @@ class OAuthUpstream {
 
   async forward(request: JSONRPCRequest) {
     try {
-      await this.reloadStoredCredentials();
-      await this.refreshIfExpiring();
-      const client = await this.connectedClient();
-      return await client.request({ method: request.method, params: request.params }, ResultSchema);
+      await this.prepareCredentials();
+      return await this.sendRequest(request, true);
     } catch (error) {
       if (!isSignInFailure(error)) throw error;
       this.reset();
-      throw new McpError(ErrorCode.InvalidRequest, t("mcp.signInRequired", { name: this.server.name }));
+      throw new McpError(ErrorCode.InvalidRequest, t("mcp.signInRequired", { name: this.server.name }), { needsSignIn: true });
     }
+  }
+
+  private async sendRequest(request: JSONRPCRequest, canReconnect: boolean): Promise<Result> {
+    const connection = this.connectedClient();
+    const client = await connection;
+    const sessionId = client.transport?.sessionId;
+    try {
+      return await client.request({ method: request.method, params: request.params }, ResultSchema);
+    } catch (error) {
+      if (!sessionId || !(error instanceof StreamableHTTPError) || error.code !== 404) throw error;
+      if (this.client === connection) this.reset();
+      if (!canReconnect) throw error;
+      return this.sendRequest(request, false);
+    }
+  }
+
+  private prepareCredentials() {
+    this.preparingCredentials ??= this.reloadStoredCredentials()
+      .then(() => this.refreshIfExpiring())
+      .finally(() => { this.preparingCredentials = undefined; });
+    return this.preparingCredentials;
   }
 
   private async reloadStoredCredentials() {
@@ -54,19 +75,21 @@ class OAuthUpstream {
 
   private async refreshIfExpiring() {
     const { accessToken, refreshToken, expiresAt } = this.provider.credentials;
-    if (!accessToken && !refreshToken) throw new McpSignInRequiredError(this.server.name);
-    const isExpiring = !accessToken || (!!expiresAt && Number(expiresAt) - Date.now() < REFRESH_MARGIN_MS);
-    if (!isExpiring) return;
+    const remaining = expiresAt ? Number(expiresAt) - Date.now() : Infinity;
+    if (accessToken && remaining > (refreshToken ? REFRESH_MARGIN_MS : 0)) return;
     if (!refreshToken) throw new McpSignInRequiredError(this.server.name);
     await auth(this.provider, { serverUrl: this.url, fetchFn: credentialFetch });
   }
 
   private connectedClient() {
-    this.client ??= this.connect().catch((error) => {
-      this.client = undefined;
-      throw error;
-    });
-    return this.client;
+    if (this.client) return this.client;
+    const connection = this.connect();
+    this.client = connection;
+    const forget = () => {
+      if (this.client === connection) this.client = undefined;
+    };
+    void connection.then((client) => { client.onclose = forget; }, forget);
+    return connection;
   }
 
   private async connect() {
@@ -76,8 +99,13 @@ class OAuthUpstream {
       fetch: credentialFetch,
       ...(Object.keys(this.headers).length ? { requestInit: { headers: this.headers } } : {}),
     });
-    await client.connect(transport);
-    return client;
+    try {
+      await client.connect(transport);
+      return client;
+    } catch (error) {
+      await client.close().catch(() => {});
+      throw error;
+    }
   }
 
   private reset() {
@@ -128,6 +156,7 @@ export async function startMcpRelay(serverName: string | undefined) {
   const server = await createMcpRelay(serverName);
   await server.connect(new StdioServerTransport());
   const shutDown = () => void server.close().finally(() => process.exit(0));
+  process.stdin.once("end", shutDown);
   process.once("SIGINT", shutDown);
   process.once("SIGTERM", shutDown);
 }

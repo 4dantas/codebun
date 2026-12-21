@@ -1,7 +1,14 @@
 use super::btw::side_quote;
-use super::{escape_command, read_cards};
+use super::{BarsView, escape_command, read_cards};
+use crate::design::theme::Theme;
+use crate::host::bridge::Bridge;
+use crate::host::model::Model;
 use crate::host::store::Store;
+use crate::shell::dialogs::questions;
+use gpui_kit::component::Root;
+use gpui_kit::{AppContext as _, Empty, WindowOptions, platform};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 fn store(snapshot: Value) -> Store {
     Store {
@@ -67,4 +74,52 @@ fn side_answers_become_individually_removable_text_attachments() {
     assert_eq!(quote["kind"], "text");
     assert_eq!(quote["text"], "Excerpt from message 42:\n> first\n> \n> last");
     assert_ne!(quote["id"], side_quote(42, "again", "en")["attachments"][0]["id"]);
+}
+
+#[test]
+fn a_card_answer_survives_until_the_host_accepts_it() {
+    platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        gpui_kit::init(cx);
+        Theme::default().install(cx);
+        let (bridge, requests) = Bridge::record_requests();
+        let host = bridge.clone();
+        let (_events, inbound) = futures::channel::mpsc::unbounded();
+        let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+        let (window, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let empty = cx.new(|_| Empty);
+            cx.new(|cx| Root::new(empty, window, cx))
+        })
+        .unwrap();
+        let bars = window.update(cx, |_, window, cx| cx.new(|cx| BarsView::new(model.clone(), window, cx))).unwrap();
+        let draft_of = |cx: &mut gpui_kit::App| questions::saved("req", cx).map(|draft| draft.typed().to_owned());
+        let send = {
+            let bars = bars.clone();
+            move |cx: &mut gpui_kit::App| {
+                window
+                    .update(cx, |_, window, cx| {
+                        bars.update(cx, |bars, cx| bars.send_answer("req", json!({"allow":true}), window, cx));
+                    })
+                    .unwrap();
+            }
+        };
+        questions::edit("req", &json!([{"question":"Why?"}]), cx, |draft| draft.type_answer("because".into()));
+        send(cx);
+        assert_eq!(draft_of(cx).as_deref(), Some("because"));
+        cx.spawn(async move |cx| {
+            let pause = Duration::from_millis(50);
+            host.reply_to_test_request(&requests, "answerPermission", json!({"error":"refused"}));
+            cx.background_executor().timer(pause).await;
+            cx.update(|cx| {
+                assert_eq!(draft_of(cx).as_deref(), Some("because"));
+                send(cx);
+            });
+            host.reply_to_test_request(&requests, "answerPermission", json!({"result":true}));
+            cx.background_executor().timer(pause).await;
+            cx.update(|cx| {
+                assert_eq!(draft_of(cx), None);
+                cx.quit();
+            });
+        })
+        .detach();
+    });
 }

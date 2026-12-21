@@ -7,6 +7,7 @@ mod round;
 mod tab;
 
 pub use dialog::open;
+pub(super) use patch::unified;
 pub(super) use dialog::open_here;
 pub(super) use overlay::overlay;
 pub(super) use round::watch;
@@ -139,7 +140,7 @@ Binary files a/img.png and b/img.png differ
         let replay_answers = json!({"answers": {
             "fileRead": {"size": after.len(), "mtimeMs": 1, "binary": false, "truncated": false, "text": after},
             "checkpointList": [{"ref": "refs/codebun/checkpoints/c1/3", "number": 3, "rootId": "r", "rootName": "r", "createdAt": "2026-12-03T10:00:00Z"}],
-            "checkpointReview": {"patch": patch, "truncated": false},
+            "checkpointReview": {"patch": patch, "truncated": false, "latin1Paths": ["a.txt"]},
             "fileSave": 2,
         }});
         let path = "/nowhere/a.txt".to_owned();
@@ -185,6 +186,7 @@ Binary files a/img.png and b/img.png differ
                     assert_eq!(editor.read(cx).value().as_ref(), "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nEIGHT\nnine\n");
                     assert!(!tab.read(cx).dirty, "a clean tab is saved after the undo");
                     assert_eq!(tab.read(cx).review.hunks.len(), 1);
+                    assert!(tab.read(cx).saves_in_latin1(), "undoing restores the encoding from before the round");
                     window
                         .update(cx, |_, window, cx| {
                             editor.update(cx, |editor, cx| {

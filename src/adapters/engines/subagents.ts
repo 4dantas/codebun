@@ -1,4 +1,5 @@
 import { describeClaudeTool, describeCodexItem } from "./tool-activity";
+import type { ClaudeSubagentInbox } from "./claude-subagent-inbox";
 import type { ToolActivity } from "./tool-activity";
 import type { EngineEvent, NativeAgentState } from "../../domain/types";
 
@@ -39,6 +40,10 @@ function claudeSubagentTracker(emit: Emit) {
     subagent.detail = detail;
     emit({ type: "subagent", id, title: "", state: "running", detail });
   };
+  const reply = (id: string, text: string) => {
+    if (live.has(id) && text.trim())
+      emit({ type: "subagent", id, title: "", state: "running", reply: text });
+  };
   const end = (id: string, state: NativeAgentState, detail?: unknown) => {
     if (!live.delete(id)) return;
     emit({
@@ -47,6 +52,7 @@ function claudeSubagentTracker(emit: Emit) {
       title: "",
       state,
       detail: toSingleLine(detail),
+      reply: typeof detail === "string" && state === "completed" ? detail : undefined,
     });
   };
   const moveToBackground = (id: string, background: boolean) => {
@@ -61,7 +67,7 @@ function claudeSubagentTracker(emit: Emit) {
       background: subagent.background,
     });
   };
-  return { live, start, progress, end, moveToBackground };
+  return { live, start, progress, reply, end, moveToBackground };
 }
 
 type ClaudeTracker = ReturnType<typeof claudeSubagentTracker>;
@@ -69,6 +75,7 @@ type ClaudeTracker = ReturnType<typeof claudeSubagentTracker>;
 function trackAssistantTools(tracker: ClaudeTracker, message: any) {
   const parent = message.parent_tool_use_id;
   for (const block of message.message?.content ?? []) {
+    if (parent && block.type === "text") tracker.reply(parent, block.text);
     if (block.type !== "tool_use") continue;
     if (block.name === "Agent" || block.name === "Task")
       tracker.start(
@@ -115,12 +122,13 @@ function trackTaskPatch(tracker: ClaudeTracker, id: string, patch: any) {
   else if (patch.status === "killed") tracker.end(id, "cancelled", patch.error);
 }
 
-function claudeTaskTracker(tracker: ClaudeTracker) {
+function claudeTaskTracker(tracker: ClaudeTracker, inbox?: ClaudeSubagentInbox) {
   const subagentByTask = new Map<string, string>();
   const startTask = (message: any) => {
     if (!isLocalAgentTask(tracker, message)) return;
     const id = message.tool_use_id ?? message.task_id;
     subagentByTask.set(message.task_id, id);
+    if (message.task_id) inbox?.register(id, message.task_id);
     tracker.start(
       id,
       message.subagent_type,
@@ -154,9 +162,9 @@ function claudeTaskTracker(tracker: ClaudeTracker) {
   };
 }
 
-export function claudeSubagents(emit: Emit) {
+export function claudeSubagents(emit: Emit, inbox?: ClaudeSubagentInbox) {
   const tracker = claudeSubagentTracker(emit);
-  const trackTask = claudeTaskTracker(tracker);
+  const trackTask = claudeTaskTracker(tracker, inbox);
   return (message: any) => {
     if (message?.type === "assistant") trackAssistantTools(tracker, message);
     else if (
@@ -166,7 +174,10 @@ export function claudeSubagents(emit: Emit) {
       trackForegroundResults(tracker, message.message.content);
     else if (message?.type === "result") {
       for (const [id, subagent] of tracker.live)
-        if (!subagent.background) tracker.live.delete(id);
+        if (!subagent.background) {
+          tracker.live.delete(id);
+          inbox?.finish(id);
+        }
     } else if (message?.type === "system") trackTask(message);
   };
 }
@@ -204,10 +215,9 @@ export function codexSubagents(emit: Emit) {
   const update = (
     id: string,
     state: NativeAgentState,
-    title?: string,
-    detail?: string,
-    name?: string,
+    fields: { title?: string; detail?: string; name?: string; reply?: string } = {},
   ) => {
+    const { title, detail, name, reply } = fields;
     const previousState = lastReported.get(id)?.split("\n")[0];
     if (state === "cancelled" && previousState && previousState !== "running")
       return;
@@ -218,6 +228,7 @@ export function codexSubagents(emit: Emit) {
       type: "subagent",
       id,
       name,
+      reply,
       title: title ?? "",
       state,
       detail,
@@ -231,42 +242,33 @@ export function codexSubagents(emit: Emit) {
     ])) {
       const state = collabAgentState(item, id);
       if (!state) continue;
-      update(
-        id,
-        state,
-        item.tool === "spawnAgent" ? toSingleLine(item.prompt) : undefined,
-        toSingleLine(item.agentsStates?.[id]?.message),
-      );
+      const message = item.agentsStates?.[id]?.message;
+      update(id, state, {
+        title: item.tool === "spawnAgent" ? toSingleLine(item.prompt) : undefined,
+        detail: toSingleLine(message),
+        reply: state === "completed" && typeof message === "string" ? message : undefined,
+      });
     }
   };
   return {
     item(item: any) {
       if (item?.type === "subAgentActivity" && item.agentThreadId)
-        return update(
-          item.agentThreadId,
-          codexActivityState(item.kind),
-          undefined,
-          undefined,
-          toSingleLine(
-            String(item.agentPath ?? "")
-              .split("/")
-              .at(-1),
-          ),
-        );
+        return update(item.agentThreadId, codexActivityState(item.kind), {
+          name: toSingleLine(String(item.agentPath ?? "").split("/").at(-1)),
+        });
       if (item?.type === "collabAgentToolCall") trackCollabCall(item);
     },
     thread(id: string, method: string, params: any) {
       if (!lastReported.has(id)) return;
       if (method === "item/started") {
         const detail = describeActivity(describeCodexItem(params.item));
-        if (detail) update(id, "running", undefined, detail);
+        if (detail) update(id, "running", { detail });
+      } else if (method === "item/completed" && params.item?.type === "agentMessage" && params.item.text) {
+        emit({ type: "subagent", id, title: "", state: "running", reply: params.item.text });
       } else if (method === "turn/completed")
-        update(
-          id,
-          turnEndState(params.turn?.status),
-          undefined,
-          toSingleLine(params.turn?.error?.message),
-        );
+        update(id, turnEndState(params.turn?.status), {
+          detail: toSingleLine(params.turn?.error?.message),
+        });
     },
   };
 }

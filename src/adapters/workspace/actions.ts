@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { t } from "../../i18n/core";
 
 export const ACTIONS_FILE = ".codebun/actions.json";
 
@@ -18,26 +19,34 @@ export const validName = (name: string) =>
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(t("actions.invalidJson"));
+  }
+}
+
 export async function readActions(folder: string): Promise<ProjectActions> {
   const file = Bun.file(join(folder, ACTIONS_FILE));
   if (!(await file.exists())) return { actions: [], runOnWorktreeCreate: [], runOnFinish: [] };
-  if (file.size > 1_000_000) throw new Error("file too large");
+  if (file.size > 1_000_000) throw new Error(t("project.commands.fileTooLarge"));
   return parseActions(await file.text());
 }
 
 export function parseActions(text: string): ProjectActions {
-  const actionManifest: unknown = JSON.parse(text);
-  if (!isObject(actionManifest)) throw new Error("expected a JSON object");
+  const actionManifest = parseJson(text);
+  if (!isObject(actionManifest)) throw new Error(t("actions.notObject"));
   const declaredActions = actionManifest.actions ?? {};
-  if (!isObject(declaredActions)) throw new Error("actions: expected an object");
+  if (!isObject(declaredActions)) throw new Error(t("actions.listNotObject"));
   const actionsByName = new Map<string, Action>();
   for (const [name, actionDefinition] of Object.entries(declaredActions)) {
-    if (!validName(name)) throw new Error(`actions: invalid name ${JSON.stringify(name)}`);
+    if (!validName(name)) throw new Error(t("actions.invalidName", { name: JSON.stringify(name) }));
     const { command, description } = isObject(actionDefinition) ? actionDefinition : ({} as Record<string, unknown>);
     const argv =
       typeof command === "string" ? (command.trim() ? ["sh", "-c", command] : []) : command;
     if (!Array.isArray(argv) || !argv.every((part) => typeof part === "string") || !argv[0]?.trim())
-      throw new Error(`actions.${name}: command must be a non-empty string or array of strings`);
+      throw new Error(t("actions.invalidCommand", { name }));
     actionsByName.set(name, {
       name,
       command: argv,
@@ -51,10 +60,10 @@ export function parseActions(text: string): ProjectActions {
   }
   const readActionList = (key: "runOnWorktreeCreate" | "runOnFinish") => {
     const names = actionManifest[key] ?? [];
-    if (!Array.isArray(names)) throw new Error(`${key}: expected an array of action names`);
+    if (!Array.isArray(names)) throw new Error(t("actions.notNameList", { key }));
     return names.map((name) => {
       const action = actionsByName.get(name);
-      if (!action) throw new Error(`${key}: unknown action ${JSON.stringify(name)}`);
+      if (!action) throw new Error(t("actions.unknownAction", { key, name: JSON.stringify(name) }));
       return action;
     });
   };

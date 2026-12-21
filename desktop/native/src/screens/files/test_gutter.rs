@@ -14,7 +14,7 @@ use super::ui::{button, Tone as ButtonTone};
 use crate::design::i18n::pick;
 use super::model::{is_inside, relative};
 use super::runnables::{Runnable, runnables};
-use super::test_outcome::{Outcome, TestRuns, Tone, look_of, outcome_of_run, tooltip_text};
+use super::test_outcome::{Outcome, TestRuns, Tone, look_of, outcome_of_reply, tooltip_text};
 use crate::design::kit;
 use crate::design::theme::Theme;
 use crate::host::model::Model;
@@ -190,19 +190,15 @@ impl TestGutter {
         let input = json!({ "mode": "single", "rootId": root_id, "file": relative(&self.path, &folder), "testName": found.name });
         let request = self.model.read(cx).call("plugin", json!({ "id": "tests", "name": "run", "input": input }), cx);
         let (path, started) = (self.path.clone(), Instant::now());
-        cx.spawn(async move |_, cx| {
-            let reply = request.await;
-            let elapsed = started.elapsed();
-            cx.update(|cx| {
-                let outcome = match reply {
-                    Ok(state) => {
-                        let result = &state["result"];
-                        outcome_of_run(result["code"].as_i64().unwrap_or(1), result["output"].as_str().unwrap_or_default(), elapsed)
-                    }
-                    Err(message) => Outcome::Failed { elapsed, excerpt: message },
-                };
+        cx.spawn_in(window, async move |_, cx| {
+            let outcome = outcome_of_reply(request.await, started.elapsed());
+            cx.update(|window, cx| {
+                if let Outcome::NotRun { reason } = &outcome {
+                    window.push_notification(Notification::error(reason.clone()), cx);
+                }
                 cx.global_mut::<TestRuns>().finish(&path, &found.name, run, outcome);
-            });
+            })
+            .ok();
         })
         .detach();
     }

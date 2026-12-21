@@ -253,6 +253,7 @@ function promoteCandidate(
     event: { from: previous.engine, to: engine, generation: candidate.generation },
   });
   candidate.inbox.push(...previous.inbox);
+  candidate.pendingReports = previous.pendingReports;
   coordinator.actors.delete(previous.id);
   coordinator.main = candidate;
   coordinator.conversation = conversation;

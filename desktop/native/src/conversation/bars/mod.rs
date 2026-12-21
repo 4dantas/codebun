@@ -16,8 +16,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use crate::conversation::chat::markdown::MarkdownView;
 use crate::conversation::composer::Composer;
 use crate::host::model::{Model, ModelEvent};
+use crate::shell::dialogs::questions::Drafts;
 use crate::shell::{active_tasks, watch};
 use crate::host::store::Store;
 use crate::design::theme::Theme;
@@ -92,15 +94,10 @@ fn escape_command(store: &Store, composer_empty: bool) -> Option<&'static str> {
     (composer_empty && stoppable).then_some("stopSessionWork")
 }
 
-#[derive(Default)]
-struct Question {
-    index: usize,
-    selected: Vec<String>,
-    answers: serde_json::Map<String, Value>,
-    typed: Option<String>,
-    input: Option<Entity<InputState>>,
-    typing: Option<Subscription>,
-    has_text: bool,
+struct AnswerField {
+    step: usize,
+    input: Entity<InputState>,
+    _typing: Subscription,
 }
 
 pub struct BarsView {
@@ -109,9 +106,11 @@ pub struct BarsView {
     cards: Cards,
     rendered_conversation: String,
     folded: HashSet<String>,
-    questions: HashMap<String, Question>,
+    answer_fields: HashMap<String, AnswerField>,
+    answering: HashSet<String>,
+    plan_summary: Option<(String, Entity<MarkdownView>)>,
     deferred: HashMap<String, Vec<Value>>,
-    _subs: [Subscription; 2],
+    _subs: [Subscription; 3],
 }
 impl BarsView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -139,9 +138,11 @@ impl BarsView {
             cards: initial_cards,
             rendered_conversation: String::new(),
             folded: Default::default(),
-            questions: Default::default(),
+            answer_fields: Default::default(),
+            answering: Default::default(),
+            plan_summary: None,
             deferred: Default::default(),
-            _subs: [cards_sub, changes],
+            _subs: [cards_sub, changes, cx.observe_global::<Drafts>(|_, cx| cx.notify())],
         }
     }
 
@@ -237,7 +238,8 @@ impl BarsView {
         if self.rendered_conversation != self.cards.conversation {
             self.rendered_conversation.clone_from(&self.cards.conversation);
             self.folded.clear();
-            self.questions.clear();
+            self.answer_fields.clear();
+            self.plan_summary = None;
         }
     }
 
@@ -262,7 +264,7 @@ impl BarsView {
             );
         }
         let mut approval_seen = false;
-        self.questions
+        self.answer_fields
             .retain(|id, _| items_of(&self.cards.permissions).iter().any(|request| request["id"] == id.as_str()));
         for request in items_of(&self.cards.permissions.clone()) {
             let primary = !approval_seen && items_of(&request["questions"]).is_empty();

@@ -50,7 +50,14 @@ const fr: Record<keyof typeof pt, string> = {
     "Les liens symboliques ne peuvent pas être copiés. Sélectionnez le fichier ou le dossier d'origine.",
   special: "Seuls les fichiers et dossiers réguliers peuvent être copiés.",
 };
-const messages = { pt, en, es, fr };
+const de: Record<keyof typeof pt, string> = {
+  outside: "Wähle Dateien und ein Ziel innerhalb der verfügbaren Projektordner aus.",
+  recursive: "Ein Ordner kann nicht in sich selbst kopiert werden.",
+  exists: "Das Ziel existiert bereits. Es wurde nichts ersetzt.",
+  symlink: "Symbolische Links können nicht kopiert werden. Wähle die ursprüngliche Datei oder den ursprünglichen Ordner aus.",
+  special: "Nur reguläre Dateien und Ordner können kopiert werden.",
+};
+const messages = { pt, en, es, fr, de };
 const fail = (key: keyof typeof pt): never => {
   throw new Error(messages[coreLocale()][key]);
 };

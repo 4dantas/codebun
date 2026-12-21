@@ -112,7 +112,10 @@ impl Composer {
         if updates.is_empty() || self.view.root_id.is_empty() {
             return;
         }
-        let payload = encode_updates(&self.view.root_id, updates);
+        let mut payload = encode_updates(&self.view.root_id, updates);
+        if !self.view.space_id.is_empty() {
+            payload["spaceId"] = Value::String(self.view.space_id.clone());
+        }
         self.model.read(cx).call("recordPromptLearning", payload, cx).detach();
     }
 

@@ -1,8 +1,12 @@
+import { acknowledgeTaskReport, getReportPage, reportPreview } from "../../application/task-reports";
+import { parseBrowserAction } from "./live-browser";
 import { isAbsolute, resolve } from "node:path";
 import { memoryRequest } from "./memory";
+import { isMachineOperation, runMachineOperation } from "./machines";
 import { t } from "../../i18n/core";
 import type { Coordinator } from "../../application/coordinator";
 import { isEngine, terminalStates, type Task } from "../../domain/types";
+import { isRemoteDirectory } from "../../domain/execution-settings";
 import { agentName } from "../../domain/agent-identity";
 import { proposeModelProfile } from "../../application/model-profiles";
 import { activeManagedSkills, readManagedSkill } from "./registry";
@@ -20,6 +24,9 @@ function taskView(task: Task) {
     nativeId,
     generation,
     dispatched,
+    recoveryId,
+    recoveryTarget,
+    recoveryDigest,
     changeSet,
     review,
     result,
@@ -51,7 +58,8 @@ function assertPrincipal(
   messageKey:
     | "control.goalReadPrincipal"
     | "control.goalUpdatePrincipal"
-    | "models.principalOnly",
+    | "models.principalOnly"
+    | "execution.sshPrincipalOnly",
 ) {
   if (core.actor(actorId) !== core.main) throw new Error(t(messageKey));
 }
@@ -62,18 +70,61 @@ function updateGoal(core: Coordinator, actorId: string, params: any) {
     throw new Error(t("control.goalStatusInvalid"));
   if (typeof params.evidence !== "string" || !params.evidence.trim())
     throw new Error(t("control.goalEvidenceRequired"));
+  if (params.status === "complete") return core.verifyAndCompleteGoal(actorId, params.evidence);
   return core.updateGoal(actorId, params.status, params.evidence);
+}
+
+function spawnSshTask(core: Coordinator, actorId: string, params: any) {
+  assertPrincipal(core, actorId, "execution.sshPrincipalOnly");
+  if (!isRemoteDirectory(params.directory))
+    throw new Error(t("execution.sshDirectory"));
+  const machine = core.machines
+    ?.list()
+    .find((candidate) => candidate.id === params.machine_id);
+  if (!machine) throw new Error(t("execution.unknownMachine"));
+  if (machine.kind !== "ssh" || !machine.directAllowed)
+    throw new Error(t("execution.sshTaskUnavailable"));
+  return core.spawn(
+    actorId,
+    {
+      name: params.name,
+      engine: core.main.engine,
+      prompt: params.prompt,
+      editing: params.editing,
+      isolated: true,
+      fresh: true,
+      timeoutMs: params.timeout_ms,
+      dependsOn: params.depends_on,
+      requiresApplied: params.requires_applied,
+      priority: params.priority,
+      retryOf: params.retry_of,
+    },
+    { executionTarget: machine.id, sshDirectory: params.directory },
+  );
 }
 
 async function spawnAgent(core: Coordinator, actorId: string, params: any) {
   if (params.engine && !isEngine(params.engine))
     throw new Error(t("control.invalidAgent"));
-  const task = await core.spawn(actorId, {
+  if (params.directory !== undefined && (params.context_task_ids !== undefined || params.write_paths !== undefined))
+    throw new Error(t("mcp.invalidToolInput"));
+  const task = params.directory !== undefined
+    ? await spawnSshTask(core, actorId, params)
+    : await spawnDelegate(core, actorId, params);
+  const {recoveryId, recoveryTarget, recoveryDigest, ...created} = task;
+  return { ...created, prompt: undefined };
+}
+
+function spawnDelegate(core: Coordinator, actorId: string, params: any) {
+  return core.spawn(actorId, {
     name: params.name,
     engine: params.engine,
     prompt: params.prompt,
     rootId: params.root_id,
     editing: params.editing,
+    isolated: params.isolated,
+    machineId: params.machine_id,
+    requirements: params.requires,
     fresh: params.fresh,
     model: params.model,
     effort: params.effort,
@@ -84,10 +135,14 @@ async function spawnAgent(core: Coordinator, actorId: string, params: any) {
     avoid: Array.isArray(params.avoid)
       ? params.avoid.filter(isEngine)
       : undefined,
+    writePaths: params.write_paths,
+    contextTaskIds: params.context_task_ids,
+    dependsOn: params.depends_on,
+    requiresApplied: params.requires_applied,
+    priority: params.priority,
     retryOf: params.retry_of,
     group: params.group,
   });
-  return { ...task, prompt: undefined };
 }
 
 function listedTask(task: Task) {
@@ -159,6 +214,8 @@ function showInPanel(core: Coordinator, actorId: string, target: { url?: string;
     conversationId: core.conversation.id,
     ...(target.url ? { url: target.url } : { path, line: target.line }),
   });
+  if (core.editor?.isConversationOpen() === false)
+    return { shown: false, reason: t("control.panelNotOpen") };
   return { shown: true };
 }
 
@@ -198,11 +255,15 @@ export async function runControlOperation(
   method: string,
   params: any,
 ) {
+  if (isMachineOperation(method))
+    return runMachineOperation(core, actorId, method, params);
   switch (method) {
     case "remember":
     case "recall":
     case "forget":
       return memoryRequest(core, actorId, method, params);
+    case "end_call":
+      return core.requestCallEnd(actorId);
     case "ask_principal":
       return core.askPrincipal(actorId, params.message);
     case "ask_delegate":
@@ -244,13 +305,17 @@ export async function runControlOperation(
       return listAgents(core, actorId, params.group);
     case "send_message":
       return core.message(actorId, params.target, params.message);
-    case "wait_agent":
-      return taskView(
-        await core.waitTask(actorId, params.task_id, params.timeout_ms),
-      );
+    case "wait_agent": {
+      const task = await core.waitTask(actorId, params.task_id, params.timeout_ms);
+      acknowledgeTaskReport(core.actor(actorId), task);
+      const view = taskView(task);
+      if (params.preview && view.result) view.result = reportPreview(view.result);
+      return view;
+    }
     case "interrupt_agent":
       return interruptAgent(core, actorId, params.task_id);
     case "get_context":
+      if (params.task_id !== undefined) return getReportPage(core, actorId, params);
       return {
         text: core.context(core.actor(actorId), params.after_message_id ?? params.after_id ?? 0),
         roots: core.conversation.workspace.folders,
@@ -264,6 +329,12 @@ export async function runControlOperation(
         ...(await core.apply(actorId, params.task_id, params.revision)),
         patch: undefined,
       };
+    case "live_browser": {
+      const task = core.actor(actorId).task;
+      if (!core.taskBrowsers || !task || task.id !== actorId)
+        throw new Error(t("control.browserUnavailable"));
+      return core.taskBrowsers.perform(task.id, parseBrowserAction(params));
+    }
     case "show_in_panel":
       return showInPanel(core, actorId, params);
     case "draw_on_whiteboard":

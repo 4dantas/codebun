@@ -1,0 +1,42 @@
+---
+import { site } from "../locales/en/site";
+const links = ["#product", "features/", "#how", "#questions"];
+---
+<header class="navbar"><div class="wrap">
+  <a href={site.home} aria-label="CodeBun"><img class="brand" src="/assets/codebun-logo.svg" alt="" width="132" height="26" /></a>
+  <nav id="navigation" aria-label={site.main}>
+    {links.map((link, index) => <a href={site.home + link} aria-current={Astro.url.pathname === site.home + link ? "page" : undefined}>{site.navigation[index]}</a>)}
+  </nav>
+  <div class="nav-actions">
+    <a class="button small" href="https://github.com/4dantas/codebun">GitHub <svg class="icon" aria-hidden="true"><use href="#icon-ArrowUpRight"/></svg></a>
+    <button aria-controls="navigation" aria-expanded="false">{site.menu}</button>
+  </div>
+</div></header>
+<script>
+  const navbar = document.querySelector<HTMLElement>(".navbar")!;
+  const menu = navbar.querySelector("button")!;
+  const scrollThreshold = 24;
+  function updateBackground() {
+    navbar.classList.toggle("is-scrolled", scrollY > scrollThreshold);
+  }
+  function setMenuOpen(isOpen: boolean) {
+    menu.setAttribute("aria-expanded", String(isOpen));
+    navbar.classList.toggle("expanded", isOpen);
+    if (isOpen) navbar.querySelector<HTMLAnchorElement>("nav a")?.focus();
+  }
+  menu.addEventListener("click", () => setMenuOpen(!navbar.classList.contains("expanded")));
+  document.addEventListener("click", event => {
+    if (!menu.contains(event.target as Node)) setMenuOpen(false);
+  });
+  navbar.addEventListener("focusout", event => {
+    if (!navbar.contains(event.relatedTarget as Node | null)) setMenuOpen(false);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && navbar.classList.contains("expanded")) {
+      setMenuOpen(false);
+      menu.focus();
+    }
+  });
+  addEventListener("scroll", updateBackground, { passive: true });
+  updateBackground();
+</script>

@@ -1,6 +1,7 @@
 import { t } from "../../i18n/core";
 import type { EventSink, SessionOptions } from "../../domain/types";
 import { acpFiles } from "./acp-fs";
+import { canAskAntigravityQuestions, elicitAntigravityQuestions, parseJoinedLabels } from "./acp-questions";
 import { elicitMcp } from "./codex-elicitation";
 import type { AcpSessionState } from "./acp-state";
 import type { AcpAgent } from "./acp";
@@ -10,24 +11,6 @@ const cancelledOutcome = () => ({ outcome: { outcome: "cancelled" } });
 const selectedOutcome = (optionId: unknown) => ({
   outcome: { outcome: "selected", optionId },
 });
-
-function parseJoinedLabels(joined: string, options: any[]) {
-  const longestLabelFirst = [...options].sort(
-    (a: any, b: any) => String(b.label).length - String(a.label).length,
-  );
-  const selectedOptionIds: string[] = [];
-  let remaining = joined;
-  while (remaining) {
-    const match = longestLabelFirst.find(
-      (option: any) =>
-        remaining === option.label || remaining.startsWith(`${option.label}, `),
-    );
-    if (!match) break;
-    selectedOptionIds.push(match.id);
-    remaining = remaining.slice(String(match.label).length + 2);
-  }
-  return selectedOptionIds;
-}
 
 function matchAnsweredChoice(choices: any[], given: unknown) {
   return (
@@ -40,6 +23,18 @@ function matchAnsweredChoice(choices: any[], given: unknown) {
     choices.find((choice) => choice.kind === "allow_always") ||
     choices.find((choice) => !String(choice.kind || "").startsWith("reject"))
   );
+}
+
+function operationText(field: unknown) {
+  return typeof field === "string" && field.trim() ? field : undefined;
+}
+
+function permissionOperation(params: any) {
+  const input = params.toolCall?.rawInput;
+  const command = operationText(input?.command) ?? operationText(params.command);
+  const directory = operationText(input?.cwd) ?? operationText(input?.directory) ?? operationText(params.cwd);
+  const scope = operationText(params.scope) ?? operationText(input?.scope);
+  if (command || directory || scope) return { command, directory, scope };
 }
 
 async function requestPermission(
@@ -56,11 +51,12 @@ async function requestPermission(
   if (automaticApproval && !hasRealQuestions)
     return selectedOutcome(automaticApproval.optionId);
   if (!hasRealQuestions && !choices.length) return cancelledOutcome();
-  const title = String(params.title || agentName);
+  const title = String(params.title || params.toolCall?.title || agentName);
   const answer = await sink.ask({
     id: String(params.id || params.toolCallId || "permission"),
     title,
     detail: String(params.description || params.message || ""),
+    operation: permissionOperation(params),
     questions: hasRealQuestions
       ? params.questions
       : [
@@ -105,7 +101,7 @@ async function askCursorQuestion(
         selectedOptionIds: parseJoinedLabels(
           answer.answers?.[String(question.prompt)] ?? answer.text ?? "",
           question.options || [],
-        ),
+        ).selectedOptionIds,
       })),
     },
   };
@@ -153,6 +149,10 @@ export function acpRequestHandler(
         params,
         acpState.id || String(params?.sessionId ?? ""),
       );
+    if (engine === "antigravity" && method === "elicitation/create")
+      return canAskAntigravityQuestions(options)
+        ? elicitAntigravityQuestions(params, sink, agentName)
+        : { action: "decline" };
     if (
       method === "elicitation/create" ||
       method === "session/elicit" ||

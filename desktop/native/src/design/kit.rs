@@ -215,44 +215,92 @@ pub(crate) fn selection_marker(theme: &Theme) -> Div {
     div().absolute().left(px(2.)).top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(theme.accent)
 }
 
+const BADGE_ICON_SPACING: Pixels = px(4.);
+const BADGE_TINT: f32 = 0.15;
+const BADGE_MINIMUM_CONTRAST: f32 = 4.5;
+const BADGE_COLOR_STEPS: u8 = 20;
+
+fn relative_luminance(color: Hsla) -> f32 {
+    let color = color.to_rgb();
+    let linear = |channel: f32| if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+fn contrast_ratio(first: Hsla, second: Hsla) -> f32 {
+    let (first, second) = (relative_luminance(first), relative_luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+fn badge_ink(color: Hsla, background: Hsla, theme: &Theme) -> Hsla {
+    let painted_background = theme.surface.blend(background);
+    if contrast_ratio(color, painted_background) >= BADGE_MINIMUM_CONTRAST {
+        return color;
+    }
+    (1..=BADGE_COLOR_STEPS)
+        .map(|step| color.blend(theme.fg.opacity(f32::from(step) / f32::from(BADGE_COLOR_STEPS))))
+        .find(|ink| contrast_ratio(*ink, painted_background) >= BADGE_MINIMUM_CONTRAST)
+        .unwrap_or(theme.fg)
+}
+
+pub(crate) fn badge(text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
+    let background = if color == theme.muted { theme.raised } else { color.opacity(BADGE_TINT) };
+    badge_pill(badge_ink(color, background, theme), background, theme)
+        .line_height(theme.text_xs.line)
+        .child(text.into())
+}
+
+pub(crate) fn icon_badge(icon_name: &str, text: impl Into<SharedString>, color: Hsla, theme: &Theme) -> Div {
+    let background = if color == theme.muted { theme.raised } else { color.opacity(BADGE_TINT) };
+    let ink = badge_ink(color, background, theme);
+    badge_pill(ink, background, theme)
+        .flex()
+        .items_center()
+        .gap(BADGE_ICON_SPACING)
+        .line_height(theme.text_xs.line)
+        .child(icon(icon_name, theme.icon.xs, ink))
+        .child(text.into())
+}
+
 pub(crate) fn badge_pill(foreground: Hsla, background: Hsla, theme: &Theme) -> Div {
     div()
         .flex_shrink_0()
         .px(BADGE_HORIZONTAL_PADDING)
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .bg(background)
         .text_color(foreground)
         .text_size(theme.text_xs.size)
 }
 
-pub(crate) fn segmented_track(background: Hsla) -> Div {
-    div().flex().flex_shrink_0().gap(SEGMENTED_TRACK_SPACING).p(SEGMENTED_TRACK_SPACING).rounded_full().bg(background)
+pub(crate) fn segmented_track(background: Hsla, theme: &Theme) -> Div {
+    div().flex().flex_shrink_0().gap(SEGMENTED_TRACK_SPACING).p(SEGMENTED_TRACK_SPACING).rounded(theme.radius_pill).bg(background)
 }
 
 pub(crate) fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label.into()).small()
+    Button::new(id).label(label.into()).small().h_8().px_3()
 }
 
 const SEGMENT_HORIZONTAL_PADDING: Pixels = px(10.);
 
-pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
+pub(crate) fn segmented<T: Copy + PartialEq + 'static, Label: Clone + Into<SharedString>>(
     id: &'static str,
-    options: &[(T, &'static str)],
+    options: &[(T, Label)],
     selected: Option<T>,
     theme: &Theme,
     on_pick: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let items = options.iter().enumerate().map(|(index, &(option, label))| {
+    let items = options.iter().enumerate().map(|(index, (option, label))| {
+        let option = *option;
+        let label: SharedString = label.clone().into();
         let is_selected = selected == Some(option);
         let on_pick = on_pick.clone();
         let hover = theme.fg;
-        focusable_choice(div().id((id, index)), label, is_selected, theme)
+        focusable_choice(div().id((id, index)), label.clone(), is_selected, theme)
             .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .h(theme.control.xs - SEGMENTED_TRACK_SPACING)
             .px(SEGMENT_HORIZONTAL_PADDING)
             .flex()
             .items_center()
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .cursor_pointer()
             .map(|this| match is_selected {
                 true => this.bg(theme.active).text_color(theme.fg),
@@ -261,7 +309,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
             .on_click(move |_, window, cx| on_pick(option, window, cx))
             .child(label)
     });
-    segmented_track(theme.hover).children(items)
+    segmented_track(theme.hover, theme).children(items)
 }
 
 pub(crate) fn file_icon(file_name: &str, icon_size: impl Into<Pixels>, theme: &Theme) -> Glyph {
@@ -308,7 +356,7 @@ mod shared_widget_tests {
     #[test]
     fn badge_keeps_padding_corners_and_ink() {
         let theme = Theme::default();
-        let mut expected = div().flex_shrink_0().rounded_full().px(px(6.))
+        let mut expected = div().flex_shrink_0().rounded(theme.radius_pill).px(px(6.))
             .bg(theme.accent.opacity(0.14)).text_color(theme.accent).text_size(theme.text_xs.size);
         assert_eq!(badge_pill(theme.accent, theme.accent.opacity(0.14), &theme).style(), expected.style());
     }
@@ -317,8 +365,8 @@ mod shared_widget_tests {
     fn segmented_track_keeps_spacing_and_each_background() {
         let theme = Theme::default();
         for background in [theme.raised, theme.hover] {
-            let mut expected = div().flex().flex_shrink_0().gap(px(2.)).p(px(2.)).rounded_full().bg(background);
-            assert_eq!(segmented_track(background).style(), expected.style());
+            let mut expected = div().flex().flex_shrink_0().gap(px(2.)).p(px(2.)).rounded(theme.radius_pill).bg(background);
+            assert_eq!(segmented_track(background, &theme).style(), expected.style());
         }
     }
 
@@ -333,6 +381,23 @@ mod shared_widget_tests {
             .items_center().gap(px(8.)).border_b_1().border_color(theme.line_subtle);
         for count in [None, Some(2)] {
             assert_eq!(panel_header("Project", count, &theme).style(), expected_header.style());
+        }
+    }
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::{BADGE_MINIMUM_CONTRAST, BADGE_TINT, Theme, badge_ink, contrast_ratio};
+    use gpui_kit::{Hsla, black, rgb, white};
+
+    #[test]
+    fn pale_badge_ink_reaches_the_minimum_contrast_on_its_tinted_surface() {
+        let theme = Theme { surface: white(), fg: black(), ..Theme::default() };
+        for color in [Hsla::from(rgb(0xd2630c)), Hsla::from(rgb(0x2d8a22))] {
+            let background = color.opacity(BADGE_TINT);
+            let surface = theme.surface.blend(background);
+            assert!(contrast_ratio(color, surface) < BADGE_MINIMUM_CONTRAST);
+            assert!(contrast_ratio(badge_ink(color, background, &theme), surface) >= BADGE_MINIMUM_CONTRAST);
         }
     }
 }

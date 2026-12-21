@@ -11,6 +11,7 @@ export function readingPrompt(report: Report, language: Locale) {
     request: report.request,
     durationMs: report.numbers.durationMs,
     turns: report.numbers.turns,
+    orchestration: report.numbers.orchestration,
     delegates: report.numbers.delegates.map(
       ({ name, engine, state, outcome }) => ({ name, engine, state, outcome }),
     ),

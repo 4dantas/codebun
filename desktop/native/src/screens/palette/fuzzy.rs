@@ -16,7 +16,11 @@ pub enum Query<'a> {
     Line(&'a str),
 }
 
-pub fn parse(query: &str) -> Query<'_> {
+pub fn read_query(query: &str, is_literal: bool) -> Query<'_> {
+    if is_literal { Query::Search(None, query.trim()) } else { parse(query) }
+}
+
+fn parse(query: &str) -> Query<'_> {
     let typed = query.trim();
     if typed.starts_with('/') {
         return Query::Slash(typed);

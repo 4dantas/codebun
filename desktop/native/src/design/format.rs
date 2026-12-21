@@ -11,6 +11,9 @@ pub(crate) fn date_time_in(date: &chrono::NaiveDateTime, locale: &str) -> String
     use chrono::{Datelike as _, Timelike as _};
     let (year, month, day) = (date.year(), date.month0() as usize, date.day());
     let (hour, minute) = (date.hour(), date.minute());
+    if locale == "de" {
+        return format!("{day:02}.{:02}.{year}, {hour:02}:{minute:02}", month + 1);
+    }
     if matches!(locale, "es" | "fr") {
         return format!("{day:02}/{:02}/{year} {hour:02}:{minute:02}", month + 1);
     }
@@ -26,7 +29,7 @@ pub(crate) fn date_time_in(date: &chrono::NaiveDateTime, locale: &str) -> String
 
 pub fn separators(locale: &str) -> (char, char) {
     match locale {
-        "pt" | "es" => ('.', ','),
+        "pt" | "es" | "de" => ('.', ','),
         "fr" => ('\u{202f}', ','),
         _ => (',', '.'),
     }
@@ -61,7 +64,7 @@ pub fn usd(value: f64, locale: &str, max_fraction_digits: usize) -> String {
     let amount = number(value, locale, 2, max_fraction_digits);
     match locale {
         "pt" => format!("US$\u{a0}{amount}"),
-        "es" => format!("{amount}\u{a0}US$"),
+        "es" | "de" => format!("{amount}\u{a0}US$"),
         "fr" => format!("{amount}\u{a0}$US"),
         _ => format!("${amount}"),
     }
@@ -96,6 +99,10 @@ pub fn format_compact_suffix(scaled: &str, locale: &str, english: &str, portugue
         ("es", "K") => "mil",
         ("es", "B") => "mil M",
         ("es", "T") => "B",
+        ("de", "K") => "Tsd.",
+        ("de", "M") => "Mio.",
+        ("de", "B") => "Mrd.",
+        ("de", "T") => "Bio.",
         ("fr", "K") => "k",
         ("fr", "B") => "Md",
         ("fr", "T") => "Bn",
@@ -120,7 +127,7 @@ pub fn usd_without_grouping(value: f64, locale: &str) -> String {
     let amount = format!("{value:.2}").replace('.', ",");
     match locale {
         "pt" => format!("US$ {amount}"),
-        "es" => format!("{amount} US$"),
+        "es" | "de" => format!("{amount} US$"),
         "fr" => format!("{amount} $US"),
         _ => format!("${value:.2}"),
     }
@@ -144,7 +151,7 @@ pub fn bytes_from_integer(value: u64, locale: &str) -> String {
 pub fn decimal_tenth(value: f64, locale: &str) -> String {
     let text = format!("{value:.1}");
     let text = text.strip_suffix(".0").unwrap_or(&text);
-    if matches!(locale, "pt" | "es" | "fr") { text.replace('.', ",") } else { text.to_owned() }
+    if separators(locale).1 == ',' { text.replace('.', ",") } else { text.to_owned() }
 }
 
 const MILLIS_PER_SECOND: i64 = 1_000;
@@ -237,6 +244,8 @@ fn format_relative_unit(count: i64, unit: &str, locale: &str) -> String {
         ("pt", false) => format!("em {magnitude} {label}"),
         ("es", true) => format!("hace {magnitude} {label}"),
         ("es", false) => format!("dentro de {magnitude} {label}"),
+        ("de", true) => format!("vor {magnitude} {label}"),
+        ("de", false) => format!("in {magnitude} {label}"),
         ("fr", true) => format!("il y a {magnitude} {label}"),
         ("fr", false) => format!("dans {magnitude} {label}"),
         (_, true) => format!("{magnitude} {label} ago"),
@@ -387,7 +396,7 @@ pub fn format_past_age(seconds: i64, locale: &str) -> String {
     if count == 1 && unit.2 == "day" {
         return pick(locale, "ontem", "yesterday").into();
     }
-    if matches!(locale, "es" | "fr") {
+    if matches!(locale, "es" | "fr" | "de") {
         return format_relative_unit(-count, unit.2, locale);
     }
     match (locale, count == 1) {
@@ -425,6 +434,17 @@ pub fn dirname(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn formats_german_dates_numbers_and_elapsed_time() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 3, 9).unwrap().and_hms_opt(15, 4, 0).unwrap();
+        assert_eq!(date_time_in(&date, "de"), "09.03.2026, 15:04");
+        assert_eq!(usd(1234.5, "de", 2), "1.234,50\u{a0}US$");
+        assert_eq!(compact(1_500_000_000., "de"), "1,5\u{a0}Mrd.");
+        assert_eq!(format_past_age(120, "de"), "vor 2 Minuten");
+        assert_eq!(format_relative_unit(-3, "day", "de"), "vor 3 Tagen");
+        assert_eq!(format_relative_unit(2, "year", "de"), "in 2 Jahren");
+    }
+
     #[test]
     fn formats_spanish_and_french_amounts_and_elapsed_time() {
         assert_eq!(super::number(12345.6, "es", 0, 1), "12.345,6");

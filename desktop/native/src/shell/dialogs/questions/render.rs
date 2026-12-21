@@ -85,6 +85,8 @@ impl QuestionDialog {
         let answered = (0..total).filter(|&index| self.answered(index)).count();
         let count_label = if locale == "es" {
             format!("{answered} de {total} respondidas")
+        } else if locale == "de" {
+            format!("{answered} von {total} beantwortet")
         } else if locale == "fr" {
             format!("{answered} réponses sur {total}")
         } else if locale == "pt" {
@@ -104,13 +106,13 @@ impl QuestionDialog {
                     .w_full()
                     .mt(px(4.))
                     .h(px(6.))
-                    .rounded_full()
+                    .rounded(theme.radius_pill)
                     .bg(theme.raised)
                     .child(
                         div()
                             .h_full()
                             .w(relative(progress))
-                            .rounded_full()
+                            .rounded(theme.radius_pill)
                             .bg(theme.accent),
                     ),
             )
@@ -194,7 +196,7 @@ impl QuestionDialog {
                 .track_focus(focus)
                 .h(theme.control.xs)
                 .gap(px(4.))
-                .rounded_full()
+                .rounded(theme.radius_pill)
                 .border_1()
                 .border_color(if focus.is_focused(window) {
                     theme.accent
@@ -387,7 +389,7 @@ impl QuestionDialog {
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             let _ = view.update(cx, |this, _| {
                                 if let Some(question) = &mut this.question {
-                                    question.answers[question.step].custom = true;
+                                    question.answers[question.step].answer_freely();
                                 }
                             });
                             input_handle.focus(window, cx);
@@ -417,6 +419,8 @@ impl QuestionDialog {
             .when(queued != 0, |row| {
                 let label = if locale == "es" {
                     format!("+{queued} en espera")
+                } else if locale == "de" {
+                    format!("+{queued} in der Warteschlange")
                 } else if locale == "fr" {
                     format!("+{queued} en attente")
                 } else if locale == "pt" {
@@ -611,7 +615,7 @@ fn footer_button(id: &'static str, primary: bool, ghost: bool, theme: &Theme) ->
         .flex_shrink_0()
         .px(px(12.))
         .gap(px(6.))
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .line_height(theme.text_base.line)
         .text_color(text)
         .bg(background)

@@ -1,6 +1,6 @@
 import type { MemoryNote, MemoryScope } from "../../../src/domain/memory";
 export interface MemoryState {
-  notes: MemoryNote[];
+  notes: Array<MemoryNote & { sessionTitle?: string }>;
   daily: boolean;
   next?: number;
   canUndo: boolean;

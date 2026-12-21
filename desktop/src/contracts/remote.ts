@@ -14,7 +14,6 @@ export interface RemoteStatus {
 export const remoteCommands = [
   "ready",
   "configure",
-  "models",
   "sessions",
   "submit",
   "steer",
@@ -24,12 +23,11 @@ export const remoteCommands = [
   "sessionNew",
   "rootSelect",
   "workspaceOpen",
-  "taskDetail",
   "taskStop",
-  "taskMessage",
   "answerPermission",
   "usageRefresh",
   "goalAction",
+  "planDecision",
   "queueResume",
   "queueRemove",
   "sessionRename",
@@ -45,7 +43,9 @@ export type RemoteCommandInput<K extends RemoteCommand> = K extends "submit"
   ? [input: { text: string }]
   : K extends "steer" | "queueSendNow"
     ? [input: Parameters<Commands[K]>[0] & { startedAt: number }]
-    : Parameters<Commands[K]>;
+    : K extends "planDecision"
+      ? [input: Pick<Parameters<Commands[K]>[0], "proposalId" | "mode">]
+      : Parameters<Commands[K]>;
 export interface RemoteTranscriptCursor {
   generation: string;
   revision: number;

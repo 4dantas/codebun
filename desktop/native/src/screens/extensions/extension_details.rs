@@ -2,14 +2,14 @@ use std::sync::OnceLock;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::design::i18n::pick;
 use crate::design::theme::Theme;
 
 use super::catalog::{self, Extension, Kind, LanguageServer, abbreviate_home_dir};
-use super::ui::{self, Tone, labeled_value};
-use super::{ExtensionsScreen, run_host_command};
+use super::ui::{self, Tone, labeled, labeled_value};
+use super::ExtensionsScreen;
 
 impl ExtensionsScreen {
     pub(super) fn render_extension_details(&self, extension: &Extension, cx: &mut Context<Self>) -> Div {
@@ -17,7 +17,8 @@ impl ExtensionsScreen {
         let theme = &theme;
         let locale = self.shown.locale.clone();
         let plugin = extension.engine.as_ref().and_then(|engine| self.plugin(engine));
-        let facts = extension_facts(extension, plugin.as_ref(), &locale, theme);
+        let facts = extension_facts(extension, plugin.as_ref(), &locale, theme)
+            .children(extension.homepage.clone().map(|url| self.homepage_fact(url, &locale, theme)));
         let mut body = div().flex().flex_col().gap(px(16.)).child(facts);
         if let Some(server) = extension.mcp_server.as_ref().filter(|_| extension.installed()) {
             body = body.child(self.mcp_controls(server, theme, cx));
@@ -31,18 +32,25 @@ impl ExtensionsScreen {
         if !extension.contributes.is_empty() {
             body = body.child(feature_contributions(&extension.contributes, &locale, theme));
         }
-        if let Some(url) = extension.homepage.clone() {
-            let model = self.model.clone();
-            body = body.child(div().flex().child(ui::icon_button(
-                "homepage",
-                "ExternalLink",
-                pick(&locale, "Site", "Website"),
-                false,
-                theme,
-                move |_, window, cx| run_host_command(&model, "openExternal", json!({ "url": url }), window, cx).detach(),
-            )));
-        }
         body
+    }
+
+    fn homepage_fact(&self, url: String, locale: &str, theme: &Theme) -> Div {
+        let model = self.model.clone();
+        let hover = theme.fg;
+        let link = div()
+            .id("homepage")
+            .tab_index(0)
+            .cursor_pointer()
+            .truncate()
+            .font_family(theme.mono.clone())
+            .text_color(theme.muted)
+            .hover(move |style| style.text_color(hover).underline())
+            .child(url.clone())
+            .on_click(move |_, window, cx| {
+                crate::shell::open_external(&model, &url, window, cx).detach()
+            });
+        labeled(pick(locale, "Site", "Website"), link, theme)
     }
 }
 

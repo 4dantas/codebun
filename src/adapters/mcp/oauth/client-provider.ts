@@ -128,7 +128,7 @@ export class CodebunOAuthProvider implements OAuthClientProvider {
 
   private async persist(update: StoredOAuthCredentials) {
     Object.assign(this.options.credentials, update);
-    await writeOAuthCredentials(this.options.server.name, update);
+    if (!this.options.isSigningIn) await writeOAuthCredentials(this.options.server.name, update);
   }
 
   redirectToAuthorization(authorizationUrl: URL) {

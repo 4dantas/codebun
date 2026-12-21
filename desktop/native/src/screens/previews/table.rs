@@ -16,6 +16,18 @@ const MIN_COLUMN_WIDTH: f32 = 80.;
 const MAX_COLUMN_WIDTH: f32 = 420.;
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
+pub struct Sheet {
+    pub name: String,
+    pub header: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+pub fn read_delimited(path: &std::path::Path, separator: u8) -> Result<Vec<Sheet>, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let (header, rows) = parse(&text, separator)?;
+    Ok(vec![Sheet { name: String::new(), header, rows }])
+}
+
 pub fn parse(text: &str, separator: u8) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     let mut reader = csv::ReaderBuilder::new().delimiter(separator).has_headers(false).flexible(true).from_reader(text.as_bytes());
     let mut records = reader.records().map(|record| record.map(|fields| fields.iter().map(str::to_owned).collect::<Vec<_>>()));
@@ -73,12 +85,20 @@ impl TableDelegate for PreviewRows {
     }
 }
 
+struct SheetTable {
+    name: SharedString,
+    table: Entity<TableState<PreviewRows>>,
+    original_rows: Vec<Vec<String>>,
+    columns: usize,
+}
+
+type PreparedSheet = (SharedString, (PreviewRows, Vec<Vec<String>>));
+
 pub struct TablePreview {
     locale: String,
-    table: Option<Entity<TableState<PreviewRows>>>,
+    sheets: Vec<SheetTable>,
+    active_sheet: usize,
     filter: Entity<InputState>,
-    size: (usize, usize),
-    original_rows: Vec<Vec<String>>,
     has_no_matches: bool,
     error: Option<String>,
     _filter_subscription: Subscription,
@@ -86,46 +106,71 @@ pub struct TablePreview {
 }
 
 impl TablePreview {
-    pub fn new(path: std::path::PathBuf, separator: u8, model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: std::path::PathBuf,
+        read_sheets: impl FnOnce(&std::path::Path) -> Result<Vec<Sheet>, String> + Send + 'static,
+        model: Entity<Model>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let locale = model.read(cx).store.locale().to_owned();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(pick(&locale, "Filtrar linhas", "Filter rows")));
-        let filter_subscription = cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
+        let filter_subscription = cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                let visible_row_indices = matching(&this.original_rows, &input.read(cx).value());
-                this.has_no_matches = visible_row_indices.is_empty() && !this.original_rows.is_empty();
-                if let Some(table) = &this.table {
-                    table.update(cx, |table, cx| {
-                        table.delegate_mut().visible_row_indices = visible_row_indices;
-                        table.refresh(cx);
-                    });
-                }
-                cx.notify();
+                this.apply_filter(cx);
             }
         });
         let read = cx.background_spawn(async move {
             if std::fs::metadata(&path).map_err(|error| error.to_string())?.len() > MAX_BYTES {
                 return Err("> 20 MB".to_owned());
             }
-            let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-            parse(&text, separator).map(|(header, rows)| prepare_table_rows(header, rows))
+            let sheets = read_sheets(&path)?;
+            Ok(sheets.into_iter().map(|sheet| (SharedString::from(sheet.name), prepare_table_rows(sheet.header, sheet.rows))).collect::<Vec<PreparedSheet>>())
         });
         let load_task = cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(ready) => this.install_table(ready, window, cx),
+                    Ok(prepared) => this.install_sheets(prepared, window, cx),
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
         });
-        Self { locale, table: None, filter, size: (0, 0), original_rows: Vec::new(), has_no_matches: false, error: None, _filter_subscription: filter_subscription, _load_task: Some(load_task) }
+        Self { locale, sheets: Vec::new(), active_sheet: 0, filter, has_no_matches: false, error: None, _filter_subscription: filter_subscription, _load_task: Some(load_task) }
     }
 
-    fn install_table(&mut self, (delegate, original_rows): (PreviewRows, Vec<Vec<String>>), window: &mut Window, cx: &mut Context<Self>) {
-        self.size = (original_rows.len(), delegate.header.len());
-        self.original_rows = original_rows;
-        self.table = Some(cx.new(|cx| TableState::new(delegate, window, cx)));
+    fn install_sheets(&mut self, prepared: Vec<PreparedSheet>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheets = prepared
+            .into_iter()
+            .map(|(name, (delegate, original_rows))| SheetTable { name, columns: delegate.header.len(), original_rows, table: cx.new(|cx| TableState::new(delegate, window, cx)) })
+            .collect();
+        self.apply_filter(cx);
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheets.get(self.active_sheet) else { return };
+        let visible_row_indices = matching(&sheet.original_rows, &self.filter.read(cx).value());
+        self.has_no_matches = visible_row_indices.is_empty() && !sheet.original_rows.is_empty();
+        sheet.table.update(cx, |table, cx| {
+            table.delegate_mut().visible_row_indices = visible_row_indices;
+            table.refresh(cx);
+        });
+        cx.notify();
+    }
+
+    fn select_sheet(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.active_sheet = index;
+        self.apply_filter(cx);
+    }
+
+    fn render_sheet_tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let options: Vec<_> = self.sheets.iter().enumerate().map(|(index, sheet)| (index, sheet.name.clone())).collect();
+        let view = cx.entity().downgrade();
+        let tabs = kit::segmented("sheet-tab", &options, Some(self.active_sheet), theme, move |index, _, cx| {
+            let _ = view.update(cx, |this, cx| this.select_sheet(index, cx));
+        });
+        div().id("sheet-tabs").flex_shrink_0().flex().px(px(12.)).py(px(6.)).border_t_1().border_color(theme.line_subtle).overflow_x_scroll().child(tabs)
     }
 }
 
@@ -145,7 +190,10 @@ impl Render for TablePreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let locale = self.locale.as_str();
-        let (rows, columns) = self.size;
+        let active_sheet = self.sheets.get(self.active_sheet);
+        let (rows, columns) = active_sheet.map_or((0, 0), |sheet| (sheet.original_rows.len(), sheet.columns));
+        let table = active_sheet.map(|sheet| sheet.table.clone());
+        let sheet_tabs = (self.sheets.len() > 1).then(|| self.render_sheet_tabs(&theme, cx));
         let header = super::bar(&theme)
             .child(kit::icon("Table", theme.icon.sm, theme.muted))
             .child(render_count("table-rows", "Rows3", rows, pick(locale, "Linhas", "Rows"), &theme))
@@ -164,7 +212,8 @@ impl Render for TablePreview {
             .when(self.has_no_matches, |this| {
                 this.child(div().px(px(12.)).py(px(8.)).text_color(theme.muted).child(pick(locale, "Nenhuma linha encontrada", "No matching rows")))
             })
-            .child(div().flex_1().min_h_0().when_some(self.table.as_ref(), |this, table| this.child(DataTable::new(table).stripe(true).bordered(false))))
+            .child(div().flex_1().min_h_0().when_some(table, |this, table| this.child(DataTable::new(&table).stripe(true).bordered(false))))
+            .children(sheet_tabs)
     }
 }
 

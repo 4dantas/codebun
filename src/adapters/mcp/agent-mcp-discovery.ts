@@ -81,6 +81,11 @@ function discoverHttp(name: string, url: string, server: Record<string, unknown>
 function discoverServers(declarations: unknown): NativeMcp[] {
   return Object.entries(asRecord(declarations)).flatMap(([name, entry]) => {
     const server = asRecord(entry);
+    if (server.type === "local" && Array.isArray(server.command)) {
+      const [command, ...args] = server.command;
+      if (typeof command !== "string" || !command || !args.every(argument => typeof argument === "string")) return [];
+      return [discoverStdio(name, command, { args, env: server.environment })];
+    }
     if (typeof server.command === "string" && server.command) {
       return [discoverStdio(name, server.command, server)];
     }
@@ -95,7 +100,7 @@ async function readNativeMcps(file: string, projectPaths: Set<string>): Promise<
     const errors: ParseError[] = [];
     const config = asRecord(file.endsWith(".toml") ? toml.parse(contents) : parseJsonc(contents, errors, { allowTrailingComma: true }));
     if (errors.length) return [];
-    const servers = discoverServers(config.mcpServers ?? config.mcp_servers);
+    const servers = discoverServers(config.mcpServers ?? config.mcp_servers ?? asRecord(config.mcp).servers);
     if (file.endsWith("/.claude.json")) {
       for (const [path, entry] of Object.entries(asRecord(config.projects))) {
         if (projectPaths.has(resolve(path))) servers.push(...discoverServers(asRecord(entry).mcpServers));

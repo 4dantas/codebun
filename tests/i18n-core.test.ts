@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { coreLocale, setCoreLocale, t } from "../src/i18n/core";
 import { en } from "../src/i18n/core.en";
 import { es } from "../src/i18n/core.es";
+import { de } from "../src/i18n/core.de";
 import { fr } from "../src/i18n/core.fr";
 import { pt } from "../src/i18n/core.pt";
 import { Store } from "../src/adapters/storage/store";
@@ -42,7 +43,7 @@ test("every core text has an English version with the same placeholders", () => 
     expect(en[key], key).not.toBe(pt[key]);
 });
 
-for (const [language, messages] of Object.entries({ es, fr })) {
+for (const [language, messages] of Object.entries({ es, fr, de })) {
   test(`the ${language} catalog preserves every variable and command`, () => {
     expect(Object.keys(messages).sort()).toEqual([...translationKeys].sort());
     for (const key of translationKeys) {
@@ -52,7 +53,7 @@ for (const [language, messages] of Object.entries({ es, fr })) {
       for (const identifier of en[key].match(/\b\w+_\w+(?:=\w+)?\b/g) ?? [])
         expect(messages[key], key).toContain(identifier);
     }
-    expect(messages["cmd.help"].match(/\/[-a-z]+/g)).toEqual(en["cmd.help"].match(/\/[-a-z]+/g));
+    expect(messages["cmd.help"].match(/Ctrl\+[^ ,·]+/g)).toEqual(en["cmd.help"].match(/Ctrl\+[^ ,·]+/g));
     expect(messages["cmd.help"]).not.toBe(en["cmd.help"]);
   });
 }
@@ -117,7 +118,11 @@ test("a message composed in one language still splits after the language changes
   expect(splitReferences("Veja\n\nArquivos referenciados:\n- /repo/a.ts")).toEqual({ text: "Veja", files: ["/repo/a.ts"] });
   const portuguese = composeMessage("veja", files);
   expect(portuguese).toContain("Arquivos de referência");
+  setCoreLocale("de");
+  const german = composeMessage("prüfen", files);
+  expect(german).toContain("Referenzdateien");
   setCoreLocale("en");
+  expect(splitReferences(german)).toEqual({ text: "prüfen", files: ["/repo/a.ts"] });
   const english = composeMessage("look", files);
   expect(english).toContain("Reference files (read as needed):");
   expect(splitReferences(portuguese)).toEqual({
@@ -177,7 +182,7 @@ test("the coordinator and its commands answer in the active locale", async () =>
     );
     const english = await openHelpMenu();
     expect(english.title).toBe("CodeBun commands");
-    expect(english.text).toContain("/login [codex|claude|antigravity|cursor]  Open");
+    expect(english.text).toContain("/login codex|claude|antigravity|cursor|opencode  Open");
     expect(english.text!.split("\n")).toHaveLength(
       portuguese.text!.split("\n").length,
     );

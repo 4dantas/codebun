@@ -13,6 +13,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use std::collections::HashMap;
+
 use self::repository::{ConflictTarget, Patch, RepositorySummary, Status};
 use crate::conversation::agent::comments::{self, LineComments};
 use crate::host::model::{Model, ModelEvent};
@@ -43,12 +45,20 @@ enum FollowUp {
     ShowOutput,
     OpenComparison(String),
     ConfirmDiscard(String),
+    ConfirmStage(String),
+    Discard { path: String, expected: String },
     ShowBlame,
     ShowChecks(u64),
     ClearCommitFields,
     ClearBranchField,
     ClearStashField,
     ClearPullRequestFields,
+}
+
+impl FollowUp {
+    fn only_matters_on_its_tab(&self) -> bool {
+        matches!(self, Self::ShowBlame | Self::ShowChecks(_))
+    }
 }
 
 struct DiffView {
@@ -63,7 +73,7 @@ impl DiffView {
         let files = DiffFile::parse(patch).unwrap_or_default();
         let state = (!files.is_empty()).then(|| {
             let mode = if split { DiffMode::Split } else { DiffMode::Unified };
-            let files = files.clone();
+            let files: Vec<_> = files.iter().filter(|file| !file.is_binary()).cloned().collect();
             cx.new(|cx| DiffState::new(files, cx).with_mode(mode))
         });
         let line_comments = state.clone().map(|state| LineComments::new(model.clone(), state, comments::Target::Composer { origin: None }, cx));
@@ -132,12 +142,18 @@ struct RepositoryState {
     diff: Option<DiffView>,
     tab_answer: Option<Result<Value, String>>,
     error: SharedString,
+    warning: SharedString,
+    feedback_revision: u64,
+    is_outside_repository: bool,
     is_busy: bool,
     has_completed: bool,
     progress: Option<String>,
     output: String,
     is_output_open: bool,
     is_amending: bool,
+    amend_head: Option<String>,
+    amend_prefill: Option<String>,
+    head_message_task: Option<Task<()>>,
     history_path: String,
     blame: Option<SharedString>,
     checks: Option<(u64, Value)>,
@@ -159,9 +175,30 @@ struct PendingConflictResolution {
 }
 
 impl RepositoryState {
-    fn can_generate_commit_message(&self) -> bool {
+    fn clear_feedback(&mut self) {
+        self.error = SharedString::default();
+        self.warning = SharedString::default();
+        self.progress = None;
+        self.has_completed = false;
+        self.feedback_revision = self.feedback_revision.wrapping_add(1);
+    }
+
+    fn forget_amend(&mut self) {
+        self.is_amending = false;
+        self.amend_head = None;
+        self.amend_prefill = None;
+        self.head_message_task = None;
+        self.commit_message_task = None;
+    }
+
+    fn can_write_commit(&self) -> bool {
         !self.is_busy && self.conflict_resolution.is_none() && self.commit_message_task.is_none()
             && self.status.as_ref().is_some_and(|status| status.has_committable_changes(self.is_amending))
+    }
+
+    fn can_generate_commit_message(&self) -> bool {
+        self.can_write_commit()
+            && self.status.as_ref().is_some_and(|status| self.is_amending || status.staged_count() > 0)
     }
 }
 
@@ -175,6 +212,7 @@ struct Folder {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct WorkspaceScope {
+    github_logins: HashMap<String, String>,
     ui_locale: &'static str,
     workspace: String,
     active_root: String,
@@ -186,6 +224,7 @@ fn workspace_scope(snapshot: &Value, locale: &str) -> WorkspaceScope {
     let workspace = crate::host::store::WorkspaceScope::read(snapshot);
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     WorkspaceScope {
+        github_logins: serde_json::from_value(snapshot["projectSpaces"]["githubLogins"].clone()).unwrap_or_default(),
         ui_locale: crate::design::i18n::detect_locale(locale),
         workspace: workspace.id().to_owned(),
         active_root: workspace.active_root_id().to_owned(),
@@ -204,6 +243,12 @@ fn workspace_scope(snapshot: &Value, locale: &str) -> WorkspaceScope {
 
 #[derive(Clone, Debug, PartialEq)]
 struct RequestTarget(String, String, SharedString);
+
+impl RequestTarget {
+    fn repository_path(self) -> SharedString {
+        self.2
+    }
+}
 
 fn request_target(scope: &WorkspaceScope, root: &str) -> RequestTarget {
     let path = scope.folders.iter().find(|folder| folder.id == root).map(|folder| folder.path.clone());
@@ -226,6 +271,8 @@ pub struct GitView {
     split: bool,
     repository: RepositoryState,
     fields: FormFields,
+    commit_drafts: HashMap<SharedString, String>,
+    draft_repository: SharedString,
     ai: Option<AiDialog>,
     comparison: Option<(SharedString, DiffView)>,
     is_visible: bool,
@@ -258,6 +305,8 @@ impl GitView {
             split: false,
             repository: RepositoryState::default(),
             fields,
+            commit_drafts: HashMap::new(),
+            draft_repository: SharedString::default(),
             ai: None,
             comparison: None,
             is_visible: true,
@@ -337,6 +386,7 @@ impl GitView {
         let is_running = repository::ai_session_state(&store.snapshot, session.map(|session| session.id.as_str())) != "aiRequested";
         let has_ai_finished = self.repository.is_ai_running && !is_running;
         self.repository.is_ai_running = is_running;
+        let has_changed_account = self.scope.github_logins.get(&self.root) != next.github_logins.get(&self.root);
         let has_changed_workspace = next.workspace != self.scope.workspace;
         let has_changed_locale = next.ui_locale != self.scope.ui_locale;
         self.scope = next;
@@ -346,6 +396,13 @@ impl GitView {
         if has_changed_workspace || !self.scope.folders.iter().any(|folder| folder.id == self.root) {
             self.root = self.scope.active_root.clone();
             self.reload_from_scratch(window, cx);
+        } else if has_changed_account {
+            self.repository.checks = None;
+            if self.tab == Tab::Prs {
+                self.repository.tab_task = None;
+                self.repository.tab_answer = None;
+            }
+            self.refresh_status(window, cx);
         } else if has_ai_finished {
             self.refresh_status(window, cx);
         }
@@ -359,7 +416,6 @@ impl GitView {
             return;
         }
         match name {
-            "progress" => self.repository.progress = payload["state"].as_str().map(str::to_owned),
             "output" => self.append_output(payload["text"].as_str().unwrap_or_default()),
             _ => return,
         }
@@ -382,12 +438,14 @@ impl GitView {
     }
 
     fn reload_from_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_commit_draft(cx);
         self.repository = RepositoryState::default();
         if self.ai.take().is_some() {
             window.close_dialog(cx);
         }
         self.tab = tab_from_environment();
         self.clear_fields(window, cx);
+        self.restore_commit_draft(window, cx);
         self.load_repository_summaries(cx);
         if !self.root.is_empty() {
             self.refresh_status(window, cx);
@@ -422,6 +480,7 @@ impl GitView {
             let answer = answer.await.and_then(repository::parse_nullable::<Status>);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.repository.status_task = None;
+                this.repository.is_outside_repository = matches!(answer, Ok(None));
                 match answer {
                     Ok(None) => this.clear_status(),
                     Ok(Some(status)) => {
@@ -433,6 +492,9 @@ impl GitView {
                         };
                         let session = status.ai_session.as_ref().map(|session| session.id.as_str());
                         this.repository.is_ai_running = repository::ai_session_state(&this.model.read(cx).store.snapshot, session) != "aiRequested";
+                        if this.repository.is_amending && (status.operation.is_some() || status.head != this.repository.amend_head) {
+                            this.leave_amend(window, cx);
+                        }
                         this.repository.status = Some(status);
                         this.load_patch(window, cx);
                         this.load_tab_list(window, cx);
@@ -448,12 +510,17 @@ impl GitView {
         self.repository.status = None;
         self.repository.selection = None;
         self.repository.patch = None;
+        self.repository.patch_error = SharedString::default();
+        self.repository.patch_task = None;
         self.repository.diff = None;
         self.repository.tab_answer = None;
+        self.repository.tab_task = None;
     }
 
     fn select(&mut self, selection: (String, bool), window: &mut Window, cx: &mut Context<Self>) {
         self.repository.selection = Some(selection);
+        self.repository.patch = None;
+        self.repository.patch_error = SharedString::default();
         self.repository.diff = None;
         self.load_patch(window, cx);
         cx.notify();
@@ -484,6 +551,7 @@ impl GitView {
 
     fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.repository.clear_feedback();
         self.repository.tab_answer = None;
         self.repository.blame = None;
         self.repository.checks = None;
@@ -492,6 +560,10 @@ impl GitView {
     }
 
     fn load_tab_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.repository.status.is_none() {
+            self.repository.tab_task = None;
+            return;
+        }
         let (name, input) = match self.tab {
             Tab::Changes => {
                 self.repository.tab_task = None;
@@ -519,9 +591,8 @@ impl GitView {
             return;
         }
         self.repository.is_busy = true;
-        self.repository.has_completed = false;
-        self.repository.progress = None;
-        self.repository.error = SharedString::default();
+        self.repository.clear_feedback();
+        let feedback_revision = self.repository.feedback_revision;
         self.repository.output.clear();
         self.repository.is_output_open = true;
         let answer = self.plugin_request(name, input, cx);
@@ -531,10 +602,24 @@ impl GitView {
                 this.repository.is_busy = false;
                 this.repository.is_output_open = false;
                 match answer {
-                    Ok(value) => this.apply_follow_up(after, value, window, cx),
-                    Err(error) => this.repository.error = error.into(),
+                    Ok(value) => {
+                        let is_feedback_stale = this.repository.feedback_revision != feedback_revision;
+                        if !is_feedback_stale || !after.only_matters_on_its_tab() {
+                            this.apply_follow_up(after, value, window, cx);
+                        }
+                        if is_feedback_stale {
+                            this.repository.has_completed = false;
+                        }
+                    }
+                    Err(error) => {
+                        this.repository.error = error.into();
+                        this.repository.progress = Some("failed".to_owned());
+                    }
                 }
-                this.refresh_status(window, cx);
+                this.load_repository_summaries(cx);
+                if !this.repository.is_busy {
+                    this.refresh_status(window, cx);
+                }
                 cx.notify();
             });
         }));
@@ -542,11 +627,16 @@ impl GitView {
     }
 
     fn apply_follow_up(&mut self, after: FollowUp, value: Value, window: &mut Window, cx: &mut Context<Self>) {
-        if value.is_null() && matches!(after, FollowUp::ConfirmDiscard(_) | FollowUp::OpenComparison(_) | FollowUp::ShowBlame | FollowUp::ShowChecks(_)) {
+        if let Some(warning) = value["warning"].as_str() {
+            self.repository.progress = None;
+            self.repository.warning = warning.to_owned().into();
+            return;
+        }
+        if value.is_null() && matches!(after, FollowUp::ConfirmDiscard(_) | FollowUp::ConfirmStage(_) | FollowUp::OpenComparison(_) | FollowUp::ShowBlame | FollowUp::ShowChecks(_)) {
             return;
         }
         let text = value.as_str().unwrap_or_default().to_owned();
-        let announce = !matches!(after, FollowUp::ConfirmDiscard(_));
+        let announce = !matches!(after, FollowUp::ConfirmDiscard(_) | FollowUp::ConfirmStage(_));
         self.repository.has_completed = announce;
         let clear = |field: &Entity<InputState>, window: &mut Window, cx: &mut App| {
             field.update(cx, |field, cx| field.set_value("", window, cx));
@@ -554,16 +644,34 @@ impl GitView {
         match after {
             FollowUp::OpenComparison(title) => return self.open_comparison(title.into(), &text, window, cx),
             FollowUp::ConfirmDiscard(path) => {
-                let expected = value["patch"].as_str().unwrap_or_default().to_owned();
-                let title = translations::translate(self.scope.ui_locale, "discardQuestion").replace("{path}", &path);
+                let Some(expected) = value["expected"].as_str() else { return };
+                let expected = expected.to_owned();
+                let question = if value["isUntracked"] == true { "trashQuestion" } else { "discardQuestion" };
+                let title = self.translate(question).replace("{path}", &path);
                 let input = json!({"path": path, "action": "discard", "expected": expected, "confirmed": true});
+                return self.confirm(title, "change", input, FollowUp::Discard { path, expected }, window, cx);
+            }
+            FollowUp::ConfirmStage(path) => {
+                let mut input = json!({"path": path, "action": "stage"});
+                if value == true {
+                    let title = self.translate("stageMarkersQuestion").replace("{path}", &path);
+                    input["confirmed"] = true.into();
+                    return self.confirm(title, "change", input, FollowUp::ShowOutput, window, cx);
+                }
+                return self.run_exclusive_request("change", input, FollowUp::ShowOutput, window, cx);
+            }
+            FollowUp::Discard { path, expected } if value["needsPermanentConfirmation"] == true => {
+                self.repository.clear_feedback();
+                let title = self.translate("permanentDiscardQuestion").replace("{path}", &path);
+                let input = json!({"path": path, "action": "discard", "expected": expected, "confirmed": true, "permanent": true});
                 return self.confirm(title, "change", input, FollowUp::ShowOutput, window, cx);
             }
+            FollowUp::Discard { .. } => {}
             FollowUp::ShowBlame => return self.repository.blame = Some(text.into()),
             FollowUp::ShowChecks(number) => return self.repository.checks = Some((number, value)),
             FollowUp::ClearCommitFields => {
                 self.fields.commit_message.update(cx, |field, cx| field.set_value("", window, cx));
-                self.repository.is_amending = false;
+                self.repository.forget_amend();
                 self.repository.commit_message_error = SharedString::default();
             }
             FollowUp::ClearBranchField => clear(&self.fields.branch_name, window, cx),
@@ -572,7 +680,7 @@ impl GitView {
                 clear(&self.fields.pr_title, window, cx);
                 self.fields.pr_body.update(cx, |field, cx| field.set_value("", window, cx));
                 if text.starts_with("https://") {
-                    self.open_external(&text, cx);
+                    self.open_external(&text, window, cx);
                 }
             }
             FollowUp::ShowOutput => {}
@@ -582,9 +690,9 @@ impl GitView {
         }
     }
 
-    fn open_external(&self, url: &str, cx: &App) {
+    fn open_external(&self, url: &str, window: &mut Window, cx: &mut App) {
         if url.starts_with("https://") {
-            self.model.read(cx).call("openExternal", json!({"url": url}), cx).detach();
+            crate::shell::open_external(&self.model, url, window, cx).detach();
         }
     }
 
@@ -639,7 +747,7 @@ impl GitView {
         }
         let message = self.fields.commit_message.read(cx).value().to_string();
         let amend = self.repository.is_amending;
-        let input = json!({"message": message, "amend": amend, "confirmed": amend});
+        let input = json!({"message": message, "amend": amend, "amendedHead": self.repository.amend_head, "confirmed": amend});
         if amend {
             let title = translations::translate(self.scope.ui_locale, "amendQuestion").to_owned();
             self.confirm(title, "commit", input, FollowUp::ClearCommitFields, window, cx);
@@ -649,7 +757,7 @@ impl GitView {
     }
 
     fn can_commit(&self, cx: &App) -> bool {
-        !self.scope.switching && self.repository.can_generate_commit_message()
+        !self.scope.switching && self.repository.can_write_commit()
             && self.repository.status.as_ref().is_some_and(|status| !status.has_conflicts())
             && !self.fields.commit_message.read(cx).value().trim().is_empty()
     }

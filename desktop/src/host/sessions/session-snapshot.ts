@@ -1,10 +1,18 @@
+import { visiblePrompt } from "./message-mentions";
+import { readGitHubChoice } from "../../../../src/application/github-accounts";
+import { terminalScope } from "../sessions/machine-workspace";
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
+import { executionSnapshot } from "../execution/preferences";
 import type { AppUpdate } from "../../../../src/domain/updates";
 import { patchStats } from "../../../../src/application/best-of-n";
 import { limitRange } from "../../../../src/application/limits";
 import type { Attachment, Task } from "../../../../src/domain/types";
+import { readAgentAccounts } from "../../../../src/application/agent-accounts";
+import { providerEngine } from "../../../../src/domain/types";
 import { connectionManifest } from "../../../../src/adapters/engines/manifest";
 import { iconPackSnapshot, solarExtensionId } from "../../contracts/extensions";
-import type { CommandInput, Snapshot } from "../../contracts/protocol";
+import type { CommandInput, Snapshot, TaskSummary } from "../../contracts/protocol";
+import { allProjectsId, projectSpace, readSpaces, isOpenableProject } from "./project-spaces";
 import { projectSummaries } from "./host-projects";
 import { readPrincipalFailure, resolveSessionWorkState, working, type Parked } from "./session-activity";
 import type { DesktopSession } from "../ports/session-port";
@@ -19,6 +27,7 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
   const core = context.core;
   const store = core.store;
   const conversationId = core.conversation.id;
+  const { projects, projectSpaces, includesSession } = snapshotSpaces(context);
   const principalIdentity = core.identity(core.main);
   let draft: Snapshot["draft"] | undefined;
   const summarizeTasks = () =>
@@ -29,28 +38,28 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     : undefined;
   const { requestedSettings, previousTarget, modelEngine } =
     snapshotConfiguration(context, core);
+  const goal = core.goalStatus();
   return {
     revision: core.revision,
     version: context.options.version,
     locale: context.locale,
     notificationsEnabled: context.notifications,
     welcome: context.isWelcomeScreen,
-    projects: projectSummaries(
-      store,
-      context.isWelcomeScreen ? undefined : core.conversation.workspace.id,
-    ),
+    projects,
+    projectSpaces,
+    execution: executionSnapshot(core),
     conversation: core.conversation,
     principal: snapshotPrincipal(core, principalIdentity),
     sessionState: resolveSessionWorkState(store, conversationId, core),
     failedBackgroundSessions: [...context.parked.values()]
-      .filter(({ core }) => !working(core) && readPrincipalFailure(core.store, core.conversation.id))
+      .filter(({ core }) => includesSession(core) && !working(core) && readPrincipalFailure(core.store, core.conversation.id))
       .map(({ core }) => core.conversation.id),
     model: core.selectedModel(),
     modelCatalogue: {
       engine: modelEngine,
       models: context.pickerModels(core, modelEngine),
     },
-    goal: core.goalStatus(),
+    goal: goal && { ...goal, objective: visiblePrompt({ text: goal.objective, mentionRanges: goal.mentionRanges }) },
     planProposal: core.planProposal,
     get tasks() {
       return (taskSummaries ??= summarizeTasks());
@@ -59,7 +68,7 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     switching: core.switching || !!requestedSettings,
     switchTarget: pendingSwitchTarget(core, previousTarget, requestedSettings),
     background: [...context.parked.values()]
-      .filter(({ core }) => working(core))
+      .filter(({ core }) => includesSession(core) && working(core))
       .map((parked) => backgroundSummary(context, parked)),
     get usage() {
       return (usageByActor ??= Object.fromEntries(core.usage));
@@ -76,6 +85,58 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
   };
 }
 
+function projectGitHubLogins(
+  store: Parameters<typeof readGitHubChoice>[0],
+  workspace: DesktopSession["conversation"]["workspace"],
+  spaceId: string,
+) {
+  if (workspace.id === MACHINE_WORKSPACE_ID) return;
+  const logins: Record<string, string> = {};
+  try {
+    const inherited = readGitHubChoice(store, { spaceId });
+    for (const folder of workspace.folders) {
+      const choice = readGitHubChoice(store, { workspaceId: workspace.id, rootId: folder.id }) ?? inherited;
+      if (choice?.mode === "account") logins[folder.id] = choice.login;
+      if (choice?.mode === "disabled") logins[folder.id] = "";
+    }
+    return Object.keys(logins).length ? logins : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function snapshotSpaces<Session extends DesktopSession>(context: SessionProjectionContext<Session>) {
+  const { store, conversation } = context.core;
+  const catalog = readSpaces(store);
+  const currentId = projectSpace(catalog, conversation.workspace.id);
+  const githubLogins = projectGitHubLogins(store, conversation.workspace, currentId);
+  const selectedId = context.spaces.selectedId(catalog, conversation.workspace.id);
+  const projects = projectSummaries(store, context.isWelcomeScreen ? undefined : conversation.workspace.id);
+  const waiting = new Set([...context.parked.values()]
+    .filter(({ core }) => core.permissions.length > 0)
+    .map(({ core }) => projectSpace(catalog, core.conversation.workspace.id)));
+  const bySpace = new Map<string, typeof projects>();
+  for (const project of projects) {
+    const spaceId = projectSpace(catalog, project.workspaceId);
+    const existing = bySpace.get(spaceId);
+    if (existing) existing.push(project);
+    else bySpace.set(spaceId, [project]);
+  }
+  const spaces = catalog.spaces.map((space) => ({
+    ...space,
+    workspaceIds: (bySpace.get(space.id) ?? []).map((project) => project.workspaceId),
+    waiting: waiting.has(space.id),
+    canOpen: (bySpace.get(space.id) ?? []).some(isOpenableProject),
+  }));
+  const includesProject = (workspaceId: string) =>
+    workspaceId === MACHINE_WORKSPACE_ID || selectedId === allProjectsId || projectSpace(catalog, workspaceId) === selectedId;
+  return {
+    projects: selectedId === allProjectsId ? projects : bySpace.get(selectedId) ?? [],
+    projectSpaces: { selectedId, currentId, spaces, ...(githubLogins && { githubLogins }) },
+    includesSession: (core: Session) => includesProject(core.conversation.workspace.id),
+  };
+}
+
 function isDraftAttachment(attachment: Partial<Attachment> | null): attachment is Attachment {
   return !!attachment && typeof attachment.id === "string" &&
     typeof attachment.name === "string" &&
@@ -83,7 +144,7 @@ function isDraftAttachment(attachment: Partial<Attachment> | null): attachment i
       (attachment.kind === "file" && typeof attachment.path === "string"));
 }
 
-function readDraftAttachments(preference: string | undefined): Attachment[] {
+export function readDraftAttachments(preference: string | undefined): Attachment[] {
   if (!preference) return [];
   try {
     const attachments: unknown = JSON.parse(preference);
@@ -118,6 +179,8 @@ function snapshotPrincipal(
 ): Snapshot["principal"] {
   return {
     id: core.main.id,
+    ...(core.main.machineName && {machineName:core.main.machineName}),
+    ...(core.taskBrowsers?.isLive(core.main.id) && { liveDesktop: true }),
     engine: core.main.engine,
     model: identity.model,
     effort: identity.effort,
@@ -149,6 +212,7 @@ function snapshotSessionActivity(
     updates,
     appUpdate: appUpdate ?? null,
     availability: {
+      space: core.spaceAvailability(),
       workspace: core.workspaceAvailability(),
       session: core.conversation.availability,
       agents: core.availableEngines(),
@@ -163,12 +227,20 @@ function snapshotDesktopServices<Session extends DesktopSession>(
   context: SessionProjectionContext<Session>,
   store: Session["store"],
 ) {
-  return {
-    plugins: context.plugins.ids().map((engine) => ({
-      ...connectionManifest(engine),
+  const accounts = readAgentAccounts(store);
+  const ids = context.plugins.ids();
+  const plugins = ids.map((engine) => {
+    const manifest = connectionManifest(engine);
+    const tag = accounts.find(account => account.id === engine)?.tag;
+    return {
+      ...manifest,
+      ...(tag ? { accountTag: tag, provider: providerEngine(engine), name: `${manifest.name} · ${tag}` } : {}),
       connected: context.plugins.connected(engine),
       probe: context.probes.find((plugin) => plugin.id === engine)?.probe,
-    })),
+    };
+  });
+  return {
+    plugins: plugins.sort((left, right) => ids.indexOf(providerEngine(left.id)) - ids.indexOf(providerEngine(right.id))),
     features: context.features.map(),
     featureManifests: context.features.listCatalogManifests(),
     themes: themeSnapshot(
@@ -179,7 +251,7 @@ function snapshotDesktopServices<Session extends DesktopSession>(
     ),
     iconPacks: iconPackSnapshot(store.preference(solarExtensionId)),
     rtk: context.rtk,
-    terminals: context.terminals.list(context.core.conversation.workspace.id),
+    terminals: context.terminals.list(terminalScope(context.core.conversation.workspace)),
     voice: context.voice.state(),
     sideConversation: context.btw.state(),
   };
@@ -229,8 +301,11 @@ function backgroundSummary<Session extends DesktopSession>(
 
 export function taskSummary<Session extends DesktopSession>(
   context: SessionProjectionContext<Session>,
-  task: Task,
-): Task {
+  source: Task,
+): TaskSummary {
+  const task = context.core.taskBrowsers?.isLive(source.id)
+    ? { ...source, liveBrowser: true }
+    : source;
   const change = task.changeSet;
   if (!change?.patch) return task;
   const { patch, ...summary } = change;

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@heroui/react";
 import type { Message } from "../../contracts/protocol";
 import { call, useSnapshot, useTranscript } from "../host/store";
@@ -17,10 +17,13 @@ import { Rich } from "./rich";
 import type { RunAction } from "../host/exclusive-action";
 import { Goal } from "./goal";
 import { PendingQuestion } from "./pending-question";
+import { PendingPlan, pendingPlan } from "./pending-plan";
 import { isWorking } from "../host/task-status";
 import { ActivityGroup } from "./activity-group";
 import { readReplyMetrics, ReplyMetricsFooter } from "./reply-metrics";
 import { groupThreadRows } from "./activity-steps";
+import { MessageActions } from "./message-actions";
+import { ThreadSearch, useMessageShortcuts, type useThreadSearch } from "./thread-search";
 
 const FAILURE_REVEAL_TOLERANCE = 2;
 
@@ -74,32 +77,35 @@ function ThreadNavigation({
   );
 }
 
-function ChatMessage({
+const ChatMessage = memo(function ChatMessage({
   message,
   previous,
+  onQuote,
 }: {
+  onQuote: (text: string) => void;
   message: Message;
   previous?: Message;
 }) {
   const t = useT();
   if (message.role === "user")
     return (
-      <div className="remote-bubble">
+      <div className="remote-bubble" data-message={message.id}>
         {message.sender?.name && (
           <p className="remote-from">{message.sender.name}</p>
         )}
         <Rich text={message.text} />
+        <MessageActions message={message} onQuote={onQuote} />
       </div>
     );
   if (message.role === "system")
-    return <p className="remote-system">{message.text}</p>;
+    return <p className="remote-system" data-message={message.id}>{message.text}</p>;
   const replyMetrics = readReplyMetrics(message.sender);
   const continuesPreviousReply =
     previous?.role === "assistant" &&
     previous.engine === message.engine &&
     previous.sender?.name === message.sender?.name;
   return (
-    <article className="remote-reply">
+    <article className="remote-reply" data-message={message.id}>
       {!continuesPreviousReply && (
         <p className="remote-from">
           {message.engine && <EngineMark engine={message.engine} size={14} />}
@@ -108,12 +114,15 @@ function ChatMessage({
         </p>
       )}
       <Rich text={message.text} />
-      {replyMetrics && (
-        <ReplyMetricsFooter metrics={replyMetrics} model={message.sender?.model} />
-      )}
+      <div className="remote-reply-footer">
+        <MessageActions message={message} onQuote={onQuote} />
+        {replyMetrics && (
+          <ReplyMetricsFooter metrics={replyMetrics} model={message.sender?.model} />
+        )}
+      </div>
     </article>
   );
-}
+});
 
 function PromptQueue({
   disabled,
@@ -140,7 +149,7 @@ function PromptQueue({
         {queue.map((queued) => (
           <div key={queued.id} className="remote-queued">
             <p className="remote-pre min-w-0 flex-1 text-md text-muted">
-              {queued.text}
+              {queued.draft?.trim() || queued.text}
             </p>
             {startedAt !== undefined && (
               <Button size="sm" variant="danger" disabled={disabled || busy}
@@ -205,7 +214,7 @@ function useFollowedThreadEnd(
     return () => observer.disconnect();
   }, [conversationId, rows, permissionCount, shown]);
   const trackScroll = (thread: HTMLElement) => {
-    if (!shown || !thread.clientHeight) return;
+    if (!thread.clientHeight) return;
     following.current =
       thread.scrollHeight - thread.clientHeight - thread.scrollTop < 100;
     setAtEnd(following.current);
@@ -214,6 +223,8 @@ function useFollowedThreadEnd(
 }
 
 export function ChatThread({
+  search,
+  onQuote,
   shown,
   disabled,
   busy,
@@ -223,16 +234,20 @@ export function ChatThread({
   busy: boolean;
   run: RunAction;
   shown: boolean;
+  search: ReturnType<typeof useThreadSearch>;
+  onQuote: (text: string) => void;
 }) {
   const t = useT();
   const snapshot = useSnapshot();
   const rows = useTranscript();
+  const plan = pendingPlan(snapshot);
   const { atEnd, end, trackScroll, scrollToEnd } = useFollowedThreadEnd(
     snapshot.conversation.id,
     rows,
-    snapshot.permissions.length,
-    shown,
+    snapshot.permissions.length + (plan ? 1 : 0),
+    shown && !search.isOpen,
   );
+  useMessageShortcuts(end, shown);
   const items = useMemo(() => {
     const active = new Set(snapshot.tasks.filter((task) => isWorking(task.state)).map((task) => task.id));
     if (snapshot.principal.busy) active.add(snapshot.principal.id);
@@ -246,9 +261,11 @@ export function ChatThread({
     !items.length &&
     !snapshot.goal &&
     !snapshot.permissions.length &&
+    !plan &&
     !snapshot.queue.length;
   return (
     <div className="remote-thread-frame">
+      {search.isOpen && <ThreadSearch search={search} items={items} end={end} />}
       <div
         className="remote-thread"
         onScroll={(event) => trackScroll(event.currentTarget)}
@@ -266,12 +283,14 @@ export function ChatThread({
               key={item.message.id}
               message={item.message}
               previous={item.previous}
+              onQuote={onQuote}
             />
           ) : (
             <ActivityGroup key={item.id} steps={item.steps} />
           ),
         )}
         <Goal disabled={disabled} />
+        {plan && <PendingPlan key={plan.id} proposal={plan} disabled={disabled} />}
         {snapshot.permissions.map((permission) => (
           <PendingQuestion
             key={permission.id}
@@ -282,7 +301,7 @@ export function ChatThread({
         <PromptQueue disabled={disabled} busy={busy} run={run} />
         <div ref={end} />
       </div>
-      {!atEnd && (
+      {!atEnd && !search.isOpen && (
         <ThreadNavigation
           failedGroupCount={failedGroupCount}
           onNextFailure={() => {

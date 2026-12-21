@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, constants, lstatSync, mkdirSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { t } from "../../../../src/i18n/core";
-import { saveFile } from "../../../../src/adapters/workspace/files";
+import type { TextFormat } from "../../../../src/domain/workspace-files";
+import { decodeFileText } from "../../../../src/adapters/workspace/text-format";
+import { fileChangedOnDisk, saveFile } from "../../../../src/adapters/workspace/files";
 import type { FileRevision } from "../../contracts/file-history";
 import { saveDocumentCopy } from "../documents";
 
@@ -79,25 +80,32 @@ export class FileHistory {
     }).immediate());
   }
 
-  save(workspace: string, path: string, text: string, mtimeMs: number, allowed: (real: string) => boolean, expectedText?: string) {
+  save(workspace: string, path: string, text: string, mtimeMs: number, allowed: (real: string) => boolean, { expectedText, format }: { expectedText?: string; format?: TextFormat } = {}) {
     return this.serialize(path, async () => {
-      const target = await historyTarget(path, allowed).catch(() => undefined);
-      const before = target && await savedText(target, mtimeMs).catch(() => undefined);
-      if (expectedText !== undefined && (before !== expectedText ||
-        !target || await realpath(path) !== target)) throw new Error(t("files.changedOnDisk"));
-      const savedAt = await saveFile(path, text, mtimeMs);
+      const guarded = expectedText !== undefined;
+      const target = await historyTarget(path, allowed).catch((error) => {
+        if (guarded) throw error;
+        return undefined;
+      });
+      const before = target ? await savedText(target, mtimeMs).catch((error) => {
+        if (guarded) throw error;
+        return undefined;
+      }) : undefined;
+      if (guarded && (before?.text !== expectedText ||
+        !target || await realpath(path) !== target)) throw fileChangedOnDisk();
+      const savedAt = await saveFile(path, text, mtimeMs, format ?? before?.format);
       if (target && await historyTarget(path, allowed).catch(() => undefined) === target) {
         const versions = [{ text, savedAt }];
-        if (before !== undefined) versions.unshift({ text: before, savedAt: mtimeMs });
+        if (before !== undefined) versions.unshift({ text: before.text, savedAt: mtimeMs });
         try { this.record(workspace, path, versions); } catch {}
       }
       return savedAt;
     });
   }
 
-  saveAs(workspace: string, path: string, text: string) {
+  saveAs(workspace: string, path: string, text: string, copy: { source: string; format?: TextFormat }) {
     return this.serialize(path, async () => {
-      const savedCopy = await saveDocumentCopy(path, text);
+      const savedCopy = await saveDocumentCopy(path, text, copy);
       try {
         if (await historyTarget(path, (target) => target === path))
           this.record(workspace, path, [{ text, savedAt: savedCopy.mtimeMs }]);
@@ -137,7 +145,7 @@ async function savedText(path: string, mtimeMs: number) {
     const after = await file.stat();
     if (bytesRead !== bytes.length || after.ctimeMs !== before.ctimeMs ||
       after.mtimeMs !== mtimeMs || after.size !== bytes.length || bytes.includes(0)) return;
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return decodeFileText(bytes);
   } finally {
     await file.close();
   }

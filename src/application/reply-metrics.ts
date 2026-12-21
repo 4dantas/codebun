@@ -39,7 +39,9 @@ export function addReplyUsage(actor: Actor, record: UsageRecord) {
   reply.estimated ||= record.approximate;
 }
 
-export function finishReply(coordinator: GoalTurnsContext, actor: Actor, interrupted: boolean) {
+export type ReplyEnding = "completed" | "interrupted" | "failed";
+
+export function finishReply(coordinator: GoalTurnsContext, actor: Actor, ending: ReplyEnding) {
   const pending = pendingReplies.get(actor);
   if (!pending) return;
   pendingReplies.delete(actor);
@@ -48,7 +50,8 @@ export function finishReply(coordinator: GoalTurnsContext, actor: Actor, interru
     durationMs: elapsedMilliseconds(pending),
     firstTextMs: pending.firstTextMs,
     estimated: pending.estimated || undefined,
-    interrupted: interrupted || undefined,
+    interrupted: ending === "interrupted" || undefined,
+    failed: ending === "failed" || undefined,
   };
   const measurement: ReplyMeasurement = {
     conversationId: coordinator.conversation.id,

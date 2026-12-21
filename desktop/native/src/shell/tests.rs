@@ -151,3 +151,22 @@ fn plugin_status_items_say_what_their_plugins_told() {
     store.event("snapshot", json!({"features": {"hello": false, "git": false}})).unwrap();
     assert!(plugin_items(&status_state(&store), &data).is_empty());
 }
+
+#[test]
+fn every_external_link_goes_through_the_helper_that_reports_failures() {
+    fn callers(directory: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(directory).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                callers(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let direct = concat!("\"open", "External\"");
+                found.extend(source.matches(direct).map(|_| path.file_name().unwrap().to_string_lossy().into_owned()));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    callers(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut found);
+    assert_eq!(found, ["commands.rs"]);
+}

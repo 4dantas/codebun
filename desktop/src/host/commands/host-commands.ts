@@ -1,7 +1,11 @@
+import { githubCommands } from "./github-commands";
+import { machineCommands } from "./machine-commands";
+import { machineAgentCommands } from "./machine-agent-commands";
 import type { DesktopSession } from "../ports/session-port";
 import type { Handlers } from "../ports/host-ports";
 import type { HostCommandsContext } from "../ports/host-command-context";
 import type { bindWhiteboardService } from "../../features/registry.host";
+import { spaceCommands } from "./space-commands";
 import { sidebarProjectCommands } from "../sessions/host-projects";
 import {
   chatCommands,
@@ -48,6 +52,8 @@ export function hostCommands<Session extends DesktopSession>(
     ...chatCommands(context),
     ...context.localCommands,
     ...agentSettingCommands(context),
+    ...machineCommands(context),
+    ...machineAgentCommands(context),
     ...taskCommands(context),
     ...engineCommands(context),
     ...agentToolCommands(context),
@@ -56,6 +62,8 @@ export function hostCommands<Session extends DesktopSession>(
     ...sessionCommands(context),
     ...workspaceCommands(context),
     ...sidebarProjectCommands(context),
+    ...spaceCommands(context),
+    ...githubCommands(context),
     ...context.workspaceFiles.handlers,
     ...voiceCommands(context),
     ...whiteboard,

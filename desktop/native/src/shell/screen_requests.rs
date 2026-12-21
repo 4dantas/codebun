@@ -19,6 +19,9 @@ pub(crate) enum ScreenRequest {
     OpenDocument(DocumentRef),
     FileMenu(FileLink),
     OpenWhiteboard,
+    ManageSkills,
+    ManageServers,
+    ConfigureSpaceOrchestrator,
 }
 
 impl EventEmitter<ScreenRequest> for Model {}

@@ -6,5 +6,6 @@ export class AcpSessionState {
   legacyModels: any[] = [];
   agents: any[] = [];
   mcpServers: any[] = [];
+  toolCalls = new Map<string, Record<string, unknown>>();
   currentModeId: string | undefined;
 }

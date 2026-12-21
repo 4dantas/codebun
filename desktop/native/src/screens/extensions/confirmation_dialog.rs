@@ -51,6 +51,7 @@ impl ConfirmationDialog {
                 "pt" => format!("Desconectar {name}? A CLI e a conta serão mantidas."),
                 "es" => format!("¿Desconectar {name}? Se conservarán la CLI y la cuenta."),
                 "fr" => format!("Déconnecter {name} ? La CLI et le compte seront conservés."),
+                "de" => format!("Verbindung zu {name} trennen? Die CLI und das Konto bleiben erhalten."),
                 _ => format!("Disconnect {name}? The CLI and account will be kept."),
             }),
             Verb::Uninstall if self.item.kind == Kind::Mcp => div().text_color(theme.muted).child(pick(

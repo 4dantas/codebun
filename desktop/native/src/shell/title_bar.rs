@@ -99,7 +99,7 @@ fn alert(theme: &Theme) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .bg(theme.warning)
         .font_family(theme.mono.clone())
         .text_size(theme.text_xs.size)
@@ -479,12 +479,12 @@ impl TitleBarView {
             .gap(px(6.))
             .pl(WINDOW_CONTROLS.left_inset(window.is_fullscreen()))
             .child(svg().data(BUN).w(px(23.5)).h(px(14.)).ml(px(12.)).mr(px(6.)).flex_shrink_0().text_color(theme.accent))
+            .when(shows_tabs, |this| this.child(self.view_tabs(theme)))
+            .when(!self.bare, |this| this.child(self.app_menu_button(theme, cx)))
             .when(shows_tabs && !self.state.workspace_name.is_empty(), |this| {
                 this.child(div().w(px(1.)).h(px(16.)).mr(px(6.)).flex_shrink_0().bg(theme.line))
                     .child(self.workspace_name(theme))
             })
-            .when(shows_tabs, |this| this.child(self.view_tabs(theme)))
-            .when(!self.bare, |this| this.child(self.app_menu_button(theme, cx)))
             .children(window_drag_space("left-window-drag-space"))
     }
 
@@ -508,7 +508,7 @@ impl TitleBarView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .bg(theme.hover)
             .border_1()
             .border_color(theme.line)
@@ -531,7 +531,7 @@ impl TitleBarView {
             .px(px(10.))
             .flex()
             .items_center()
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .map(|this| match current {
                 true => this.bg(thumb),
                 false => this.hover(move |style| style.text_color(fg)).active(move |style| style.bg(pressed)),
@@ -571,7 +571,7 @@ impl TitleBarView {
             .flex()
             .items_center()
             .gap(px(6.))
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .bg(theme.hover)
             .text_size(theme.text_sm.size)
             .line_height(theme.text_sm.line)

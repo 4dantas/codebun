@@ -1,10 +1,17 @@
-import { createHash } from "node:crypto";
+import { installKokoro, kokoroDownloadBytes } from "./kokoro-installation";
+import {
+  kokoroInstalled,
+  kokoroLanguages,
+  kokoroSpeakers,
+  kokoroVersion,
+} from "./kokoro";
+import { downloadVoiceFile } from "./voice-download";
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { t } from "../../i18n/core";
 import { stateDirectory } from "../storage/store";
-import { runVoiceCommand, voiceNumberFromEnv } from "./voice-process";
+import { runVoiceCommand } from "./voice-process";
 
 export const voiceDirectory = () =>
   process.env.CODEBUN_VOICE_DIR || join(stateDirectory(), "voice");
@@ -87,69 +94,48 @@ const missingVoiceParts = (parts: VoicePart[]) =>
     (part) => !existsSync(join(voiceDirectory(), part.dir, part.probe)),
   );
 export const voiceSupported = () => voiceParts().length > 0;
-export const voiceInstalled = () =>
-  voiceSupported() && !missingVoiceParts(voiceParts()).length;
+const recognitionParts = () =>
+  voiceParts().filter((part) => part.dir !== "tts");
+export const recognitionInstalled = () =>
+  voiceSupported() && !missingVoiceParts(recognitionParts()).length;
+export const supertonicInstalled = () =>
+  existsSync(join(voiceDirectory(), "tts", "vocoder.int8.onnx"));
+export const kokoroDirectory = () => join(voiceDirectory(), kokoroVersion);
+export const hasKokoro = (language?: string) =>
+  (!language || kokoroLanguages.includes(language)) &&
+  kokoroInstalled(kokoroDirectory());
+export const voiceInstalled = (language?: string) =>
+  recognitionInstalled() && (supertonicInstalled() || hasKokoro(language));
+
+export function kokoroState(language: string) {
+  const speakers = kokoroSpeakers(language);
+  if (!speakers || !voiceSupported()) return;
+  const installed = hasKokoro();
+  const recognitionBytes = missingVoiceParts(recognitionParts()).reduce(
+    (sum, part) => sum + part.bytes,
+    0,
+  );
+  return {
+    installed: installed && recognitionBytes === 0,
+    downloadBytes: recognitionBytes + (installed ? 0 : kokoroDownloadBytes),
+    speakers,
+  };
+}
+
 export const voiceDownloadSize = () =>
   missingVoiceParts(voiceParts()).reduce((sum, part) => sum + part.bytes, 0);
-
-type ArchiveWriter = ReturnType<ReturnType<typeof Bun.file>["writer"]>;
-
-async function downloadVoiceArchive(
-  part: VoicePart,
-  archivePath: string,
-  reportBytes: (bytes: number) => void,
-) {
-  const downloadAbort = new AbortController();
-  let stallTimer: ReturnType<typeof setTimeout> | undefined;
-  let archiveWriter: ArchiveWriter | undefined;
-  const resetStallTimer = () => {
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(
-      () => downloadAbort.abort(),
-      voiceNumberFromEnv("CODEBUN_VOICE_STALL_MS", 60_000),
-    );
-  };
-  try {
-    resetStallTimer();
-    const response = await fetch(part.url, { signal: downloadAbort.signal });
-    if (!response.ok || !response.body)
-      throw new Error(t("voice.downloadFailed", { status: response.status }));
-    const checksum = createHash("sha256");
-    archiveWriter = Bun.file(archivePath).writer();
-    const downloadReader = response.body.getReader();
-    for (;;) {
-      const { done: isComplete, value: chunk } = await downloadReader.read();
-      if (isComplete) break;
-      resetStallTimer();
-      checksum.update(chunk);
-      await archiveWriter.write(chunk);
-      reportBytes(chunk.length);
-    }
-    clearTimeout(stallTimer);
-    await archiveWriter.end();
-    archiveWriter = undefined;
-    if (checksum.digest("hex") !== part.sha256)
-      throw new Error(t("voice.downloadCorrupt"));
-  } catch (error) {
-    throw downloadAbort.signal.aborted
-      ? new Error(t("voice.downloadFailed", { status: "timeout" }))
-      : error;
-  } finally {
-    clearTimeout(stallTimer);
-    await Promise.resolve(archiveWriter?.end()).catch(() => {});
-  }
-}
 
 async function installVoicePart(
   part: VoicePart,
   installRoot: string,
   reportBytes: (bytes: number) => void,
+  signal?: AbortSignal,
 ) {
   const archivePath = join(installRoot, `${part.dir}.${process.pid}.tar.bz2`);
   const stagingPath = join(installRoot, `${part.dir}.${process.pid}.new`);
   const installedPath = join(installRoot, part.dir);
   try {
-    await downloadVoiceArchive(part, archivePath, reportBytes);
+    await downloadVoiceFile(part, archivePath, reportBytes, { signal });
     await mkdir(stagingPath);
     await runVoiceCommand([
       "tar",
@@ -159,6 +145,7 @@ async function installVoicePart(
       stagingPath,
       "--strip-components=1",
     ]);
+    signal?.throwIfAborted();
     if (!existsSync(join(installedPath, part.probe))) {
       await rm(installedPath, { recursive: true, force: true });
       await rename(stagingPath, installedPath);
@@ -172,26 +159,33 @@ async function installVoicePart(
 export async function installParts(
   parts: VoicePart[],
   onProgress: (fraction: number) => void = () => {},
+  includeKokoro = false,
+  signal?: AbortSignal,
 ) {
   const installRoot = voiceDirectory();
   const pendingParts = missingVoiceParts(parts);
   const totalBytes = pendingParts.reduce(
     (bytes, part) => bytes + part.bytes,
-    0,
+    includeKokoro && !hasKokoro() ? kokoroDownloadBytes : 0,
   );
   let downloadedBytes = 0;
   await mkdir(installRoot, { recursive: true, mode: 0o700 });
-  for (const part of pendingParts) {
-    await installVoicePart(part, installRoot, (bytes) => {
-      downloadedBytes += bytes;
-      onProgress(Math.min(0.99, downloadedBytes / totalBytes));
-    });
-  }
+  const reportBytes = (bytes: number) => {
+    downloadedBytes += bytes;
+    onProgress(Math.min(0.99, downloadedBytes / totalBytes));
+  };
+  for (const part of pendingParts)
+    await installVoicePart(part, installRoot, reportBytes, signal);
+  if (includeKokoro) await installKokoro(installRoot, reportBytes, signal);
   onProgress(1);
 }
 
 let voiceInstallation: Promise<void> | undefined;
-export function installVoice(onProgress?: (fraction: number) => void) {
+export function installVoice(
+  onProgress?: (fraction: number) => void,
+  engine: "kokoro" | "supertonic" = "kokoro",
+  signal?: AbortSignal,
+): Promise<void> {
   if (!voiceSupported())
     return Promise.reject(
       new Error(
@@ -200,9 +194,19 @@ export function installVoice(onProgress?: (fraction: number) => void) {
         }),
       ),
     );
-  return (voiceInstallation ??= installParts(voiceParts(), onProgress).finally(
-    () => (voiceInstallation = undefined),
-  ));
+  if (voiceInstallation)
+    return voiceInstallation.then(() => {
+      signal?.throwIfAborted();
+      return installVoice(onProgress, engine, signal);
+    });
+  const includeKokoro = engine === "kokoro";
+  const parts = includeKokoro ? recognitionParts() : voiceParts();
+  return (voiceInstallation = installParts(
+    parts,
+    onProgress,
+    includeKokoro,
+    signal,
+  ).finally(() => (voiceInstallation = undefined)));
 }
 
 export const voiceEnginePath = (program: string) =>

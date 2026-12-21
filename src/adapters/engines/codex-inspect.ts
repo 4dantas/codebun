@@ -55,14 +55,16 @@ async function inspectMcpServers(
   threadId: string,
 ): Promise<NativeResource[]> {
   const listed = await rpc.request("mcpServerStatus/list", { threadId });
-  return (listed.data || []).map((server: any) => ({
-    kind: "mcp",
-    name: server.name,
-    origin: "Codex",
-    status: Object.keys(server.tools || {}).length
-      ? t("codex.mcpTools", { count: Object.keys(server.tools).length })
-      : t("codex.mcpConfigured"),
-  }));
+  return (listed.data || []).map((server: { name: string; tools?: Record<string, unknown> }) => {
+    const mcpToolCount = Object.keys(server.tools ?? {}).length;
+    return {
+      kind: "mcp",
+      name: server.name,
+      origin: "Codex",
+      mcpToolCount,
+      status: mcpToolCount ? t("codex.mcpTools", { count: mcpToolCount }) : t("codex.mcpConfigured"),
+    };
+  });
 }
 
 export async function inspectCodex(

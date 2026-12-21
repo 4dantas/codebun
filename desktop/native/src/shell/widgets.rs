@@ -82,7 +82,7 @@ pub(crate) fn badged(icon: Glyph, count: usize, (right, top): (f32, f32), theme:
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(theme.radius_pill)
                 .bg(theme.accent)
                 .text_color(theme.on_accent)
                 .font_family(theme.mono.clone())

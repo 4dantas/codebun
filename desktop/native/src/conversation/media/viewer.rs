@@ -11,6 +11,7 @@ use crate::shell::preview_controls::{bar, measure, tool};
 use crate::shell::entry;
 
 const ZOOM_FACTOR: f32 = 1.25;
+const PIXELS_PER_ZOOM_STEP: f32 = 100.;
 const MIN_SCALE: f32 = 0.01;
 const MAX_SCALE: f32 = 16.;
 const MARGIN: Pixels = px(12.);
@@ -38,10 +39,21 @@ impl Zoom {
     }
 
     fn step(scale: f32, increase: bool) -> Self {
-        if increase {
-            Self::Scale((scale * ZOOM_FACTOR).min(MAX_SCALE))
-        } else {
-            Self::Scale((scale / ZOOM_FACTOR).max(MIN_SCALE.min(scale)))
+        Self::scaled(scale, if increase { ZOOM_FACTOR } else { 1. / ZOOM_FACTOR })
+    }
+
+    fn scaled(scale: f32, factor: f32) -> Self {
+        Self::Scale((scale * factor).clamp(MIN_SCALE.min(scale), MAX_SCALE))
+    }
+
+    fn from_scroll(scale: f32, delta: ScrollDelta) -> Option<Self> {
+        match delta {
+            ScrollDelta::Lines(lines) if lines.y != 0. => Some(Self::step(scale, lines.y > 0.)),
+            ScrollDelta::Pixels(distance) if distance.y != px(0.) => {
+                let steps = f32::from(distance.y) / PIXELS_PER_ZOOM_STEP;
+                Some(Self::scaled(scale, ZOOM_FACTOR.powf(steps)))
+            }
+            _ => None,
         }
     }
 }
@@ -51,12 +63,19 @@ fn natural_size(path: &str, dimensions: Size<DevicePixels>) -> Size<Pixels> {
     dimensions.map(|length| px(length.0.max(1) as f32 / factor))
 }
 
-fn zoom_offset(offset: Pixels, viewport: Pixels, before: Pixels, after: Pixels) -> Pixels {
-    let available = (viewport - MARGIN * 2.).max(px(1.));
-    let previous_limit = (before - available).max(px(0.));
-    let limit = (after - available).max(px(0.));
-    let distance = (offset + previous_limit / 2.) * (after / before);
-    (distance - limit / 2.).clamp(-limit, px(0.))
+struct ZoomAxis {
+    viewport: Pixels,
+    anchor: Pixels,
+}
+
+impl ZoomAxis {
+    fn offset_after_zoom(&self, offset: Pixels, before: Pixels, after: Pixels) -> Pixels {
+        let available = (self.viewport - MARGIN * 2.).max(px(1.));
+        let previous_limit = (before - available).max(px(0.));
+        let limit = (after - available).max(px(0.));
+        let distance = (offset + previous_limit / 2. - self.anchor) * (after / before);
+        (distance + self.anchor - limit / 2.).clamp(-limit, px(0.))
+    }
 }
 
 pub(crate) struct ImageViewer {
@@ -66,6 +85,7 @@ pub(crate) struct ImageViewer {
     viewport: Size<Pixels>,
     scroll: ScrollHandle,
     natural: Size<Pixels>,
+    zooms_on_scroll: bool,
     drag_origin: Option<Point<Pixels>>,
 }
 
@@ -80,7 +100,13 @@ pub(super) fn open_dialog(media: Media, window: &mut Window, cx: &mut App) {
 }
 
 impl ImageViewer {
-    pub(crate) fn from_media(media: Media, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn for_sidebar(media: Media, cx: &mut App) -> Entity<Self> {
+        let viewer = Self::from_media(media, cx);
+        viewer.update(cx, |viewer, _| viewer.zooms_on_scroll = true);
+        viewer
+    }
+
+    fn from_media(media: Media, cx: &mut App) -> Entity<Self> {
         let source = match &media.source {
             Source::File(path) => PathBuf::from(path).into(),
             Source::Diagram { picture, .. } => ImageSource::Render(picture.clone()),
@@ -92,7 +118,7 @@ impl ImageViewer {
         let zoom = if matches!(media.source, Source::Diagram { .. }) { Zoom::Width } else { Zoom::Fit };
         cx.new(|_| Self {
             media, source, zoom, viewport: Size::default(), scroll: ScrollHandle::new(),
-            natural: Size::default(), drag_origin: None,
+            natural: Size::default(), zooms_on_scroll: false, drag_origin: None,
         })
     }
 
@@ -113,12 +139,27 @@ impl ImageViewer {
     }
 
     fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
+        self.zoom_at(zoom, Point::default(), cx);
+    }
+
+    fn zoom_on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let scale = self.zoom.scale(self.natural, self.viewport);
+        let Some(zoom) = Zoom::from_scroll(scale, event.delta) else { return };
+        cx.stop_propagation();
+        if zoom != Zoom::Scale(scale) {
+            self.zoom_at(zoom, event.position - self.scroll.bounds().center(), cx);
+        }
+    }
+
+    fn zoom_at(&mut self, zoom: Zoom, anchor: Point<Pixels>, cx: &mut Context<Self>) {
         let before = self.zoom.scale(self.natural, self.viewport);
         let after = zoom.scale(self.natural, self.viewport);
         let offset = self.scroll.offset();
+        let horizontal = ZoomAxis { viewport: self.viewport.width, anchor: anchor.x };
+        let vertical = ZoomAxis { viewport: self.viewport.height, anchor: anchor.y };
         self.scroll.set_offset(point(
-            zoom_offset(offset.x, self.viewport.width, self.natural.width * before, self.natural.width * after),
-            zoom_offset(offset.y, self.viewport.height, self.natural.height * before, self.natural.height * after),
+            horizontal.offset_after_zoom(offset.x, self.natural.width * before, self.natural.width * after),
+            vertical.offset_after_zoom(offset.y, self.natural.height * before, self.natural.height * after),
         ));
         self.zoom = zoom;
         self.drag_origin = None;
@@ -184,7 +225,8 @@ impl ImageViewer {
             .when(can_pan, |canvas| self.draggable(canvas, cx))
             .child(div().flex_shrink_0().flex().items_center().justify_center()
                 .w(dimensions.width.max(available.width)).h(dimensions.height.max(available.height))
-                .child(img(picture).w(dimensions.width).h(dimensions.height).object_fit(ObjectFit::Contain)))
+                .child(img(picture).w(dimensions.width).h(dimensions.height).object_fit(ObjectFit::Contain)
+                    .when(self.zooms_on_scroll, |image| image.on_scroll(cx.listener(Self::zoom_on_scroll)))))
             .context_menu(move |menu, _, cx| {
                 let locale = media.model.read(cx).store.locale();
                 let mut menu = media.file_action(media.image_copy_action(menu, cx), cx).separator();
@@ -258,11 +300,60 @@ mod tests {
 
     #[test]
     fn zoom_keeps_the_same_point_in_the_middle_and_stops_at_the_edges() {
-        let viewport = px(424.);
-        assert_eq!(zoom_offset(px(0.), viewport, px(200.), px(600.)), px(-100.));
-        assert_eq!(zoom_offset(px(-50.), viewport, px(600.), px(1200.)), px(-300.));
-        assert_eq!(zoom_offset(px(-100.), viewport, px(600.), px(200.)), px(0.));
-        assert_eq!(zoom_offset(px(-600.), viewport, px(1000.), px(500.)), px(-100.));
+        let axis = ZoomAxis { viewport: px(424.), anchor: px(0.) };
+        assert_eq!(axis.offset_after_zoom(px(0.), px(200.), px(600.)), px(-100.));
+        assert_eq!(axis.offset_after_zoom(px(-50.), px(600.), px(1200.)), px(-300.));
+        assert_eq!(axis.offset_after_zoom(px(-100.), px(600.), px(200.)), px(0.));
+        assert_eq!(axis.offset_after_zoom(px(-600.), px(1000.), px(500.)), px(-100.));
+    }
+
+    #[test]
+    fn sidebar_wheel_only_zooms_over_the_picture_and_works_in_both_directions() {
+        use crate::host::{bridge::Bridge, model::Model};
+        use std::time::Duration;
+
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(serde_json::Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let picture = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(80, 60))]));
+            let (handle, viewer) = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                ImageViewer::for_sidebar(Media::diagram(&model, picture, None), cx)
+            }).unwrap();
+            cx.spawn(async move |cx| {
+                cx.update(|cx| handle.update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let bounds = viewer.read(cx).scroll.bounds();
+                    let mut scroll = |position, lines| {
+                        let delta = ScrollDelta::Lines(point(0., lines));
+                        window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }), cx);
+                        viewer.read(cx).zoom
+                    };
+                    assert_eq!(scroll(bounds.origin + point(px(4.), px(4.)), 1.), Zoom::Width);
+                    assert_eq!(scroll(bounds.center(), 1.), Zoom::Scale(ZOOM_FACTOR));
+                    assert_eq!(scroll(bounds.center(), -1.), Zoom::Scale(1.));
+                }).unwrap());
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
+
+    #[test]
+    fn wheel_zoom_keeps_the_point_under_the_pointer_when_the_image_overflows() {
+        let axis = ZoomAxis { viewport: px(424.), anchor: px(100.) };
+        let offset = axis.offset_after_zoom(px(0.), px(400.), px(500.));
+        assert_eq!(offset, px(-75.));
+        assert_eq!(axis.offset_after_zoom(offset, px(500.), px(400.)), px(0.));
+    }
+
+    #[test]
+    fn precise_scrolling_zooms_gradually_and_horizontal_scrolling_is_ignored() {
+        let scroll = |distance| ScrollDelta::Pixels(point(px(8.), px(distance)));
+        assert_eq!(Zoom::from_scroll(1., scroll(0.)), None);
+        let Some(Zoom::Scale(scale)) = Zoom::from_scroll(1., scroll(1.)) else { panic!() };
+        assert!(scale > 1. && scale < ZOOM_FACTOR);
     }
 
     #[test]

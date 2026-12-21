@@ -1,0 +1,82 @@
+---
+import Icons from "../components/Icons.astro";
+import Navigation from "../components/Navigation.astro";
+import { site } from "../locales/en/site";
+import { describePage } from "../metadata";
+interface Props {
+  title: string;
+  description: string;
+  feature?: string;
+  isMissing?: boolean;
+}
+const { title, description, feature, isMissing } = Astro.props;
+const canonical = Astro.site && !isMissing ? new URL(Astro.url.pathname, Astro.site) : undefined;
+const shareImage = Astro.site && new URL("/assets/share-card.png", Astro.site);
+const branch = process.env.CF_PAGES_BRANCH;
+const metadata = !isMissing && describePage({
+  title,
+  description,
+  url: canonical?.href ?? Astro.url.pathname,
+  home: (Astro.site?.origin ?? "") + site.home,
+  feature,
+});
+const markdown = Astro.url.pathname === site.home ? site.home + "index.md" : Astro.url.pathname.replace(/\/$/, ".md");
+---
+<!doctype html>
+<html lang={site.lang}>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="color-scheme" content="dark" />
+  <title>{title}</title>
+  <meta name="description" content={description} />
+  {(isMissing || (branch && branch !== "main")) && <meta name="robots" content="noindex" />}
+  {canonical && <link rel="canonical" href={canonical} />}
+  {canonical && <meta property="og:url" content={canonical} />}
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="CodeBun" />
+  <meta property="og:title" content={title} />
+  <meta property="og:description" content={description} />
+  {shareImage && <meta property="og:image" content={shareImage} />}
+  {shareImage && <meta name="twitter:image" content={shareImage} />}
+  <meta property="og:image:alt" content={site.shareAlt} />
+  <meta name="twitter:card" content="summary_large_image" />
+  {!isMissing && <Fragment>
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="CodeBun agent guide" />
+    <link rel="alternate" type="text/plain" href="/llms-full.txt" title="Full CodeBun guide" />
+    <link rel="alternate" type="application/json" href="/features.json" title="CodeBun feature index" />
+    <link rel="alternate" type="text/markdown" href={markdown} title={title} />
+  </Fragment>}
+  <link rel="icon" href="/assets/codebun-mark-2.svg" type="image/svg+xml" />
+  <link rel="preload" href="/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin fetchpriority="low" />
+  <link rel="stylesheet" href="/styles.css" />
+  {metadata && <script is:inline type="application/ld+json" set:html={JSON.stringify(metadata).replace(/</g, "\\u003c")} />}
+  <slot name="head" />
+  <script is:inline async src="https://www.googletagmanager.com/gtm.js?id=GTM-MTK8LD9V"></script>
+  <script is:inline>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#content">{site.skip}</a>
+  <Icons />
+  <Navigation />
+  <main id="content"><slot /></main>
+  <footer>
+    <div class="wrap foot">
+      <p class="stack">{site.stack} <img src="/assets/bun.svg" width="21" height="19" alt="" loading="lazy" /> Bun {site.and} <img src="/assets/rust.svg" width="19" height="19" alt="" loading="lazy" /> Rust.</p>
+      <nav aria-label={site.footer}>
+        <a href={site.home + "features/"}>{site.navigation[1]}</a>
+        <a href="https://github.com/4dantas/codebun">GitHub</a>
+        <a href="https://github.com/4dantas/codebun/tree/main/docs">Docs</a>
+        <a href="https://www.producthunt.com/products/codebun">Product Hunt</a>
+        <a href="https://www.codehype.ai/product/codebun">CodeHype</a>
+      </nav>
+    </div>
+    <img class="wordmark" src="/assets/codebun-logo.svg" alt="CodeBun" loading="lazy" />
+  </footer>
+</body>
+</html>

@@ -43,7 +43,6 @@ async function setup() {
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit: (name, value) => {
       if (name === "snapshot") changes.push(value as SnapshotDelta);
       if (name === "terminalData")
@@ -179,18 +178,12 @@ test("remote state does not consume the desktop delta and refuses stale sessions
     false,
   );
 });
-test("remote configure validates and forwards settings, and models returns the catalogue", async () => {
+test("remote configure validates and forwards settings and a goal can be removed", async () => {
   const { host, request } = await setup();
   let configured: unknown;
-  let modelCalls = 0;
   const configure = host.handlers.configure;
-  const models = host.handlers.models;
   host.handlers.configure = (settings) => {
     configured = settings;
-  };
-  host.handlers.models = () => {
-    modelCalls += 1;
-    return [];
   };
   try {
     await expect(request("configure", { engine: "unknown" })).rejects.toThrow();
@@ -216,8 +209,6 @@ test("remote configure validates and forwards settings, and models returns the c
       effort: "high",
       ultracode: true,
     });
-    expect(await request("models")).toEqual([]);
-    expect(modelCalls).toBe(1);
     host.core.conversation.goal = {
       objective: "Remote goal",
       status: "paused",
@@ -228,7 +219,6 @@ test("remote configure validates and forwards settings, and models returns the c
     expect(host.core.conversation.mode).toBe("auto");
   } finally {
     host.handlers.configure = configure;
-    host.handlers.models = models;
   }
 });
 test("remote requests run through the existing agent, preserve desktop drafts and follow session switches", async () => {

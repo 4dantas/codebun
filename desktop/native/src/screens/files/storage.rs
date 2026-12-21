@@ -83,11 +83,45 @@ impl Storage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextEncoding {
+    #[default]
+    Utf8,
+    Latin1,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextFormat {
+    pub encoding: TextEncoding,
+    pub bom: bool,
+}
+
+impl TextFormat {
+    pub fn after_undo(current: Option<Self>, is_latin1_origin: bool, text: &str) -> Option<Self> {
+        if !is_latin1_origin || text.chars().any(|character| u32::from(character) > u32::from(u8::MAX)) {
+            return current;
+        }
+        Some(Self { encoding: TextEncoding::Latin1, bom: current.is_some_and(|format| format.bom) })
+    }
+
+    pub fn label(self) -> &'static str {
+        match (self.encoding, self.bom) {
+            (TextEncoding::Utf8, false) => "UTF-8",
+            (TextEncoding::Utf8, true) => "UTF-8 BOM",
+            (TextEncoding::Latin1, false) => "Latin-1",
+            (TextEncoding::Latin1, true) => "Latin-1 BOM",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Base {
     pub text: String,
     pub mtime_ms: f64,
+    #[serde(default)]
+    pub format: Option<TextFormat>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,8 +136,10 @@ pub struct Draft {
 
 pub const MAX_DRAFT_CHARACTERS: usize = 1024 * 1024;
 
+const DRAFT_KEY_PREFIX: &str = "codebun.files.draft.v1:";
+
 fn draft_key(path: &str) -> String {
-    format!("codebun.files.draft.v1:{path}")
+    format!("{DRAFT_KEY_PREFIX}{path}")
 }
 
 impl Draft {
@@ -112,8 +148,18 @@ impl Draft {
         Self { schema: 1, path: path.to_owned(), text, base, updated_at: now }
     }
 
+    fn with_legacy_format(mut self) -> Self {
+        if self.base.format.is_none() && let Some(base_text) = self.base.text.strip_prefix('\u{feff}') {
+            self.base.text = base_text.to_owned();
+            self.base.format = Some(TextFormat { encoding: TextEncoding::Utf8, bom: true });
+            self.text = self.text.replacen('\u{feff}', "", 1);
+        }
+        self
+    }
+
     pub fn changed(&self, disk: &Base) -> bool {
-        self.base.mtime_ms != disk.mtime_ms || self.base.text != disk.text
+        self.base.mtime_ms != disk.mtime_ms || self.base.text != disk.text ||
+            self.base.format.is_some_and(|format| disk.format != Some(format))
     }
 }
 
@@ -122,6 +168,35 @@ impl Storage {
         serde_json::from_value::<Draft>(self.get(&draft_key(path)))
             .ok()
             .filter(|draft| draft.schema == 1 && draft.path == path)
+            .map(Draft::with_legacy_format)
+    }
+
+    pub fn has_draft(&self, path: &str) -> bool {
+        self.dir.join(file_name(&draft_key(path))).exists()
+    }
+
+    pub fn draft_paths(&self) -> impl Iterator<Item = String> + '_ {
+        let prefix = encode_state_key(DRAFT_KEY_PREFIX);
+        std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter_map(move |entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !name.starts_with(&prefix) || !name.ends_with(".json") {
+                return None;
+            }
+            let draft: Draft = serde_json::from_value(read_json::<Value>(&entry.path())?).ok()?;
+            (draft.schema == 1 && file_name(&draft_key(&draft.path)) == name).then_some(draft.path)
+        })
+    }
+
+    pub fn move_drafts_under(&self, from: &str, to: &str, kept: &std::collections::HashSet<String>) -> Result<(), String> {
+        let mut first_error = None;
+        for path in self.draft_paths().filter(|path| !kept.contains(path)) {
+            let destination = super::model::path_after_move(&path, from, to);
+            if let Err(error) = self.move_draft(&path, &destination) {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     pub fn write_draft(&self, draft: &Draft) -> Result<(), String> {
@@ -165,6 +240,35 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_folder_moves_legacy_unloaded_drafts_and_ignores_sibling_paths() {
+        let storage = temporary_storage("move-unloaded");
+        let source = "/project/folder/nested/file.txt";
+        storage.set(&super::draft_key(source), &json!({
+            "schema": 1, "path": source, "text": "edited", "base": {"text": "disk", "mtimeMs": 1}, "updatedAt": 2
+        })).unwrap();
+        let sibling = "/project/folder-other/file.txt";
+        storage.write_draft(&Draft::new(sibling, "edited".into(), Base { text: "disk".into(), mtime_ms: 1., format: None })).unwrap();
+        storage.move_drafts_under("/project/folder", "/project/renamed", &Default::default()).unwrap();
+        assert!(storage.read_draft(source).is_none());
+        let moved = storage.read_draft("/project/renamed/nested/file.txt").unwrap();
+        assert_eq!((moved.text.as_str(), moved.base.format), ("edited", None));
+        assert!(storage.read_draft(sibling).is_some());
+    }
+
+    #[test]
+    fn legacy_bom_drafts_remove_the_marker_from_the_editable_text() {
+        let storage = temporary_storage("legacy-bom");
+        let path = "/project/bom.txt";
+        storage.set(&super::draft_key(path), &json!({
+            "schema": 1, "path": path, "text": "Q\u{feff}ação", "base": {"text": "\u{feff}ação", "mtimeMs": 1}, "updatedAt": 2
+        })).unwrap();
+        let draft = storage.read_draft(path).unwrap();
+        assert_eq!(draft.base.text, "ação");
+        assert_eq!(draft.base.format.unwrap().label(), "UTF-8 BOM");
+        assert_eq!(draft.text, "Qação");
+    }
+
+    #[test]
     fn values_round_trip_by_key() {
         let storage = temporary_storage("values");
         assert_eq!(storage.get("codebun.files"), json!(null));
@@ -199,14 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_returns_to_latin1_only_when_the_text_fits() {
+        use super::{TextEncoding, TextFormat};
+        let utf8 = Some(TextFormat { encoding: TextEncoding::Utf8, bom: false });
+        let latin1 = Some(TextFormat { encoding: TextEncoding::Latin1, bom: false });
+        assert_eq!(TextFormat::after_undo(utf8, true, "café"), latin1);
+        assert_eq!(TextFormat::after_undo(utf8, true, "café 🚀"), utf8);
+        assert_eq!(TextFormat::after_undo(utf8, false, "café"), utf8);
+    }
+
+    #[test]
     fn drafts_are_kept_moved_and_refused_when_too_large() {
         let storage = temporary_storage("drafts");
-        let base = Base { text: "a".into(), mtime_ms: 1. };
+        let base = Base { text: "a".into(), mtime_ms: 1., format: None };
         let draft = Draft::new("/r/x", "ab".into(), base.clone());
         storage.write_draft(&draft).unwrap();
         assert_eq!(storage.read_draft("/r/x"), Some(draft.clone()));
         assert!(!draft.changed(&base));
-        assert!(draft.changed(&Base { text: "a".into(), mtime_ms: 2. }));
+        assert!(draft.changed(&Base { text: "a".into(), mtime_ms: 2., format: None }));
         storage.write_draft(&Draft::new("/r/x", "a".into(), base.clone())).unwrap();
         assert_eq!(storage.read_draft("/r/x"), None);
         storage.write_draft(&draft).unwrap();

@@ -1,3 +1,9 @@
+import { ensureMachineDirectory, machineWorkspace } from "../sessions/machine-workspace";
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
+import { isExecutionPanelOpen, monitorHealth } from "../execution/health";
+import { createMachineInventory } from "./machine-inventory";
+import { attachExecutionPolicy } from "../execution/policy";
+import { attachTaskBrowsers } from "../live/task-browsers";
 import { t, variants } from "../../../../src/i18n/core";
 import type { ControlServer } from "../../../../src/adapters/mcp/control";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
@@ -32,6 +38,13 @@ export async function prepareSession<Session extends DesktopSession>(
       if (store.holder(id) || !(reservation = context.ownership.reserve(id)))
         throw new SessionOwnershipError(t("store.sessionHeld"));
     }
+    if (workspace.id === MACHINE_WORKSPACE_ID) {
+      const saved = id ? store.conversation(id) : undefined;
+      if (saved && saved.workspace.id !== MACHINE_WORKSPACE_ID)
+        throw new Error(t("core.conversationOtherWorkspace"));
+      if (saved) workspace = machineWorkspace(context.options.statePath, saved.workspace.activeRootId);
+      await ensureMachineDirectory(workspace);
+    }
     const plugins = context.makeAgentConnections(store);
     const initial = configure(plugins);
     core = context.makeCoordinator(
@@ -45,7 +58,12 @@ export async function prepareSession<Session extends DesktopSession>(
     if (!id) reservation = context.ownership.reserve(core.conversation.id)!;
     reservation!.core = core;
     core.engineEnabled = plugins.connected;
+    plugins.canStart = (engine) => session.availableEngines().includes(engine);
     core.canRememberPrincipalDefaults = () => session === context.core;
+    attachExecutionPolicy(core, plugins);
+    core.machines = createMachineInventory(core);
+    core.disposeExecution = monitorHealth(core, () => session === context.core && isExecutionPanelOpen(context.options));
+    attachTaskBrowsers(core);
     core.editor = createEditorAccess(context, () => session === context.core);
     if (!id && title?.trim()) {
       core.conversation.title = title.trim();
@@ -87,6 +105,7 @@ export function close<Session extends DesktopSession>(
   const cleanup = Promise.resolve().then(async () => {
     try {
       try {
+        core.taskBrowsers?.dispose();
         await core.shutdown();
       } finally {
         await control?.close();
@@ -107,6 +126,7 @@ export async function leaveCurrentSession<Session extends DesktopSession>(
   context: SessionSupervisionContext<Session>,
 ): Promise<void> {
   const core = context.core;
+  core.taskBrowsers?.releaseControls();
   context.voice.dictationCancel();
   await context.voice.callEnd();
   await context.btw.close();
@@ -139,6 +159,7 @@ export function resumeParked<Session extends DesktopSession>(
   context.control = parked.control;
   context.plugins = parked.plugins;
   context.core.on("change", context.onSessionChange);
+  context.core.followPermittedSameAgentEngine();
 }
 
 export function createParkedSession<Session extends DesktopSession>(

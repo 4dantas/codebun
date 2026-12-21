@@ -1,6 +1,9 @@
+/// <reference path="./pdf-worker.d.ts" />
 import { constants } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { open, rm, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { encodeFileText } from "../../../src/adapters/workspace/text-format";
+import type { TextFormat } from "../../../src/domain/workspace-files";
 import type { Attachment } from "../../../src/domain/types";
 import { coreLocale } from "../../../src/i18n/core";
 import { documentT } from "../contracts/document-i18n";
@@ -174,7 +177,7 @@ export async function documentAttachment(path: string): Promise<Attachment> {
   };
 }
 
-export async function saveDocumentCopy(destination: string, text: string) {
+export async function saveDocumentCopy(destination: string, text: string, { source, format }: { source?: string; format?: TextFormat } = {}) {
   if (
     typeof destination !== "string" ||
     !isAbsolute(destination) ||
@@ -183,12 +186,26 @@ export async function saveDocumentCopy(destination: string, text: string) {
     Buffer.byteLength(text, "utf8") > maxDocumentBytes
   )
     throw new Error(documentT(coreLocale())("documents.draft.storage"));
-  const file = await open(destination, "wx", 0o600);
+  const bytes = encodeFileText(text, format ?? { encoding: "utf8", bom: false });
+  const mode = source === undefined ? 0o600 : await stat(source).then(
+    (details) => details.mode & 0o777,
+    (error) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    },
+  );
+  const file = await open(destination, "wx", mode);
   try {
-    await file.writeFile(text, "utf8");
-    await file.sync();
-    return { path: destination, mtimeMs: (await file.stat()).mtimeMs };
-  } finally {
-    await file.close();
+    try {
+      await file.writeFile(bytes);
+      if (mode !== undefined) await file.chmod(mode);
+      await file.sync();
+      return { path: destination, mtimeMs: (await file.stat()).mtimeMs };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await rm(destination, { force: true });
+    throw error;
   }
 }

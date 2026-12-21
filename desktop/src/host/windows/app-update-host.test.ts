@@ -140,7 +140,6 @@ function createHost(ports: NativeWindowPorts, emit: HostOptions["emit"]) {
     pickFiles: async () => [],
     window: () => {},
     openExternal: () => {},
-    zoom: () => {},
   });
   host.core = { main: { state: "idle" }, tasks: [] } as unknown as Host["core"];
   return host;

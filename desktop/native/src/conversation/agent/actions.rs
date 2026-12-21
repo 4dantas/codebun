@@ -63,7 +63,7 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
         let selection = body.map(Entity::downgrade);
         let model = model.clone();
         let origin = conversation.clone();
-        let interrupted = row.sender.as_ref().is_some_and(|sender| sender["reply"]["interrupted"] == true);
+        let interrupted = row.sender.as_ref().is_some_and(|sender| sender["reply"]["interrupted"] == true || sender["reply"]["failed"] == true);
         let hint = pick(locale, "Usar seleção ou resposta", "Use selection or reply");
         bar = bar.child(Button::new(key("selection")).ghost().with_size(theme.control.xs)
             .accessibility_label(hint).tooltip(hint).icon(gpui_kit::component::Icon::default().path(kit::icon_path("Ellipsis")).size(theme.icon.sm))
@@ -90,9 +90,10 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
     }
     if user {
         let (model, text, conversation) = (model.clone(), row.text.clone(), conversation.clone());
+        let mentions = row.mentions.clone();
         bar = bar.child(
             button("edit", "Pencil", pick(locale, "Editar e reenviar", "Edit and resend")).on_click(move |_, _, cx| {
-                let draft = context::message_draft(&text);
+                let draft = context::message_draft(&text, &mentions);
                 signal(&model, "draft", json!({ "conversationId": conversation, "kind": "edit", "draft": draft }), cx);
             }),
         );
@@ -118,10 +119,9 @@ fn selected_text(body: &Option<WeakEntity<MarkdownView>>, fallback: &str, cx: &A
         .filter(|selected| !selected.trim().is_empty()).unwrap_or_else(|| fallback.to_owned())
 }
 
-fn selection_actions(locale: &str) -> [(&'static str, &'static str); 3] {
+fn selection_actions(locale: &str) -> [(&'static str, &'static str); 2] {
     [
         (pick(locale, "Explicar trecho", "Explain excerpt"), pick(locale, "Explique o trecho citado.", "Explain the quoted excerpt.")),
-        (pick(locale, "Criar tarefa", "Create task"), pick(locale, "Crie uma tarefa com base no trecho citado.", "Create a task from the quoted excerpt.")),
         (pick(locale, "Perguntar em paralelo", "Ask on the side"), pick(locale, "/btw Explique este trecho", "/btw Explain this excerpt")),
     ]
 }

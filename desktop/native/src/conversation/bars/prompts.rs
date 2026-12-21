@@ -4,6 +4,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::input::InputState;
 use crate::design::kit;
+use crate::design::i18n::pick;
 use crate::design::theme::Theme;
 use serde_json::Value;
 use serde_json::json;
@@ -13,8 +14,13 @@ use super::widgets::approval;
 use super::widgets::button;
 use super::items_of;
 use super::text_of;
+use super::AnswerField;
 use super::BarsView;
+use crate::conversation::chat::markdown::MarkdownView;
+use crate::shell::dialogs::questions::{self, Advance, QuestionDraft};
 use gpui_kit::prelude::FluentBuilder as _;
+
+const PLAN_SUMMARY_MAX_HEIGHT: Pixels = px(160.);
 
 impl BarsView {
     pub(super) fn reconcile(&self, cx: &mut Context<Self>) -> Div {
@@ -50,60 +56,120 @@ impl BarsView {
                 .child(self.command_button("login.signIn", "login", payload, primary, cx)),
         )
     }
-    pub(super) fn plan(&self, primary: bool, cx: &mut Context<Self>) -> Div {
+    fn plan_summary_view(&mut self, summary: &str, cx: &mut Context<Self>) -> Entity<MarkdownView> {
+        if let Some((shown, view)) = &self.plan_summary
+            && shown == summary
+        {
+            return view.clone();
+        }
+        let view = cx.new(|cx| MarkdownView::new(summary, cx).with_model(&self.model));
+        self.plan_summary = Some((summary.to_owned(), view.clone()));
+        view
+    }
+
+    fn proposed_step(&self, number: usize, step: &Value, cx: &App) -> Div {
+        let status = match text_of(&step["status"]) {
+            "done" => Some("goal.complete"),
+            "blocked" => Some("goal.blocked"),
+            "in_progress" => Some("goal.step.in_progress"),
+            _ => None,
+        };
+        let state = status.map(|key| format!(" · {}", self.label(key))).unwrap_or_default();
+        div()
+            .child(format!("{number}. {}{state}", text_of(&step["title"])))
+            .children(step["note"].as_str().map(|note| div().text_color(Theme::global(cx).muted).child(note.to_owned())))
+    }
+
+    pub(super) fn plan(&mut self, primary: bool, cx: &mut Context<Self>) -> Div {
+        let summary = text_of(&self.cards.plan["summary"]).to_owned();
+        let summary_view = self.plan_summary_view(&summary, cx);
         let plan = &self.cards.plan;
         let goal = plan["recommendedMode"] == "goal";
         let title = text_of(&plan["goalObjective"]);
-        let mut card_view = approval(
-            "Sparkles",
-            format!("{} {}", self.label("plan.ready"), title),
-            text_of(&plan["summary"]),
-            Theme::global(cx),
-        )
+        let decision = |mode: &str| json!({"proposalId":plan["id"],"mode":mode,"execute":mode != "stay"});
+        let mut card_view = approval("Sparkles", self.label("plan.ready"), "", Theme::global(cx))
+        .when(!title.is_empty(), |card| {
+            card.child(div().font_weight(FontWeight::MEDIUM).child(title.to_owned()))
+        })
+        .child(div().id("plan-summary").max_h(PLAN_SUMMARY_MAX_HEIGHT).overflow_y_scroll().child(summary_view))
         .child(self.label(if goal {
             "plan.recommendedGoal"
         } else {
             "plan.recommendedAuto"
         }));
         for (position, step) in items_of(&plan["steps"]).iter().enumerate() {
-            card_view = card_view.child(format!("{}. {}", position + 1, text_of(&step["title"])));
+            card_view = card_view.child(self.proposed_step(position + 1, step, cx));
         }
         card_view.child(
             footer()
                 .child(self.command_button(
                     "plan.keepPlanning",
                     "planDecision",
-                    json!({"mode":"stay","execute":false}),
+                    decision("stay"),
                     false,
                     cx,
                 ))
                 .child(self.command_button(
                     "plan.approveAuto",
                     "planDecision",
-                    json!({"mode":"auto","execute":true}),
+                    decision("auto"),
                     primary && !goal,
                     cx,
                 ))
                 .child(self.command_button(
                     "plan.approveGoal",
                     "planDecision",
-                    json!({"mode":"goal","objective":if title.is_empty(){text_of(&plan["summary"])}else{title},"execute":true}),
+                    decision("goal"),
                     primary && goal,
                     cx,
                 )),
         )
     }
 
+    fn permission_details(&self, card: Div, request: &Value, cx: &Context<Self>) -> Div {
+        let theme = Theme::global(cx);
+        let locale = &self.cards.locale;
+        let operation = &request["operation"];
+        let key = format!("operation-{}", text_of(&request["id"]));
+        let expanded = !self.folded.contains(&key);
+        let mut fields = div().flex().flex_col().gap(px(4.));
+        let mut first = None;
+        for (name, label) in [
+            ("command", pick(locale, "Comando", "Command")),
+            ("file", pick(locale, "Arquivo", "File")),
+            ("directory", pick(locale, "Diretório", "Directory")),
+            ("scope", pick(locale, "Escopo", "Scope")),
+        ] {
+            let Some(content) = operation[name].as_str().filter(|text| !text.is_empty()) else { continue };
+            first.get_or_insert(content);
+            fields = fields.child(div().text_size(theme.text_xs.size).text_color(theme.muted).child(label))
+                .child(div().font_family(theme.mono.clone()).child(content.to_owned()));
+        }
+        let Some(summary) = first else { return card };
+        let label = pick(locale, "Mostrar ou ocultar detalhes", "Show or hide details");
+        let toggle = kit::focusable_choice(row().id("operation-toggle"), label, expanded, theme)
+            .cursor_pointer().gap(px(6.)).text_color(theme.accent)
+            .child(super::widgets::chevron(expanded, theme))
+            .child(div().min_w_0().truncate().child(if expanded { label } else { summary }.to_owned()))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)));
+        card.child(toggle).when(expanded, |card| {
+            let details = div().id("operation-fields").max_h(PLAN_SUMMARY_MAX_HEIGHT).overflow_y_scroll()
+                .rounded(theme.radius_md).bg(theme.raised).p(px(8.)).child(fields);
+            card.child(crate::conversation::motion::reveal(div().child(details), "operation", cx))
+        })
+    }
+
     pub(super) fn permission(&mut self, request: &Value, primary: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = text_of(&request["id"]).to_owned();
         let questions = items_of(&request["questions"]);
         if questions.is_empty() {
-            return approval(
+            let card = approval(
                 "ShieldQuestion",
                 format!("{} {} {}", self.label("approval.lead"), text_of(&request["title"]), self.actor_badge(request)),
                 text_of(&request["detail"]),
                 Theme::global(cx),
-            )
+            );
+            return self.permission_details(card, request, cx)
             .on_key_down(cx.listener({
                 let id = id.clone();
                 move |this, event: &KeyDownEvent, window, cx| {
@@ -134,33 +200,40 @@ impl BarsView {
         self.question_form(request, primary, window, cx)
     }
 
-    fn question_input(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn answer_field(&mut self, id: &str, step: usize, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(field) = self.answer_fields.get(id).filter(|field| field.step == step) {
+            return field.input.clone();
+        }
         let placeholder = self.label("permission.other");
-        let state = self.questions.entry(id.to_owned()).or_default();
-        state
-            .input
-            .get_or_insert_with(|| {
-                let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-                let id = id.to_owned();
-                state.typing = Some(cx.subscribe(&field, move |this, field, event: &InputEvent, cx| {
-                    if !matches!(event, InputEvent::Change) {
-                        return;
-                    }
-                    let Some(state) = this.questions.get_mut(&id) else {
-                        return;
-                    };
-                    let filled = !field.read(cx).value().trim().is_empty();
-                    if filled != state.has_text {
-                        state.has_text = filled;
-                        if filled {
-                            state.selected.clear();
-                        }
-                        cx.notify();
-                    }
-                }));
-                field
-            })
-            .clone()
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let owner = id.to_owned();
+        let _typing = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let text = input.read(cx).value().to_string();
+            this.edit_draft(&owner, cx, |draft| {
+                if !text.trim().is_empty() || !draft.typed().is_empty() {
+                    draft.type_answer(text);
+                }
+            });
+            cx.notify();
+        });
+        self.answer_fields.insert(id.to_owned(), AnswerField { step, input: input.clone(), _typing });
+        input
+    }
+
+    fn edit_draft<Outcome>(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut QuestionDraft) -> Outcome,
+    ) -> Option<Outcome> {
+        if self.answering.contains(id) {
+            return None;
+        }
+        let request = items_of(&self.cards.permissions).iter().find(|request| request["id"] == id)?;
+        questions::edit(id, &request["questions"], cx, apply)
     }
 
     fn answer_by_keyboard(
@@ -174,7 +247,7 @@ impl BarsView {
         let multiple = question["multiple"] == true;
         cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
-                this.run_command("answerPermission", json!({"id":id,"answer":{"allow":false}}), window, cx);
+                this.decline(&id, window, cx);
                 cx.stop_propagation();
             } else if !field.focus_handle(cx).is_focused(window)
                 && let Some(digit) = event.keystroke.key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit))
@@ -189,23 +262,30 @@ impl BarsView {
     fn question_footer(
         &self,
         id: String,
-        position: String,
+        position: (usize, usize),
         can_continue: bool,
         primary: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (open_id, skip_id) = (id.clone(), id.clone());
+        let (open_id, decline_id, skip_id) = (id.clone(), id.clone(), id.clone());
         let theme = Theme::global(cx).clone();
+        let (index, total) = position;
         footer()
-            .child(div().flex_1().child(position))
+            .child(div().flex_1().child(format!("{}/{total}", index + 1)))
             .child(
                 button("open", self.label("permission.open"), false, &theme)
                     .on_click(move |_, window, cx| crate::shell::dialogs::questions::reopen(&open_id, window, cx)),
             )
             .child(
-                button("decline", self.label("permission.skip"), false, &theme)
-                    .on_click(cx.listener(move |this, _, window, cx| this.advance(&skip_id, true, window, cx))),
+                button("decline", self.label("permission.decline"), false, &theme)
+                    .on_click(cx.listener(move |this, _, window, cx| this.decline(&decline_id, window, cx))),
             )
+            .when(total > 1, |footer| {
+                footer.child(
+                    button("skip", self.label("permission.skip"), false, &theme)
+                        .on_click(cx.listener(move |this, _, window, cx| this.advance(&skip_id, true, window, cx))),
+                )
+            })
             .child(
                 button("continue", self.label("approval.continue"), primary, &theme)
                     .disabled(!can_continue)
@@ -218,13 +298,18 @@ impl BarsView {
     fn question_form(&mut self, request: &Value, primary: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let id = text_of(&request["id"]).to_owned();
         let questions = items_of(&request["questions"]);
-        let input = self.question_input(&id, window, cx);
-        let state = &self.questions[&id];
-        let index = state.index.min(questions.len() - 1);
+        let (step, selected, typed) = questions::saved(&id, cx)
+            .map(|draft| (draft.step(), draft.chosen().to_vec(), draft.typed().to_owned()))
+            .unwrap_or_default();
+        let index = step.min(questions.len() - 1);
         let question = &questions[index];
-        let selected = state.selected.clone();
+        let input = self.answer_field(&id, index, window, cx);
+        if input.read(cx).value().as_ref() != typed {
+            input.update(cx, |field, cx| field.set_value(typed.clone(), window, cx));
+        }
         let total = questions.len();
-        let can_continue = items_of(&question["options"]).is_empty() || state.has_text || !selected.is_empty();
+        let can_continue =
+            items_of(&question["options"]).is_empty() || !typed.trim().is_empty() || !selected.is_empty();
         let multiple = question["multiple"] == true;
         let theme = Theme::global(cx);
         let mut card_view = approval(
@@ -233,6 +318,7 @@ impl BarsView {
             text_of(&request["detail"]),
             theme,
         );
+        card_view = self.permission_details(card_view, request, cx);
         for (position, option) in items_of(&question["options"]).iter().enumerate() {
             let option = text_of(option).to_owned();
             let id = id.clone();
@@ -246,8 +332,10 @@ impl BarsView {
         }
         card_view
             .on_key_down(Self::answer_by_keyboard(id.clone(), question, total, input.clone(), cx))
-            .child(Input::new(&input))
-            .child(self.question_footer(id, format!("{}/{}", index + 1, total), can_continue, primary, cx))
+            .when(question["allowsOtherAnswer"] != false || items_of(&question["options"]).is_empty(), |card| {
+                card.child(Input::new(&input).disabled(self.answering.contains(&id)))
+            })
+            .child(self.question_footer(id, (index, total), can_continue, primary, cx))
     }
 
     fn actor_badge(&self, request: &Value) -> String {
@@ -266,19 +354,11 @@ impl BarsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = self.questions.get_mut(id) else {
+        if self.edit_draft(id, cx, |draft| draft.pick(option)).is_none() {
             return;
-        };
-        if multiple && state.selected.iter().any(|chosen| chosen == option) {
-            state.selected.retain(|chosen| chosen != option);
-        } else {
-            if !multiple {
-                state.selected.clear();
-            }
-            state.selected.push(option.into());
         }
-        if let Some(field) = &state.input {
-            field.update(cx, |field, cx| field.set_value("", window, cx));
+        if let Some(field) = self.answer_fields.get(id) {
+            field.input.update(cx, |field, cx| field.set_value("", window, cx));
         }
         if total == 1 && !multiple {
             self.advance(id, false, window, cx)
@@ -287,48 +367,39 @@ impl BarsView {
         }
     }
 
-    fn advance(&mut self, id: &str, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(permission) = items_of(&self.cards.permissions).iter().find(|permission| permission["id"] == id) else {
+    fn decline(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_answer(id, json!({"allow":false}), window, cx);
+    }
+
+    pub(super) fn send_answer(&mut self, id: &str, answer: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.answering.insert(id.to_owned()) {
             return;
-        };
-        let questions = items_of(&permission["questions"]);
-        let Some(state) = self.questions.get_mut(id) else {
-            return;
-        };
-        let Some(question) = questions.get(state.index) else {
-            return;
-        };
-        if !skip {
-            let typed = state
-                .input
-                .as_ref()
-                .map(|field| field.read(cx).value().trim().to_owned())
-                .unwrap_or_default();
-            let answer = if typed.is_empty() {
-                state.selected.join(", ")
-            } else {
-                state.typed = Some(typed.clone());
-                typed
-            };
-            if !answer.is_empty() {
-                state.answers.insert(text_of(&question["question"]).into(), answer.into());
-            } else if !items_of(&question["options"]).is_empty() {
-                return;
-            }
         }
-        if state.index + 1 == questions.len() {
-            let mut answer = json!({"allow":!state.answers.is_empty(),"answers":state.answers});
-            if let Some(text) = &state.typed {
-                answer["text"] = json!(text);
-            }
-            self.run_command("answerPermission", json!({"id":id,"answer":answer}), window, cx);
-        } else {
-            state.index += 1;
-            state.selected.clear();
-            state.input = None;
-            state.typing = None;
-            state.has_text = false;
-            cx.notify();
+        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        let call = self.model.read(cx).call("answerPermission", json!({"id":id,"answer":answer}), cx);
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let sent = call.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.answering.remove(&id);
+                match sent {
+                    Ok(_) => {
+                        this.answer_fields.remove(&id);
+                        questions::forget(&id, cx);
+                    }
+                    Err(error) => crate::shell::toast_error(error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn advance(&mut self, id: &str, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.edit_draft(id, cx, |draft| draft.advance(skip)) {
+            Some(Advance::Finished(answer)) => self.send_answer(id, answer, window, cx),
+            Some(Advance::Moved) => cx.notify(),
+            Some(Advance::Stay) | None => {}
         }
     }
 }

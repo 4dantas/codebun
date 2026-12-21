@@ -3,6 +3,7 @@ mod call_hierarchy;
 mod commands;
 mod decorations;
 mod editor;
+mod editor_commands;
 mod editor_state_report;
 mod error_lens;
 mod explorer;
@@ -13,10 +14,12 @@ pub mod model;
 mod navigation;
 mod operations;
 mod outline;
+mod panel;
 mod preferences;
 mod references;
 mod runnables;
 mod rename;
+mod workspace_edits;
 mod recent;
 mod review;
 mod search;
@@ -39,7 +42,10 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use self::editor::{FileTab, TabEvent};
+pub(crate) use self::editor::FileTab;
+use self::editor::TabEvent;
+pub(crate) use panel::shared_files;
+pub(crate) use ui::toggle_icon_button;
 use self::explorer::{Explorer, ExplorerEvent};
 use self::preferences::{init, set_explorer_preferences, toggle_wrap};
 use self::trash::Trash;
@@ -54,7 +60,8 @@ use crate::design::theme::Theme;
 actions!(files, [Save, SaveAs, CloseTab, ToggleWrap, ReopenTab, NextTab, PreviousTab, SplitEditor, GotoLine, TogglePreview, GotoSymbol, SearchProject]);
 actions!(files, [GoBack, GoForward, RecentFiles, RecentPlaces]);
 pub use blame::toggle as toggle_blame;
-pub(crate) use call_hierarchy::ShowCallHierarchy;
+use call_hierarchy::ShowCallHierarchy;
+pub(crate) use editor_commands::{EditorCommand, run_in_editor};
 pub(crate) use text::call_hierarchy as call_hierarchy_label;
 pub use test_outcome::TestRuns;
 pub use preferences::{EditorPreferences, ExplorerPreferences, set_editor_preferences};
@@ -64,20 +71,12 @@ actions!(files, [GoDefinition, Complete, Hover, FormatDocument, Fold, Unfold, Fo
 const EXPLORER_WIDTH_PREFS_KEY: &str = "codebun.files.explorer-width";
 
 pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView {
-    init(cx);
-    cx.new(|cx| Files::new(model, window, cx)).into()
+    shared_files(model, window, cx).into()
 }
 
 pub fn open_round_changes(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     init(cx);
     review::open(model, window, cx);
-}
-
-pub(crate) fn run_in_editor(rename: bool, window: &mut Window, cx: &mut App) {
-    match rename {
-        true => window.dispatch_action(Box::new(rename::RenameSymbol), cx),
-        false => window.dispatch_action(Box::new(references::FindReferences), cx),
-    }
 }
 
 pub fn show_recent(places: bool, model: &Entity<Model>, cx: &mut App) {
@@ -184,10 +183,12 @@ pub struct Files {
     available: f32,
     tab_awaiting_close_answer: Option<String>,
     closed_tabs: Vec<String>,
+    tab_strips: Vec<ScrollHandle>,
     trash: Option<Trash>,
     references: Option<references::References>,
     call_hierarchy: Option<call_hierarchy::Hierarchy>,
     rename: Option<Entity<rename::Rename>>,
+    refactoring: workspace_edits::Refactoring,
     diagnostics: HashMap<String, Vec<Value>>,
     last_disk_refresh: Option<Instant>,
     is_disk_refresh_pending: bool,
@@ -202,7 +203,6 @@ pub struct Files {
 
 impl Files {
     fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.set_global(CurrentModel(model.clone()));
         review::watch(&model, cx);
         let storage = Storage::default();
         let explorer = cx.new(|cx| Explorer::new(model.clone(), window, cx));
@@ -210,6 +210,7 @@ impl Files {
         let model_events = cx.subscribe_in(&model, window, Self::on_model);
         let document_requests = cx.observe_global_in::<OpenRequests>(window, |this, window, cx| this.open_requested_documents(window, cx));
         let recent_requests = cx.observe_global_in::<recent::RecentRequest>(window, |this, window, cx| this.take_recent_request(window, cx));
+        let editor_requests = cx.observe_global_in::<editor_commands::EditorRequest>(window, |this, window, cx| this.take_editor_request(window, cx));
         let explorer_preferences = cx.observe_global::<ExplorerPreferences>(Self::on_explorer_preferences_changed);
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -232,10 +233,12 @@ impl Files {
             available: 0.,
             tab_awaiting_close_answer: None,
             closed_tabs: Vec::new(),
+            tab_strips: Vec::new(),
             trash: None,
             references: None,
             call_hierarchy: None,
             rename: None,
+            refactoring: Default::default(),
             diagnostics: HashMap::new(),
             last_disk_refresh: None,
             is_disk_refresh_pending: false,
@@ -245,7 +248,7 @@ impl Files {
             focus: cx.focus_handle(),
             navigation: Default::default(),
             editor_state_reporter: Default::default(),
-            _subscriptions: vec![explorer_events, model_events, document_requests, explorer_preferences, activation, recent_requests],
+            _subscriptions: vec![explorer_events, model_events, document_requests, explorer_preferences, activation, recent_requests, editor_requests],
         };
         this.initialize_workspace(window, cx);
         this
@@ -255,6 +258,7 @@ impl Files {
         self.adopt_workspace(window, cx);
         self.open_requested_documents(window, cx);
         self.take_recent_request(window, cx);
+        self.take_editor_request(window, cx);
         self.request_diagnostics(cx);
         self.is_on_screen = self.model.read(cx).store.ui.view == "files";
         if self.is_on_screen {
@@ -323,6 +327,7 @@ impl Files {
         self.references = None;
         self.call_hierarchy = None;
         self.rename = None;
+        self.refactoring = Default::default();
         self.panes = read_panes(&self.storage.get(&self.tabs_key()));
         self.load_recent();
         self.load_active_tabs(window, cx);
@@ -331,17 +336,9 @@ impl Files {
     fn load_active_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown: Vec<String> = self.panes.groups.iter().filter_map(|group| group.active.clone()).collect();
         for path in shown {
-            if !self.tabs.contains_key(&path) {
-                let outside = !self.roots.iter().any(|root| is_inside(&path, root));
-                let tab = cx.new(|cx| FileTab::new(self.model.clone(), path.clone(), outside, window, cx));
-                let events = cx.subscribe_in(&tab, window, Self::on_tab);
-                self._subscriptions.push(events);
-                if let Some(items) = self.diagnostics.get(&path).cloned() {
-                    tab.update(cx, |tab, cx| tab.set_diagnostics(&items, cx));
-                }
-                self.tabs.insert(path, tab);
-            }
+            self.tab_for_path(&path, window, cx);
         }
+        self.scroll_to_active_tabs();
         self.reveal_current_in_explorer(cx);
     }
 
@@ -358,9 +355,13 @@ impl Files {
         }
     }
 
-    fn apply_panes(&mut self, panes: Panes, window: &mut Window, cx: &mut Context<Self>) {
+    fn place_panes(&mut self, panes: Panes, window: &mut Window, cx: &mut Context<Self>) {
         self.set_panes(panes, cx);
         self.load_active_tabs(window, cx);
+    }
+
+    fn apply_panes(&mut self, panes: Panes, window: &mut Window, cx: &mut Context<Self>) {
+        self.place_panes(panes, window, cx);
         self.focus_active(window, cx);
     }
 
@@ -384,6 +385,11 @@ impl Files {
     }
 
     fn open(&mut self, paths: Vec<String>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_files(paths, preview, window, cx);
+        self.focus_active(window, cx);
+    }
+
+    fn show_files(&mut self, paths: Vec<String>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let panes = if preview && paths.len() == 1 { self.panes.preview(&paths[0], &self.dirty) } else { self.panes.open(&paths) };
         self.drop_unlisted_tabs(&panes, cx);
         for path in &paths {
@@ -391,7 +397,7 @@ impl Files {
                 tab.update(cx, |tab, cx| tab.reload_if_disk_changed(window, cx));
             }
         }
-        self.apply_panes(panes, window, cx);
+        self.place_panes(panes, window, cx);
     }
 
     fn drop_unlisted_tabs(&mut self, panes: &Panes, cx: &mut Context<Self>) {
@@ -451,9 +457,12 @@ impl Files {
                         window.push_notification(Notification::error(text::draft_storage(self.ui_locale(cx))), cx);
                         continue;
                     }
+                } else if self.storage.discard_draft(&path).is_err() {
+                    window.push_notification(Notification::error(text::draft_storage(self.ui_locale(cx))), cx);
+                    continue;
                 }
                 gone.push(path);
-            } else if self.dirty.contains(&path) {
+            } else if self.dirty.contains(&path) || self.storage.read_draft(&path).is_some() {
                 ask.get_or_insert(path);
             } else {
                 gone.push(path);
@@ -502,8 +511,7 @@ impl Files {
             TabEvent::Dirty(dirty) => {
                 if *dirty {
                     self.dirty.insert(path.clone());
-                    let panes = self.panes.pin(&path);
-                    self.set_panes(panes, cx);
+                    self.pin_edited_tab(&path, cx);
                 } else {
                     self.dirty.remove(&path);
                 }
@@ -513,7 +521,12 @@ impl Files {
                 let path = path.clone();
                 self.explorer.update(cx, |explorer, cx| explorer.reveal(&path, window, cx));
             }
-            TabEvent::Open(path) => self.open(vec![path.clone()], false, window, cx),
+            TabEvent::SavedCopy(path) => {
+                self.open(vec![path.clone()], false, window, cx);
+                self.refresh_from_disk(window, cx);
+            }
+            TabEvent::CodeAction(action) => self.review_code_action(tab, action, window, cx),
+            TabEvent::WorkspaceEdits(edits) => self.review_edits(tab, Task::ready(Ok(edits.clone())), window, cx),
             TabEvent::Symbols => cx.notify(),
             TabEvent::Moved { edited } => {
                 if self.panes.active_tab() == Some(path.as_str()) {
@@ -526,7 +539,8 @@ impl Files {
 
     fn on_explorer(&mut self, _: &Entity<Explorer>, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ExplorerEvent::Open { path, preview } => self.open(vec![path.clone()], *preview, window, cx),
+            ExplorerEvent::Open { path, preview, focus_editor: true } => self.open(vec![path.clone()], *preview, window, cx),
+            ExplorerEvent::Open { path, preview, focus_editor: false } => self.show_files(vec![path.clone()], *preview, window, cx),
             ExplorerEvent::Moved { from, to } => self.moved(from, to, window, cx),
             ExplorerEvent::Trash(paths) => {
                 if self.trash.as_ref().is_some_and(|trash| trash.busy) || paths.is_empty() {
@@ -548,6 +562,9 @@ impl Files {
         if !kept.is_empty() {
             window.push_notification(Notification::info(text::moved_while_editing(self.ui_locale(cx))), cx);
         }
+        if self.storage.move_drafts_under(from, to, &kept).is_err() {
+            window.push_notification(Notification::error(text::draft_storage(self.ui_locale(cx))), cx);
+        }
         let panes = self.panes.renamed(from, to, &kept);
         let tabs = std::mem::take(&mut self.tabs);
         for (path, tab) in tabs {
@@ -555,7 +572,6 @@ impl Files {
                 self.tabs.insert(path, tab);
             } else {
                 tab.read(cx).lsp_close(cx);
-                let _ = self.storage.move_draft(&path, &model::path_after_move(&path, from, to));
             }
         }
         self.closed_tabs = self.closed_tabs.iter().map(|path| model::path_after_move(path, from, to)).collect();
@@ -818,16 +834,16 @@ impl Render for Files {
         };
         let root = div().id("files").track_focus(&self.focus);
         let root = if self.tab_awaiting_close_answer.is_some() {
-            root.key_context("Files CloseQuestion").on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
-                if window.has_focused_input(cx) {
+            root.key_context("Files Editor CloseQuestion").on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                if this.should_cancel_close_question(window, cx) {
+                    this.cancel_close_question(window, cx);
+                    cx.stop_propagation();
+                } else {
                     cx.propagate();
-                    return;
                 }
-                this.cancel_close_question(window, cx);
-                cx.stop_propagation();
             }))
         } else {
-            root.key_context("Files")
+            root.key_context("Files Editor")
         };
         with_file_actions(root, cx)
             .size_full()
@@ -860,6 +876,7 @@ impl Render for Files {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .children(self.refactoring_bar(&theme, cx))
                     .child(div().flex().flex_1().min_h_0().children(panes))
                     .children(self.references_panel(cx))
                     .children(self.call_hierarchy_panel(cx)),
@@ -868,6 +885,13 @@ impl Render for Files {
             .child(self.width_probe(cx))
     }
 }
+
+#[cfg(test)]
+#[path = "saving_tests.rs"]
+mod saving_tests;
+
+#[cfg(test)]
+mod explorer_focus_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1161,14 +1185,18 @@ mod tests {
                         window.draw(cx).clear(cx);
                         let did_open = editor.read(cx).search_session().open;
                         press_escape(window, cx);
-                        (did_open, editor.read(cx).search_session().open, files.read(cx).tab_awaiting_close_answer.is_some())
+                        let search_closed_first = !editor.read(cx).search_session().open && files.read(cx).tab_awaiting_close_answer.is_some();
+                        tab.update(cx, |tab, cx| tab.focus(window, cx));
+                        window.draw(cx).clear(cx);
+                        press_escape(window, cx);
+                        (did_open, search_closed_first, files.read(cx).tab_awaiting_close_answer.is_none())
                     }).unwrap();
                     done.send(outcome).unwrap();
                     cx.quit();
                 });
             }).detach();
         });
-        assert_eq!(finished.try_recv().unwrap(), (true, false, true));
+        assert_eq!(finished.try_recv().unwrap(), (true, true, true));
     }
 
     #[test]

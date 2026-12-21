@@ -15,6 +15,8 @@ impl ExtensionsScreen {
     pub(super) fn follow_root(&mut self, cx: &mut Context<Self>) {
         let root = self.index_root();
         if self.graph.select_root(root) {
+            self.mcp.access = Value::Null;
+            self.reload_mcp_registry(cx);
             self.refresh_tool(ManagedToolKind::Graph, true, cx);
         }
     }

@@ -8,12 +8,14 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostContext } from "../api/host";
-import service, { changedRanges, parseBlame, parseStatus, splitHunks } from "./host";
+import { trashByHand } from "../../../../src/adapters/workspace/trash";
+import service, { changedRanges, parseBlame, parseWorkingTreeStatus, splitHunks } from "./host";
 import type { Notices } from "./shared";
 
-const scratch = "/tmp/cb-w/git";
+const scratch = join(tmpdir(), "cb-w", "git");
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -121,6 +123,7 @@ async function fixture(options: { empty?: boolean; gh?: boolean; locale?: HostCo
       events.push({ name, payload });
     },
     toast: () => {},
+    trash: trashByHand,
     exec: async (args, options) => {
       commands.push(args);
       if (args[0] === "gh") {
@@ -195,10 +198,10 @@ test("service is inert until opened; status handles empty repositories and gh ab
 
 test("porcelain parser preserves rename paths, whitespace and conflicts", () => {
   expect(
-    parseStatus(
-      "R  new name\t.txt\0old\nname.txt\0?? :(glob)*.txt\0UU conflict.txt\0",
+    parseWorkingTreeStatus(
+      "2 R. N... 100644 100644 100644 a b R100 new name\t.txt\0old\nname.txt\0? :(glob)*.txt\0u UU N... 100644 100644 100644 100644 a b c conflict.txt\0",
     ),
-  ).toEqual([
+  ).toMatchObject([
     {
       path: "new name\t.txt",
       oldPath: "old\nname.txt",
@@ -208,7 +211,6 @@ test("porcelain parser preserves rename paths, whitespace and conflicts", () => 
     },
     {
       path: ":(glob)*.txt",
-      oldPath: undefined,
       index: "?",
       worktree: "?",
       conflict: false,
@@ -225,12 +227,12 @@ test("porcelain parser preserves rename paths, whitespace and conflicts", () => 
 
 test("file stage/unstage handles literal pathspecs, shell characters, newlines and unborn HEAD", async () => {
   const f = await fixture({ empty: true });
-  const path = ":(glob)file $(touch nope)\n.txt";
+  const path = process.platform === "win32" ? "[glob]file $(touch nope) &.txt" : ":(glob)file $(touch nope)\n.txt";
   await writeFile(join(f.repo, path), "new\n");
   await f.handlers.change({ path, action: "stage" });
-  expect((await f.handlers.status(undefined)).changes[0]?.index).toBe("A");
+  expect((await f.handlers.status(undefined))?.changes[0]?.index).toBe("A");
   await f.handlers.change({ path, action: "unstage" });
-  expect((await f.handlers.status(undefined)).changes[0]?.index).toBe("?");
+  expect((await f.handlers.status(undefined))?.changes[0]?.index).toBe("?");
   expect(await readFile(join(f.repo, path), "utf8")).toBe("new\n");
 });
 
@@ -296,29 +298,30 @@ test("untracked file hunks stage correctly and binary diffs expose no hunk actio
   await writeFile(join(f.repo, "binary"), new Uint8Array([0, 1, 0, 2]));
   const binary = await f.handlers.diff({ path: "binary", staged: false });
   expect(binary.hunks).toEqual([]);
+  const snapshot = await f.handlers.prepareDiscard({ path: "binary" });
   await writeFile(join(f.repo, "binary"), new Uint8Array([0, 3, 0, 4]));
   await expect(
     f.handlers.change({
       path: "binary",
       action: "discard",
-      expected: binary.patch,
+      expected: snapshot.expected,
       confirmed: true,
     }),
   ).rejects.toThrow("file changed");
   expect(await Bun.file(join(f.repo, "binary")).exists()).toBe(true);
 });
 
-test("discard confirms once, rejects stale content, preserves staged changes and deletes only selected untracked files", async () => {
+test("discard rejects stale content, preserves staged changes and trashes only the selected untracked file", async () => {
   const f = await fixture();
   await writeFile(join(f.repo, "file.txt"), "staged\n");
   await f.handlers.change({ path: "file.txt", action: "stage" });
   await writeFile(join(f.repo, "file.txt"), "working\n");
-  const diff = await f.handlers.diff({ path: "file.txt", staged: false });
+  const snapshot = await f.handlers.prepareDiscard({ path: "file.txt" });
   await expect(
     f.handlers.change({
       path: "file.txt",
       action: "discard",
-      expected: diff.patch,
+      expected: snapshot.expected,
     }),
   ).rejects.toThrow("Confirm");
   await expect(
@@ -332,19 +335,24 @@ test("discard confirms once, rejects stale content, preserves staged changes and
   await f.handlers.change({
     path: "file.txt",
     action: "discard",
-    expected: diff.patch,
+    expected: snapshot.expected,
     confirmed: true,
   });
   expect(await readFile(join(f.repo, "file.txt"), "utf8")).toBe("staged\n");
   expect(await f.git("show", ":file.txt")).toBe("staged\n");
   await writeFile(join(f.repo, "untracked"), "discard me\n");
   await writeFile(join(f.repo, "keep"), "keep me\n");
-  const untracked = await f.handlers.diff({ path: "untracked", staged: false });
-  await f.handlers.change({
-    path: "untracked",
-    action: "discard",
-    expected: untracked.patch,
-    confirmed: true,
+  const untracked = await f.handlers.prepareDiscard({ path: "untracked" });
+  expect(untracked.isUntracked).toBe(true);
+  const trashHome = join(f.directory, "data");
+  await withTrashHome(trashHome, async () => {
+    await f.handlers.change({
+      path: "untracked",
+      action: "discard",
+      expected: untracked.expected,
+      confirmed: true,
+    });
+    expect(await readFile(join(trashHome, "Trash", "files", "untracked"), "utf8")).toBe("discard me\n");
   });
   expect(await Bun.file(join(f.repo, "untracked")).exists()).toBe(false);
   expect(await readFile(join(f.repo, "keep"), "utf8")).toBe("keep me\n");
@@ -358,14 +366,14 @@ test("tracked deletions whose parent is gone and staged renames can be staged an
   await f.git("commit", "-qm", "directory");
   await rm(join(f.repo, "gone"), { recursive: true });
   await f.handlers.change({ path: "gone/file.txt", action: "stage" });
-  expect((await f.handlers.status(undefined)).changes[0]?.index).toBe("D");
+  expect((await f.handlers.status(undefined))?.changes[0]?.index).toBe("D");
   await f.handlers.change({ path: "gone/file.txt", action: "unstage" });
   await f.git("restore", "--worktree", "--", "gone/file.txt");
   await rename(join(f.repo, "file.txt"), join(f.repo, "renamed.txt"));
   await f.git("add", "-A");
   await f.handlers.change({ path: "renamed.txt", action: "unstage" });
   expect(
-    (await f.handlers.status(undefined)).changes.map((item) => item.path),
+    (await f.handlers.status(undefined))?.changes.map((item) => item.path),
   ).toContain("renamed.txt");
 });
 
@@ -422,7 +430,7 @@ test("commit uses only the index, amend requires confirmation, history and blame
   await expect(
     f.handlers.commit({ message: "Amended", amend: true }),
   ).rejects.toThrow("Confirm");
-  await f.handlers.commit({ message: "Amended", amend: true, confirmed: true });
+  await f.handlers.commit({ message: "Amended", amend: true, amendedHead: (await f.git("rev-parse", "HEAD")).trim(), confirmed: true });
   const commits = await f.handlers.history({ path: "file.txt" });
   expect(commits.map((commit) => commit.subject)).toEqual([
     "Amended",
@@ -441,7 +449,7 @@ test("commit uses only the index, amend requires confirmation, history and blame
 
 test("filtered history opens the original path after multiple renames", async () => {
   const fixtureRepo = await fixture();
-  const intermediatePath = "renamed\nfile.txt";
+  const intermediatePath = process.platform === "win32" ? "renamed & [file].txt" : "renamed\nfile.txt";
   await fixtureRepo.git("mv", "file.txt", intermediatePath);
   await fixtureRepo.git("commit", "-qm", "First rename");
   await fixtureRepo.git("mv", intermediatePath, "current.txt");
@@ -463,7 +471,7 @@ test("filtered history opens the original path after multiple renames", async ()
   expect((await fixtureRepo.handlers.history({})).every((commit) => !("path" in commit))).toBe(true);
 });
 
-test("branches create, switch and compare; delete only merged branches after confirmation", async () => {
+test("branches create, switch and compare; delete a merged branch after confirmation", async () => {
   const f = await fixture();
   await f.handlers.branch({ action: "create", name: "feature" });
   await writeFile(join(f.repo, "feature.txt"), "feature\n");
@@ -580,6 +588,62 @@ test("stash save/show/apply/drop uses fixture files and confirms deletion", asyn
   ).rejects.toThrow("Invalid stash");
 });
 
+test("saving a stash with nothing to keep fails instead of reporting success", async () => {
+  const f = await fixture();
+  await expect(f.handlers.stash({ action: "save", message: "typed" })).rejects.toThrow("no changes");
+  expect(await f.handlers.stashes(undefined)).toEqual([]);
+});
+
+test("a merge commit opens against its first parent", async () => {
+  const f = await fixture();
+  await f.git("switch", "-qc", "side");
+  await writeFile(join(f.repo, "side.txt"), "from the side branch\n");
+  await f.git("add", ".");
+  await f.git("commit", "-qm", "Side");
+  await f.git("switch", "-q", "main");
+  await f.git("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+  const [merge] = await f.handlers.history({});
+  expect(await f.handlers.show({ hash: merge!.hash })).toContain("+from the side branch");
+});
+
+test("renames stay renames in the staged diff and in a commit opened from a file's history", async () => {
+  const f = await fixture();
+  await f.git("mv", "file.txt", "renamed.txt");
+  const staged = await f.handlers.diff({ path: "renamed.txt", staged: true });
+  expect(staged.patch).toContain("rename from file.txt");
+  expect(staged.patch).not.toContain("new file mode");
+  await f.git("commit", "-qm", "Rename");
+  const [rename] = await f.handlers.history({ path: "renamed.txt" });
+  const shown = await f.handlers.show({ hash: rename!.hash, path: "renamed.txt" });
+  expect(shown).toContain("rename from file.txt");
+  expect(shown).not.toContain("new file mode");
+});
+
+test("comparing a worktree includes its untracked files", async () => {
+  const f = await fixture();
+  const path = join(f.directory, "compare-tree");
+  await f.git("worktree", "add", "-qb", "delegate", path);
+  await writeFile(join(path, "new file.txt"), "never added\n");
+  const patch = await f.handlers.worktree({ action: "compare", path });
+  expect(patch).toContain("+never added");
+});
+
+test("the HEAD message is read whole for amending, and is empty without commits", async () => {
+  const f = await fixture();
+  await f.git("commit", "-q", "--amend", "-m", "Subject\n\nBody line");
+  expect(await f.handlers.headMessage(undefined)).toBe("Subject\n\nBody line");
+  expect(await (await fixture({ empty: true })).handlers.headMessage(undefined)).toBe("");
+});
+
+test("a pull request without checks answers an empty list, other gh failures still surface", async () => {
+  const f = await fixture({ gh: true });
+  const request = "pr checks 3 --json name,state,link";
+  f.ghReplies[request] = { code: 1, stdout: "", stderr: "no checks reported on the 'x' branch" };
+  expect(await f.handlers.checks({ number: 3 })).toEqual([]);
+  f.ghReplies[request] = { code: 1, stdout: "", stderr: "authentication required" };
+  await expect(f.handlers.checks({ number: 3 })).rejects.toThrow("authentication required");
+});
+
 test("fetch/push/pull run against a local bare fixture and emit operation progress", async () => {
   const f = await fixture();
   const remote = join(f.directory, "remote.git");
@@ -612,7 +676,7 @@ test("fetch/push/pull run against a local bare fixture and emit operation progre
 
 test("gh is optional, PR list/checks/create use arrays and a missing base cannot become an option", async () => {
   const f = await fixture({ gh: true });
-  expect((await f.handlers.status(undefined)).hasGitHubCli).toBe(true);
+  expect((await f.handlers.status(undefined))?.hasGitHubCli).toBe(true);
   f.ghReplies[
     "pr list --limit 50 --json number,title,url,headRefName,baseRefName"
   ] = {
@@ -672,9 +736,9 @@ test("repository paths stay correct from subdirectories and root changes", async
   await writeFile(join(f.repo, "file.txt"), "root-relative\n");
   await f.handlers.change({ path: "file.txt", action: "stage" });
   expect(await f.git("show", ":file.txt")).toBe("root-relative\n");
-  expect((await f.handlers.status(undefined)).root).toBe(f.repo);
+  expect((await f.handlers.status(undefined))?.root).toBe(f.repo);
   f.setRoot(f.repo);
-  expect((await f.handlers.status(undefined)).root).toBe(f.repo);
+  expect((await f.handlers.status(undefined))?.root).toBe(f.repo);
 });
 
 test("split hunks ignores metadata-only renames and combined diffs", () => {
@@ -693,7 +757,7 @@ test("merge conflicts block commit/discard and never expose unsafe hunk operatio
   await writeFile(join(f.repo, "file.txt"), "main\n");
   await f.git("commit", "-qam", "Main");
   await expect(f.git("merge", "other")).rejects.toThrow();
-  expect((await f.handlers.status(undefined)).changes[0]?.conflict).toBe(true);
+  expect((await f.handlers.status(undefined))?.changes[0]?.conflict).toBe(true);
   expect(
     (await f.handlers.diff({ path: "file.txt", staged: false })).hunks,
   ).toEqual([]);
@@ -734,7 +798,7 @@ for (const action of ["stage", "discard"] as const) {
     const edited = "same uncommitted work\n";
     await writeFile(join(a.repo, "file.txt"), edited);
     await writeFile(join(b.repo, "file.txt"), edited);
-    const expected = (await a.handlers.diff({ path: "file.txt", staged: false })).patch;
+    const { expected } = await a.handlers.prepareDiscard({ path: "file.txt" });
     let release!: () => void;
     let entered!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
@@ -750,7 +814,7 @@ for (const action of ["stage", "discard"] as const) {
     try {
       await reached;
       a.setRoot(b.repo);
-      expect((await a.handlers.status(undefined)).root).toBe(b.repo);
+      expect((await a.handlers.status(undefined))?.root).toBe(b.repo);
       release();
       await pending;
       expect(await b.git("diff", "--cached", "--name-only")).toBe("");
@@ -797,7 +861,7 @@ test("a preset starts a separate session with real Git context and never mutates
   expect(f.starts[0]!.title).toContain("Prepare commit ·");
   expect(await f.git("status", "--porcelain=v1")).toBe(before);
   expect(await f.git("rev-parse", "HEAD")).toBe(head);
-  expect((await f.handlers.status(undefined)).aiSession).toEqual(session);
+  expect((await f.handlers.status(undefined))?.aiSession).toEqual(session);
   expect(
     f.events.some(
       (event) =>
@@ -1015,11 +1079,11 @@ test("AI session startup errors preserve the last reference and allow retry", as
   await expect(f.handlers.manage(input)).rejects.toThrow(
     "No native provider connected",
   );
-  expect((await f.handlers.status(undefined)).aiSession).toEqual(session);
+  expect((await f.handlers.status(undefined))?.aiSession).toEqual(session);
   f.context.background = background;
   const retried = await f.handlers.manage(input);
   expect(retried.id).not.toBe(session.id);
-  expect((await f.handlers.status(undefined)).aiSession).toEqual(retried);
+  expect((await f.handlers.status(undefined))?.aiSession).toEqual(retried);
 });
 
 test("pending AI startup serializes duplicate launches and manual Git mutations", async () => {
@@ -1105,7 +1169,7 @@ test("AI dispatch keeps its workspace source, root ID and repository through con
     await ready;
     a.setRoot(b.repo);
     workspace.activeRootId = "b";
-    expect((await a.handlers.status(undefined)).aiSession).toBeUndefined();
+    expect((await a.handlers.status(undefined))?.aiSession).toBeUndefined();
     release();
     const session = await pending;
     expect(a.starts[0]).toMatchObject({
@@ -1116,10 +1180,10 @@ test("AI dispatch keeps its workspace source, root ID and repository through con
       '"repository":' + JSON.stringify(a.repo),
     );
     expect(a.starts[0]!.instructions).not.toContain(b.repo);
-    expect((await a.handlers.status(undefined)).aiSession).toBeUndefined();
+    expect((await a.handlers.status(undefined))?.aiSession).toBeUndefined();
     a.setRoot(a.repo);
     workspace.activeRootId = "a";
-    expect((await a.handlers.status(undefined)).aiSession).toEqual(session);
+    expect((await a.handlers.status(undefined))?.aiSession).toEqual(session);
   } finally {
     release();
     await Promise.resolve(pending).catch(() => {});
@@ -1143,12 +1207,12 @@ test("workspace repositories and simultaneous requests retain their explicitly s
     f.handlers.status({ rootId: "root" } as never),
     f.handlers.status({ rootId: "other" } as never),
   ]);
-  expect(first.root).toBe(f.repo);
-  expect(second.root).toBe(other);
-  expect(second.changes.map((change) => change.path)).toEqual(["second.txt"]);
+  expect(first?.root).toBe(f.repo);
+  expect(second?.root).toBe(other);
+  expect(second?.changes.map((change) => change.path)).toEqual(["second.txt"]);
   await f.handlers.change({ path: "second.txt", action: "stage", rootId: "other" } as never);
-  expect((await f.handlers.status({ rootId: "other" } as never)).changes[0]?.index).toBe("A");
-  expect((await f.handlers.status({ rootId: "root" } as never)).changes[0]?.index).toBe("?");
+  expect((await f.handlers.status({ rootId: "other" } as never))?.changes[0]?.index).toBe("A");
+  expect((await f.handlers.status({ rootId: "root" } as never))?.changes[0]?.index).toBe("?");
   await expect(Promise.resolve().then(() => f.handlers.status({ rootId: "unknown" } as never))).rejects.toThrow("Project unavailable");
   await f.handlers.manage({ action: "prepare", root: other, rootId: "other" });
   expect(f.starts.at(-1)?.rootId).toBe("other");
@@ -1184,8 +1248,9 @@ test("git hunk headers become the lines to mark in the gutter", () => {
 test("repository decorations report renames and ignored folders with detached HEAD", async () => {
   const f = await fixture();
   await f.git("checkout", "--detach", "HEAD");
-  const renamed = join(f.repo, "new name.txt");
-  await f.git("mv", "file.txt", "new name.txt");
+  const renamed = join(f.repo, "src", "new name.txt");
+  await mkdir(join(f.repo, "src"));
+  await f.git("mv", "file.txt", "src/new name.txt");
   await writeFile(join(f.repo, ".gitignore"), "node_modules/\nsecret.txt\n");
   await mkdir(join(f.repo, "node_modules/pkg"), { recursive: true });
   await writeFile(join(f.repo, "node_modules/pkg/cache"), "ignored");
@@ -1199,7 +1264,7 @@ test("repository decorations report renames and ignored folders with detached HE
   await writeFile(renamed, body);
   for (const base of ["HEAD", "index"] as const)
     expect(await f.handlers.repositoryRanges({ file: renamed, base })).toEqual([{ line: 10, count: 1, kind: "modified" }]);
-  await f.git("add", "--", "new name.txt");
+  await f.git("add", "--", "src/new name.txt");
   expect(await f.handlers.repositoryRanges({ file: renamed, base: "index" })).toEqual([]);
 });
 
@@ -1300,4 +1365,352 @@ test("gitBlameLine blames one line of the asked revision", async () => {
   expect(parseBlame(`${"a".repeat(40)} 1 1 1\nauthor Ana\nauthor-mail <ana@x.io>\nauthor-time 5\nsummary hi\n`)).toEqual({
     hash: "a".repeat(40), author: "Ana", mail: "ana@x.io", time: 5, summary: "hi", message: "hi",
   });
+});
+
+async function withTrashHome(path: string, work: () => Promise<void>) {
+  const previous = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = path;
+  try {
+    await work();
+  } finally {
+    if (previous === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = previous;
+  }
+}
+
+async function createConflictingBranches(fixtureRepo: Awaited<ReturnType<typeof fixture>>) {
+  const { git, repo } = fixtureRepo;
+  await git("switch", "-qc", "other");
+  await writeFile(join(repo, "file.txt"), "other\n");
+  await git("commit", "-qam", "Other");
+  await git("switch", "-q", "main");
+  await writeFile(join(repo, "file.txt"), "main\n");
+  await git("commit", "-qam", "Main");
+}
+
+for (const action of ["commit", "continue"] as const) {
+  test(`an empty-index merge can finish with ${action} without staging changes`, async () => {
+    const f = await fixture();
+    await createConflictingBranches(f);
+    await expect(f.git("merge", "other")).rejects.toThrow();
+    expect((await f.handlers.status(undefined))?.operation).toBe("merge");
+    await f.git("checkout", "--ours", "--", "file.txt");
+    await f.handlers.change({ path: "file.txt", action: "stage" });
+    expect((await f.handlers.status(undefined))?.changes).toEqual([]);
+    if (action === "commit") await f.handlers.commit({ message: "Merge changes", amend: false });
+    else await f.handlers.operation({ operation: "merge", action: "continue" });
+    expect((await f.handlers.status(undefined))?.operation).toBeUndefined();
+    expect((await f.git("rev-list", "--parents", "-n", "1", "HEAD")).trim().split(" ")).toHaveLength(3);
+  });
+}
+
+for (const backend of ["--merge", "--apply"]) {
+  test(`rebase with ${backend} requires Continue and returns to the original branch`, async () => {
+    const f = await fixture();
+    await createConflictingBranches(f);
+    await expect(f.git("rebase", backend, "other")).rejects.toThrow();
+    expect((await f.handlers.status(undefined))?.operation).toBe("rebase");
+    await writeFile(join(f.repo, "file.txt"), "resolved\n");
+    await f.handlers.change({ path: "file.txt", action: "stage" });
+    const stoppedHead = await f.git("rev-parse", "HEAD");
+    await expect(f.handlers.commit({ message: "Loose commit", amend: false })).rejects.toThrow("Continue");
+    expect(await f.git("rev-parse", "HEAD")).toBe(stoppedHead);
+    await f.handlers.operation({ operation: "rebase", action: "continue" });
+    expect(await f.git("branch", "--show-current")).toBe("main\n");
+    expect((await f.handlers.status(undefined))?.operation).toBeUndefined();
+  });
+}
+
+for (const operation of ["cherry-pick", "revert"] as const) {
+  test(`${operation} is reported and abort requires confirmation`, async () => {
+    const f = await fixture();
+    await createConflictingBranches(f);
+    await expect(f.git(operation, "--no-edit", "other")).rejects.toThrow();
+    expect((await f.handlers.status(undefined))?.operation).toBe(operation);
+    await expect(f.handlers.operation({ operation, action: "abort" })).rejects.toThrow("Confirm");
+    await expect(f.handlers.operation({ operation: "merge", action: "abort", confirmed: true })).rejects.toThrow("changed");
+    await f.handlers.operation({ operation, action: "abort", confirmed: true });
+    expect((await f.handlers.status(undefined))?.operation).toBeUndefined();
+    expect(await readFile(join(f.repo, "file.txt"), "utf8")).toBe("main\n");
+  });
+}
+
+test("publishing uses the sole remote or origin and sets the branch upstream", async () => {
+  const f = await fixture();
+  expect((await f.handlers.status(undefined))?.canPublish).toBe(true);
+  await expect(f.handlers.remote({ action: "publish" })).rejects.toThrow("Configure a remote");
+  const remote = join(f.directory, "remote.git");
+  const origin = join(f.directory, "origin.git");
+  await f.git("init", "--bare", "-q", remote);
+  await f.git("init", "--bare", "-q", origin);
+  await f.git("remote", "add", "company", remote);
+  await f.handlers.remote({ action: "publish" });
+  expect(await f.git("rev-parse", "--abbrev-ref", "@{upstream}")).toBe("company/main\n");
+  await f.git("remote", "add", "origin", origin);
+  await f.handlers.branch({ action: "create", name: "ci/new" });
+  await f.handlers.remote({ action: "publish" });
+  expect(await f.git("rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/ci/new\n");
+  expect((await f.handlers.status(undefined))?.canPublish).toBe(false);
+});
+
+async function addBareRemote(f: Awaited<ReturnType<typeof fixture>>, name: string) {
+  const path = join(f.directory, `${name}.git`);
+  await f.git("init", "--bare", "-q", path);
+  await f.git("remote", "add", name, path);
+  return path;
+}
+
+test("pushing a branch that tracks another name never touches the upstream branch", async () => {
+  const f = await fixture();
+  const origin = await addBareRemote(f, "origin");
+  await f.git("push", "-qu", "origin", "main");
+  const mainBefore = await f.git("rev-parse", "origin/main");
+  await f.git("switch", "-qc", "feature", "--track", "origin/main");
+  await f.git("config", "push.default", "upstream");
+  await f.git("commit", "--allow-empty", "-qm", "Feature");
+  await f.handlers.remote({ action: "push" });
+  expect(await f.git("--git-dir", origin, "rev-parse", "main")).toBe(mainBefore);
+  expect(await f.git("--git-dir", origin, "rev-parse", "feature")).toBe(await f.git("rev-parse", "HEAD"));
+  expect(await f.git("rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/feature\n");
+});
+
+for (const pushKey of ["branch.feature.pushRemote", "remote.pushDefault"]) {
+  test(`pushing honors ${pushKey} and keeps the upstream`, async () => {
+    const f = await fixture();
+    await addBareRemote(f, "origin");
+    const fork = await addBareRemote(f, "fork");
+    await f.git("push", "-qu", "origin", "main");
+    await f.git("switch", "-qc", "feature", "--track", "origin/main");
+    await f.git("config", pushKey, "fork");
+    await f.handlers.remote({ action: "push" });
+    expect(await f.git("--git-dir", fork, "rev-parse", "feature")).toBe(await f.git("rev-parse", "HEAD"));
+    expect(await f.git("rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/main\n");
+  });
+}
+
+test("publishing to a push remote replaces an upstream that no longer exists", async () => {
+  const f = await fixture();
+  await addBareRemote(f, "origin");
+  await addBareRemote(f, "fork");
+  await f.git("push", "-qu", "origin", "main");
+  await f.git("update-ref", "-d", "refs/remotes/origin/main");
+  await f.git("config", "remote.pushDefault", "fork");
+  await f.handlers.remote({ action: "publish" });
+  expect(await f.git("rev-parse", "--abbrev-ref", "@{upstream}")).toBe("fork/main\n");
+});
+
+test("amending refuses when the last commit is no longer the one on screen", async () => {
+  const f = await fixture();
+  const amendedHead = (await f.git("rev-parse", "HEAD")).trim();
+  await f.git("commit", "--allow-empty", "-qm", "Arrived meanwhile");
+  await expect(f.handlers.commit({ message: "Amended", amend: true, amendedHead, confirmed: true })).rejects.toThrow();
+  expect(await f.git("log", "-1", "--format=%s")).toBe("Arrived meanwhile\n");
+});
+
+test("an upstream that no longer exists reads as no upstream", async () => {
+  const f = await fixture();
+  await addBareRemote(f, "origin");
+  await f.git("push", "-qu", "origin", "main");
+  await f.git("update-ref", "-d", "refs/remotes/origin/main");
+  const status = await f.handlers.status(undefined);
+  expect(status?.tracking).toBeUndefined();
+  expect(status?.canPublish).toBe(true);
+});
+
+test("renames stay renames when diff.renames is off", async () => {
+  const f = await fixture();
+  await f.git("config", "diff.renames", "false");
+  await f.git("mv", "file.txt", "renamed.txt");
+  expect((await f.handlers.status(undefined))?.changes).toHaveLength(1);
+  expect((await f.handlers.diff({ path: "renamed.txt", staged: true })).patch).toContain("rename from file.txt");
+  await f.git("commit", "-qm", "Rename");
+  const [rename] = await f.handlers.history({});
+  expect(await f.handlers.show({ hash: rename!.hash })).toContain("rename from file.txt");
+  expect(await f.handlers.show({ hash: rename!.hash, path: "renamed.txt" })).toContain("rename from file.txt");
+});
+
+test("a worktree comparison limits tracked and untracked patches together", async () => {
+  const f = await fixture();
+  const tree = join(f.directory, "tree");
+  await f.git("worktree", "add", "-qb", "tree", tree);
+  const halfOfTheLimit = "x\n".repeat(200_000);
+  await writeFile(join(tree, "file.txt"), halfOfTheLimit);
+  await writeFile(join(tree, "untracked.txt"), halfOfTheLimit);
+  const [, listed] = await f.handlers.worktrees(undefined);
+  await expect(f.handlers.worktree({ action: "compare", path: listed!.path })).rejects.toThrow("too large");
+});
+
+for (const action of ["merge", "rebase"] as const) {
+  test(`diverged histories report counts and can integrate with ${action}`, async () => {
+    const f = await fixture();
+    const remote = join(f.directory, "remote.git");
+    await f.git("init", "--bare", "-q", remote);
+    await f.git("remote", "add", "origin", remote);
+    await f.git("push", "-qu", "origin", "main");
+    await f.git("config", "pull.ff", "only");
+    await f.git("switch", "-qc", "remote-change");
+    await writeFile(join(f.repo, "remote.txt"), "Remote\n");
+    await f.git("add", "remote.txt");
+    await f.git("commit", "-qm", "Remote");
+    await f.git("push", "-q", "origin", "HEAD:main");
+    await f.git("switch", "-q", "main");
+    await f.git("commit", "--allow-empty", "-qm", "Local");
+    expect(await f.handlers.remote({ action: "pull" })).toMatchObject({ warning: expect.stringContaining("diverged") });
+    expect((await f.handlers.status(undefined))?.tracking).toEqual({ ahead: 1, behind: 1 });
+    await f.git("config", "remote.origin.push", "+refs/heads/main:refs/heads/main");
+    await expect(f.handlers.remote({ action: "push" })).rejects.toThrow("rejected");
+    await f.handlers.remote({ action });
+    expect((await f.handlers.status(undefined))?.tracking).toEqual({ ahead: action === "merge" ? 2 : 1, behind: 0 });
+    expect(await readFile(join(f.repo, "remote.txt"), "utf8")).toBe("Remote\n");
+  });
+}
+
+test("a plain folder returns null and can initialize a repository", async () => {
+  const f = await fixture();
+  f.setRoot(f.directory);
+  expect(await f.handlers.status(undefined)).toBeNull();
+  expect(f.commands.some((command) => command[0] === "gh")).toBe(false);
+  await f.handlers.init(undefined);
+  expect(await f.handlers.status(undefined)).toMatchObject({ root: f.directory, changes: expect.any(Array) });
+});
+
+test("stage requires confirmation for conflict markers, including configured marker lengths", async () => {
+  const f = await fixture();
+  await writeFile(join(f.repo, ".gitattributes"), "file.txt conflict-marker-size=11\n");
+  await f.git("add", ".gitattributes");
+  await f.git("commit", "-qm", "Marker size");
+  await createConflictingBranches(f);
+  await expect(f.git("merge", "other")).rejects.toThrow();
+  const input = { path: "file.txt", action: "stage" as const };
+  expect(await f.handlers.prepareStage(input)).toBe(true);
+  await expect(f.handlers.change(input)).rejects.toThrow("Confirm");
+  expect(await f.git("ls-files", "--unmerged")).toContain("file.txt");
+  await f.handlers.change({ ...input, confirmed: true });
+  expect(await f.git("show", ":file.txt")).toContain("<<<<<<<<<<< ");
+  expect(await f.git("ls-files", "--unmerged")).toBe("");
+});
+
+test("oversized tracked and untracked diffs warn, while discard checks the current content", async () => {
+  const f = await fixture();
+  const oversized = "a line long enough to fill a patch\n".repeat(45_000);
+  for (const path of ["file.txt", "large.txt"]) {
+    await writeFile(join(f.repo, path), oversized);
+    expect(await f.handlers.diff({ path, staged: false })).toEqual({ isTooLarge: true, patch: "", hunks: [] });
+    const snapshot = await f.handlers.prepareDiscard({ path });
+    await writeFile(join(f.repo, path), oversized + "new edit\n");
+    await expect(f.handlers.change({ path, action: "discard", confirmed: true, expected: snapshot.expected })).rejects.toThrow("file changed");
+    const fresh = await f.handlers.prepareDiscard({ path });
+    await withTrashHome(join(f.directory, "data"), async () => {
+      await f.handlers.change({ path, action: "discard", confirmed: true, expected: fresh.expected });
+    });
+  }
+  expect(await readFile(join(f.repo, "file.txt"), "utf8")).toContain("line 32\n");
+  expect(await Bun.file(join(f.repo, "large.txt")).exists()).toBe(false);
+});
+
+test("an unavailable trash requires a second confirmation before permanent deletion", async () => {
+  const f = await fixture();
+  const path = "keep-until-confirmed";
+  const trashHome = join(f.directory, "unavailable-data");
+  await writeFile(trashHome, "blocks directory creation");
+  await writeFile(join(f.repo, path), "keep");
+  const { expected } = await f.handlers.prepareDiscard({ path });
+  const discard = { path, expected, action: "discard" as const, confirmed: true };
+  await withTrashHome(trashHome, async () => {
+    expect(await f.handlers.change(discard)).toEqual({ needsPermanentConfirmation: true });
+  });
+  expect(await Bun.file(join(f.repo, path)).exists()).toBe(true);
+  await expect(f.handlers.change({ ...discard, permanent: true, confirmed: false })).rejects.toThrow("Confirm");
+  await f.handlers.change({ ...discard, permanent: true });
+  expect(await Bun.file(join(f.repo, path)).exists()).toBe(false);
+});
+
+test("a nested repository is identified and remains intact when staging or discarding is requested", async () => {
+  const f = await fixture();
+  const nested = join(f.repo, "nested");
+  await f.git("init", "-q", nested);
+  await f.git("-C", nested, "commit", "--allow-empty", "-qm", "Nested");
+  const status = await f.handlers.status(undefined);
+  expect(status?.changes).toContainEqual(expect.objectContaining({ path: "nested/", kind: "nestedRepository" }));
+  await expect(f.handlers.prepareDiscard({ path: "nested/" })).rejects.toThrow("Open the repository");
+  await expect(f.handlers.change({ path: "nested/", action: "stage" })).rejects.toThrow("Open the repository");
+  expect(await f.git("-C", nested, "log", "-1", "--format=%s")).toBe("Nested\n");
+});
+
+test("a submodule only permits staging when its gitlink can change", async () => {
+  const f = await fixture();
+  const origin = await fixture();
+  const path = "vendor/sub";
+  await f.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", origin.repo, path);
+  await f.git("commit", "-qm", "Add submodule");
+  await writeFile(join(f.repo, path, "file.txt"), "submodule edit\n");
+  expect((await f.handlers.status(undefined))?.changes).toContainEqual(expect.objectContaining({
+    path, kind: "submodule", hasSubmoduleCommitChange: false,
+  }));
+  await expect(f.handlers.change({ path, action: "stage" })).rejects.toThrow("Open the repository");
+  await expect(f.handlers.prepareDiscard({ path })).rejects.toThrow("Open the repository");
+  await f.git("-C", path, "commit", "-qam", "Submodule edit");
+  expect((await f.handlers.status(undefined))?.changes[0]?.hasSubmoduleCommitChange).toBe(true);
+  await f.handlers.change({ path, action: "stage" });
+  expect(await f.git("diff", "--cached", "--name-only")).toBe(`${path}\n`);
+});
+
+test("an unmerged branch can be deleted after explicit force confirmation", async () => {
+  const f = await fixture();
+  await createConflictingBranches(f);
+  const request = { action: "delete" as const, name: "other", force: true };
+  await expect(f.handlers.branch(request)).rejects.toThrow("Confirm");
+  await f.handlers.branch({ ...request, confirmed: true });
+  expect(await f.handlers.branches(undefined)).toEqual([{ name: "main", current: true, merged: true }]);
+  await expect(f.handlers.branch({ ...request, name: "main", confirmed: true })).rejects.toThrow("current branch");
+});
+
+for (const action of ["apply", "pop"] as const) {
+  test(`stash ${action} with conflicts returns a warning, refreshes status and keeps the stash`, async () => {
+    const f = await fixture();
+    await writeFile(join(f.repo, "file.txt"), "Stashed\n");
+    await f.handlers.stash({ action: "save" });
+    await writeFile(join(f.repo, "file.txt"), "Committed\n");
+    await f.git("commit", "-qam", "Committed");
+    const answer = await f.handlers.stash({ action, stashReference: "stash@{0}", confirmed: true });
+    expect(answer).toEqual({ warning: "Stash applied with conflicts. Resolve them in Changes." });
+    expect((await f.handlers.status(undefined))?.changes[0]?.conflict).toBe(true);
+    expect(await f.handlers.stashes(undefined)).toHaveLength(1);
+    expect(f.events.some((event) => event.name === "progress" && event.payload.state === "failed")).toBe(false);
+    expect(f.events).toContainEqual({ name: "repositoryChanged", payload: { root: f.repo } });
+  });
+}
+
+test("scoped PR access cannot fall back to the active CLI account", async () => {
+  const { handlers, context, commands } = await fixture({ gh: true });
+  context.githubAccess = () => ({
+    isDisabled: false,
+    gitEnvironment: {},
+    apiEnvironment: async () => { throw new Error("secret"); },
+  });
+  await expect(handlers.prs(undefined)).rejects.toThrow("Reconnect the selected account");
+  context.githubAccess = () => ({ isDisabled: true, gitEnvironment: {} });
+  await expect(handlers.prs(undefined)).rejects.toThrow("GitHub integration is disabled");
+  expect(commands).toHaveLength(0);
+});
+
+test("concurrent PR requests retain the account captured when the request started", async () => {
+  const { handlers, context } = await fixture({ gh: true });
+  let login = "personal";
+  context.githubAccess = () => {
+    const selected = login;
+    return {
+      isDisabled: false,
+      gitEnvironment: {},
+      apiEnvironment: async () => ({ GH_TOKEN: selected }),
+    };
+  };
+  context.exec = async (_, options) => ({
+    code: 0, stdout: JSON.stringify([{ title: options?.env?.GH_TOKEN }]), stderr: "",
+  });
+  const personal = handlers.prs(undefined);
+  login = "work";
+  const work = handlers.prs(undefined);
+  expect((await personal)[0]?.title).toBe("personal");
+  expect((await work)[0]?.title).toBe("work");
 });

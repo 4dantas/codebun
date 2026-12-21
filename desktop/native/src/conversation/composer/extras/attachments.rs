@@ -1,6 +1,6 @@
 use crate::shell::screen_requests::ScreenRequest;
 use crate::design::kit;
-use crate::conversation::media::Media;
+use crate::conversation::media::{Media, playback_type};
 use super::*;
 
 const PICTURE_CORNER_BUTTON_GAP: f32 = 8.;
@@ -189,7 +189,7 @@ impl Composer {
             .w(theme.control.xs)
             .px(px(0.))
             .justify_center()
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .child(icon("Plus", theme.icon.sm))
             .tooltip(tip(pick(&locale, "Anexar", "Attach")));
         if !connected {
@@ -269,6 +269,9 @@ impl Composer {
         let id = id.to_owned();
         if field(item, "kind") == "text" {
             self.extras.open_preview = Some((id, Preview::Text(field(item, "text").to_owned().into(), false)));
+        } else if playback_type(field(item, "path")).is_some() {
+            self.extras.open_preview = None;
+            crate::conversation::agent::signal(&self.model, "file", json!({ "path": field(item, "path") }), cx);
         } else if is_image(field(item, "name")) {
             self.extras.open_preview = Some((id, Preview::Image));
         } else {
@@ -394,7 +397,7 @@ impl Composer {
             face.into_any_element()
         };
         let small = |part: &str, glyph: &str, label: &'static str| {
-            kit::icon_button(key(part), glyph, label, theme).rounded_full()
+            kit::icon_button(key(part), glyph, label, theme).rounded(theme.radius_pill)
         };
         let mut chip = div()
             .relative()
@@ -520,7 +523,7 @@ fn pending_chip(pending: &Pending, theme: &Theme) -> Div {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .border_1()
             .border_dashed()
             .border_color(theme.line)

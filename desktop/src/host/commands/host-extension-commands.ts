@@ -1,3 +1,4 @@
+import { ExtensionMetadata } from "../../../../src/adapters/github/extension-metadata";
 import { homedir } from "node:os";
 import { t } from "../../../../src/i18n/core";
 import { agentManifest } from "../../../../src/adapters/engines/manifest";
@@ -9,36 +10,37 @@ import {
   isBuiltinTheme,
   isThemeId,
   themeById,
-  workspaceThemeKey,
 } from "../../contracts/themes";
 import { agentInstallCommand, extensionHandlers } from "../services/extensions";
 import type { Handlers } from "../ports/host-ports";
 import type { HostCommandsContext } from "../ports/host-command-context";
 import {
   activeThemePreference,
+  currentSpaceThemeKey,
   installedThemePreference,
 } from "../sessions/theme-snapshot";
 
 export function extensionCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
-  return extensionHandlers({
+  const metadata = new ExtensionMetadata();
+  const handlers = extensionHandlers({
     commands: () => context.handlers,
     probe: (engine) => context.plugins.probe(engine),
     features: () => Object.keys(context.features.map()),
     themes: () => extensionThemes.map((theme) => theme.id),
     installTheme: (id) => {
-      const { workspace } = context.themeSnapshot();
+      const { space } = context.themeSnapshot();
       context.core.store.setPreference(installedThemePreference(id), "1");
-      context.handlers.setTheme({ id, scope: workspace ? "workspace" : "global" });
+      context.handlers.setTheme({ id, scope: space ? "space" : "global" });
     },
     deactivateTheme: (id) => {
-      const { active, workspace, global } = context.themeSnapshot();
+      const { active, space, global } = context.themeSnapshot();
       if (active !== id) return;
-      if (workspace === id) {
+      if (space === id) {
         context.handlers.setTheme({
           id: global === id ? defaultThemeId : null,
-          scope: "workspace",
+          scope: "space",
         });
       } else {
         context.handlers.setTheme({ id: defaultThemeId });
@@ -47,9 +49,9 @@ export function extensionCommands<Session extends DesktopSession>(
     uninstallTheme: (id) => {
       const themeSelection = context.themeSnapshot();
       context.core.store.setPreference(installedThemePreference(id), "0");
-      if (themeSelection.workspace === id && !context.isWelcomeScreen) {
+      if (themeSelection.space === id && !context.isWelcomeScreen) {
         context.core.store.setPreference(
-          workspaceThemeKey(context.core.conversation.workspace.id),
+          currentSpaceThemeKey(context.core.store, context.core.conversation.workspace.id),
           "",
         );
       }
@@ -93,6 +95,11 @@ export function extensionCommands<Session extends DesktopSession>(
       return terminal;
     },
   });
+  return {
+    ...handlers,
+    extensionRepository: ({ source, includeSkills, retry }) => metadata.describe(source, includeSkills, retry),
+    extensionReadme: ({ source }) => metadata.readme(source),
+  } satisfies Partial<Handlers>;
 }
 
 export function featureAndThemeCommands<Session extends DesktopSession>(
@@ -107,7 +114,7 @@ export function featureAndThemeCommands<Session extends DesktopSession>(
       context.schedule();
     },
     setTheme: ({ id, scope = "global" }) => {
-      if (scope !== "workspace") {
+      if (scope !== "space") {
         context.core.store.setPreference(
           activeThemePreference,
           requireInstalledTheme(context, id),
@@ -116,7 +123,8 @@ export function featureAndThemeCommands<Session extends DesktopSession>(
         return;
       }
       if (context.isWelcomeScreen) return;
-      const themePreferenceKey = workspaceThemeKey(
+      const themePreferenceKey = currentSpaceThemeKey(
+        context.core.store,
         context.core.conversation.workspace.id,
       );
       context.core.store.setPreference(

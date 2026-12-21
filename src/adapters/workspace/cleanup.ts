@@ -1,4 +1,5 @@
 import { readdir, lstat, readFile, realpath, rm, rmdir } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { terminalStates, type Task } from "../../domain/types";
 import { isProcessAlive } from "../storage/store";
@@ -172,7 +173,22 @@ async function isLocalDirectory(path: string) {
   );
 }
 
-export async function cleanStateFiles(directory: string, now = Date.now()) {
+const withoutEscapes = (text: string) => text.replace(/\\+[nrt]/g, " ").replaceAll("\\", "");
+
+const continuesFileName = /^(?:[\p{L}\p{N}_~-]|\.[\p{L}\p{N}])/u;
+const precedesWholePath = /(?:^|:\/\/|[^\p{L}\p{N}_.~/-])$/u;
+const URL_SCHEME_SEPARATOR_LENGTH = 3;
+
+function isPathCited(citedText: string, path: string) {
+  for (let at = citedText.indexOf(path); at >= 0; at = citedText.indexOf(path, at + 1))
+    if (
+      precedesWholePath.test(citedText.slice(Math.max(0, at - URL_SCHEME_SEPARATOR_LENGTH), at)) &&
+      !continuesFileName.test(citedText.slice(at + path.length, at + path.length + 2))
+    ) return true;
+  return false;
+}
+
+export async function cleanStateFiles(directory: string, now = Date.now(), citations: string[] = []) {
   directory = resolve(directory);
   if (!(await isLocalDirectory(directory))) return;
   const cutoff = now - CACHE_RETENTION_DAYS * DAY_MS;
@@ -180,15 +196,19 @@ export async function cleanStateFiles(directory: string, now = Date.now()) {
     const stat = await lstat(path).catch(() => undefined);
     return !!stat && stat.mtimeMs < cutoff;
   };
-  const removeExpiredFiles = async (dir: string) => {
+  const removeExpiredFiles = async (dir: string, isKept: (name: string) => boolean = () => false) => {
     if (!(await isLocalDirectory(dir))) return;
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
-      if ((entry.isFile() || entry.isSymbolicLink()) && (await isExpired(path)))
+      if ((entry.isFile() || entry.isSymbolicLink()) && !isKept(entry.name) && (await isExpired(path)))
         await rm(path, { force: true });
     }
   };
-  await removeExpiredFiles(join(directory, "clipboard"));
+  const citedText = withoutEscapes(citations.join("\n").replaceAll("~/", `${homedir()}/`));
+  const attachments = join(directory, "clipboard");
+  await removeExpiredFiles(attachments, (name) =>
+    isPathCited(citedText, withoutEscapes(join(attachments, name))),
+  );
   const processes = join(directory, "processes");
   await removeExpiredFiles(processes);
   if (await isLocalDirectory(processes)) {

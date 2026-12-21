@@ -210,7 +210,7 @@ pub fn limit_stepper(
         .flex()
         .flex_shrink_0()
         .items_center()
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .bg(theme.hover)
         .child(step(0, "Minus", pick(locale, "Diminuir", "Decrease"), value - 1))
         .child(text_sm(theme).w(theme.control.sm).flex().justify_center().font_family(theme.mono.clone()).child(value.to_string()))

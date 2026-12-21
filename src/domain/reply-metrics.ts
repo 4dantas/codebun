@@ -5,6 +5,7 @@ export interface ReplyMetrics extends UsageTotals {
   firstTextMs?: number;
   estimated?: boolean;
   interrupted?: boolean;
+  failed?: boolean;
 }
 
 export interface ReplyMeasurement {

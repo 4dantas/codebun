@@ -22,7 +22,6 @@ test("The comparison command and slash command run connected models and apply on
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit() {},
   });
   try {
@@ -131,6 +130,10 @@ test("The comparison command and slash command run connected models and apply on
 
     const winnerId = started.taskIds[0]!;
     const loserId = started.taskIds[1]!;
+    await until(() => !!native.claude.sessions[1]?.wait);
+    await expect(host.handlers.chooseComparisonTask({ id: winnerId })).rejects.toThrow();
+    native.claude.sessions[1]!.wait!.resolve({ text: '{"findings":[]}', status: "completed" });
+    await until(() => host.core.latestReview(winnerId)?.state === "completed");
     const chosen = await host.handlers.chooseComparisonTask({ id: winnerId });
     expect(chosen.status).toBe("applied");
     expect(await readFile(join(harness.repo, "main.txt"), "utf8")).toBe(

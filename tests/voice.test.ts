@@ -6,7 +6,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { t } from "../src/i18n/core";
-import { isFarewell } from "../src/adapters/voice/voice-farewell";
+import { callAcknowledgment } from "../src/adapters/voice/voice-acknowledgment";
+import { isCallFarewell, isHangupCommand } from "../src/adapters/voice/voice-farewell";
 import {
   createVoiceAudio,
   installParts,
@@ -837,7 +838,7 @@ await Bun.write(${JSON.stringify(played)}, Bun.file(process.argv.at(-1)));
         (await readFile(requestLog, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
 
       warmSpeech();
-      await speak("Certo.", "pt", { speaker: 0, speed: 1.05 }).done;
+      await speak("Certo.", "pt", { speaker: 0 }).done;
       await expectCli("Certo.");
       await writeFile(join(directory, "runtime/lib/libsherpa-onnx-c-api.so"), "");
 
@@ -880,24 +881,24 @@ await Bun.write(${JSON.stringify(ended)}, "");
       };
 
       startWorker(true);
-      await speak('Certo, "pode seguir".', "pt", { speaker: 4, speed: 1.25 }).done;
+      await speak('Certo, "pode seguir".', "pt", { speaker: 4 }).done;
       const pid = await readPlayback();
       expect(pid).toMatch(/^\d+$/);
       const first = (await requests())[0];
       expect(first).toEqual({
-        text: 'Certo, "pode seguir".', lang: "pt", sid: 4, speed: 1.25, steps: 8, out: first.out,
+        text: 'Certo, "pode seguir".', lang: "pt", sid: 4, speed: 1.05, steps: 8, out: first.out,
       });
       expect(first.out).toEndWith("/0.wav");
       await Bun.sleep(200);
-      await speak("Cambiar.", "es", { speaker: 6, speed: 0.9 }).done;
+      await speak("Cambiar.", "es", { speaker: 6 }).done;
       expect(await readPlayback()).toBe(pid);
-      expect((await requests())[1]).toMatchObject({ text: "Cambiar.", lang: "es", sid: 6, speed: 0.9 });
+      expect((await requests())[1]).toMatchObject({ text: "Cambiar.", lang: "es", sid: 6, speed: 1.05 });
 
-      await speak("Duas\nlinhas.", "pt", { speaker: 0, speed: 1.05 }).done;
+      await speak("Duas\nlinhas.", "pt", { speaker: 0 }).done;
       expect(await readPlayback()).toBe(pid);
       expect((await requests())[2]).toMatchObject({ text: "Duas. linhas." });
-      await speak("Falhou.", "unsupported", { speaker: 2, speed: 1.2 }).done;
-      await expectCli("Falhou.", "en", 2, 1.2);
+      await speak("Falhou.", "unsupported", { speaker: 2 }).done;
+      await expectCli("Falhou.", "en", 2);
       expect((await requests())[3]).toMatchObject({ text: "Falhou.", lang: "en" });
 
       const speech = speak("Aguarde.", "pt");
@@ -907,7 +908,7 @@ await Bun.write(${JSON.stringify(ended)}, "");
       const lastRequest = (await requests()).at(-1);
       await writeFile(resume, "");
       await until(() => !existsSync(dirname(lastRequest.out)));
-      await expectCli("Falhou.", "en", 2, 1.2);
+      await expectCli("Falhou.", "en", 2);
       await speak("Novamente.", "pt").done;
       expect(await readPlayback()).toBe(pid);
       stopSpeechEngine();
@@ -918,16 +919,16 @@ await Bun.write(${JSON.stringify(ended)}, "");
       await speak("Certo.", "pt").done;
       expect(await readPlayback()).toMatch(/^\d+$/);
       await until(() => existsSync(ended));
-      await speak("Certo.", "pt", { speaker: 0, speed: 1.05 }).done;
+      await speak("Certo.", "pt", { speaker: 0 }).done;
       await expectCli("Certo.");
 
       startWorker(true);
-      await speak("Caiu.", "pt", { speaker: 0, speed: 1.05 }).done;
+      await speak("Caiu.", "pt", { speaker: 0 }).done;
       await expectCli("Caiu.");
 
       startWorker(true);
       process.env.CODEBUN_TTS_TIMEOUT_MS = "200";
-      await speak("Trava.", "pt", { speaker: 0, speed: 1.05 }).done;
+      await speak("Trava.", "pt", { speaker: 0 }).done;
       await expectCli("Trava.");
       delete process.env.CODEBUN_TTS_TIMEOUT_MS;
     } finally {
@@ -1094,7 +1095,7 @@ test("the voice's settings are preferences read through one function, the enviro
   const saved = process.env.CODEBUN_TTS_VOICE;
   delete process.env.CODEBUN_TTS_VOICE;
   try {
-    expect(voiceSetting("speaker")).toBe(0);
+    expect(voiceSetting("speaker")).toBe(5);
     expect(voiceSetting("tones")).toBe(true);
     const savedPreferences: Record<string, string> = {
       "voice:speaker": "7", "voice:tones": "0", "voice:speed": "9", "voice:silenceMs": "400", "voice:detail": "normal",
@@ -1102,7 +1103,7 @@ test("the voice's settings are preferences read through one function, the enviro
     const readPreference = (key: string) => savedPreferences[key];
     expect(voiceSetting("speaker", readPreference)).toBe(7);
     expect(voiceSetting("tones", readPreference)).toBe(false);
-    expect(voiceSetting("speed", readPreference)).toBe(2);
+    expect(voiceSettings(readPreference)).not.toHaveProperty("speed");
     expect(voiceSetting("detail", readPreference)).toBe("normal");
     expect(voiceSettings(readPreference)).toMatchObject({ speaker: 7, toneLevel: 0.12, silenceMs: 400, language: "auto" });
     process.env.CODEBUN_TTS_VOICE = "3";
@@ -1152,23 +1153,58 @@ test("a failed local transcriber identifies the transcription error", async () =
   }
 });
 
-test("only an utterance that is a goodbye ends a call", () => {
-  for (const goodbye of [
+test("only explicit hang-up commands end immediately without playback", () => {
+  for (const command of [
     "Pode desligar",
-    "tchau",
-    "Obrigado!",
-    "muito obrigado, até logo",
-    "Valeu, era isso por hoje.",
+    "Obrigado, pode desligar.",
     "Pode encerrar a ligação, por favor",
-    "Ok, thanks, bye",
+    "Please end the call.",
   ])
-    expect(isFarewell(goodbye)).toBe(true);
+    expect(isHangupCommand(command)).toBe(true);
   for (const request of [
+    "Ah, então tchau",
+    "Obrigado!",
+    "Valeu, era isso por hoje.",
+    "Ok, thanks, bye",
+    "Como se diz tchau em inglês?",
+    "Não pode desligar",
+    "Pode desligar?",
     "Obrigado, agora rode os testes",
     "desliga a luz da sala",
     "pode encerrar a tarefa de build",
     "Quero saber o que falta",
     "",
   ])
-    expect(isFarewell(request)).toBe(false);
+    expect(isHangupCommand(request)).toBe(false);
+});
+
+test("only standalone sign-offs qualify for a local spoken farewell", () => {
+  for (const phrase of [
+    "TCHAU!", "Ah, então tchau", "Ah, então. Pode terminar. Tchau.",
+    "Pode finalizar a chamada, obrigada, até mais.", "Valeu, até amanhã!",
+  ]) expect(isCallFarewell(phrase, "pt")).toBe(true);
+  for (const phrase of [
+    "Obrigado", "Pode terminar.", "Pode terminar os testes. Tchau.",
+    "Não desligue, tchau", "Tchau?", "“Tchau”", "'Tchau'", "Até mais tarde talvez",
+    "Diga tchau.", "Tchau, mas antes olha isso", "Se eu falar tchau", "Tchau ou até logo?",
+  ]) expect(isCallFarewell(phrase, "pt")).toBe(false);
+  expect(isCallFarewell("Ok, thanks, bye!", "en")).toBe(true);
+  expect(isCallFarewell("Gracias, adiós.", "es")).toBe(true);
+  expect(isCallFarewell("Merci, à bientôt.", "fr")).toBe(true);
+  expect(isCallFarewell("Danke, tschüss.", "de")).toBe(true);
+  expect(isCallFarewell("Bye!", "pt")).toBe(false);
+  expect(callSpeechPieces("Perfeito, obrigado. Tchau!")).toEqual(["Perfeito, obrigado. Tchau!"]);
+});
+
+test("acknowledgments only repeat known topics and revalidate prepared wording", () => {
+  const request = "A qualidade do layout e do layout novo, os testes, os custos e meus dados pessoais.";
+  const first = callAcknowledgment(request, "pt")!;
+  expect(first).toContain("qualidade, layout e testes");
+  expect(first).not.toContain("pessoais");
+  expect(callAcknowledgment(request, "pt", first)).not.toBe(first);
+  expect(callAcknowledgment(request, "pt", undefined, first)).toBe(first);
+  const changed = "Quero saber como a voz e a entonação funcionam juntas nesse novo sistema.";
+  expect(callAcknowledgment(changed, "pt", undefined, first)).toContain("voz e entonação");
+  expect(callAcknowledgment("E o layout?", "pt")).toBeUndefined();
+  expect(callAcknowledgment(request, "it")).toBeUndefined();
 });

@@ -22,7 +22,8 @@ export function metricsScope(
   for (const event of events)
     if (event.kind === "session") {
       const key = compositeKey(event.conversationId, event.actorId);
-      sessions.set(key, { ...sessions.get(key), ...event.data });
+      const known = sessions.get(key);
+      sessions.set(key, { ...known, ...event.data, id: event.data.id || known?.id || "" });
     }
   const describe = (event: MetricsEvent) => {
     const conversation = conversations.get(event.conversationId);

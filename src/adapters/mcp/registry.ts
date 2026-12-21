@@ -6,7 +6,7 @@ import { isPortableMcpReference } from "./environment-references";
 import { isEnabledInProject, setProjectVisibility } from "./project-visibility";
 import { assertHttpUrl, resolveManagedMcp } from "./registry-resolution";
 import { hasLiteralSecrets, removeUnusedMcpSecrets, storeMcpOAuthSecret, storeMcpSecrets } from "./registry-secrets";
-import { mcpRegistryFile, readJsonArray, withRegistryFile, writeJson } from "./registry-files";
+import { mcpRegistryFile, readJsonArray, registryRoot, withRegistryFile, writeJson } from "./registry-files";
 import { mcpSignInState, removeOAuthSignIn } from "./oauth/credentials";
 
 export { CURATED_MCPS } from "./curated-mcps";
@@ -105,15 +105,16 @@ function createManagedMcp(input: McpInput, previous?: ManagedMcp): ManagedMcp {
   };
 }
 
-export function upsertManagedMcp(input: McpInput): Promise<ManagedMcp> {
+export function upsertManagedMcp(input: McpInput, options?: { createOnly?: boolean }): Promise<ManagedMcp> {
   return withRegistryFile(mcpRegistryFile(), async () => {
     const mcps = await readManagedMcpRegistry();
     const previous = mcps.find((server) => server.name === input.name.trim());
+    if (previous && options?.createOnly) throw new Error(t("mcp.alreadyAdded", { name: previous.name }));
     const stored = await storeMcpSecrets(createManagedMcp(input, previous), previous);
+    if (previous?.oauth && previous.url !== stored.url) await removeOAuthSignIn(previous);
     const server = await storeMcpOAuthSecret(stored, input.oauth?.clientSecret);
     await writeJson(mcpRegistryFile(), [...mcps.filter(({ name }) => name !== server.name), server]);
     if (previous) await removeUnusedMcpSecrets(previous, server);
-    if (previous?.oauth && previous.url !== server.url) await removeOAuthSignIn(previous);
     return server;
   });
 }
@@ -151,12 +152,30 @@ export function isManagedMcpActive(server: ManagedMcp, projectPath?: string): bo
   );
 }
 
+function relayEnvironment(): Record<string, string> {
+  const environment: Record<string, string> = { CODEBUN_REGISTRY_DIR: resolve(registryRoot()) };
+  const backend = process.env.CODEBUN_SECRET_STORE?.trim();
+  if (backend === "file" || backend === "keychain") environment.CODEBUN_SECRET_STORE = backend;
+  if (process.platform === "linux" && backend !== "file") {
+    for (const key of ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) {
+      const setting = process.env[key];
+      if (setting) environment[key] = setting;
+    }
+  }
+  return environment;
+}
+
 async function resolveSessionMcp(server: ManagedMcp, cwd: string | undefined, codebun: CodebunInvocation | undefined) {
   if (!server.oauth || server.transport !== "http") return resolveManagedMcp(server, cwd);
   if ((await mcpSignInState(server)) !== "signed-in")
     return { warning: { server: server.name, message: t("mcp.signInRequired", { name: server.name }) } };
   if (!codebun) return {};
-  const relay: PortableMcp = { type: "stdio", command: codebun.command, args: [...codebun.args, "mcp-relay", server.name] };
+  const relay: PortableMcp = {
+    type: "stdio",
+    command: codebun.command,
+    args: [...codebun.args, "mcp-relay", server.name],
+    env: relayEnvironment(),
+  };
   return { config: relay };
 }
 

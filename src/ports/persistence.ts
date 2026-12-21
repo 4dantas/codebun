@@ -1,3 +1,4 @@
+import type { SentPrompt } from "../domain/message-mentions";
 import type {
   Conversation,
   EngineId,
@@ -39,7 +40,7 @@ export interface ConversationStore {
     conversationId: string,
     actorId: string,
     role: Message["role"],
-    text: string,
+    content: string | SentPrompt,
     engine?: EngineId,
     sender?: Message["sender"],
   ): number;
@@ -69,6 +70,7 @@ export interface ConversationStore {
     actorId: string,
     after: number,
   ): string[];
+  latestUsageRecords(conversationId: string): { actorId: string; record: UsageRecord }[];
   usageBaseline(
     conversationId: string,
     actorId: string,

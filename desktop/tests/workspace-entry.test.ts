@@ -3,15 +3,17 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { linuxEntry } from "../scripts/linux-entry";
 import { launchIntent, workspaceArgument } from "../src/host/windows/window";
 import { until } from "../../tests/helpers";
 
 test("command-line workspace paths keep spaces and file URIs", () => {
   expect(workspaceArgument(["--flag", "/tmp/My project.code-workspace"])).toBe("/tmp/My project.code-workspace");
-  expect(workspaceArgument(["file:///tmp/My%20project.code-workspace"])).toBe("/tmp/My project.code-workspace");
+  const workspace = join(tmpdir(), "My project.code-workspace");
+  expect(workspaceArgument([pathToFileURL(workspace).href])).toBe(workspace);
   expect(workspaceArgument(["--flag"])).toBeUndefined();
-  expect(launchIntent(["/tmp/new"], { CODEBUN_WORKSPACE: "/tmp/old" }).workspace).toBe("/tmp/new");
+  expect(launchIntent(["/tmp/new"], { CODEBUN_WORKSPACE: "/tmp/old" }).workspace).toBe(resolve("/tmp/new"));
 });
 
 (process.platform === "linux" ? test : test.skip)("user installer stages the named launcher and workspace association inside an explicit temporary prefix", async () => {

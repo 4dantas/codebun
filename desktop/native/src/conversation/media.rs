@@ -16,6 +16,25 @@ use crate::shell::entry;
 pub(crate) use clipboard::copy_files;
 pub(crate) use viewer::ImageViewer;
 
+pub(crate) fn playback_type(name: &str) -> Option<&'static str> {
+    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "wav" | "wave" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "weba" => "audio/webm",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        _ => return None,
+    })
+}
+
 pub(crate) fn picture_format(name: &str) -> Option<ImageFormat> {
     let lower = name.to_lowercase();
     let extension = lower.rsplit_once('.')?.1;

@@ -123,7 +123,7 @@ async function scanNativeMcpConfigs(
         ? toml.parse(configText)
         : jsonc(configText);
       for (const name of Object.keys(
-        config?.mcp_servers || config?.mcpServers || {},
+        config?.mcp_servers || config?.mcpServers || config?.mcp?.servers || {},
       ))
         extensions.push({
           kind: "mcp",
@@ -153,12 +153,13 @@ async function scanWorkspaceExtensions(
       });
   }
   if (engine === "cursor") await scanCursorRules(result, root);
-  for (const file of [".mcp.json", ".vscode/mcp.json"]) {
+  const projectFiles = engine === "opencode" ? agentManifest(engine).mcpConfig.projectFiles : [];
+  for (const file of [".mcp.json", ".vscode/mcp.json", ...projectFiles]) {
     const path = join(root.path, file);
     try {
       const config = jsonc(await readFile(path, "utf8"));
       for (const name of Object.keys(
-        config?.mcpServers || config?.servers || {},
+        config?.mcpServers || config?.servers || config?.mcp?.servers || {},
       ))
         result.push({
           kind: "mcp",

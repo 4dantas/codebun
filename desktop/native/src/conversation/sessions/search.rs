@@ -53,7 +53,7 @@ pub(super) enum SearchTarget {
 pub(super) fn target_of_row(row: &VirtualRow) -> Option<SearchTarget> {
     match row {
         VirtualRow::SessionRow { session, .. } => Some(SearchTarget::OpenSession(session.id.clone())),
-        VirtualRow::ProjectSession { session, .. } => Some(SearchTarget::OpenSession(session.id.clone())),
+        VirtualRow::ListedSession { session, .. } => Some(SearchTarget::OpenSession(session.id.clone())),
         VirtualRow::Search(SearchRow::Result(result)) => Some(SearchTarget::OpenSession(result.id.clone())),
         VirtualRow::Search(SearchRow::Recent(query)) => Some(SearchTarget::UseQuery(query.clone())),
         VirtualRow::Search(SearchRow::LoadMore) => Some(SearchTarget::LoadMore),
@@ -130,14 +130,21 @@ fn recent_search_directory() -> std::path::PathBuf {
     ui_state_directory()
 }
 
-fn read_recent_searches() -> Vec<String> {
-    let mut recent: Vec<String> = read_unbounded_state_key(&recent_search_directory(), RECENT_SEARCHES_KEY).unwrap_or_default();
+fn recent_search_key(space_id: &str) -> String {
+    match space_id {
+        "" | "default" => RECENT_SEARCHES_KEY.to_owned(),
+        _ => format!("{RECENT_SEARCHES_KEY}.{space_id}"),
+    }
+}
+
+fn read_recent_searches(space_id: &str) -> Vec<String> {
+    let mut recent: Vec<String> = read_unbounded_state_key(&recent_search_directory(), &recent_search_key(space_id)).unwrap_or_default();
     recent.truncate(MAX_RECENT_SEARCHES);
     recent
 }
 
-fn write_recent_searches(recent: &[String]) {
-    let file_name = format!("{}.json", encode_state_key(RECENT_SEARCHES_KEY));
+fn write_recent_searches(space_id: &str, recent: &[String]) {
+    let file_name = format!("{}.json", encode_state_key(&recent_search_key(space_id)));
     let path = recent_search_directory().join(file_name);
     let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let write = write_native_preferences(&temporary, &recent).and_then(|()| std::fs::rename(temporary, path));
@@ -165,13 +172,13 @@ pub(super) struct ContentSearch {
 }
 
 impl ContentSearch {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(space_id: &str) -> Self {
         Self {
             status: ContentStatus::Idle,
             results: Vec::new(),
             total: 0,
             highlighted_row: None,
-            recent: read_recent_searches(),
+            recent: read_recent_searches(space_id),
             is_input_focused: false,
             task: None,
         }
@@ -320,7 +327,7 @@ impl SessionsView {
         match target {
             SearchTarget::OpenSession(id) => {
                 remember_search(&mut self.content_search.recent, &self.query);
-                write_recent_searches(&self.content_search.recent);
+                write_recent_searches(&self.sidebar_snapshot.project_spaces.selected_id, &self.content_search.recent);
                 self.run_act("sessionOpen", json!({ "id": id }), window, cx);
             }
             SearchTarget::UseQuery(query) => self.search_input.update(cx, |state, cx| state.set_value(query, window, cx)),
@@ -331,7 +338,7 @@ impl SessionsView {
             }
             SearchTarget::ClearHistory => {
                 self.content_search.recent.clear();
-                write_recent_searches(&self.content_search.recent);
+                write_recent_searches(&self.sidebar_snapshot.project_spaces.selected_id, &self.content_search.recent);
                 self.rebuild_rows(cx);
                 cx.notify();
             }

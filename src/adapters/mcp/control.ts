@@ -22,6 +22,7 @@ export const attendantTools = [
   "wait_agent",
   "interrupt_agent",
   "ask_principal",
+  "end_call",
 ];
 export const taskCallTools = attendantTools.map((name) =>
   name === "ask_principal" ? "ask_delegate" : name,

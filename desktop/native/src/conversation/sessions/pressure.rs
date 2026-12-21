@@ -113,7 +113,6 @@ pub(super) fn format_bytes(bytes: u64, locale: &str) -> String {
 fn pressure_title(kind: PressureKind, locale: &str) -> &'static str {
     match kind {
         PressureKind::Memory => pick(locale, "Pouca memória", "Low memory"),
-        PressureKind::Disk => pick(locale, "Disco quase cheio", "Disk almost full"),
         PressureKind::Cpu | PressureKind::Io => pick(locale, "Máquina sobrecarregada", "Machine overloaded"),
     }
 }
@@ -121,7 +120,6 @@ fn pressure_title(kind: PressureKind, locale: &str) -> &'static str {
 fn pressure_cause(kind: PressureKind, locale: &str) -> &'static str {
     match kind {
         PressureKind::Memory => pick(locale, "com pouca memória", "low on memory"),
-        PressureKind::Disk => pick(locale, "com o disco quase cheio", "almost out of disk space"),
         PressureKind::Cpu | PressureKind::Io => pick(locale, "sobrecarregada", "overloaded"),
     }
 }
@@ -135,12 +133,6 @@ fn pressure_explanation(pressure: &HostPressure, locale: &str) -> String {
                 .replace("{total}", &format_bytes(total, locale)),
             _ => pick(locale, "Os agentes podem travar até o sistema liberar memória.", "Agents may stall while the system frees memory.")
                 .to_owned(),
-        },
-        PressureKind::Disk => match (pressure.disk_free_bytes, pressure.disk_path.as_deref()) {
-            (Some(free), Some(path)) => pick(locale, "{free} livres em {path}", "{free} free on {path}")
-                .replace("{free}", &format_bytes(free, locale))
-                .replace("{path}", path),
-            _ => pick(locale, "Os agentes falham quando o disco enche.", "Agents fail once the disk is full.").to_owned(),
         },
         PressureKind::Cpu => pick(locale, "Os agentes esperam por CPU e ficam lentos.", "Agents wait for CPU and run slowly.").to_owned(),
         PressureKind::Io => pick(locale, "Os agentes esperam pelo disco e ficam lentos.", "Agents wait on disk and run slowly.").to_owned(),
@@ -371,9 +363,6 @@ mod tests {
             severity: PressureSeverity::Warning,
             memory_available_bytes: Some(3_000_000_000),
             memory_total_bytes: Some(31_000_000_000),
-            disk_free_bytes: None,
-            disk_total_bytes: None,
-            disk_path: None,
             heaviest_agent: None,
         })
     }

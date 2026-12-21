@@ -1,3 +1,4 @@
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { textIn, type CoreKey } from "../../../../src/i18n/core";
 import type { Locale } from "../../../../src/i18n";
 import {
@@ -51,7 +52,6 @@ export async function remoteCall(
     return reject("remoteHost.closed");
   if (request.name === "ready") return remoteReady(context, core, request);
   if (request.name === "sessions") return context.handlers.sessions(undefined);
-  if (request.name === "models") return context.handlers.models(undefined);
   if (
     request.conversationId !== core.conversation.id ||
     request.rootId !== core.conversation.workspace.activeRootId ||
@@ -84,6 +84,16 @@ function remoteReady(
   return {
     snapshot: {
       ...snapshot,
+      projectSpaces: undefined,
+      execution: undefined,
+      tasks: (snapshot.tasks ?? []).map(({ recoveryId, recoveryTarget, recoveryDigest, sshDirectory, remoteChecks, ...task }) => ({
+        ...task,
+        ...(task.changeSet && {changeSet: {...task.changeSet,
+          evidence: task.changeSet.evidence?.map(path => path.split(/[\\/]/).at(-1)!),
+          finishChecks: undefined }}),
+        ...(task.review && { review: {...task.review, delta:undefined} }),
+        ...(task.outcome && {outcome: {...task.outcome, checks:task.outcome.checks?.map(({output, ...check}) => check)}}),
+      })),
       permissions: snapshot.permissions.filter((permission) => permission.kind !== "secret"),
       draft: { text: "", attachments: [] },
     },
@@ -158,18 +168,9 @@ function dispatchRemoteCommand(
         requiredText("path", maxRemotePathLength),
         reject,
       );
-    case "taskDetail":
-      return context.handlers.taskDetail({
-        id: requiredText("id", maxRemoteIdLength),
-      });
     case "taskStop":
       return context.handlers.taskStop({
         id: requiredText("id", maxRemoteIdLength),
-      });
-    case "taskMessage":
-      return context.handlers.taskMessage({
-        id: requiredText("id", maxRemoteIdLength),
-        text: requiredText("text"),
       });
     case "answerPermission":
       return answerRemotePermission(
@@ -183,6 +184,8 @@ function dispatchRemoteCommand(
       return context.handlers.usageRefresh(undefined);
     case "goalAction":
       return updateRemoteGoal(context, input, reject);
+    case "planDecision":
+      return decideRemotePlan(context, core, input, reject);
     case "queueResume":
       return context.handlers.queueResume(undefined);
     case "queueRemove":
@@ -254,9 +257,10 @@ function snoozeRemoteSession(
 function isVisibleBackgroundSession(context: RemoteDispatchContext, id: string) {
   const { background, projects } = context.snapshot();
   const session = background.find((candidate) => candidate.id === id);
-  return !!session && projects.some((project) =>
+  if (!session || context.core.store.conversation(id)?.workspace.id !== session.workspaceId) return false;
+  return session.workspaceId === MACHINE_WORKSPACE_ID || projects.some((project) =>
     project.workspaceId === session.workspaceId && !project.archived && !project.missing
-  ) && context.core.store.conversation(id)?.workspace.id === session.workspaceId;
+  );
 }
 
 function openRemoteSession(
@@ -322,6 +326,23 @@ function updateRemoteGoal(
   )
     return reject("remoteHost.action");
   return context.handlers.goalAction({ action: input.action });
+}
+
+function decideRemotePlan(
+  context: RemoteDispatchContext,
+  core: DesktopSession,
+  input: RemoteInput,
+  reject: RejectRemoteCall,
+) {
+  const proposal = core.planProposal;
+  if (core.conversation.mode !== "plan" || !proposal || input?.proposalId !== proposal.id)
+    return reject("goal.planDecided");
+  const mode = input.mode;
+  if (mode !== "auto" && mode !== "goal" && mode !== "stay")
+    return reject("remoteHost.mode");
+  if (mode !== "stay" && proposal.rootId !== core.conversation.workspace.activeRootId)
+    return reject("goal.planFromAnotherFolder");
+  return context.handlers.planDecision({ proposalId: proposal.id, mode, execute: mode !== "stay" });
 }
 
 function validateRemoteSettings(

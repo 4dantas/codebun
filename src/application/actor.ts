@@ -12,8 +12,11 @@ export interface Actor {
   engine: EngineId;
   generation: number;
   depth: number;
+  machineName?: string;
   session?: NativeSession;
   sessionRoots?: string[];
+  managedMcpNames?: string[];
+  pendingMcpChanges?: Set<string>;
   busy?: Promise<void>;
   stopRequested?: boolean;
   task?: Task;
@@ -30,6 +33,7 @@ export interface Actor {
   orchestration?: string;
   conversationContext?: { session: NativeSession; digest: string };
   inbox: string[];
+  pendingReports?: Map<string, string>;
   state: string;
   needsHandoff?: boolean;
   handoffAfter?: number;
@@ -44,6 +48,7 @@ export interface Actor {
     effort?: string;
   };
   callStartedAt?: string;
+  spokenTurn?: { shouldEndCall: boolean };
   sideQuestion?: boolean;
   forwardedQuestionCount?: number;
   callTarget?: string;

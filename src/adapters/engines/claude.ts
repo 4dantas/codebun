@@ -1,3 +1,6 @@
+import { sessionEnvironment } from "./session-environment";
+import { accountEnvironment } from "./account-environment";
+import type { AccountEngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
 import { nativeAuthStatus, loginHint } from "../auth/native";
 import { resolveSettings, withTimeout } from "./model-settings";
@@ -50,7 +53,7 @@ function withoutShadowWarning<T>(run: () => T): T {
   }
 }
 
-async function requestedSettings(executable: string, options: SessionOptions) {
+async function requestedSettings(executable: string, options: SessionOptions, environment?: NodeJS.ProcessEnv) {
   if (!options.effort && !options.ultracode) return undefined;
   return readClaudeMetadata(
     executable,
@@ -64,6 +67,7 @@ async function requestedSettings(executable: string, options: SessionOptions) {
       );
     },
     options.model,
+    environment,
   );
 }
 
@@ -116,8 +120,7 @@ async function inspectClaude(
 }
 
 export class ClaudeAdapter implements EngineAdapter {
-  readonly id = "claude" as const;
-  constructor(private executable?: string) {}
+  constructor(private executable?: string, readonly id: "claude" | AccountEngineId = "claude") {}
   async readUsage(cwd: string): Promise<AgentUsage> {
     const executable = this.executable || Bun.which("claude");
     if (!executable)
@@ -138,8 +141,8 @@ export class ClaudeAdapter implements EngineAdapter {
           ),
         );
         delete report.session;
-        return report;
-      });
+        return { ...report, engine: this.id };
+      }, undefined, accountEnvironment(this.id));
     } catch (error) {
       return usageFailure(this.id, error, usageSource);
     }
@@ -149,7 +152,7 @@ export class ClaudeAdapter implements EngineAdapter {
     if (!executable)
       throw new Error(t("usage.install", { name: "Claude Code" }));
     return readClaudeMetadata(executable, cwd, async (_stream, init) =>
-      modelCatalog(init),
+      modelCatalog(init), undefined, accountEnvironment(this.id),
     );
   }
   async probe(): Promise<Probe> {
@@ -179,7 +182,8 @@ export class ClaudeAdapter implements EngineAdapter {
     );
     if (authentication.authenticated === false)
       throw createNativeAuthenticationError(this.id);
-    const settings = await requestedSettings(executable, options);
+    const environment = accountEnvironment(this.id);
+    const settings = await requestedSettings(executable, options, environment);
     const prompts = new ClaudePromptStream();
     const turns = new ClaudeTurns(sink, prompts, options.resume);
     const queryOptions = claudeQueryOptions(
@@ -187,7 +191,13 @@ export class ClaudeAdapter implements EngineAdapter {
       options,
       settings,
       sink,
+      options.githubAccount || options.rtkDirectory ? await sessionEnvironment(options, environment) : environment,
     );
+    queryOptions.hooks = {
+      ...queryOptions.hooks,
+      PostToolUse: [{ hooks: [turns.inbox.deliver] }],
+      SubagentStop: [{ hooks: [turns.inbox.deliver] }],
+    };
     const { query } = await claudeSdk();
     const stream = withoutShadowWarning(() =>
       query({ prompt: prompts, options: queryOptions }),
@@ -255,10 +265,11 @@ export class ClaudeAdapter implements EngineAdapter {
           await adapter.listModels(options.cwd),
         );
       },
-      readUsage: () => sessionUsage(stream),
+      readUsage: async () => ({ ...await sessionUsage(stream), engine: this.id }),
       inspect: (kind) => inspectClaude(stream, init, kind),
       turn: (prompt) => turns.start(prompt),
       steer: (prompt) => turns.steer(prompt),
+      subagentMessenger: (agentId) => turns.inbox.messenger(agentId),
       interrupt: () => turns.interrupt(stream),
       close: lifecycle.close,
     };

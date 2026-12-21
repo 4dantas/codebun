@@ -1,0 +1,48 @@
+export const site = {
+  lang: "en",
+  home: "/",
+  title: "CodeBun · Every coding agent, orchestrated as one",
+  description:
+    "A native desktop IDE that runs Codex, Claude Code, Antigravity, Cursor and OpenCode in parallel, each in its own worktree, with independent review before their work merges.",
+  navigation: ["Product", "Features", "How it works", "FAQ"],
+  skip: "Skip to content",
+  menu: "Menu",
+  main: "Main",
+  footer: "Footer",
+  shareAlt: "CodeBun logo and mascot on a dark background",
+  stack: "Open source, made with",
+  and: "and",
+  explore: "Explore all features",
+  install: "Get CodeBun",
+  next: "Next feature",
+  tour: "Interactive example",
+  play: "Play",
+  pause: "Pause",
+  restart: "Replay",
+  forward: "Next step",
+  previous: "Previous step",
+  details: "Read the docs",
+  markdown: "Read Markdown",
+  catalogTitle: "Explore the workspace",
+  catalogIntro:
+    "Follow a change from the first prompt to the final diff. Pick a feature to try a guided example.",
+  groups: [
+    "Orchestration",
+    "Control & insights",
+    "Developer tools",
+    "Access & extensions",
+  ],
+  missing: "Page not found",
+  back: "Return to CodeBun",
+};
+
+export const example = {
+  diff: "Diff",
+  before: "Before",
+  after: "After",
+  lead: "Principal",
+  remove: "Remove coupon",
+  empty: "No coupon yet",
+  shop: "Linen tote",
+  open: "Open full screenshot",
+};

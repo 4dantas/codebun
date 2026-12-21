@@ -36,4 +36,5 @@ export interface EditorAccess {
   diagnostics(paths: string[] | undefined): Promise<EditorDiagnostics>;
   snapshot(): EditorSnapshot | undefined;
   canDrawOnWhiteboard(): boolean;
+  isConversationOpen(): boolean;
 }

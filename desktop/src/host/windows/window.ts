@@ -12,6 +12,7 @@ export interface WindowIntent {
   workspace?: string;
   launchDirectory?: string;
   welcome: boolean;
+  resume?: string;
 }
 
 export function launchIntent(args: string[], env: NodeJS.ProcessEnv): WindowIntent {
@@ -23,6 +24,6 @@ export function launchIntent(args: string[], env: NodeJS.ProcessEnv): WindowInte
   };
 }
 
-export function newWindowIntent(workspace?: string): WindowIntent {
-  return { workspace, welcome: !workspace };
+export function newWindowIntent(workspace?: string, resume?: string): WindowIntent {
+  return { workspace, resume, welcome: !workspace };
 }

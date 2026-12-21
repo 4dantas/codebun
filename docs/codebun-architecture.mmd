@@ -1,0 +1,23 @@
+flowchart TB
+    Window["Desktop window<br/>Rust and GPUI"]
+    Phone["Phone<br/>Optional LAN access"]
+    subgraph Runtime["CodeBun host process · Bun"]
+        Host["Window host<br/>Commands, projections and features"]
+        Coordinator["Coordinator<br/>Conversation, turns and delegation"]
+        Control["ControlServer<br/>Actor credentials and operations"]
+        Host <-->|Session commands and events| Coordinator
+        Control <-->|Authorized operations| Coordinator
+    end
+    Window <-->|Line-delimited JSON over stdio| Host
+    Phone <-->|Allowed HTTP requests| Host
+    Coordinator <-->|History and preferences| Database[("SQLite<br/>codebun.db")]
+    Coordinator <-->|Snapshot and merge| Worktrees["Git<br/>Task worktrees"]
+    Coordinator <-->|Turns and events via EngineAdapter| Agent["Native agent<br/>Codex, Claude Code or ACP"]
+    Agent <-->|MCP over stdio| Bridge["CodeBun MCP bridge"]
+    Bridge <-->|Unix socket or Windows named pipe| Control
+    classDef client fill:#f0f6ff,stroke:#44719b,color:#172f49
+    classDef host fill:#e1f3ef,stroke:#297c6d,color:#153f37
+    classDef external fill:#fff5de,stroke:#9b752e,color:#483616
+    class Window,Phone client
+    class Host,Coordinator,Control host
+    class Database,Worktrees,Agent,Bridge external

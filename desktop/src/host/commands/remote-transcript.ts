@@ -1,3 +1,4 @@
+import { presentRemoteMessage } from "../sessions/message-mentions";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Message, TranscriptAppend } from "../../contracts/protocol";
@@ -69,7 +70,7 @@ export function readRemoteTranscript(
   request: RemoteRequest,
 ): Omit<RemoteState, "snapshot"> {
   const { id: conversationId, workspace } = core.conversation;
-  const messages = core.messages();
+  const messages = core.messages().map(presentRemoteMessage);
   const suppliedCursor = request.transcriptCursor;
   if (suppliedCursor === undefined)
     return { transcript: { conversationId, reset: true, rows: messages } };

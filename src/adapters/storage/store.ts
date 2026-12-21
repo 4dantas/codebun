@@ -1,3 +1,4 @@
+import type { SentPrompt } from "../../domain/message-mentions";
 import type { ReplyMeasurement } from "../../domain/reply-metrics";
 import { endsWithQuestion } from "../../domain/follow-up";
 import type { StoredSession } from "../../ports/persistence";
@@ -12,7 +13,7 @@ import { Database, SQLiteError } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+import { stateDirectory } from "./state-directory";
 import type {
   Conversation,
   Message,
@@ -22,34 +23,28 @@ import type {
   EventData,
   EventKind,
   SavedWorkspaceFolder,
+  UsageRecord,
   Workspace,
 } from "../../domain/types";
 import { settledStates } from "../../domain/types";
 import { agentName, normalizeAgentName } from "../../domain/agent-identity";
 import type { OutcomeSample } from "../../domain/models/outcomes";
-export function stateDirectory() {
-  return (
-    process.env.CODEBUN_STATE_DIR ||
-    join(
-      process.env.XDG_STATE_HOME || join(homedir(), ".local/state"),
-      "codebun",
-    )
-  );
-}
+export { stateDirectory };
 export { isProcessAlive };
 let sessionsRevision = 0;
 export const sessionsChanged = () => void sessionsRevision++;
 export const sessionsRevisionNow = () => sessionsRevision;
 const messageColumns =
-  "SELECT id,conversation_id AS conversationId,actor_id AS actorId,role,text,engine,sender,recorded_at AS recordedAt FROM messages";
+  "SELECT id,conversation_id AS conversationId,actor_id AS actorId,role,text,engine,sender,mention_ranges AS ranges,recorded_at AS recordedAt FROM messages";
 const transcriptActor = "actor_id NOT LIKE 'call:%' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=messages.actor_id AND conversation_id=messages.conversation_id)";
 const messageMatches = "role NOT IN ('reasoning','activity') AND instr(lower(text), lower(?2))>0";
 const PROMPT_HISTORY_CHARACTERS = 2048;
 const MESSAGE_TOUCH_CAPACITY = 4096;
 const FOLLOW_UP_TAIL_CHARACTERS = 4000;
 type MessageRow = Omit<Message, "sender"> & { sender: string | null };
-function readMessage<T extends { sender: string | null }>(row: T) {
-  const { sender, ...message } = row;
+function readMessage<T extends { sender: string | null; ranges?: string | null }>(row: T) {
+  const { sender, ranges, ...fields } = row;
+  const message = ranges ? { ...fields, mentionRanges: JSON.parse(ranges) as SentPrompt["mentionRanges"] } : fields;
   return sender ? { ...message, sender: JSON.parse(sender) as NonNullable<Message["sender"]> } : message;
 }
 type SessionRow = Omit<StoredSession, "holderPid" | "starred" | "archived" | "snoozed" | "snoozedUntil" | "needsFollowUp"> & {
@@ -155,6 +150,11 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       for (const [name, text] of Object.entries(related)) this.setPreference(name, text);
       return true;
     }).immediate();
+  }
+  allConversations(): Conversation[] {
+    return (
+      this.db.query("SELECT conversation_json FROM conversations").all() as { conversation_json: string }[]
+    ).map(({ conversation_json: serialized }) => JSON.parse(serialized));
   }
   conversations(workspaceId: string): Conversation[] {
     return (
@@ -282,7 +282,7 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       for (const table of ["messages", "tasks", "native_sessions", "events", "pending_permissions", "session_stars", "session_folder_items", "session_archive", "session_snooze", "session_activity"])
         this.db.query(`DELETE FROM ${table} WHERE conversation_id=?`).run(id);
       this.db.query("DELETE FROM operations WHERE id=?").run(`principal:${id}`);
-      this.db.query("DELETE FROM preferences WHERE key LIKE '%:' || ?").run(id);
+      this.db.query("DELETE FROM preferences WHERE instr(':' || key || ':', ':' || ? || ':') > 0").run(id);
       this.db.query("DELETE FROM conversations WHERE id=?").run(id);
     }).immediate();
     sessionsChanged();
@@ -308,14 +308,15 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     conversationId: string,
     actorId: string,
     role: Message["role"],
-    text: string,
+    content: string | SentPrompt,
     engine?: EngineId,
     sender?: Message["sender"],
   ): number {
+    const { text, mentionRanges } = typeof content === "string" ? { text: content } : content;
     const id = Number(
       this.db
         .query(
-          "INSERT INTO messages(conversation_id,actor_id,role,text,engine,sender,recorded_at) VALUES(?,?,?,?,?,?,?)",
+          "INSERT INTO messages(conversation_id,actor_id,role,text,engine,sender,mention_ranges,recorded_at) VALUES(?,?,?,?,?,?,?,?)",
         )
         .run(
           conversationId,
@@ -324,6 +325,7 @@ export class Store implements ConversationStore, TaskStore, Preferences {
           text,
           engine || null,
           sender ? JSON.stringify(sender) : null,
+          mentionRanges ? JSON.stringify(mentionRanges) : null,
           new Date().toISOString(),
         ).lastInsertRowid,
     );
@@ -441,22 +443,38 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     return usageBaseline(this.db, conversationId, actorId, engine, nativeId, origin);
   }
 
-  promptMessages(limit: number) {
-    return this.db.query(`
+  promptMessages(limit: number, workspaceIds?: string[]) {
+    const prompts = this.db.query(`
       SELECT substr(messages.text,1,?1) AS text, messages.conversation_id AS conversationId,
+        json_extract(mention_ranges,'$[0].start') AS firstMention,
         json_extract(conversations.conversation_json,'$.workspace.activeRootId') AS rootId
       FROM messages JOIN conversations ON conversations.id=messages.conversation_id
       WHERE messages.role='user' AND ${transcriptActor}
+        AND (?3 IS NULL OR conversations.workspace_id IN (SELECT value FROM json_each(?3)))
       ORDER BY messages.id DESC LIMIT ?2
-    `).all(PROMPT_HISTORY_CHARACTERS, limit) as { text: string; conversationId: string; rootId: string | null }[];
+    `).all(PROMPT_HISTORY_CHARACTERS, limit, workspaceIds ? JSON.stringify(workspaceIds) : null) as {
+      text: string;
+      conversationId: string;
+      rootId: string | null;
+      firstMention: number | null;
+    }[];
+    return prompts.map(({ text, firstMention, ...scope }) => ({
+      ...scope,
+      text: firstMention === null ? text : text.slice(0, firstMention),
+    }));
   }
-  userMessages(limit = 1000): string[] {
+  userMessages(limit = 1000, workspaceIds?: string[]): string[] {
     return (
       this.db
         .query(
-          "SELECT text FROM messages WHERE role='user' AND actor_id NOT IN (SELECT id FROM tasks) AND actor_id NOT LIKE 'call:%' ORDER BY id DESC LIMIT ?",
+          `SELECT text FROM messages
+           WHERE role='user' AND actor_id NOT IN (SELECT id FROM tasks) AND actor_id NOT LIKE 'call:%'
+             AND (?2 IS NULL OR conversation_id IN (
+               SELECT id FROM conversations WHERE workspace_id IN (SELECT value FROM json_each(?2))
+             ))
+           ORDER BY id DESC LIMIT ?1`,
         )
-        .all(limit) as { text: string }[]
+        .all(limit, workspaceIds ? JSON.stringify(workspaceIds) : null) as { text: string }[]
     ).map((row) => row.text);
   }
   search(
@@ -471,14 +489,14 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       .all(conversationId, text, actorId || null) as (Pick<Message, "id" | "actorId" | "role" | "text"> & { sender: string | null })[];
     return rows.map(readMessage);
   }
-  searchConversations(workspaceId: string, text: string) {
+  searchConversations(workspaceIds: string | string[], text: string) {
     return this.db
       .query(
         `SELECT id, json_extract(conversation_json,'$.title') AS title, json_extract(conversation_json,'$.createdAt') AS createdAt,
           (SELECT text FROM messages WHERE conversation_id=conversations.id AND ${messageMatches} ORDER BY id DESC LIMIT 1) AS text
-        FROM conversations WHERE workspace_id=?1 ORDER BY rowid DESC`,
+        FROM conversations WHERE workspace_id IN (SELECT value FROM json_each(?1)) ORDER BY rowid DESC`,
       )
-      .iterate(workspaceId, text) as Iterable<{ id: string; title: string; createdAt: string; text: string | null }>;
+      .iterate(JSON.stringify(Array.isArray(workspaceIds) ? workspaceIds : [workspaceIds]), text) as Iterable<{ id: string; title: string; createdAt: string; text: string | null }>;
   }
   saveTask(task: Task) {
     const serializedTask = JSON.stringify({ ...task, name: normalizeAgentName(task.name) ?? agentName(task) });
@@ -543,6 +561,30 @@ export class Store implements ConversationStore, TaskStore, Preferences {
       id, task: kind ?? undefined, engine, model: model ?? undefined, outcome: { verdict },
     }));
   }
+  attachmentCitations(): string[] {
+    return this.db
+      .query<{ citation: string }, []>(
+        `SELECT text AS citation FROM messages WHERE instr(text,'clipboard/')>0
+         UNION ALL SELECT value FROM preferences
+           WHERE instr(value,'clipboard/')>0
+             AND (key LIKE 'draft:%' OR key LIKE 'attachments:%' OR key LIKE 'queue:%')
+             AND substr(key, instr(key,':')+1) IN (SELECT id FROM conversations)`,
+      )
+      .all()
+      .map(({ citation }) => citation);
+  }
+  latestUsageRecords(conversationId: string): { actorId: string; record: UsageRecord }[] {
+    return this.db
+      .query<{ actorId: string; payload_json: string }, [string]>(
+        `SELECT actor_id AS actorId, payload_json FROM events WHERE id IN (
+           SELECT max(id) FROM events
+           WHERE conversation_id=? AND kind='usage' AND json_extract(payload_json,'$.version') IS NOT NULL
+           GROUP BY actor_id
+         ) ORDER BY id`,
+      )
+      .all(conversationId)
+      .map(({ actorId, payload_json: serialized }) => ({ actorId, record: JSON.parse(serialized) }));
+  }
   toolEvents(conversationId: string, actorId: string): EventData["tool"][] {
     return (
       this.db
@@ -550,6 +592,36 @@ export class Store implements ConversationStore, TaskStore, Preferences {
         .all(conversationId, actorId) as { payload_json: string }[]
     ).map(({ payload_json: serialized }) => JSON.parse(serialized));
   }
+  pendingSessionIds(): Set<string> {
+    const rows = this.db.query(`
+      WITH candidates AS (
+        SELECT conversation_id, task_json,
+          json_extract(task_json, '$.state') AS state,
+          json_extract(task_json, '$.review') IS NOT NULL AS reviewing,
+          COALESCE(json_extract(task_json, '$.discarded'), 0) = 0
+            AND json_extract(task_json, '$.escalatedTo') IS NULL AS kept,
+          row_number() OVER (
+            PARTITION BY conversation_id, json_extract(task_json, '$.rootId'),
+              json_extract(task_json, '$.review.reviewTarget')
+            ORDER BY json_extract(task_json, '$.createdAt') DESC, rowid
+          ) AS recency
+        FROM tasks
+      )
+      SELECT DISTINCT conversation_id AS id FROM candidates
+      WHERE kept AND CASE WHEN reviewing THEN recency = 1 AND (state IN ('failed','unknown') OR EXISTS (
+            SELECT 1 FROM json_each(task_json, '$.review.findings')
+            WHERE json_extract(value, '$.state') IN ('open','fixing')))
+        ELSE state IN ('waiting','unknown','failed')
+          OR json_extract(task_json, '$.outcome.verdict') = 'failure'
+          OR (state IN ('completed','cancelled')
+            AND json_extract(task_json, '$.changeSet.status') IN ('pending','conflict'))
+        END
+      UNION SELECT id FROM conversations WHERE json_extract(conversation_json, '$.goal.status') = 'blocked'
+      UNION SELECT conversation_id FROM pending_permissions
+    `).all() as {id:string}[];
+    return new Set(rows.map(row => row.id));
+  }
+
   tasks(conversationId: string): Task[] {
     return (
       this.db
@@ -656,6 +728,9 @@ export class Store implements ConversationStore, TaskStore, Preferences {
         const interrupted = task.state !== "unknown";
         task.state = "unknown";
         task.error = t("store.interrupted");
+        if (interrupted) (task.history ??= []).push({
+          at:new Date().toISOString(),state:"unknown",target:task.executionTarget,bytes:task.transferBytes,
+        });
         this.saveTask(task);
         rewritten.push(task.id);
         if (interrupted)
@@ -721,6 +796,13 @@ export class Store implements ConversationStore, TaskStore, Preferences {
     this.db
       .query("INSERT OR REPLACE INTO preferences VALUES(?,?)")
       .run(key, value);
+  }
+  preferenceKeys(prefix: string): string[] {
+    return (
+      this.db
+        .query("SELECT key FROM preferences WHERE substr(key, 1, length(?1)) = ?1")
+        .all(prefix) as { key: string }[]
+    ).map(({ key }) => key);
   }
   deletePreference(key: string) {
     this.db.query("DELETE FROM preferences WHERE key=?").run(key);

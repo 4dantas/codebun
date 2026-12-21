@@ -12,6 +12,7 @@ test("only the rounds that changed the file are listed, with what it held before
   await git(repository, ["init", "-q"]);
   const write = (name: string, text: string) => writeFile(join(repository, name), text);
   await write("a.txt", "one\n");
+  await writeFile(join(repository, "latin1.txt"), Buffer.from([0xef, 0xbb, 0xbf, 0xe7]));
   const first = await createCheckpoint(repository, "c");
   await write("a.txt", "two\n");
   await createCheckpoint(repository, "c");
@@ -20,6 +21,7 @@ test("only the rounds that changed the file are listed, with what it held before
   await write("a.txt", "three\n");
   expect((await checkpointFileRounds(repository, "c", "a.txt")).map((checkpoint) => checkpoint.number)).toEqual([3, 1]);
   expect(await readCheckpointFile(repository, "c", first.ref, "a.txt")).toBe("one\n");
+  expect(await readCheckpointFile(repository, "c", first.ref, "latin1.txt")).toBe("ç");
   expect(await readCheckpointFile(repository, "c", third.ref, "a.txt")).toBe("two\n");
   expect(await readCheckpointFile(repository, "c", first.ref, "b.txt")).toBeNull();
   expect(await readCheckpointFile(repository, "other", first.ref, "a.txt")).toBeNull();

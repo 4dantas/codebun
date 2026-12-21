@@ -178,3 +178,50 @@ pub struct ProjectSummary {
     #[serde(default)]
     pub current: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionHome {
+    pub workspace_id: String,
+    pub path: String,
+}
+
+impl SessionHome {
+    pub(super) fn independent() -> Self {
+        Self {
+            workspace_id: Model::INDEPENDENT_WORKSPACE_ID.to_owned(),
+            path: Model::INDEPENDENT_SESSIONS_PATH.to_owned(),
+        }
+    }
+
+    pub(super) fn of_project(project: &ProjectSummary) -> Self {
+        Self { workspace_id: project.workspace_id.clone(), path: project.path.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SidebarSection {
+    Sessions,
+    Projects,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSpaces {
+    pub selected_id: String,
+    #[serde(default)]
+    pub current_id: String,
+    pub spaces: Vec<ProjectSpace>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSpace {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub workspace_ids: Vec<String>,
+    pub waiting: bool,
+    #[serde(default)]
+    pub can_open: bool,
+}

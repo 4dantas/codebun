@@ -86,7 +86,7 @@ pub struct ProjectsTab {
     error: String,
     loading: bool,
     inventory_revision: u64,
-    workspace: String,
+    terminal_scope: String,
     project: String,
     query: Option<Entity<InputState>>,
     busy: Option<String>,
@@ -108,9 +108,9 @@ impl ProjectsTab {
             if !changed.snapshot {
                 return;
             }
-            let workspace = crate::shell::text_at(&model.read(cx).store, "/conversation/workspace/id").to_string();
-            if workspace != this.workspace {
-                this.workspace = workspace;
+            let workspace = model.read(cx).store.workspace_scope();
+            if workspace.terminal_scope() != this.terminal_scope {
+                this.terminal_scope = workspace.terminal_scope().to_owned();
                 this.project.clear();
                 this.data = None;
                 this.refresh(cx);
@@ -127,7 +127,7 @@ impl ProjectsTab {
             }));
             input
         });
-        let workspace = crate::shell::text_at(&model.read(cx).store, "/conversation/workspace/id").to_string();
+        let terminal_scope = model.read(cx).store.workspace_scope().terminal_scope().to_owned();
         let mut this = Self {
             shows_commands,
             model,
@@ -135,7 +135,7 @@ impl ProjectsTab {
             error: String::new(),
             loading: false,
             inventory_revision: 0,
-            workspace,
+            terminal_scope,
             project: String::new(),
             query,
             busy: None,
@@ -202,11 +202,11 @@ impl ProjectsTab {
 
     fn show_terminal(&self, id: String, cx: &mut Context<Self>) {
         let call = self.model.read(cx).call("terminalReveal", json!({ "id": id }), cx);
-        let (model, workspace) = (self.model.clone(), self.workspace.clone());
+        let (model, terminal_scope) = (self.model.clone(), self.terminal_scope.clone());
         cx.spawn(async move |_, cx| {
             if call.await.ok().and_then(|v| v.as_bool()) == Some(true) {
                 let _ = cx.update(|cx| {
-                    if crate::shell::text_at(&model.read(cx).store, "/conversation/workspace/id") == workspace {
+                    if model.read(cx).store.workspace_scope().terminal_scope() == terminal_scope {
                         super::select_terminal(&model, id, cx);
                     }
                 });
@@ -378,6 +378,7 @@ impl ProjectsTab {
                 let label = match command.pid {
                     Some(pid) if ui_locale == "es" => format!("Ya se está ejecutando fuera de CodeBun (PID {pid})"),
                     Some(pid) if ui_locale == "fr" => format!("Déjà en cours d’exécution hors de CodeBun (PID {pid})"),
+                    Some(pid) if ui_locale == "de" => format!("Läuft bereits außerhalb von CodeBun (PID {pid})"),
                     Some(pid) if ui_locale == "pt" => format!("Já em execução fora do CodeBun (PID {pid})"),
                     Some(pid) => format!("Already running outside CodeBun (PID {pid})"),
                     None => format!("{} {}", crate::design::i18n::pick(ui_locale, "Executar", "Run"), command.name),

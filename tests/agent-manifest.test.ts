@@ -4,9 +4,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { hasUserLightpanda } from "../src/adapters/browser/lightpanda-detection";
 import { hasUserCodegraph } from "../src/adapters/codegraph/config";
-import { connectionManifests, listUserMcpConfigPaths, agentManifests, resolveEngineHome, agentManifest } from "../src/adapters/engines/manifest";
+import { connectionManifests, agentManifests, resolveEngineHome, agentManifest } from "../src/adapters/engines/manifest";
 import {
-  listExternalTargets,
   resolveAgentMcpConfigPaths,
 } from "../src/adapters/mcp/external-config";
 import { updateSources } from "../src/adapters/updates/updates";
@@ -53,9 +52,6 @@ test("every registered engine is declared in the manifest and derived adapter ta
     );
     expect(updateSource?.bin).toBe(manifest.binary);
     expect(Boolean(updateSource?.latest)).toBe(Boolean(manifest.npmPackage));
-    const userPaths = listUserMcpConfigPaths(engine, "/sandbox/home");
-    for (const writableFile of manifest.mcpConfig.writableHomeFiles)
-      expect(userPaths).toContain(join("/sandbox/home", writableFile));
     expect(Object.keys(connectionManifests[engine]).sort()).toEqual([
       "binary",
       "capabilities",
@@ -103,7 +99,7 @@ test("resolveEngineHome honors customHome first, non-empty vendor environment va
   );
 });
 
-test("MCP path resolution walks Codex project ancestors and lists external targets from the manifest", async () => {
+test("MCP path resolution walks Codex project ancestors", async () => {
   const sandbox = await createSandboxDirectory("codebun-manifest-mcp-");
   const customCodexDir = join(sandbox, "codex-env");
   const repository = join(sandbox, "repo");
@@ -122,16 +118,6 @@ test("MCP path resolution walks Codex project ancestors and lists external targe
       join(repository, ".codex/config.toml"),
     ],
   });
-
-  const isolatedHome = join(sandbox, "isolated-home");
-  await mkdir(isolatedHome, { recursive: true });
-  const externalTargets = await listExternalTargets(isolatedHome);
-  expect(externalTargets.map((target) => [target.id, target.name])).toEqual(
-    (["claude", "codex", "antigravity", "cursor"] as const).map((engine) => [
-      engine,
-      agentManifest(engine).cliName,
-    ]),
-  );
 });
 
 test("Lightpanda and CodeGraph share vendor home environment resolution unless customHome overrides it", async () => {

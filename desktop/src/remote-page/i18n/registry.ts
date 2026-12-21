@@ -9,6 +9,7 @@ const loaders: Record<Locale, () => Promise<Dictionary>> = {
   en: async () => (await import("./dictionary.en")).en,
   es: async () => (await import("./dictionary.es")).es,
   fr: async () => (await import("./dictionary.fr")).fr,
+  de: async () => (await import("./dictionary.de")).de,
 };
 const loaded: Partial<Record<Locale, Dictionary>> = {};
 const pending = new Map<Locale, Promise<void>>();

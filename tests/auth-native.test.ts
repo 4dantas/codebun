@@ -1,6 +1,6 @@
 import { nativeAuthenticationError } from "../src/adapters/engines/native-authentication";
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -44,11 +44,15 @@ test("native Claude subscription status exposes only recognized account metadata
     expect(await nativeAuthStatus("claude", fixture.executable)).toEqual({
       authenticated: true,
       auth: "Claude Code · assinatura Max",
+      identity: "private@example.com",
+      plan: "Max",
     });
     const probe = await new ClaudeAdapter(fixture.executable).probe();
     expect(probe.available).toBe(true);
     expect(probe.authenticated).toBe(true);
-    expect(JSON.stringify(probe)).not.toContain("private");
+    expect(probe.identity).toBe("private@example.com");
+    expect(probe.plan).toBe("Max");
+    expect(JSON.stringify(probe)).not.toContain("private-access-token");
   } finally {
     await fixture.cleanup();
   }
@@ -121,11 +125,15 @@ test("Codex status distinguishes confirmed logout from status-command failures",
     ["", 1, "Config error: private-token", undefined],
   ] as const) {
     const fixture = await nativeFixture(output, code, diagnostic);
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = fixture.dir;
     try {
       const status = await nativeAuthStatus("codex", fixture.executable);
       expect(status.authenticated).toBe(authenticated);
       expect(status.auth).not.toContain("private");
     } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
       await fixture.cleanup();
     }
   }
@@ -134,12 +142,57 @@ test("Codex status distinguishes confirmed logout from status-command failures",
   ).toBeUndefined();
 });
 
+test("Codex reads only display metadata from auth.json in the configured or default home", async () => {
+  const fixture = await nativeFixture("Logged in using ChatGPT");
+  const previousCodexHome = process.env.CODEX_HOME;
+  const credentials = (claims: unknown) => JSON.stringify({ tokens: {
+    id_token: `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.unsigned-fixture`,
+    access_token: "private-access-token",
+  } });
+  try {
+    process.env.CODEX_HOME = fixture.dir;
+    const configuredPath = join(fixture.dir, "auth.json");
+    await writeFile(configuredPath, credentials({
+      email: "personal@example.com",
+      "https://api.openai.com/auth": { chatgpt_plan_type: "plus" },
+    }));
+    const status = await nativeAuthStatus("codex", fixture.executable);
+    expect(status).toMatchObject({ authenticated: true, identity: "personal@example.com", plan: "Plus" });
+    expect(JSON.stringify(status)).not.toContain("private-access-token");
+    for (const malformed of ["bad json", '{"tokens":{"id_token":"bad.%%%.token"}}', '{}']) {
+      await writeFile(configuredPath, malformed);
+      expect(await nativeAuthStatus("codex", fixture.executable)).toEqual({ authenticated: true, auth: status.auth });
+    }
+    const defaultDirectory = join(fixture.dir, ".codex");
+    await mkdir(defaultDirectory);
+    await writeFile(join(defaultDirectory, "auth.json"), credentials({
+      "https://api.openai.com/profile": { email: "default@example.com" },
+      "https://api.openai.com/auth": { chatgpt_plan_type: "unknown-plan" },
+    }));
+    const environment = { ...process.env, HOME: fixture.dir, CODEX_HOME: "" };
+    const defaultStatus = Bun.spawn([
+      process.execPath, "--eval",
+      'import { nativeAuthStatus } from "./src/adapters/auth/native"; console.log(JSON.stringify(await nativeAuthStatus("codex", process.argv[1])));',
+      fixture.executable,
+    ], { cwd: join(import.meta.dir, ".."), env: environment, stdout: "pipe" });
+    expect(await defaultStatus.exited).toBe(0);
+    expect(await new Response(defaultStatus.stdout).json()).toEqual({
+      authenticated: true, auth: status.auth, identity: "default@example.com",
+    });
+  } finally {
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
+    await fixture.cleanup();
+  }
+});
+
 test("each engine uses its official native login command", async () => {
   const expected: Record<EngineId, string[]> = {
     codex: ["login"],
     claude: ["auth", "login"],
     antigravity: ["acp", "--login"],
     cursor: ["login"],
+    opencode: ["auth", "login"],
   };
   for (const engine of Object.keys(expected) as EngineId[]) {
     expect(loginCommand(engine, "/native/agent")).toEqual({
@@ -185,7 +238,7 @@ test("native login reports a cancellation or an execution failure", async () => 
 });
 
 test("only native account auth errors suggest agent login", () => {
-  for (const engine of ["codex", "claude", "antigravity", "cursor"] as const) {
+  for (const engine of ["codex", "claude", "antigravity", "cursor", "opencode"] as const) {
     for (const message of [
       "Not logged in",
       "Please run /login",

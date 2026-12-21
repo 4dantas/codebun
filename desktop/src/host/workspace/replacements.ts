@@ -1,5 +1,7 @@
 import { lstat, open, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { decodeFileText, encodeFileText } from "../../../../src/adapters/workspace/text-format";
+import type { TextFormat } from "../../../../src/domain/workspace-files";
 import { isLocale } from "../../../../src/i18n";
 import { textIn, type CoreKey } from "../../../../src/i18n/core";
 import type {
@@ -17,6 +19,7 @@ const replacementLimits = {
 interface ReplacementPlan {
   preview: ReplacementPreview;
   absolutePaths: string[];
+  formats: TextFormat[];
   isApplied: boolean;
 }
 
@@ -47,8 +50,8 @@ async function readBoundedFile(path: string, maximumBytes: number) {
     await fileHandle.close();
   }
 }
-const hasExpectedContents = async (path: string, text: string) => {
-  const bytes = Buffer.from(text, "utf8");
+const hasExpectedContents = async (path: string, text: string, format: TextFormat) => {
+  const bytes = encodeFileText(text, format);
   return (
     (await readBoundedFile(path, bytes.length).catch(() => undefined))?.equals(
       bytes,
@@ -123,6 +126,7 @@ export class Replacements {
       replaced: 0,
     };
     const absolutePaths: string[] = [];
+    const formats: TextFormat[] = [];
     const pattern = queryPattern(query, options, true);
     let previewBytes = 0;
     const seenPaths = new Set<string>();
@@ -130,7 +134,7 @@ export class Replacements {
       const path = await this.resolveReplaceablePath(root, relativeName);
       if (seenPaths.has(path)) continue;
       seenPaths.add(path);
-      const file = await this.previewFile(
+      const { format, ...file } = await this.previewFile(
         path,
         root,
         pattern,
@@ -145,8 +149,9 @@ export class Replacements {
       preview.files.push(file);
       preview.replaced += file.count;
       absolutePaths.push(path);
+      formats.push(format);
     }
-    this.rememberPlan({ preview, absolutePaths, isApplied: false });
+    this.rememberPlan({ preview, absolutePaths, formats, isApplied: false });
     return structuredClone(preview);
   }
 
@@ -179,36 +184,23 @@ export class Replacements {
     pattern: RegExp,
     replacement: string,
     options: TextOptions,
-  ): Promise<PreviewedFile> {
+  ): Promise<PreviewedFile & { format: TextFormat }> {
     const relativePath = relative(root, path);
-    const before = await this.readReplaceableText(path, relativePath);
-    return {
-      path: relativePath,
-      before,
-      ...replaceMatches(before, pattern, replacement, options.regex === true),
-    };
+    const { text: before, format } = await this.readReplaceableText(path, relativePath);
+    const replaced = replaceMatches(before, pattern, replacement, options.regex === true);
+    encodeFileText(replaced.after, format, this.locale());
+    return { path: relativePath, before, format, ...replaced };
   }
 
   private async readReplaceableText(path: string, relativePath: string) {
     const fileStats = await stat(path);
     if (!fileStats.isFile() || fileStats.size > replacementLimits.fileBytes)
       this.reject("replacements.large");
-    const sourceBytes = await readBoundedFile(
-      path,
-      replacementLimits.fileBytes,
-    );
+    const sourceBytes = await readBoundedFile(path, replacementLimits.fileBytes);
     if (sourceBytes.length > replacementLimits.fileBytes)
       this.reject("replacements.large");
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-        sourceBytes,
-      );
-    } catch {
-      this.reject("replacements.encoding", relativePath);
-    }
-    if (text.includes("\0")) this.reject("replacements.encoding", relativePath);
-    return text;
+    if (sourceBytes.includes(0)) this.reject("replacements.encoding", relativePath);
+    return decodeFileText(sourceBytes);
   }
 
   private rememberPlan(plan: ReplacementPlan) {
@@ -289,15 +281,15 @@ export class Replacements {
       );
       if (path !== plan.absolutePaths[index])
         this.reject("replacements.unsafe");
-      await this.requireExpectedContents(planId, path, file, shouldUndo);
-      await stageReplacement(path, file, shouldUndo, stagedFiles);
+      await this.requireExpectedContents(planId, path, file, { shouldUndo, format: plan.formats[index]! });
+      stagedFiles.push(await stageReplacement(path, file, { shouldUndo, format: plan.formats[index]! }));
     }
     for (const [index, file] of plan.preview.files.entries()) {
       const path = await this.resolveReplaceablePath(
         plan.preview.root,
         file.path,
       );
-      await this.requireExpectedContents(planId, path, file, shouldUndo);
+      await this.requireExpectedContents(planId, path, file, { shouldUndo, format: plan.formats[index]! });
       await rename(stagedFiles[index]!.replacementPath, path);
       writtenIndices.push(index);
     }
@@ -307,9 +299,9 @@ export class Replacements {
     planId: string,
     path: string,
     file: PreviewedFile,
-    shouldUndo: boolean,
+    { shouldUndo, format }: { shouldUndo: boolean; format: TextFormat },
   ) {
-    if (await hasExpectedContents(path, shouldUndo ? file.after : file.before))
+    if (await hasExpectedContents(path, shouldUndo ? file.after : file.before, format))
       return;
     if (shouldUndo) this.plans.delete(planId);
     this.reject(
@@ -322,8 +314,7 @@ export class Replacements {
 async function stageReplacement(
   path: string,
   file: PreviewedFile,
-  shouldUndo: boolean,
-  stagedFiles: StagedReplacement[],
+  { shouldUndo, format }: { shouldUndo: boolean; format: TextFormat },
 ) {
   const mode = (await stat(path)).mode;
   const directory = dirname(path);
@@ -332,23 +323,32 @@ async function stageReplacement(
     rollbackPath: join(directory, `.codebun-replace-${crypto.randomUUID()}`),
     replacementInode: 0,
   };
-  stagedFiles.push(stagedFile);
-  stagedFile.replacementInode = await writeStagedFile(
-    stagedFile.replacementPath,
-    shouldUndo ? file.before : file.after,
-    mode,
-  );
-  await writeStagedFile(
-    stagedFile.rollbackPath,
-    shouldUndo ? file.after : file.before,
-    mode,
-  );
+  try {
+    stagedFile.replacementInode = await writeStagedFile(
+      stagedFile.replacementPath,
+      encodeFileText(shouldUndo ? file.before : file.after, format),
+      mode,
+    );
+    await writeStagedFile(
+      stagedFile.rollbackPath,
+      encodeFileText(shouldUndo ? file.after : file.before, format),
+      mode,
+    );
+    return stagedFile;
+  } catch (error) {
+    await Promise.allSettled([
+      rm(stagedFile.replacementPath, { force: true }),
+      rm(stagedFile.rollbackPath, { force: true }),
+    ]);
+    throw error;
+  }
 }
 
-async function writeStagedFile(path: string, text: string, mode: number) {
-  const fileHandle = await open(path, "wx", mode & 0o777);
+async function writeStagedFile(path: string, bytes: Buffer, mode: number) {
+  const fileHandle = await open(path, "wx", 0o600);
   try {
-    await fileHandle.writeFile(text, "utf8");
+    await fileHandle.writeFile(bytes);
+    await fileHandle.chmod(mode & 0o7777);
     await fileHandle.sync();
     return (await fileHandle.stat()).ino;
   } finally {
@@ -369,7 +369,7 @@ async function rollbackReplacements(
     const currentFile = await lstat(path).catch(() => undefined);
     if (
       currentFile?.ino !== stagedFile.replacementInode ||
-      !(await hasExpectedContents(path, shouldUndo ? file.before : file.after))
+      !(await hasExpectedContents(path, shouldUndo ? file.before : file.after, plan.formats[index]!))
     )
       continue;
     await rename(stagedFile.rollbackPath, path);

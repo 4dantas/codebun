@@ -98,6 +98,15 @@ test("requires the QR token, rejects foreign origins and desktop-only commands, 
   expect(fixture.state.qr).toStartWith("data:image/svg+xml;base64,");
   expect(fixture.state.url).not.toContain("?token");
 });
+test("the pairing QR code has a square intrinsic size for high-density displays", async () => {
+  const { state } = await server();
+  const svg = Buffer.from(state.qr!.split(",")[1]!, "base64").toString();
+  const width = Number(svg.match(/\bwidth="(\d+)"/)?.[1]);
+  const height = Number(svg.match(/\bheight="(\d+)"/)?.[1]);
+  const displaySize = 196;
+  expect(width).toBeGreaterThanOrEqual(displaySize * 2);
+  expect(height).toBe(width);
+});
 test("repeated requests are idempotent and closing rotates access on next activation", async () => {
   const fixture = await server();
   const request = {
@@ -191,7 +200,7 @@ test("the phone can only open projects saved, not archived and still on disk", a
   expect(opened).toEqual(["/work/saved"]);
 });
 
-test("the phone opens only a visible background session in its saved project", async () => {
+test("the phone opens only visible background sessions in their recorded scope", async () => {
   const opened: string[] = [];
   const context = {
     swapQueue: Promise.resolve(),
@@ -199,7 +208,7 @@ test("the phone opens only a visible background session in its saved project", a
       conversation: { id: "current", workspace: { id: "here", activeRootId: "root" } },
       store: {
         conversations: () => [],
-        conversation: (id: string) => ({ workspace: { id: id === "moved" ? "other" : "project" } }),
+        conversation: (id: string) => ({ workspace: { id: id === "moved" ? "other" : id === "chat" ? "machine" : "project" } }),
       },
     },
     locale: "en",
@@ -208,6 +217,8 @@ test("the phone opens only a visible background session in its saved project", a
       background: [
         { id: "first", workspaceId: "project" },
         { id: "second", workspaceId: "project" },
+        { id: "chat", workspaceId: "machine" },
+        { id: "stale", workspaceId: "machine" },
         { id: "moved", workspaceId: "project" },
         { id: "missing", workspaceId: "gone" },
         { id: "hidden", workspaceId: "archived" },
@@ -218,10 +229,11 @@ test("the phone opens only a visible background session in its saved project", a
   const openSession = (id: string) => remoteCall(context, {
     name: "sessionOpen", input: { id }, conversationId: "current", rootId: "root",
   });
-  for (const id of ["unknown", "moved", "missing", "hidden"]) await expect(openSession(id)).rejects.toThrow();
+  for (const id of ["unknown", "moved", "missing", "hidden", "stale"]) await expect(openSession(id)).rejects.toThrow();
   await openSession("second");
   await openSession("first");
-  expect(opened).toEqual(["second", "first"]);
+  await openSession("chat");
+  expect(opened).toEqual(["second", "first", "chat"]);
 });
 
 test("the phone cannot see or answer a private secret request", async () => {

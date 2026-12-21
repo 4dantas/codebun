@@ -9,12 +9,22 @@ use crate::host::pressure::HostPressure;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct SentMention {
+    pub name: String,
+    pub text: String,
+    pub machine_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: i64,
     pub conversation_id: String,
     pub actor_id: String,
     pub role: String,
     pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<SentMention>,
     #[serde(default)]
     pub engine: Option<String>,
     #[serde(default)]
@@ -35,6 +45,8 @@ pub struct TranscriptDelta {
     pub sequence: Option<u64>,
     #[serde(default)]
     pub appends: Vec<TranscriptAppend>,
+    #[serde(default)]
+    pub has_earlier: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +152,7 @@ pub struct Store {
     pub rows: Vec<Arc<Message>>,
     pub(crate) transcript_sequence: Option<u64>,
     pub(crate) is_transcript_resync_pending: bool,
+    pub has_earlier_messages: bool,
     pub sessions: Option<Sessions>,
     pub host_pressure: Option<Arc<HostPressure>>,
     pub ui: Ui,
@@ -148,6 +161,7 @@ pub struct Store {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ui {
     pub view: String,
+    pub orchestrator_tab: Option<String>,
     pub settings_section: Option<String>,
     pub sidebar: bool,
     pub inspector: bool,
@@ -158,13 +172,27 @@ pub struct Ui {
     pub remote: bool,
 }
 
+impl Ui {
+    fn has_project_panel_state(&self) -> bool {
+        match self.panel_tab.as_deref() {
+            None => self.panel,
+            Some("commands" | "containers") => true,
+            Some(_) => false,
+        }
+    }
+}
+
 impl Default for Ui {
     fn default() -> Self {
         let env = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
+        let raw_view = env("CODEBUN_UI_VIEW").unwrap_or_else(|| "agent".into());
+        let raw_settings = env("CODEBUN_UI_SETTINGS");
+        let redirects_to_execution = raw_view == "settings" && raw_settings.as_deref() == Some("execution");
         let panel = env("CODEBUN_UI_PANEL");
         Self {
-            view: env("CODEBUN_UI_VIEW").unwrap_or_else(|| "agent".into()),
-            settings_section: None,
+            view: if redirects_to_execution { "orchestrator".into() } else { raw_view },
+            orchestrator_tab: env("CODEBUN_UI_ORCHESTRATOR").or_else(|| redirects_to_execution.then(|| "execution".into())),
+            settings_section: if redirects_to_execution { None } else { raw_settings },
             sidebar: true,
             inspector: env("CODEBUN_UI_INSPECTOR").is_some(),
             panel: panel.is_some(),
@@ -191,6 +219,13 @@ impl<'a> WorkspaceScope<'a> {
 
     pub fn active_root_id(&self) -> &str {
         self.workspace["activeRootId"].as_str().unwrap_or_default()
+    }
+
+    pub fn terminal_scope(&self) -> &str {
+        match self.id() {
+            super::model::Model::INDEPENDENT_WORKSPACE_ID => self.active_root_id(),
+            workspace_id => workspace_id,
+        }
     }
 
     pub fn folders_value(&self) -> Option<&Value> {
@@ -263,6 +298,8 @@ impl Store {
         }
         let workspace_id = |snapshot: &Value| snapshot.pointer("/conversation/workspace/id").cloned();
         let previous_workspace_id = workspace_id(&self.snapshot);
+        let previous_panel_scope = self.ui.has_project_panel_state()
+            .then(|| self.workspace_scope().terminal_scope().to_owned());
         let previous_conversation = self.conversation_id().map(str::to_owned);
         if should_replace_snapshot || changes_feature_catalog(&delta, &self.snapshot) {
             self.feature_catalog_revision += 1;
@@ -295,9 +332,15 @@ impl Store {
             merge_snapshot_fields(usage, updates);
         }
         let mut changed = Changed { snapshot: true, ..Changed::default() };
+        if previous_panel_scope.is_some_and(|scope| !scope.is_empty() && scope != self.workspace_scope().terminal_scope()) {
+            self.ui.panel = false;
+            self.ui.panel_tab = None;
+            changed.ui = true;
+        }
         if previous_conversation.as_deref().is_some_and(|id| Some(id) != self.conversation_id()) ||
             (previous_workspace_id.is_some() && previous_workspace_id != workspace_id(&self.snapshot)) {
             self.rows.clear();
+            self.has_earlier_messages = false;
             changed.transcript = true;
         }
         changed
@@ -349,9 +392,15 @@ impl Store {
         self.transcript_sequence = delta.sequence;
         let first_visible_id = delta.first_visible_message_id.unwrap_or(i64::MIN);
         let mut changed = false;
+        if let Some(has_earlier) = delta.has_earlier.or(delta.reset.then_some(false))
+            && has_earlier != self.has_earlier_messages
+        {
+            self.has_earlier_messages = has_earlier;
+            changed = true;
+        }
         if delta.reset {
             self.is_transcript_resync_pending = false;
-            changed = !self.rows.is_empty();
+            changed |= !self.rows.is_empty();
             self.rows.clear();
         } else {
             let expired_count = self.rows.partition_point(|row| row.id < first_visible_id);
@@ -445,6 +494,10 @@ fn merge_task_updates(snapshot: &mut Map<String, Value>, task_updates: Option<Va
 pub struct SessionFolder {
     pub id: String,
     pub name: String,
+}
+
+pub(crate) fn is_machine_session(snapshot: &Value) -> bool {
+    snapshot["conversation"]["workspace"]["id"] == super::model::Model::INDEPENDENT_WORKSPACE_ID
 }
 
 pub(crate) fn project_path(snapshot: &Value) -> Option<&str> {
@@ -653,6 +706,69 @@ mod workspace_scope_tests {
     use serde_json::json;
 
     #[test]
+    fn terminal_visibility_follows_the_project_across_snapshot_updates() {
+        for tab in [None, Some("commands"), Some("containers")] {
+            let mut store = Store::default();
+            store.ui.panel = true;
+            store.ui.panel_tab = tab.map(str::to_owned);
+            let first = json!({"conversation":{"id":"one","workspace":{"id":"project","activeRootId":"first"}}});
+            store.ready(json!({"snapshot":first})).unwrap();
+            assert!(store.ui.panel);
+            let second = json!({"conversation":{"id":"two","workspace":{"id":"project","activeRootId":"second"}}});
+            assert!(!store.event("snapshot", second).unwrap().ui);
+            assert!(store.ui.panel);
+            assert_eq!(store.ui.panel_tab.as_deref(), tab);
+
+            let other = json!({"conversation":{"id":"three","workspace":{"id":"other"}},"terminals":[{"id":"existing"}]});
+            assert!(store.event("snapshot", other).unwrap().ui);
+            assert!(!store.ui.panel);
+            assert_eq!(store.ui.panel_tab, None);
+            assert_eq!(store.snapshot["terminals"][0]["id"], "existing");
+            assert!(!store.ready(json!({"snapshot":first})).unwrap().ui);
+            assert!(!store.ui.panel);
+        }
+    }
+
+    #[test]
+    fn switching_projects_clears_hidden_project_tabs() {
+        for tab in ["commands", "containers"] {
+            let mut store = Store::default();
+            store.ready(json!({"snapshot":{"conversation":{"workspace":{"id":"first"}}}})).unwrap();
+            store.ui.panel = false;
+            store.ui.panel_tab = Some(tab.into());
+            let other = json!({"conversation":{"workspace":{"id":"other"}}});
+            assert!(store.ready(json!({"snapshot":other})).unwrap().ui);
+            assert!(!store.ui.panel);
+            assert_eq!(store.ui.panel_tab, None);
+        }
+    }
+
+    #[test]
+    fn switching_projects_preserves_extension_panels() {
+        let mut store = Store::default();
+        store.ready(json!({"snapshot":{"conversation":{"workspace":{"id":"first"}}}})).unwrap();
+        store.ui.panel = true;
+        store.ui.panel_tab = Some("lsp".into());
+        let other = json!({"conversation":{"workspace":{"id":"other"}}});
+        assert!(!store.event("snapshot", other).unwrap().ui);
+        assert!(store.ui.panel);
+        assert_eq!(store.ui.panel_tab.as_deref(), Some("lsp"));
+    }
+
+    #[test]
+    fn independent_sessions_have_separate_terminal_scopes() {
+        let mut store = Store::default();
+        let session = |root: &str| json!({"snapshot":{"conversation":{
+            "id":root, "workspace":{"id":"machine","activeRootId":root}
+        }}});
+        store.ready(session("first")).unwrap();
+        store.ui.panel = true;
+        store.ui.panel_tab = None;
+        assert!(store.ready(session("second")).unwrap().ui);
+        assert!(!store.ui.panel);
+    }
+
+    #[test]
     fn workspace_scope_borrows_folders_and_matches_the_active_id() {
         let mut store = Store::default();
         assert!(store.workspace_scope().folders().is_empty());
@@ -690,6 +806,7 @@ mod locale_tests {
         assert_eq!(locale(None, None, None), "en");
         assert_eq!(locale(None, None, Some("es_MX.UTF-8")), "es");
         assert_eq!(locale(Some("FR-ca"), None, Some("pt_BR")), "fr");
+        assert_eq!(locale(Some("DE_at.UTF-8"), None, None), "de");
         assert_eq!(locale(Some("french"), None, None), "en");
         let mut store = Store::default();
         store.ready(serde_json::json!({"snapshot": {"locale":"pt"}})).unwrap();

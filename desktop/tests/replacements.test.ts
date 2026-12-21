@@ -139,15 +139,20 @@ test("search errors do not masquerade as no matches", async () => {
   expect(await searchText(root, "not-present")).toEqual([]);
 });
 
-test("preview refuses invalid UTF-8 and preserves BOM and line endings", async () => {
+test("replacement and undo preserve Latin-1, BOM and line endings", async () => {
   const { root, service } = await fixture();
   const path = join(root, "one.ts");
-  const invalid = Buffer.from([0xff, ...Buffer.from("total")]);
-  await writeFile(path, invalid);
+  const original = Buffer.from("total ç", "latin1");
+  await writeFile(path, original);
   await expect(
-    service.preview(root, "total", "sum", ["one.ts"]),
-  ).rejects.toThrow("one.ts is not UTF-8 text");
-  expect(await readFile(path)).toEqual(invalid);
+    service.preview(root, "total", "somma 😀", ["one.ts"]),
+  ).rejects.toThrow("Latin-1");
+  expect(await readFile(path)).toEqual(original);
+  const latinPlan = await service.preview(root, "total ç", "sum", ["one.ts"]);
+  await service.apply(root, latinPlan.id);
+  expect(await readFile(path)).toEqual(Buffer.from("sum"));
+  await service.apply(root, latinPlan.id, true);
+  expect(await readFile(path)).toEqual(original);
   await writeFile(path, "\uFEFFtotal\r\n");
   const plan = await service.preview(root, "total", "sum", ["one.ts"]);
   await service.apply(root, plan.id);

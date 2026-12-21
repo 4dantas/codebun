@@ -11,13 +11,21 @@ use crate::design::art::{self, Art};
 use crate::design::kit;
 use crate::design::theme::Theme;
 
+pub(super) const DETAIL_MARK_SCALE: f32 = 2.;
+pub(super) const SKILL_ROW_HEIGHT: Pixels = px(56.);
+
 pub(super) fn labeled_value(label: &'static str, value: impl Into<SharedString>, theme: &Theme) -> Div {
+    let value = div().font_family(theme.mono.clone()).text_color(theme.muted).child(value.into());
+    labeled(label, value, theme)
+}
+
+pub(super) fn labeled(label: &'static str, content: impl IntoElement, theme: &Theme) -> Div {
     div()
         .flex()
         .gap(px(16.))
         .text_size(theme.text_sm.size)
         .child(div().w(px(110.)).flex_shrink_0().text_color(theme.subtle).child(label))
-        .child(div().flex_1().min_w_0().font_family(theme.mono.clone()).text_color(theme.muted).child(value.into()))
+        .child(div().flex_1().min_w_0().child(content))
 }
 
 const BADGE_HEIGHT: Pixels = px(18.);
@@ -98,9 +106,24 @@ pub fn icon_button(
     kit::disabled_icon_button(kit::IconButton::new(id, name, label, theme), is_disabled, on_click)
 }
 
-pub fn info_hint(id: impl Into<ElementId>, text: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+const WRAPPED_TOOLTIP_MAX_WIDTH: Pixels = px(320.);
+
+pub fn wrapped_tooltip(text: impl Into<SharedString>, theme: &Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
-    let (bg, fg, line, size, muted) = (theme.overlay, theme.fg, theme.line, theme.text_sm, theme.subtle);
+    let (bg, fg, line, size) = (theme.overlay, theme.fg, theme.line, theme.text_sm.size);
+    move |window, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, _| div().max_w(WRAPPED_TOOLTIP_MAX_WIDTH).child(text.clone()))
+            .bg(bg)
+            .text_color(fg)
+            .border_color(line)
+            .text_size(size)
+            .build(window, cx)
+    }
+}
+
+pub fn info_hint(id: impl Into<ElementId>, text: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let (fg, muted) = (theme.fg, theme.subtle);
     div()
         .id(id)
         .group("button")
@@ -109,15 +132,7 @@ pub fn info_hint(id: impl Into<ElementId>, text: impl Into<SharedString>, theme:
         .flex()
         .items_center()
         .justify_center()
-        .tooltip(move |window, cx| {
-            let text = text.clone();
-            Tooltip::element(move |_, _| div().max_w(px(320.)).child(text.clone()))
-                .bg(bg)
-                .text_color(fg)
-                .border_color(line)
-                .text_size(size.size)
-                .build(window, cx)
-        })
+        .tooltip(wrapped_tooltip(text, theme))
         .child(kit::icon("Info", theme.icon.xs, muted).group_hover("button", move |style| style.text_color(fg)))
 }
 
@@ -150,7 +165,7 @@ pub fn segmented(
     theme: &Theme,
     on_pick: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    kit::segmented_track(theme.raised)
+    kit::segmented_track(theme.raised, theme)
         .children(labels.iter().enumerate().map(|(segment_index, label)| {
             let is_selected = segment_index == selected;
             let pick = on_pick.clone();
@@ -158,7 +173,7 @@ pub fn segmented(
             BaseButton::new((id, segment_index))
                 .h(theme.control.xs)
                 .px(px(10.))
-                .rounded_full()
+                .rounded(theme.radius_pill)
                 .text_size(theme.text_sm.size)
                 .text_color(if is_selected { theme.fg } else { theme.muted })
                 .map(|this| match is_selected {

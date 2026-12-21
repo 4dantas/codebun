@@ -12,7 +12,6 @@ use super::widgets::chevron;
 use super::items_of;
 use super::text_of;
 use super::BarsView;
-use gpui_kit::prelude::FluentBuilder as _;
 
 const QUEUE_GUIDE_INDENT: Pixels = px(10.);
 
@@ -33,7 +32,16 @@ impl BarsView {
             .aria_label(queued.clone())
             .tooltip(tooltip(queued));
         if self.cards.paused {
-            title = title.child(status_mark("queue-paused", kit::icon("Pause", theme.icon.sm, theme.warning), self.label("queue.paused")));
+            title = title
+                .child(status_mark("queue-paused", kit::icon("Pause", theme.icon.sm, theme.warning), self.label("queue.paused")))
+                .child(kit::disabled_icon_button(
+                    kit::IconButton::new("queue-resume", "Play", self.label("queue.resume"), theme),
+                    self.cards.busy || self.cards.queue_actions_blocked,
+                    cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run_command("queueResume", Value::Null, window, cx);
+                    }),
+                ));
         }
         focus_control(title, theme)
             .child(div().flex_1())
@@ -100,23 +108,12 @@ impl BarsView {
     pub(super) fn queue(&self, cx: &mut Context<Self>) -> Div {
         let count = items_of(&self.cards.queue).len();
         let open = !self.folded.contains("queue");
-        let mut group = div().min_w_0().flex_1().child(self.queue_toggle(count, open, cx));
+        let mut group = div().min_w_0().child(self.queue_toggle(count, open, cx));
         if open {
             group = group.child(self.queued_list(cx));
         }
         let theme = Theme::global(cx);
-        card(theme).px(px(6.)).py(px(4.)).text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(
-            row().child(group).when(self.cards.paused, |el| {
-                let label = self.label("queue.resume");
-                el.child(
-                    kit::disabled_icon_button(
-                        kit::IconButton::new("queue-resume", "Play", label, theme),
-                        self.cards.busy || self.cards.queue_actions_blocked,
-                        cx.listener(|this, _, window, cx| this.run_command("queueResume", Value::Null, window, cx)),
-                    ),
-                )
-            }),
-        )
+        card(theme).px(px(6.)).py(px(4.)).text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(group)
     }
 }
 

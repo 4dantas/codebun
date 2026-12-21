@@ -1,8 +1,11 @@
 mod avatar;
 mod board;
 mod detail;
+mod deliveries;
 mod findings;
+mod selection;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,11 +31,16 @@ pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView 
 pub(crate) struct Inspector {
     model: Entity<Model>,
     detail: Option<(String, Entity<TaskDetail>)>,
+    is_monitoring: bool,
+    previews: HashMap<String, Entity<detail::live::LiveView>>,
     palette: AvatarPalette,
     initial_tab: Option<Tab>,
     plan_open: bool,
     prose_plan: Option<(String, Entity<MarkdownView>)>,
     finished_open: bool,
+    delivery_filter: Option<deliveries::Filter>,
+    pending_sessions: Vec<crate::host::store::SessionSummary>,
+    pending_sessions_failed: bool,
     choosing: Option<String>,
     conversation: Option<String>,
     focus: FocusHandle,
@@ -72,11 +80,16 @@ impl Inspector {
         let mut this = Self {
             model,
             detail: None,
+            is_monitoring: false,
+            previews: HashMap::new(),
             palette: AvatarPalette::default(),
             initial_tab: None,
             plan_open: true,
             prose_plan: None,
             finished_open: true,
+            delivery_filter: None,
+            pending_sessions: Vec::new(),
+            pending_sessions_failed: false,
             choosing: None,
             conversation: None,
             focus: cx.focus_handle(),
@@ -95,14 +108,73 @@ impl Inspector {
         let natives = model::read_snapshot_list(&store.snapshot, "/nativeAgents");
         let plan = store.snapshot["plan"].as_str().unwrap_or_default().trim().to_owned();
         if conversation != self.conversation {
+            self.previews.clear();
+            self.is_monitoring = false;
+            self.detail = None;
             self.palette = AvatarPalette::default();
             self.conversation = conversation;
+            self.pending_sessions.clear();
+            self.pending_sessions_failed = false;
+            self.delivery_filter = None;
             self.choosing = None;
         }
+        let selected_task = store.ui.task_id.clone();
+        let mut screens: Vec<_> = tasks.iter().filter(|task| task.live_browser).map(|task| task.id.clone()).collect();
+        if store.snapshot["principal"]["liveDesktop"] == true
+            && let Some(principal) = store.snapshot["principal"]["id"].as_str()
+        {
+            screens.push(principal.to_owned());
+        }
+        self.sync_previews(screens, selected_task.is_some(), cx);
         self.palette.assign_agents(&tasks, &natives);
-        let wanted = store.ui.task_id.as_ref().and_then(|id| tasks.into_iter().find(|task| task.id == *id));
+        let wanted = selection::selected_member(selected_task.as_deref(), &tasks, &natives).map(|member| {
+            let selection = selection::select_detail(member, self.conversation.as_deref().unwrap_or_default(), &self.palette);
+            (selection::selection_key(member), selection)
+        });
         self.sync_prose_plan(plan, cx);
         self.sync_detail(wanted, window, cx);
+        if self.model.read(cx).pending_delivery.is_some() {
+            let pending = self.model.update(cx, |model, _| model.pending_delivery.take());
+            if let (Some((task_id, requested)), Some((selected, detail))) = (pending, &self.detail)
+                && selected == &task_id
+            {
+                let tab = match requested {
+                    crate::host::model::DeliveryTab::Review => Tab::Review,
+                    crate::host::model::DeliveryTab::Changes => Tab::Changes,
+                };
+                detail.update(cx, |detail, cx| detail.select_tab(tab, cx));
+            }
+        }
+    }
+
+    fn sync_previews(&mut self, screens: Vec<String>, inspecting: bool, cx: &mut Context<Self>) {
+        if screens.is_empty() {
+            self.is_monitoring = false;
+        }
+        if !self.is_monitoring || inspecting {
+            self.previews.clear();
+            return;
+        }
+        self.previews.retain(|task_id, _| screens.contains(task_id));
+        for screen in screens {
+            self.previews.entry(screen.clone()).or_insert_with(|| {
+                cx.new(|cx| detail::live::LiveView::preview(self.model.clone(), screen, cx))
+            });
+        }
+    }
+
+    fn monitor_toggle(&self, locale: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let (glyph, label) = if self.is_monitoring {
+            ("EyeOff", pick(locale, "Ocultar telas", "Hide screens"))
+        } else {
+            ("Eye", pick(locale, "Monitorar", "Monitor"))
+        };
+        let toggle = cx.listener(|this, _, window, cx| {
+            this.is_monitoring = !this.is_monitoring;
+            this.sync_with_store(window, cx);
+            cx.notify();
+        });
+        parts::button("monitor", Some(glyph), label, parts::Variant::Secondary, true, toggle)
     }
 
     fn sync_prose_plan(&mut self, plan: String, cx: &mut Context<Self>) {
@@ -114,18 +186,16 @@ impl Inspector {
         }
     }
 
-    fn sync_detail(&mut self, wanted: Option<model::Task>, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = wanted.map(|task| SelectedTask { avatar: self.palette.avatar(&task.id, &task.state), task });
-        match selected {
+    fn sync_detail(&mut self, wanted: Option<(String, SelectedTask)>, window: &mut Window, cx: &mut Context<Self>) {
+        match wanted {
             None => self.detail = None,
-            Some(selection) => match &self.detail {
-                Some((id, detail)) if *id == selection.task.id => detail.update(cx, |detail, cx| detail.update_task(selection, cx)),
+            Some((key, selection)) => match &self.detail {
+                Some((id, detail)) if *id == key => detail.update(cx, |detail, cx| detail.update_task(selection, cx)),
                 _ => {
                     let initial_tab = self.initial_tab.take();
-                    let id = selection.task.id.clone();
                     let model = self.model.clone();
                     let detail = cx.new(|cx| TaskDetail::new(model, selection, initial_tab, window, cx));
-                    self.detail = Some((id, detail));
+                    self.detail = Some((key, detail));
                     self.focus.focus(window, cx);
                 }
             },
@@ -232,6 +302,7 @@ impl Inspector {
         let prompt = match locale {
             "es" => format!("Quiero más agentes. Reevalúa lo hecho y lo pendiente. Divide el trabajo en partes independientes y delégalas en paralelo, hasta {free} agentes simultáneos. Define task en cada spawn_agent. Conserva la ruta crítica y la integración, con revisión y pruebas. Resume en una frase qué dividiste o por qué no se puede dividir más."),
             "fr" => format!("Je veux plus d’agents. Réévaluez ce qui est fait et ce qui reste à faire. Répartissez les tâches indépendantes en parallèle entre {free} agents au maximum. Spécifiez task dans chaque appel à spawn_agent. Gardez le chemin critique et l’intégration, avec révision et tests. Résumez en une phrase la répartition ou pourquoi elle est impossible."),
+            "de" => format!("Ich möchte mehr Agenten einsetzen. Prüfe erneut, was erledigt und was noch offen ist. Teile die Arbeit so weit wie möglich in unabhängige Aufgaben auf und delegiere sie parallel an bis zu {free} Agenten gleichzeitig. Setze bei jedem Aufruf von spawn_agent den Parameter task. Übernimm selbst den kritischen Pfad und die Integration einschließlich Prüfung und Tests. Erkläre in einem Satz, was du aufgeteilt hast oder warum keine weitere Aufteilung möglich ist."),
             "pt" => format!("Quero mais agentes. Reavalie o que já foi feito e o que falta: divida em partes independentes tudo o que puder e delegue em paralelo, até {free} agentes ao mesmo tempo, informando task em cada spawn_agent. Fique com o caminho crítico e a integração, e mantenha a qualidade (revisão e testes). Diga em uma frase o que dividiu ou por que não dá para dividir mais."),
             _ => format!("I want more agents. Re-evaluate what is done and what is left: split everything you can into independent parts and delegate them in parallel, up to {free} agents at once, setting task on each spawn_agent. Keep the critical path and the integration, and keep the quality (review and tests). Say in one sentence what you split, or why it cannot be split further."),
         };
@@ -393,7 +464,14 @@ impl Inspector {
                 .px(px(8.))
                 .pt(px(4.))
                 .pb(px(8.))
-                .child(parts::section_header(pick(locale, "Agentes", "Agents"), None, theme))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(parts::section_header(pick(locale, "Agentes", "Agents"), None, theme))
+                        .when(snapshot["principal"]["liveDesktop"] == true || snapshot["tasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["liveBrowser"] == true)), |header| {
+                            header.child(self.monitor_toggle(locale, cx))
+                        }),
+                )
                 .child(agents),
         )
     }
@@ -425,7 +503,10 @@ impl Render for Inspector {
         }
         let header = self.header(locale, &theme);
         let is_idle = plan.is_empty() && tasks.is_empty() && natives.is_empty() && !busy;
-        let body = if is_idle { self.nothing_running(locale, &theme) } else { self.board_body(&plan, locale, &theme, cx) };
+        let body = if is_idle {
+            col().p(px(8.)).child(self.delivery_center(&tasks, locale, &theme, cx))
+                .when(self.delivery_filter.is_none(), |panel| panel.child(self.nothing_running(locale, &theme)))
+        } else { self.board_body(&plan, locale, &theme, cx) };
         root.child(header)
             .child(
                 div()

@@ -9,6 +9,7 @@ pub struct PatchFile {
     pub created: bool,
     pub deleted: bool,
     pub binary: bool,
+    pub is_latin1_origin: bool,
     pub hunks: Vec<PatchHunk>,
 }
 
@@ -241,8 +242,10 @@ pub fn adjacent_hunk(hunks: &[Hunk], row: usize, forward: bool) -> Option<usize>
     }
 }
 
-pub(super) fn unified(path: &str, base: &str, text: &str) -> String {
-    let diff = similar::TextDiff::from_lines(base, text);
+const MAX_LINE_DIFF_TIME: Duration = Duration::from_millis(500);
+
+pub(in crate::screens::files) fn unified(path: &str, base: &str, text: &str) -> String {
+    let diff = similar::TextDiff::configure().timeout(MAX_LINE_DIFF_TIME).diff_lines(base, text);
     let body = diff.unified_diff().context_radius(3).header(&format!("a/{path}"), &format!("b/{path}")).to_string();
     format!("diff --git a/{path} b/{path}\n{body}")
 }

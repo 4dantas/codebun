@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture, fakeAdapters } from "../../tests/helpers";
 import { Host } from "../src/host/host";
+import { nativeLink } from "../src/host/windows/native-link";
+import { coreLocale, setCoreLocale, textIn } from "../../src/i18n/core";
+import { localizeFileError } from "../../src/adapters/workspace/file-errors";
 import { fixturePdf } from "./documents.fixture";
-import { Lightpanda } from "../../src/adapters/browser/lightpanda";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -36,7 +38,6 @@ async function setup() {
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit(name, value) {
       if (name === "toast") notices.push(value);
     },
@@ -195,38 +196,6 @@ test("Markdown and PDF attachments deliver extracted text and readers enforce wo
   expect(await host.handlers.readFileBase64({ path: pdf })).toBe(
     fixturePdf().toString("base64"),
   );
-  expect(await host.handlers.extractDocumentText({ path: pdf })).toMatchObject({
-    pages: 2,
-    truncated: false,
-  });
-  await expect(
-    Promise.resolve().then(() =>
-      host.handlers.extractDocumentText({
-        path: join(testHost.directory, "outside.pdf"),
-      }),
-    ),
-  ).rejects.toThrow();
-});
-
-test("browser settings and installer instance survive conversation switches", async () => {
-  const { host, f: testHost } = await setup();
-  expect(await host.handlers.browserStatus(undefined)).toMatchObject({
-    state: "absent",
-    enabled: false,
-  });
-  await host.handlers.setBrowser({ enabled: true });
-  const service = host.core.infrastructure.sessionTools.find((tool) => tool instanceof Lightpanda);
-  expect(service).toBeDefined();
-  await host.handlers.workspaceOpen({ path: testHost.repo });
-  expect(host.core.infrastructure.sessionTools).toContain(service!);
-  expect(await host.handlers.browserStatus(undefined)).toMatchObject({
-    state: "absent",
-    enabled: true,
-  });
-  await host.handlers.setBrowser({ enabled: false });
-  expect(await host.handlers.browserStatus(undefined)).toMatchObject({
-    enabled: false,
-  });
 });
 
 test("one unreadable document retains its file reference without rejecting the selection", async () => {
@@ -248,4 +217,40 @@ test("one unreadable document retains its file reference without rejecting the s
   expect(attachments[0]).toMatchObject({ path: md });
   expect(attachments[1]).toMatchObject({ path: pdf });
   expect(notices).toHaveLength(2);
+});
+
+test("editor Save As preserves the executable bit and the source encoding", async () => {
+  const { f: testHost, host, second, pick } = await setup();
+  const sourcePath = join(testHost.repo, "source.sh");
+  const original = Buffer.from([0xef, 0xbb, 0xbf, 0xe7]);
+  await writeFile(sourcePath, original);
+  await chmod(sourcePath, 0o751);
+  const preview = await host.handlers.fileRead({ path: sourcePath });
+  pick(second);
+  const copy = await host.handlers.fileSaveAs({ sourcePath, text: "Q" + preview.text, format: preview.format });
+  expect((await stat(copy!.path)).mode & 0o777).toBe(0o751);
+  expect(await readFile(copy!.path)).toEqual(Buffer.from([0xef, 0xbb, 0xbf, 0x51, 0xe7]));
+  expect(await readFile(sourcePath)).toEqual(original);
+});
+
+test("document failures reach the native UI translated with a separate error code", async () => {
+  const { f: testHost, host } = await setup();
+  const previous = coreLocale();
+  const messages: unknown[] = [];
+  const link = nativeLink(host.handlers as unknown as Record<string, (input: unknown) => unknown>, (line) => messages.push(JSON.parse(line)), () => {});
+  try {
+    await host.handlers.setLocale({ locale: "fr" });
+    await link.receive(JSON.stringify({ id: 1, command: "fileRead", input: { path: join(testHost.repo, "missing.txt") } }));
+    await link.receive(JSON.stringify({ id: 2, command: "fileRead", input: { path: testHost.repo } }));
+    expect(messages).toEqual([
+      { id: 1, error: "Le fichier ou le dossier n’est plus disponible.", errorCode: "ENOENT" },
+      { id: 2, error: "Ce chemin désigne un dossier. Choisissez un fichier.", errorCode: "EISDIR" },
+    ]);
+    for (const [code, key] of [["EACCES", "permissionDenied"], ["ENOSPC", "noSpace"], ["EROFS", "readOnly"]] as const) {
+      const error = Object.assign(new Error(code + ": raw OS failure"), { code });
+      expect(localizeFileError(error, "fr")).toMatchObject({ code, message: textIn("fr", `files.${key}`) });
+    }
+  } finally {
+    setCoreLocale(previous);
+  }
 });

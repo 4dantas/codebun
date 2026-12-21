@@ -1,34 +1,85 @@
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
 
-use merman::diagram_theme::{DiagramTheme, DiagramThemeCompiler, ThemePreset};
+use gpui_kit::Hsla;
+use merman::diagram_theme::{DiagramTheme, DiagramThemeCompiler, DiagramThemeSpecWireV1};
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+use serde_json::json;
 
-use super::raster::{Pixels, render, tree};
+use super::raster::{Pixels, hex, render, tree};
+use super::theme::Theme;
 
 pub const MIN_DIAGRAM_RESOLUTION: f32 = 1.5;
+const TRANSPARENT_PAPER: [u8; 4] = [0, 0, 0, 0];
+const WHITE_PAPER: [u8; 4] = [255, 255, 255, 255];
 
-fn editor_theme(is_dark: bool) -> Option<DiagramTheme> {
-    static DARK: OnceLock<Option<DiagramTheme>> = OnceLock::new();
-    static LIGHT: OnceLock<Option<DiagramTheme>> = OnceLock::new();
-    let (cache, preset) = if is_dark {
-        (&DARK, ThemePreset::EditorDark)
-    } else {
-        (&LIGHT, ThemePreset::EditorLight)
-    };
-    cache.get_or_init(|| DiagramThemeCompiler::new().compile_preset(preset).ok()).clone()
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Palette {
+    is_dark: bool,
+    text: String,
+    line: String,
+    node: String,
+    node_border: String,
+    surface: String,
+    highlight: String,
 }
 
-pub fn to_svg(source: &str, is_dark: bool) -> Result<String, String> {
+impl Palette {
+    pub fn of(theme: &Theme) -> Self {
+        let opaque = |color: Hsla| hex(theme.surface.blend(color));
+        Self {
+            is_dark: theme.mode.is_dark(),
+            text: opaque(theme.fg),
+            line: opaque(theme.muted),
+            node: opaque(theme.raised),
+            node_border: opaque(theme.line_strong),
+            surface: opaque(theme.surface),
+            highlight: opaque(theme.accent.opacity(0.2)),
+        }
+    }
+
+    fn variables(&self) -> BTreeMap<&'static str, &str> {
+        let groups: [(&str, &[&'static str]); 6] = [
+            (&self.text, &[
+                "primaryTextColor", "secondaryTextColor", "tertiaryTextColor", "textColor", "nodeTextColor",
+                "titleColor", "actorTextColor", "signalTextColor", "labelTextColor", "loopTextColor",
+                "noteTextColor", "classText", "sequenceNumberColor",
+            ]),
+            (&self.line, &["lineColor", "signalColor", "actorLineColor", "defaultLinkColor"]),
+            (&self.node, &["primaryColor", "mainBkg", "actorBkg", "labelBoxBkgColor", "stateBkg"]),
+            (&self.node_border, &[
+                "primaryBorderColor", "secondaryBorderColor", "tertiaryBorderColor", "nodeBorder",
+                "clusterBorder", "actorBorder", "labelBoxBorderColor", "noteBorderColor",
+                "activationBorderColor",
+            ]),
+            (&self.surface, &["background", "tertiaryColor", "clusterBkg", "edgeLabelBackground"]),
+            (&self.highlight, &["secondaryColor", "noteBkgColor", "activationBkgColor"]),
+        ];
+        groups.into_iter().flat_map(|(color, keys)| keys.iter().map(move |key| (*key, color))).collect()
+    }
+
+    fn compile(&self) -> Option<DiagramTheme> {
+        let spec = json!({"mermaid": {"theme": "base", "dark_mode": self.is_dark, "variables": self.variables()}});
+        let wire: DiagramThemeSpecWireV1 = serde_json::from_value(spec).ok()?;
+        DiagramThemeCompiler::new().compile_spec_wire(wire).ok()
+    }
+}
+
+pub struct Drawn {
+    pub svg: String,
+    pub paper: [u8; 4],
+}
+
+pub fn to_svg(source: &str, palette: &Palette) -> Result<Drawn, String> {
     let has_custom_theme = source.lines().any(|line| {
         let line = line.trim_start();
         line.starts_with("theme:") || (line.starts_with("%%{") && line.contains("theme"))
     });
-    if !has_custom_theme && let Some(theme) = editor_theme(is_dark)
+    if !has_custom_theme && let Some(theme) = palette.compile()
         && let Ok(svg) = render_svg(source, Some(theme))
     {
-        return Ok(svg);
+        return Ok(Drawn { svg, paper: TRANSPARENT_PAPER });
     }
-    render_svg(source, None)
+    render_svg(source, None).map(|svg| Drawn { svg, paper: WHITE_PAPER })
 }
 
 fn render_svg(source: &str, theme: Option<DiagramTheme>) -> Result<String, String> {
@@ -45,46 +96,63 @@ fn render_svg(source: &str, theme: Option<DiagramTheme>) -> Result<String, Strin
     }
 }
 
-pub fn picture(svg: &str, scale: f32) -> Result<(Pixels, (f32, f32)), String> {
-    let tree = tree(svg)?;
+pub fn picture(drawn: &Drawn, scale: f32) -> Result<(Pixels, (f32, f32)), String> {
+    let tree = tree(&drawn.svg)?;
     let diagram_dimensions = (tree.size().width(), tree.size().height());
-    Ok((render(&tree, scale, [255, 255, 255, 255])?.0, diagram_dimensions))
+    Ok((render(&tree, scale, drawn.paper)?.0, diagram_dimensions))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{picture, to_svg};
+    use super::{Palette, picture, to_svg};
+    use crate::design::theme::Theme;
 
     const SAMPLE: &str = include_str!("../../tests/fixtures/sample.mmd");
 
+    fn palette(is_dark: bool) -> Palette {
+        let (text, surface) = if is_dark { ("#eeeeee", "#101114") } else { ("#111111", "#ffffff") };
+        Palette {
+            is_dark,
+            text: text.into(),
+            line: text.into(),
+            node: surface.into(),
+            node_border: text.into(),
+            surface: surface.into(),
+            highlight: surface.into(),
+        }
+    }
+
     #[test]
-    fn draws_a_flowchart_with_its_labels() {
-        let drawing = to_svg(SAMPLE, false).unwrap();
-        assert!(!drawing.contains("foreignObject"), "labels are SVG text resvg can draw");
+    fn draws_a_flowchart_with_its_labels_on_a_transparent_background() {
+        let drawing = to_svg(SAMPLE, &palette(false)).unwrap();
+        assert!(!drawing.svg.contains("foreignObject"), "labels are SVG text resvg can draw");
         let (pixels, (width, height)) = picture(&drawing, 2.).unwrap();
         assert!(width > 100. && height > 20., "{width}x{height}");
-        let dark_pixels = pixels.rgba.chunks(4).filter(|pixel| pixel[0] < 100 && pixel[1] < 100 && pixel[2] < 100).count();
+        assert_eq!(pixels.rgba[3], 0, "the corner shows the card behind");
+        let dark_pixels = pixels.rgba.chunks(4).filter(|pixel| pixel[3] > 200 && pixel[0] < 100).count();
         assert!(dark_pixels > 200, "text and edges are painted ({dark_pixels} dark pixels)");
         std::fs::write(std::env::temp_dir().join("codebun-preview-mermaid.png"), pixels.png().unwrap()).unwrap();
     }
 
     #[test]
-    fn renders_flowcharts_and_sequences_for_both_appearances() {
+    fn diagrams_take_the_colours_of_the_theme() {
         for source in [SAMPLE, "sequenceDiagram\n    Recorder->>Host: onPreview"] {
-            let light = to_svg(source, false).unwrap();
-            let dark = to_svg(source, true).unwrap();
-            assert_ne!(picture(&light, 1.).unwrap().0.rgba, picture(&dark, 1.).unwrap().0.rgba);
+            let light = to_svg(source, &palette(false)).unwrap();
+            let dark = to_svg(source, &palette(true)).unwrap();
+            assert!(dark.svg.contains("#eeeeee") && !light.svg.contains("#eeeeee"));
         }
+        assert_ne!(Palette::of(&Theme::default()).variables().len(), 0);
     }
 
     #[test]
     fn an_explicit_theme_takes_priority_over_the_editor() {
         let source = "---\nconfig:\n  theme: forest\n---\nflowchart LR\n    A --> B";
-        assert_eq!(to_svg(source, true).unwrap(), to_svg(source, false).unwrap());
+        let (light, dark) = (to_svg(source, &palette(false)).unwrap(), to_svg(source, &palette(true)).unwrap());
+        assert_eq!(light.svg, dark.svg);
     }
 
     #[test]
     fn a_syntax_error_is_reported() {
-        assert!(to_svg("not a diagram at all", true).is_err());
+        assert!(to_svg("not a diagram at all", &palette(true)).is_err());
     }
 }

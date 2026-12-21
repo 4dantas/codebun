@@ -21,7 +21,7 @@ Run Cargo from `desktop/native` with Rust 1.100 or newer and the native toolchai
 | System | Build requirements | Window smoke requirements |
 | --- | --- | --- |
 | Linux | C compiler, fontconfig, FreeType, XCB and xkbcommon-x11 development libraries | Wayland or X11 session with a Vulkan driver, including Mesa software rendering |
-| macOS | Xcode command-line tools with clang and the macOS SDK | Graphical session with Metal support |
+| macOS | Xcode with clang, the macOS SDK and the Metal toolchain (`metal` and `metallib`) | Graphical session with Metal support and Accessibility for the [window control check](../../docs/releasing.md#desktop-validation) |
 | Windows | MSVC C++ tools and the Windows SDK with `rc.exe`. Release builds also need `fxc.exe` from the SDK. Set `GPUI_FXC_PATH` to its absolute path if GPUI cannot locate it. | Interactive desktop session with Direct3D 11 support |
 
 ```sh
@@ -32,7 +32,11 @@ cargo test --locked
 
 The binary is `target/debug/codebun-ui` or `target/release/codebun-ui`, with `.exe` on Windows. Run `codebun-ui --version` to check that the binary loads without a graphical session. Start the interface through the Bun host.
 
+For Windows packaging, use `cargo build --locked --release --features windows-launcher`. The bundler expects `codebun-launcher.exe` next to `codebun-ui.exe` and places the graphical launcher at the root of the package as `CodeBun.exe`.
+
 The browser panel uses a locally installed Chrome or Chromium browser and its own profile. With a browser installed, run `cargo test --locked chrome_answers_devtools_commands_and_releases_its_profile -- --ignored` to exercise the DevTools pipe and profile release.
+
+Audio and video open in the chat preview and Files using the same local Chrome or Chromium installation. Playback starts on demand. The player reads the selected file in bounded chunks through the browser pipe and stops when the preview leaves the screen. Supported extensions include WAV, MP3, Ogg, FLAC, M4A, MP4 and WebM. Codec support depends on the installed browser.
 
 On Linux, the local build script also supports shared artifacts across worktrees.
 
@@ -81,3 +85,9 @@ CODEBUN_UI_X11=1 scripts/pss.sh       # XWayland instead of Wayland
 `scripts/redraw.py` checks that an update reaches the screen with no input; `--help` lists its options.
 
 PSS from `smaps_rollup` does not include GPU buffers held by the kernel driver.
+
+### Visual comparisons on Linux
+
+Run `python3 -B scripts/visual.py /path/to/references -- --state /path/to/state.json` from this directory. Name each reference PNG after the requested logical window size, for example `chat-1280x800.png`. Use the same build settings, fonts, rendering backend and a static replay state without live timers when recording and comparing. Without an explicit state the native capture uses the local benchmark fixture described in [bench/README.md](bench/README.md).
+
+The comparison includes alpha, fails on dimension mismatches and accepts zero changed pixels by default. Use `--max-different-pixels` for an explicit absolute tolerance. Set `CODEBUN_EVIDENCE_DIR` to retain captures, differences and the text report. With no evidence directory, a mismatch leaves the temporary images available at the printed paths. The script requires ImageMagick and the screenshot prerequisites above.

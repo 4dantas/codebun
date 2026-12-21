@@ -16,20 +16,20 @@ use crate::conversation::composer::{AttachmentAnnotationEvent, Composer};
 use crate::conversation::chat::browser::BrowserView;
 use crate::conversation::chat::changes::{ChangesEvent, SessionChanges};
 use crate::conversation::chat::links::FileLink;
-use crate::conversation::chat::markdown::{MarkdownDocument, source_view};
+use crate::conversation::chat::markdown::source_view;
 use crate::conversation::agent::context::{basename, field, is_image};
 use crate::conversation::bars::BtwPanel;
 use crate::design::i18n::pick;
 use crate::host::model::{Model, ModelEvent};
 use crate::design::kit::file_icon;
-use crate::screens::files::{DocumentRef, open_document};
-use crate::design::kit::segmented;
+use crate::screens::files::{DocumentRef, FileTab, Files, open_document, shared_files, toggle_icon_button};
 use crate::screens::previews;
 use crate::screens::whiteboard::{self, board::Board};
 use crate::design::theme::Theme;
 
 enum Body {
     Loading,
+    Markdown,
     Document(AnyView),
     Image(Entity<ImageViewer>),
     Text(SharedString),
@@ -73,8 +73,8 @@ fn previewable(path: &str) -> bool {
     previews::kind(std::path::Path::new(path)).is_some() || is_image(path) || is_markdown(path)
 }
 
-fn is_pdf(path: &str) -> bool {
-    matches!(previews::kind(std::path::Path::new(path)), Some(previews::Kind::Pdf))
+fn has_binary_preview(path: &str) -> bool {
+    matches!(previews::kind(std::path::Path::new(path)), Some(previews::Kind::Pdf | previews::Kind::Media(_)))
 }
 
 fn is_markdown(path: &str) -> bool {
@@ -102,6 +102,8 @@ enum Section {
 pub struct ChatSide {
     model: Entity<Model>,
     conversation: String,
+    project_id: String,
+    scope_revision: u64,
     changes: Entity<SessionChanges>,
     browser: Entity<BrowserView>,
     section: Option<Section>,
@@ -112,9 +114,12 @@ pub struct ChatSide {
     has_changes_tab: bool,
     has_browser_tab: bool,
     items: Vec<Item>,
+    files: Option<Entity<Files>>,
+    active_markdown: Option<(EntityId, Subscription)>,
     active: usize,
     open: bool,
     maximized: bool,
+    tabs_scroll: ScrollHandle,
     pub width: f32,
     copied: bool,
     _subscriptions: Vec<Subscription>,
@@ -124,19 +129,11 @@ impl ChatSide {
     pub fn new(model: Entity<Model>, composer: Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe_in(&model, window, |this, model, event: &ModelEvent, window, cx| match event {
             ModelEvent::Changed(changed) => {
-                let conversation = model.read(cx).store.conversation_id().unwrap_or_default();
-                if changed.snapshot && conversation != this.conversation {
-                    this.conversation = conversation.to_owned();
-                    whiteboard::discard_pending_drawings(&this.model, cx);
-                    this.resources = resources::ResourceLibrary::default();
-                    this.section = Some(Section::Resources);
-                    this.items.clear();
-                    this.snippet = None;
-                    this.annotations.clear();
-                    this.has_changes_tab = false;
-                    this.has_browser_tab = false;
-                    this.browser.update(cx, |browser, cx| browser.reset(window, cx));
-                    this.changed(cx);
+                if model.read(cx).store.ui.view != "agent" {
+                    this.active_markdown = None;
+                }
+                if changed.snapshot {
+                    this.sync_scope(window, cx);
                 }
                 if this.open && this.section == Some(Section::Resources) {
                     if changed.transcript {
@@ -161,6 +158,10 @@ impl ChatSide {
                 }
             }
             ModelEvent::Other(name, payload) if name == "agent:file" => this.follow(payload, false, window, cx),
+            ModelEvent::Other(name, payload) if name == "editor:file" => {
+                let line = payload["line"].as_u64().map(|line| line as u32);
+                this.show(field(payload, "path").to_owned(), line, window, cx);
+            }
             ModelEvent::Other(name, payload) if name == "whiteboardRequest" => whiteboard::accept_drawing_request(&this.model, payload, cx),
             ModelEvent::Other(name, payload) if name == "panelShow" => this.show_for_agent(payload, window, cx),
             ModelEvent::Other(name, payload) if name == "agent:whiteboard" => this.toggle_whiteboard(payload["open"] == true, cx),
@@ -198,6 +199,8 @@ impl ChatSide {
         }
         Self {
             conversation: model.read(cx).store.conversation_id().unwrap_or_default().to_owned(),
+            project_id: model.read(cx).store.workspace_scope().id().to_owned(),
+            scope_revision: 0,
             model,
             changes,
             browser,
@@ -209,13 +212,47 @@ impl ChatSide {
             has_browser_tab: false,
             snippet: None,
             items: Vec::new(),
+            files: None,
+            active_markdown: None,
             active: 0,
             open: false,
             maximized: false,
+            tabs_scroll: ScrollHandle::new(),
             width: 520.,
             copied: false,
             _subscriptions: vec![events, previews, annotation_requests, attachment_changes],
         }
+    }
+
+    fn sync_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = &self.model.read(cx).store;
+        let workspace = store.workspace_scope();
+        let conversation = store.conversation_id().unwrap_or_default();
+        let did_switch_project = workspace.id() != self.project_id;
+        if !did_switch_project && conversation == self.conversation {
+            return;
+        }
+        self.project_id = workspace.id().to_owned();
+        self.conversation = conversation.to_owned();
+        self.scope_revision += 1;
+        if did_switch_project {
+            self.open = false;
+        }
+        whiteboard::discard_pending_drawings(&self.model, cx);
+        self.resources = resources::ResourceLibrary::default();
+        self.section = Some(Section::Resources);
+        self.active_markdown = None;
+        for tab in std::mem::take(&mut self.items) {
+            self.release_markdown(&tab, cx);
+        }
+        self.active = 0;
+        self.copied = false;
+        self.snippet = None;
+        self.annotations.clear();
+        self.has_changes_tab = false;
+        self.has_browser_tab = false;
+        self.browser.update(cx, |browser, cx| browser.reset(window, cx));
+        self.changed(cx);
     }
 
     fn activate(&mut self, section: Section, cx: &mut Context<Self>) {
@@ -290,7 +327,25 @@ impl ChatSide {
         self.changes.update(cx, |changes, cx| changes.set_visible(are_changes_visible, cx));
         self.sync_panel_visibility(cx);
         cx.set_global(PreviewState { open: self.open, maximized: self.maximized });
+        self.reveal_active_tab(cx);
         cx.notify();
+    }
+
+    fn reveal_active_tab(&self, cx: &App) {
+        let annotations = self.annotations.iter().map(|annotation| annotation.section());
+        let strip: Vec<Section> = [
+            (Section::Snippet, self.snippet.is_some()),
+            (Section::Changes, self.has_changes_tab),
+            (Section::Browser, self.has_browser_tab),
+            (Section::Whiteboard, whiteboard::docked(&self.model, cx).is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(section, is_shown)| is_shown.then_some(section))
+        .chain(annotations)
+        .collect();
+        if let Some(position) = tab_position(self.section, &strip, self.items.len(), self.active) {
+            self.tabs_scroll.scroll_to_item(position);
+        }
     }
 
     fn follow(&mut self, payload: &Value, is_from_agent: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,11 +360,11 @@ impl ChatSide {
             input["rootId"] = root.into();
         }
         let answer = self.model.read(cx).call("fileResolve", input, cx);
-        let origin = self.conversation.clone();
+        let origin = self.scope_revision;
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.conversation != origin {
+                if this.scope_revision != origin {
                     return;
                 }
                 let found = match answer {
@@ -358,6 +413,16 @@ impl ChatSide {
         if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
             item.source = None;
         }
+        if is_markdown(&path) {
+            let files = self.files.get_or_insert_with(|| shared_files(self.model.clone(), window, cx));
+            if let Some(tab) = files.read(cx).panel_tab(&path).cloned() {
+                tab.update(cx, |tab, cx| tab.reload_if_disk_changed(window, cx));
+            }
+            if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+                item.body = Body::Markdown;
+            }
+            return;
+        }
         let code = self.items.iter().any(|item| item.path == path && item.code);
         if code {
             self.read_source(path.clone(), cx, |_, _, _| {});
@@ -368,7 +433,7 @@ impl ChatSide {
             }
             Some(Body::Document(view))
         } else if is_image(&path) {
-            Some(Body::Image(ImageViewer::from_media(Media::new(&self.model, &path), cx)))
+            Some(Body::Image(ImageViewer::for_sidebar(Media::new(&self.model, &path), cx)))
         } else {
             None
         };
@@ -378,10 +443,14 @@ impl ChatSide {
             }
             return;
         }
+        let origin = self.scope_revision;
         let answer = self.model.read(cx).call("fileRead", json!({ "path": path }), cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
+                if this.scope_revision != origin {
+                    return;
+                }
                 let locale = this.model.read(cx).store.locale().to_owned();
                 let Some(item) = this.items.iter_mut().find(|item| item.path == path) else { return };
                 if let Ok(file) = &answer
@@ -393,10 +462,6 @@ impl ChatSide {
                     Ok(file) if file["binary"] == true => Body::Note(
                         pick(&locale, "Arquivo binário: prévia de texto indisponível.", "Binary file: text preview unavailable.").into(),
                     ),
-                    Ok(file) if is_markdown(&path) => {
-                        let document = MarkdownDocument::open(&path, field(&file, "text"), &this.model, cx);
-                        Body::Document(document.into())
-                    }
                     Ok(file) => Body::Text(fenced(&path, field(&file, "text")).into()),
                     Err(error) => Body::Note(error.into()),
                 };
@@ -407,11 +472,35 @@ impl ChatSide {
     }
 
     fn close(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.items.remove(at);
+        let closed = self.items.remove(at);
+        self.release_markdown(&closed, cx);
         if self.active > at {
             self.active -= 1;
         }
         self.changed(cx);
+    }
+
+    fn release_markdown(&self, item: &Item, cx: &mut App) {
+        if matches!(item.body, Body::Markdown) && let Some(files) = &self.files {
+            files.update(cx, |files, cx| files.release_panel_tab(&item.path, cx));
+        }
+    }
+
+    fn current_markdown(&self, cx: &App) -> Option<Entity<FileTab>> {
+        let item = self.items.get(self.active)?;
+        self.files.as_ref()?.read(cx).panel_tab(&item.path).cloned().filter(|_| matches!(item.body, Body::Markdown))
+    }
+
+    fn prepare_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.items.get(self.active).filter(|item| matches!(item.body, Body::Markdown)) else { return };
+        let Some(files) = &self.files else { return };
+        let tab = files.update(cx, |files, cx| files.tab_for_path(&item.path, window, cx));
+        if self.active_markdown.as_ref().is_some_and(|(observed, _)| *observed == tab.entity_id()) {
+            return;
+        }
+        tab.update(cx, |tab, cx| tab.refresh_preview(cx));
+        let changes = cx.observe(&tab, |_, _, cx| cx.notify());
+        self.active_markdown = Some((tab.entity_id(), changes));
     }
 
     fn read_source(
@@ -420,9 +509,16 @@ impl ChatSide {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, SharedString, &mut Context<Self>) + 'static,
     ) {
+        if let Some(tab) = self.current_markdown(cx) {
+            if let Some(text) = tab.read(cx).text(cx) {
+                then(self, text.into(), cx);
+            }
+            return;
+        }
         if let Some(text) = self.items.iter().find(|item| item.path == path).and_then(|item| item.source.clone()) {
             return then(self, text, cx);
         }
+        let origin = self.scope_revision;
         let answer = self.model.read(cx).call("fileRead", json!({ "path": path }), cx);
         cx.spawn(async move |this, cx| {
             let Ok(file) = answer.await else { return };
@@ -431,6 +527,9 @@ impl ChatSide {
             }
             let text: SharedString = field(&file, "text").to_owned().into();
             let _ = this.update(cx, |this, cx| {
+                if this.scope_revision != origin {
+                    return;
+                }
                 if let Some(item) = this.items.iter_mut().find(|item| item.path == path) {
                     item.source = Some(text.clone());
                 }
@@ -445,7 +544,7 @@ impl ChatSide {
         let item = &mut self.items[self.active];
         item.code = code;
         let path = item.path.clone();
-        if code {
+        if code && !matches!(item.body, Body::Markdown) {
             self.read_source(path, cx, |_, _, _| {});
         }
         cx.notify();
@@ -510,7 +609,7 @@ impl ChatSide {
         let item = &self.items[self.active];
         let title = (!is_compact || !has_source_view(&item.path)).then(|| self.preview_title(item, theme, cx));
         let header = Media::new(&self.model, &item.path).with_menu(self.preview_header(title, locale, theme, cx).id("preview-header"));
-        let body = self.preview_body(item, locale, theme);
+        let body = self.preview_body(item, locale, theme, cx);
         div()
             .size_full()
             .flex()
@@ -568,20 +667,16 @@ impl ChatSide {
         let button = |id: &'static str, glyph: &str, label: &'static str| kit::icon_button(id, glyph, label, theme);
         let is_compact = title.is_none();
         let switch = has_source_view(&item.path).then(|| {
-            let view = cx.entity();
-            segmented(
-                "preview-mode",
-                &[(false, pick(locale, "Prévia", "Preview")), (true, pick(locale, "Código", "Code"))],
-                Some(item.code),
-                theme,
-                move |code, _, cx| view.update(cx, |this, cx| this.set_code(code, cx)),
-            )
+            let choices = [
+                (false, "preview-mode-preview", "Eye", pick(locale, "Prévia", "Preview")),
+                (true, "preview-mode-code", "FileCode", pick(locale, "Código", "Code")),
+            ];
+            div().flex().flex_shrink_0().gap(px(2.)).children(choices.map(|(code, id, glyph, label)| {
+                toggle_icon_button(id, glyph, label, item.code == code, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_code(code, cx)))
+            }))
         });
-        let contents = match &item.body {
-            Body::Document(view) if !item.code => view.clone().downcast::<MarkdownDocument>().ok()
-                .map(|document| document.read(cx).contents_button(cx)),
-            _ => None,
-        };
+        let contents = self.current_markdown(cx).map(|tab| tab.update(cx, |tab, cx| tab.panel_buttons(!item.code, theme, cx)));
         let attachment_path = item.path.clone();
         let attach = button("preview-attach", "Paperclip", pick(locale, "Anexar ao rascunho", "Attach to draft"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -589,7 +684,7 @@ impl ChatSide {
                     "conversationId": this.conversation, "path": attachment_path,
                 }), cx);
             }));
-        let copy = (!matches!(item.body, Body::Image(_) | Body::Note(_)) && !is_pdf(&item.path)).then(|| {
+        let copy = (!matches!(item.body, Body::Image(_) | Body::Note(_)) && !has_binary_preview(&item.path)).then(|| {
             let (glyph, label) =
                 if self.copied { ("Check", pick(locale, "Copiado", "Copied")) } else { ("Copy", pick(locale, "Copiar conteúdo", "Copy contents")) };
             button("preview-copy", glyph, label).on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
@@ -656,6 +751,7 @@ impl ChatSide {
                     .gap(px(4.))
                     .px(px(8.))
                     .overflow_x_scroll()
+                    .track_scroll(&self.tabs_scroll)
                     .children(snippet)
                     .children(changes)
                     .children(browser)
@@ -752,7 +848,7 @@ impl ChatSide {
             )))
     }
 
-    fn preview_body(&self, item: &Item, locale: &str, theme: &Theme) -> AnyElement {
+    fn preview_body(&self, item: &Item, locale: &str, theme: &Theme, cx: &App) -> AnyElement {
         let text_view = |text: String| {
             div()
                 .size_full()
@@ -762,6 +858,13 @@ impl ChatSide {
                 .into_any_element()
         };
         match (&item.body, item.code, &item.source) {
+            (Body::Markdown, _, _) => {
+                let Some(tab) = self.current_markdown(cx) else { return Empty.into_any_element() };
+                if item.code && let Some(text) = tab.read(cx).text(cx) {
+                    return text_view(fenced(&item.path, &text));
+                }
+                tab.into_any_element()
+            }
             (_, true, Some(source)) => text_view(fenced(&item.path, source)),
             (_, true, None) | (Body::Loading, _, _) => note(pick(locale, "Carregando…", "Loading…").into(), theme).into_any_element(),
             (Body::Note(text), _, _) => note(text.clone(), theme).into_any_element(),
@@ -775,6 +878,13 @@ impl ChatSide {
 fn select_section(current: Option<Section>, available: &[(Section, bool)]) -> Option<Section> {
     current.filter(|section| available.contains(&(*section, true)))
         .or_else(|| available.iter().find_map(|(section, is_open)| is_open.then_some(*section)))
+}
+
+fn tab_position(active_section: Option<Section>, strip: &[Section], file_count: usize, active_file: usize) -> Option<usize> {
+    match active_section? {
+        Section::Preview => (active_file < file_count).then_some(strip.len() + active_file),
+        section => strip.iter().position(|shown| *shown == section),
+    }
 }
 
 fn panel_tab(id: ElementId, is_active: bool, theme: &Theme) -> Stateful<Div> {
@@ -802,6 +912,9 @@ fn note(text: SharedString, theme: &Theme) -> Div {
 impl Render for ChatSide {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
+        if self.open && self.section == Some(Section::Preview) {
+            self.prepare_markdown(window, cx);
+        }
         let preview = self.open.then(|| self.panel(&theme, window, cx));
         let wide = BtwPanel::wide(window, &theme);
         div()
@@ -815,7 +928,88 @@ impl Render for ChatSide {
 
 #[cfg(test)]
 mod tests {
-    use super::{Section, fenced, folder, has_source_view, previewable, select_section};
+    use super::{ChatSide, Composer, Model, ModelEvent, Section, Theme, fenced, folder, has_source_view, previewable, select_section, tab_position};
+    use crate::host::bridge::Bridge;
+    use gpui_kit::{AppContext as _, WindowOptions, platform};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    #[test]
+    fn the_tab_strip_reveals_the_active_tab() {
+        let strip = [Section::Changes, Section::Browser];
+        assert_eq!(tab_position(Some(Section::Browser), &strip, 3, 0), Some(1));
+        assert_eq!(tab_position(Some(Section::Preview), &strip, 3, 2), Some(4));
+        assert_eq!(tab_position(Some(Section::Preview), &strip, 0, 0), None);
+        assert_eq!(tab_position(Some(Section::Resources), &strip, 3, 0), None);
+    }
+
+    #[test]
+    fn asking_the_agent_from_the_editor_opens_that_file_beside_the_chat() {
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            model.update(cx, |model, _| model.store.snapshot = json!({"conversation": {"id": "first"}}));
+            let (_, side) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
+                cx.new(|cx| ChatSide::new(model.clone(), composer, window, cx))
+            })
+            .unwrap();
+            model.update(cx, |_, cx| cx.emit(ModelEvent::Other("editor:file".into(), json!({"path": "/outside/a.rs", "line": 7}))));
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let side = side.read(cx);
+                    assert!(side.open && side.section == Some(Section::Preview));
+                    assert_eq!((side.items[side.active].path.as_str(), side.items[side.active].line), ("/outside/a.rs", Some(7)));
+                    cx.quit();
+                })
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn changing_projects_closes_the_image_panel_even_with_the_same_conversation_id() {
+        use crate::host::store::Changed;
+
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _) = Bridge::replay(Value::Null, Vec::new(), Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let set_workspace = |model: &mut Model, project, folder| {
+                model.store.snapshot = json!({"conversation": {
+                    "id": "same", "workspace": {"id": project, "activeRootId": folder}
+                }});
+            };
+            model.update(cx, |model, _| set_workspace(model, "first", "one"));
+            let (_, side) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
+                cx.new(|cx| ChatSide::new(model.clone(), composer, window, cx))
+            }).unwrap();
+            model.update(cx, |_, cx| cx.emit(ModelEvent::Other("editor:file".into(), json!({"path": "/clipboard/image.png"}))));
+            cx.spawn(async move |cx| {
+                let select_folder = |project, folder, cx: &mut gpui_kit::App| model.update(cx, |model, cx| {
+                    set_workspace(model, project, folder);
+                    cx.emit(ModelEvent::Changed(Changed { snapshot: true, ..Default::default() }));
+                });
+                cx.update(|cx| select_folder("first", "two", cx));
+                cx.update(|cx| {
+                    assert!(side.read(cx).open && side.read(cx).items.len() == 1);
+                    select_folder("second", "two", cx);
+                });
+                cx.update(|cx| {
+                    let panel = side.read(cx);
+                    assert!(!panel.open && !panel.maximized && panel.items.is_empty());
+                    assert!(!cx.global::<super::PreviewState>().open);
+                    cx.quit();
+                });
+            }).detach();
+        });
+    }
 
     #[test]
     fn closing_a_tab_selects_an_open_tab_or_leaves_the_panel_empty() {
@@ -828,6 +1022,8 @@ mod tests {
     #[test]
     fn rich_files_open_beside_the_chat_and_code_is_fenced() {
         assert!(previewable("/p/a.pdf") && previewable("/p/README.md") && previewable("/p/x.PNG"));
+        assert!(previewable("/p/voz.wav") && previewable("/p/movie.mp4"));
+        assert!(!has_source_view("/p/voz.wav") && !has_source_view("/p/movie.mp4"));
         assert!(!previewable("/p/a.rs"));
         assert_eq!(fenced("/p/a.rs", "x ``` y"), "````rs\nx ``` y\n````");
     }

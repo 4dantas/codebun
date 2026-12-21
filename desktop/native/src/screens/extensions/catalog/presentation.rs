@@ -27,6 +27,9 @@ pub(in crate::screens::extensions) fn state_label(item: &Extension, locale: &str
         (Kind::Theme | Kind::Icons, State::Disabled) => pick(locale, "Instalado e inativo", "Installed and inactive"),
         (Kind::Theme | Kind::Icons, State::NotInstalled) => pick(locale, "Não instalado", "Not installed"),
         (_, State::Checking) => pick(locale, "Verificando", "Checking"),
+        (Kind::Mcp | Kind::Language, State::NotInstalled) => pick(locale, "Não instalado", "Not installed"),
+        (Kind::Mcp | Kind::Language, State::Enabled) => pick(locale, "Ativo", "Enabled"),
+        (Kind::Mcp | Kind::Language, State::Disabled) => pick(locale, "Desativado", "Disabled"),
         (_, State::NotInstalled) => pick(locale, "Não instalada", "Not installed"),
         (_, State::Installing) => pick(locale, "Instalando", "Installing"),
         (_, State::Enabled) => pick(locale, "Ativa", "Enabled"),
@@ -99,7 +102,14 @@ pub(in crate::screens::extensions) fn command(id: &str, verb: Verb, purge: bool)
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Verb, needs_confirmation};
+    use super::{Extension, Kind, State, Verb, needs_confirmation, state_label};
+
+    #[test]
+    fn a_disabled_mcp_server_is_labelled_in_the_masculine() {
+        let mut server = Extension::new("mcp:api".into(), Kind::Mcp, "api", "", "");
+        server.state = State::Disabled;
+        assert_eq!(state_label(&server, "pt"), "Desativado");
+    }
 
     #[test]
     fn removing_a_registered_mcp_server_requires_confirmation() {

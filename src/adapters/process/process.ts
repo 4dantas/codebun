@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+
 export interface RunOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
@@ -5,6 +7,7 @@ export interface RunOptions {
   timeoutMs?: number;
   maxOutput?: number;
   keep?: "head" | "tail";
+  keepDescendantsOnSuccess?: boolean;
   signal?: AbortSignal;
   onOutput?: (stream: "stdout" | "stderr", text: string) => void;
 }
@@ -21,7 +24,7 @@ const group = process.platform !== "win32";
 
 export function killProcessGroup(pid: number) {
   if (!group) {
-    Bun.spawnSync(["taskkill", "/pid", String(pid), "/t", "/f"], { stdout: "ignore", stderr: "ignore" });
+    Bun.spawnSync(["taskkill", "/pid", String(pid), "/t", "/f"], { stdout: "ignore", stderr: "ignore", windowsHide: true });
     return;
   }
   try {
@@ -32,7 +35,7 @@ export function killProcessGroup(pid: number) {
 }
 
 export function didCommandSucceed(argv: string[]) {
-  return Bun.spawnSync(argv, { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+  return Bun.spawnSync(argv, { stdout: "ignore", stderr: "ignore", windowsHide: true }).exitCode === 0;
 }
 
 export function spawnPipedProcess(
@@ -61,12 +64,22 @@ export function spawnDetachedProcess(
   }).unref();
 }
 
+export function spawnDebuggingPipeProcess(argv: string[], env: Record<string, string> = {}) {
+  return spawn(argv[0]!, argv.slice(1), {
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+    detached: group,
+    windowsHide: true,
+  });
+}
+
 export async function run(argv: string[], options: RunOptions = {}): Promise<RunResult> {
   options.signal?.throwIfAborted();
   const limit = options.maxOutput ?? 16 * 1024 * 1024;
   const input = options.input;
   const child = Bun.spawn(argv, {
     cwd: options.cwd,
+    windowsHide: true,
     env: options.env ? { ...process.env, ...options.env } : process.env,
     stdin: input === undefined ? "ignore" : typeof input === "string" ? Buffer.from(input) : input,
     stdout: "pipe",
@@ -100,7 +113,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<Run
   } finally {
     if (timer) clearTimeout(timer);
     options.signal?.removeEventListener("abort", stop);
-    stop();
+    if (!options.keepDescendantsOnSuccess || child.exitCode !== 0) stop();
   }
 }
 

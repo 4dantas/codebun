@@ -1,10 +1,11 @@
+use gpui_kit::component::slider::Slider;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::board::{Board, Tool};
 use super::island;
-use super::ops::{Order, locked};
+use super::ops::{Order, is_text_style, locked};
 use super::scene::paint;
 use crate::design::i18n::pick;
 use crate::design::kit;
@@ -12,8 +13,11 @@ use crate::screens::previews::tool;
 use crate::design::key_badge::tooltip;
 use crate::design::theme::Theme;
 
-const STROKES: [&str; 5] = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"];
-const FILLS: [&str; 5] = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99"];
+const STROKES: [&str; 12] = [
+    "#1e1e1e", "#868e96", "#7048e8", "#1971c2", "#0c8599", "#2f9e44",
+    "#ae3ec9", "#d6336c", "#e03131", "#e8590c", "#f08c00", "#8d6e63",
+];
+const FILLS: [&str; 6] = ["transparent", "#ffc9c9", "#ffec99", "#b2f2bb", "#a5d8ff", "#e5dbff"];
 
 fn color(paint: &str) -> Option<Hsla> {
     u32::from_str_radix(paint.strip_prefix('#')?, 16).ok().map(|value| rgb(value).into())
@@ -30,7 +34,10 @@ const PANEL_LEFT: Pixels = px(10.);
 const PANEL_BOTTOM: Pixels = px(58.);
 const CARD_PADDING: Pixels = px(12.);
 const COLLAPSED_CARD_PADDING: Pixels = px(3.);
-const SWATCH_SIZE: Pixels = px(20.);
+const SWATCH_SIZE: Pixels = px(18.);
+const MIN_CANVAS_WIDTH: Pixels = px(320.);
+const OPTION_WIDTH: Pixels = px(102.);
+const SLIDER_THUMB_INSET: Pixels = px(10.);
 const SWATCH_RING_GAP: Pixels = px(2.);
 
 #[derive(Clone, Copy)]
@@ -44,6 +51,7 @@ enum SegmentLabel {
 enum StyleSample {
     Fill(usize),
     Width(f32),
+    Alignment(f32),
     Roughness(f32),
 }
 
@@ -67,6 +75,13 @@ fn style_sample(sample: StyleSample, ink: Hsla) -> impl IntoElement {
                     }
                 }
             }
+            StyleSample::Alignment(anchor) => {
+                for (height, length) in [(3., 18.), (8., 12.), (13., 16.)] {
+                    let left = 4. + (18. - length) * anchor;
+                    path.move_to(at(left, height));
+                    path.line_to(at(left + length, height));
+                }
+            }
             StyleSample::Width(_) => {
                 path.move_to(at(2., 8.));
                 path.line_to(at(24., 8.));
@@ -84,22 +99,39 @@ fn style_sample(sample: StyleSample, ink: Hsla) -> impl IntoElement {
 }
 
 fn label(text: &'static str, theme: &Theme) -> Div {
-    div().flex_shrink_0().mt(px(8.)).mb(px(2.)).text_size(theme.text_xs.size).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(text)
+    div().flex_shrink_0().mt(px(4.)).text_size(theme.text_xs.size).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(text)
 }
 
-fn row() -> Div {
-    div().flex().flex_wrap().gap(px(4.))
+fn option_row(name: &'static str, choices: Div, theme: &Theme) -> Div {
+    div().flex_shrink_0().flex().items_center().justify_between().gap(px(4.))
+        .child(div().flex_1().text_size(theme.text_xs.size).text_color(theme.muted).child(name))
+        .child(choices.w(OPTION_WIDTH))
+}
+
+fn action_row() -> Div {
+    div().flex().items_center().justify_between()
+}
+
+fn divider(theme: &Theme) -> Div {
+    div().flex_shrink_0().my(px(4.)).h(px(1.)).bg(theme.line_subtle)
 }
 
 impl Board {
-    fn current(&self, key: &str) -> Value {
-        let font = matches!(key, "fontSize" | "fontFamily");
+    fn current_style(&self, key: &str) -> Value {
+        let targets_text = is_text_style(key);
         self.selection
             .iter()
-            .filter_map(|&i| if font && self.scene.elements.get(i)?["type"] != "text" { self.scene.elements.get(self.scene.bound_text(i)?) } else { self.scene.elements.get(i) })
+            .filter_map(|&index| {
+                let element = self.scene.elements.get(index)?;
+                if targets_text && element["type"] != "text" {
+                    self.scene.elements.get(self.scene.bound_text(index)?)
+                } else {
+                    Some(element)
+                }
+            })
             .find_map(|element| element.get(key).cloned())
             .or_else(|| self.style.get(key).cloned())
-            .unwrap_or(Value::Null)
+            .unwrap_or_else(|| if key == "textAlign" { json!("left") } else { Value::Null })
     }
 
     fn choices(&self, key: &'static str, options: &[(&'static str, Value)], theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -108,8 +140,8 @@ impl Board {
     }
 
     fn segments(&self, key: &'static str, options: &[(SegmentLabel, Value)], theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let current = self.current(key);
-        let mut track = kit::segmented_track(theme.hover).w_full();
+        let current = self.current_style(key);
+        let mut track = div().flex_shrink_0().flex().gap(px(2.)).w_full().rounded(theme.radius).bg(theme.hover).p(px(2.));
         for (index, (segment_label, value)) in options.iter().enumerate() {
             let is_selected = current.as_f64().zip(value.as_f64()).map_or(current == *value, |(a, b)| a == b);
             let (value, hover) = (value.clone(), theme.fg);
@@ -124,11 +156,11 @@ impl Board {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(theme.radius_sm)
                 .text_size(theme.text_xs.size)
                 .cursor_pointer()
                 .map(|segment| match is_selected {
-                    true => segment.bg(theme.active).text_color(theme.fg),
+                    true => segment.bg(theme.surface).shadow_sm().text_color(theme.fg),
                     false => segment.text_color(theme.muted).hover(move |style| style.text_color(hover)),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.set_style(key, value.clone(), cx)));
@@ -141,14 +173,14 @@ impl Board {
         track
     }
 
-    fn swatches(&self, key: &'static str, colors: [&'static str; 5], theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let current = self.current(key);
+    fn swatches(&self, key: &'static str, colors: &[&'static str], theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let current = self.current_style(key);
         let is_dark = theme.mode.is_dark();
         let hover_ring = theme.line_strong;
-        let mut line = div().flex_shrink_0().flex().items_center().gap(px(6.));
-        for (index, value) in colors.into_iter().enumerate() {
-            let is_selected = current.as_str() == Some(value);
-            let chip = div().size(SWATCH_SIZE).rounded(theme.radius_sm).flex().items_center().justify_center().border_1().border_color(theme.line);
+        let mut line = div().flex_shrink_0().flex().flex_wrap().justify_between().items_center().gap(px(2.));
+        for (index, &value) in colors.iter().enumerate() {
+            let is_selected = current.as_str().is_some_and(|color| color.eq_ignore_ascii_case(value));
+            let chip = div().size(SWATCH_SIZE).rounded_full().flex().items_center().justify_center().border_1().border_color(theme.line);
             let chip = match color(&paint(value, is_dark)) {
                 Some(shown) => chip.bg(shown),
                 None => chip.child(kit::icon("Ban", theme.icon.sm, theme.muted)),
@@ -156,12 +188,13 @@ impl Board {
             line = line.child(
                 kit::focusable_choice(div().id(SharedString::from(format!("wb-{key}-{index}"))), value, is_selected, theme)
                     .p(SWATCH_RING_GAP)
-                    .rounded(theme.radius)
+                    .rounded_full()
                     .bg(theme.surface)
                     .border_2()
                     .border_color(if is_selected { theme.accent } else { transparent_black() })
                     .cursor_pointer()
                     .when(!is_selected, |swatch| swatch.hover(move |style| style.border_color(hover_ring)))
+                    .tooltip(tooltip(value))
                     .child(chip)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_style(key, json!(value), cx))),
             );
@@ -172,90 +205,95 @@ impl Board {
     fn fill_controls(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let locale = self.locale.as_str();
         body
-            .child(label(pick(locale, "Fundo", "Background"), theme))
-            .child(self.swatches("backgroundColor", FILLS, theme, cx))
-            .child(label(pick(locale, "Preenchimento", "Fill"), theme))
-            .child(self.segments("fillStyle", &[
+            .child(label(pick(locale, "Fundo", "Background"), theme).mt_0())
+            .child(self.swatches("backgroundColor", &FILLS, theme, cx))
+            .child(option_row(pick(locale, "Padrão", "Pattern"), self.segments("fillStyle", &[
                 (SegmentLabel::Sample(StyleSample::Fill(0), pick(locale, "Hachura", "Hachure")), json!("hachure")),
                 (SegmentLabel::Sample(StyleSample::Fill(1), pick(locale, "Cruzado", "Cross-hatch")), json!("cross-hatch")),
                 (SegmentLabel::Sample(StyleSample::Fill(2), pick(locale, "Sólido", "Solid")), json!("solid")),
-            ], theme, cx))
+            ], theme, cx), theme))
     }
 
     fn stroke_controls(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let locale = self.locale.as_str();
-        body
-            .child(label(pick(locale, "Espessura", "Stroke width"), theme))
-            .child(self.segments("strokeWidth", &[
+        let body = body
+            .child(option_row(pick(locale, "Espessura", "Width"), self.segments("strokeWidth", &[
                 (SegmentLabel::Sample(StyleSample::Width(1.), pick(locale, "Fina", "Thin")), json!(1)),
                 (SegmentLabel::Sample(StyleSample::Width(2.), pick(locale, "Média", "Medium")), json!(2)),
                 (SegmentLabel::Sample(StyleSample::Width(4.), pick(locale, "Grossa", "Thick")), json!(4)),
-            ], theme, cx))
-            .child(label(pick(locale, "Estilo do traço", "Stroke style"), theme))
-            .child(self.segments(
-                "strokeStyle",
-                &[
-                    (SegmentLabel::Icon("StrokeSolid", pick(locale, "Contínuo", "Solid")), json!("solid")),
-                    (SegmentLabel::Icon("StrokeDashed", pick(locale, "Tracejado", "Dashed")), json!("dashed")),
-                    (SegmentLabel::Icon("StrokeDotted", pick(locale, "Pontilhado", "Dotted")), json!("dotted")),
-                ],
-                theme,
-                cx,
-            ))
-            .child(label(pick(locale, "Desenho à mão", "Sloppiness"), theme))
-            .child(self.segments("roughness", &[
-                (SegmentLabel::Sample(StyleSample::Roughness(0.), pick(locale, "Preciso", "Precise")), json!(0)),
-                (SegmentLabel::Sample(StyleSample::Roughness(1.3), pick(locale, "À mão", "Hand-drawn")), json!(1)),
-                (SegmentLabel::Sample(StyleSample::Roughness(2.8), pick(locale, "Esboço", "Sketch")), json!(2)),
-            ], theme, cx))
+            ], theme, cx), theme))
+            .child(option_row(pick(locale, "Linha", "Line"), self.segments("strokeStyle", &[
+                (SegmentLabel::Icon("StrokeSolid", pick(locale, "Contínuo", "Solid")), json!("solid")),
+                (SegmentLabel::Icon("StrokeDashed", pick(locale, "Tracejado", "Dashed")), json!("dashed")),
+                (SegmentLabel::Icon("StrokeDotted", pick(locale, "Pontilhado", "Dotted")), json!("dotted")),
+            ], theme, cx), theme));
+        if self.tool == Tool::Pen || !self.selection.is_empty() && self.selection.iter().all(|&index| self.scene.elements.get(index).is_some_and(|element| element["type"] == "freedraw")) {
+            return body;
+        }
+        body.child(option_row(pick(locale, "Desenho", "Drawing"), self.segments("roughness", &[
+            (SegmentLabel::Sample(StyleSample::Roughness(0.), pick(locale, "Preciso", "Precise")), json!(0)),
+            (SegmentLabel::Sample(StyleSample::Roughness(1.3), pick(locale, "À mão", "Hand-drawn")), json!(1)),
+            (SegmentLabel::Sample(StyleSample::Roughness(2.8), pick(locale, "Esboço", "Sketch")), json!(2)),
+        ], theme, cx), theme))
     }
 
-    fn text_style_controls(&self, mut body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let locale = self.locale.as_str();
-        body = body
-            .child(label(pick(locale, "Tamanho da fonte", "Font size"), theme))
-            .child(self.choices("fontSize", &[("S", json!(16)), ("M", json!(20)), ("L", json!(28)), ("XL", json!(36))], theme, cx))
-            .child(label(pick(locale, "Fonte", "Font family"), theme))
-            .child(self.choices("fontFamily", &[(pick(locale, "Mão", "Hand"), json!(5)), ("Normal", json!(6)), (pick(locale, "Código", "Code"), json!(8))], theme, cx));
-        body
+    fn opacity_control(&self, window: &mut Window, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let name = pick(&self.locale, "Opacidade", "Opacity");
+        let percent = self.current_style("opacity").as_f64().unwrap_or(100.).clamp(0., 100.) as f32;
+        if self.opacity_slider.read(cx).value().end() != percent {
+            self.opacity_slider.update(cx, |slider, cx| slider.set_value(percent, window, cx));
+        }
+        div().flex_shrink_0().flex().flex_col().gap(px(2.))
+            .child(div().flex().justify_between().items_center()
+                .child(label(name, theme))
+                .child(div().text_size(theme.text_xs.size).text_color(theme.fg).child(format!("{percent:.0}%"))))
+            .child(div().px(SLIDER_THUMB_INSET).child(Slider::new(&self.opacity_slider).accessibility_label(name).w_full()))
     }
 
-    fn arrangement_controls(&self, mut body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn text_style_controls(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let locale = self.locale.as_str();
-        let is_locked = self.selection.iter().all(|&i| self.scene.elements.get(i).is_some_and(locked));
-        let order = |id: &'static str, glyph: &'static str, name: &'static str, order: Order, cx: &mut Context<Self>| {
-            tool(id, glyph, name, false, true, theme).on_click(cx.listener(move |this, _, _, cx| this.reorder(order, cx)))
-        };
-        body = body
-            .child(label(pick(locale, "Camadas", "Layers"), theme))
-            .child(
-                row()
-                    .child(order("wb-back", "ArrowDownToLine", pick(locale, "Enviar para trás (Ctrl+Shift+[)", "Send to back (Ctrl+Shift+[)"), Order::Back, cx))
-                    .child(order("wb-backward", "ArrowDown", pick(locale, "Recuar (Ctrl+[)", "Send backward (Ctrl+[)"), Order::Backward, cx))
-                    .child(order("wb-forward", "ArrowUp", pick(locale, "Avançar (Ctrl+])", "Bring forward (Ctrl+])"), Order::Forward, cx))
-                    .child(order("wb-front", "ArrowUpToLine", pick(locale, "Trazer para frente (Ctrl+Shift+])", "Bring to front (Ctrl+Shift+])"), Order::Front, cx)),
-            )
-            .child(label(pick(locale, "Ações", "Actions"), theme))
-            .child(
-                row()
-                    .child(
-                        tool("wb-duplicate", "Copy", pick(locale, "Duplicar (Ctrl+D)", "Duplicate (Ctrl+D)"), false, true, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.duplicate(cx))),
-                    )
-                    .child(
-                        tool("wb-lock", "Lock", pick(locale, "Travar (Ctrl+Shift+L)", "Lock (Ctrl+Shift+L)"), is_locked, true, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_lock(cx))),
-                    )
-                    .child(
-                        tool("wb-remove", "Trash2", pick(locale, "Excluir (Delete)", "Delete (Delete)"), false, !is_locked, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
-                    ),
-            );
-        body
+        let sizes = self.choices("fontSize", &[("S", json!(16)), ("M", json!(20)), ("L", json!(28)), ("XL", json!(36))], theme, cx);
+        let families = self.choices("fontFamily", &[
+            (pick(locale, "Mão", "Hand"), json!(5)),
+            ("Normal", json!(6)),
+            (pick(locale, "Código", "Code"), json!(8)),
+        ], theme, cx);
+        body.child(option_row(pick(locale, "Tamanho", "Size"), sizes, theme))
+            .child(families.id("wb-font-family").role(Role::Group).aria_label(pick(locale, "Fonte", "Font family")))
+            .child(option_row(pick(locale, "Alinhar", "Align"), self.segments("textAlign", &[
+                (SegmentLabel::Sample(StyleSample::Alignment(0.), pick(locale, "À esquerda", "Align left")), json!("left")),
+                (SegmentLabel::Sample(StyleSample::Alignment(0.5), pick(locale, "Centralizar", "Center")), json!("center")),
+                (SegmentLabel::Sample(StyleSample::Alignment(1.), pick(locale, "À direita", "Align right")), json!("right")),
+            ], theme, cx), theme))
+    }
+
+    fn arrangement_controls(&self, body: Stateful<Div>, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let locale = self.locale.as_str();
+        let is_locked = self.selection.iter().all(|&index| self.scene.elements.get(index).is_some_and(locked));
+        let mut layers = action_row();
+        for (button_id, glyph, name, order) in [
+            ("wb-back", "ArrowDownToLine", pick(locale, "Enviar para trás (Ctrl+Shift+[)", "Send to back (Ctrl+Shift+[)"), Order::Back),
+            ("wb-backward", "ArrowDown", pick(locale, "Recuar (Ctrl+[)", "Send backward (Ctrl+[)"), Order::Backward),
+            ("wb-forward", "ArrowUp", pick(locale, "Avançar (Ctrl+])", "Bring forward (Ctrl+])"), Order::Forward),
+            ("wb-front", "ArrowUpToLine", pick(locale, "Trazer para frente (Ctrl+Shift+])", "Bring to front (Ctrl+Shift+])"), Order::Front),
+        ] {
+            layers = layers.child(tool(button_id, glyph, name, false, true, theme)
+                .on_click(cx.listener(move |board, _, _, cx| board.reorder(order, cx))));
+        }
+        let actions = action_row()
+            .child(tool("wb-duplicate", "Copy", pick(locale, "Duplicar (Ctrl+D)", "Duplicate (Ctrl+D)"), false, true, theme)
+                .on_click(cx.listener(|board, _, _, cx| board.duplicate(cx))))
+            .child(tool("wb-lock", "Lock", pick(locale, "Travar (Ctrl+Shift+L)", "Lock (Ctrl+Shift+L)"), is_locked, true, theme)
+                .on_click(cx.listener(|board, _, _, cx| board.toggle_lock(cx))))
+            .child(tool("wb-remove", "Trash2", pick(locale, "Excluir (Delete)", "Delete (Delete)"), false, !is_locked, theme)
+                .on_click(cx.listener(|board, _, _, cx| board.delete(cx))));
+        body.child(divider(theme))
+            .child(option_row(pick(locale, "Camadas", "Layers"), layers, theme))
+            .child(option_row(pick(locale, "Ações", "Actions"), actions, theme))
     }
 
     fn has_compact_style(&self) -> bool {
-        self.bounds.size.height < self.style_top() + PANEL_BOTTOM + MIN_STYLE_HEIGHT
+        self.bounds.size.width < PANEL_WIDTH + MIN_CANVAS_WIDTH || self.bounds.size.height < self.style_top() + PANEL_BOTTOM + MIN_STYLE_HEIGHT
     }
 
     fn style_top(&self) -> Pixels {
@@ -297,6 +335,7 @@ impl Board {
             .pb(if self.is_style_collapsed() { COLLAPSED_CARD_PADDING } else { CARD_PADDING })
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(self.style_header(theme, cx))
+            .when(!self.is_style_collapsed(), |card| card.child(div().flex_shrink_0().h(px(1.)).bg(theme.line_subtle)))
     }
 
     fn place_style_card(&self, card: Stateful<Div>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -317,8 +356,8 @@ impl Board {
             .w(width).flex().flex_col().items_start().child(card.w_full().max_h_full()).into_any_element()
     }
 
-    pub(super) fn properties(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.ai_activity || self.selection.is_empty() && matches!(self.tool, Tool::Select | Tool::Hand | Tool::Eraser) {
+    pub(super) fn properties(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_read_only() || self.ai_activity || self.selection.is_empty() && matches!(self.tool, Tool::Select | Tool::Hand | Tool::Eraser) {
             return None;
         }
         let theme = Theme::global(cx).clone();
@@ -333,7 +372,8 @@ impl Board {
         let mut body = div().id("wb-properties-body").flex().flex_col().min_h_0().gap(px(4.))
             .overflow_y_scroll().on_scroll(|_, _, cx| cx.stop_propagation());
         body = body.child(label(pick(locale, "Traço", "Stroke"), &theme))
-            .child(self.swatches("strokeColor", STROKES, &theme, cx));
+            .child(self.swatches("strokeColor", &STROKES, &theme, cx));
+        body = body.child(self.opacity_control(window, &theme, cx)).child(divider(&theme));
         if has_fill {
             body = self.fill_controls(body, &theme, cx);
         }
@@ -343,9 +383,6 @@ impl Board {
         if has_text {
             body = self.text_style_controls(body, &theme, cx);
         }
-        body = body
-            .child(label(pick(locale, "Opacidade", "Opacity"), &theme))
-            .child(self.choices("opacity", &[("25", json!(25)), ("50", json!(50)), ("75", json!(75)), ("100", json!(100))], &theme, cx));
         if !self.selection.is_empty() {
             body = self.arrangement_controls(body, &theme, cx);
         }

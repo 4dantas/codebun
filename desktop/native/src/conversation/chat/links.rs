@@ -332,6 +332,7 @@ mod tests {
                 role: "activity".into(),
                 text: serde_json::json!({"title": "t", "state": "done", "kind": kind, "target": target}).to_string(),
                 engine: None,
+                mentions: Vec::new(),
                 sender: None,
                 recorded_at: String::new(),
             })

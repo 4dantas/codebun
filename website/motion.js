@@ -4,7 +4,6 @@
   const WORK_SECONDS = 1.8;
   const COPIED_SECONDS = 1.6;
   const MARQUEE_COPIES = 2;
-  const SCROLL_BEFORE_NAVBAR_FILLS = 24;
   const PULSE_LENGTH = 0.14;
   const allowsMotion = window.gsap && matchMedia("(prefers-reduced-motion: no-preference)").matches;
   const scene = document.querySelector(".hero-scene");
@@ -21,13 +20,6 @@
         marquee.append(twin);
       }
     }
-  }
-
-  function fillNavbarOnScroll() {
-    const navbar = document.querySelector(".navbar");
-    const markScroll = () => navbar.classList.toggle("is-scrolled", scrollY > SCROLL_BEFORE_NAVBAR_FILLS);
-    addEventListener("scroll", markScroll, { passive: true });
-    markScroll();
   }
 
   function pathToCard(card, sceneWidth, sceneHeight) {
@@ -97,7 +89,7 @@
     const restingLabel = copyButton.getAttribute("aria-label");
     const markCopied = (isCopied) => {
       copyButton.classList.toggle("is-copied", isCopied);
-      copyButton.setAttribute("aria-label", isCopied ? "Copied" : restingLabel);
+      copyButton.setAttribute("aria-label", isCopied ? copyButton.dataset.copied : restingLabel);
     };
     copyButton.addEventListener("click", async () => {
       const command = copyButton.previousElementSibling.textContent.replace(/^\$ /, "");
@@ -116,7 +108,7 @@
   function setStatus(card, state, elapsedSeconds = 0) {
     const status = card.querySelector(".status");
     status.dataset.state = state;
-    status.textContent = state === "queued" ? "queued" : formatElapsed(elapsedSeconds);
+    status.textContent = state === "queued" ? scene.dataset.queued : formatElapsed(elapsedSeconds);
   }
 
   function showFinalStatuses() {
@@ -174,7 +166,6 @@
   }
 
   fillMarquees();
-  fillNavbarOnScroll();
   createLinks();
   enableTabs();
   enableCopyButton();

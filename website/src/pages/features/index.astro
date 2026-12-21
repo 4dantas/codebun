@@ -1,0 +1,41 @@
+---
+import Site from "../../layouts/Site.astro";
+import { site } from "../../locales/en/site";
+import { features } from "../../locales/en/features";
+import "../../catalog.css";
+---
+<Site title={site.navigation[1] + " · CodeBun"} description={site.catalogIntro}>
+  <div class="wrap catalog">
+    <header class="catalog-intro">
+      <div>
+        <h1>{site.catalogTitle}</h1>
+        <p>{site.catalogIntro}</p>
+        <a class="button primary" href={site.home + "features/orchestration/"}>{features[0].name} →</a>
+      </div>
+      <div class="catalog-art" aria-hidden="true">
+        <img src="/assets/mascot-poster.webp" alt="" />
+        {["openai", "claude", "cursor", "antigravity"].map(provider =>
+          <span><img src={`/assets/${provider}.svg`} width="34" height="34" alt="" /></span>
+        )}
+      </div>
+    </header>
+    <nav class="jump" aria-label={site.navigation[1]}>
+      {site.groups.map((group, index) => <a href={"#group-" + index}>{group}</a>)}
+    </nav>
+    {site.groups.map((group, index) =>
+      <section id={"group-" + index} class="collection">
+        <h2>{group}</h2>
+        <div class="feature-links">
+          {features.filter(feature => feature.group === index).map(feature =>
+            <a href={site.home + "features/" + feature.slug + "/"}>
+              <svg class="icon" aria-hidden="true"><use href={"#icon-" + feature.icon}/></svg>
+              <h3>{feature.name}</h3>
+              <p>{feature.description}</p>
+              <span aria-hidden="true">↗</span>
+            </a>
+          )}
+        </div>
+      </section>
+    )}
+  </div>
+</Site>

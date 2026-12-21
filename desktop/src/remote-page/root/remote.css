@@ -135,7 +135,9 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    height: 100dvh;
+    height: var(--viewport-height, 100dvh);
+    position: relative;
+    top: var(--viewport-top, 0);
     max-width: 44rem;
     margin-inline: auto;
     background: var(--color-app);
@@ -287,10 +289,6 @@
     color: var(--color-muted);
     overflow-wrap: anywhere;
     white-space: pre-wrap;
-  }
-  .remote-table-scroll {
-    max-width: 100%;
-    overflow-x: auto;
   }
   .remote-rich table {
     border-collapse: collapse;
@@ -462,7 +460,7 @@
   .remote-client .remote-field > .textarea {
     width: 100%;
     min-height: var(--touch-target);
-    max-height: 30dvh;
+    max-height: max(var(--touch-target), calc(var(--viewport-height, 100dvh) * 0.3));
     padding: calc(var(--spacing) * 2);
     border: 0;
     background: transparent;
@@ -483,18 +481,16 @@
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
-    padding-right: calc(var(--spacing) * 4);
-    -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - var(--icon-lg)), transparent);
-    mask-image: linear-gradient(to right, currentColor calc(100% - var(--icon-lg)), transparent);
   }
   .remote-chips::-webkit-scrollbar {
     display: none;
   }
   .remote-client .remote-chips .button {
     flex-shrink: 0;
-    max-width: 11rem;
+    max-width: 14rem;
     gap: calc(var(--spacing) * 1.5);
-    padding-inline: calc(var(--spacing) * 3);
+    padding-inline: calc(var(--spacing) * 2);
+    background: transparent;
   }
   .remote-model {
     flex-shrink: 0;

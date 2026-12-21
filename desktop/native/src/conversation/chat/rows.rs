@@ -1,9 +1,12 @@
+mod execution;
+
 use crate::design::glyph::{Glyph, mcp_server_glyph};
 use crate::design::art::engine_mark;
 use crate::design::kit;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,9 +25,11 @@ use crate::design::theme::Theme;
 use super::blocks::{self, Block, BlockBody, ItemKind, ToolKind, ToolState, TrailItem};
 use super::markdown::{MarkdownView, Reparsed};
 use super::port;
+use super::typed;
 
 #[derive(Clone, Debug)]
 pub struct BlockProps {
+    pub is_persisted: bool,
     pub block: Block,
     pub head: bool,
     pub current: bool,
@@ -32,7 +37,7 @@ pub struct BlockProps {
     pub next_at: Option<String>,
     pub gap: f32,
     pub first: bool,
-    pub loader: bool,
+    pub pending_status: Option<&'static str>,
     pub locale: &'static str,
     pub engine: Option<String>,
     pub review: Option<i64>,
@@ -43,7 +48,8 @@ pub fn same_block(left: &Block, right: &Block) -> bool {
         && left.head == right.head
         && match (&left.body, &right.body) {
             (BlockBody::Row(old_row), BlockBody::Row(new_row)) => Arc::ptr_eq(old_row, new_row),
-            (BlockBody::Steps(old), BlockBody::Steps(new)) => {
+            (BlockBody::Steps(old), BlockBody::Steps(new))
+            | (BlockBody::Retries(old), BlockBody::Retries(new)) => {
                 old.len() == new.len() && old.iter().zip(new).all(|(old_row, new_row)| Arc::ptr_eq(old_row, new_row))
             }
             _ => false,
@@ -67,18 +73,20 @@ impl BlockProps {
             && a.actor_id == b.actor_id
             && a.role == b.role
             && a.engine == b.engine
+            && a.mentions == b.mentions
             && a.sender == b.sender
             && a.recorded_at == b.recorded_at
     }
 
     fn same_place(&self, other: &Self) -> bool {
-        self.head == other.head
+        self.is_persisted == other.is_persisted
+            && self.head == other.head
             && self.current == other.current
             && self.writing == other.writing
             && self.next_at == other.next_at
             && self.gap == other.gap
             && self.first == other.first
-            && self.loader == other.loader
+            && self.pending_status == other.pending_status
             && self.locale == other.locale
             && self.engine == other.engine
             && self.review == other.review
@@ -157,7 +165,14 @@ impl BlockView {
     pub fn set_found(&mut self, found: bool, cx: &mut Context<Self>) {
         if self.is_search_match != found {
             self.is_search_match = found;
-            cx.notify();
+            if matches!(self.props.block.body, BlockBody::Retries(_)) {
+                if found && self.open == Some(false) {
+                    self.open = None;
+                }
+                self.changed(cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
@@ -176,7 +191,7 @@ impl BlockView {
                 let live = self.live(row);
                 match (self.message_text(row), &self.markdown) {
                     (Some(text), Some(markdown)) => markdown.update(cx, |view, cx| {
-                        view.set_text(text, cx);
+                        view.set_text(&text, cx);
                         view.set_writing(live, cx);
                     }),
                     (Some(_), None) => {}
@@ -191,8 +206,13 @@ impl BlockView {
                 self.items = blocks::trail_items(rows, props.next_at.as_deref(), props.current, props.writing);
                 self.markdown = None;
             }
+            BlockBody::Retries(_) => {
+                self.items.clear();
+                self.markdown = None;
+                self._reparsed = None;
+            }
         }
-        let spinning = self.items.iter().any(|item| item.state == ToolState::Running);
+        let spinning = props.pending_status.is_some() || self.items.iter().any(|item| item.state == ToolState::Running);
         match (spinning, self.ticker.is_some()) {
             (true, false) => {
                 self.ticker = Some(cx.spawn(async move |this, cx| {
@@ -214,16 +234,17 @@ impl BlockView {
     }
 
     fn live(&self, row: &Message) -> bool {
-        row.role == "assistant"
-            && self.props.writing
-            && port::sender_field(row, "id").is_none_or(|id| id == row.actor_id)
+        self.props.writing && is_own_reply(row)
     }
 
-    fn message_text<'a>(&self, row: &'a Message) -> Option<&'a str> {
+    fn message_text<'a>(&self, row: &'a Message) -> Option<Cow<'a, str>> {
         match message_kind(row) {
-            Kind::User => Some(crate::conversation::agent::context::split_references(&row.text).0),
-            Kind::Agent if self.live(row) => Some(row.text.trim_start()),
-            Kind::Agent => Some(row.text.trim()),
+            Kind::User => {
+                let typed = crate::conversation::agent::context::split_references(&row.text).0;
+                Some(typed::literal_markdown(typed).into())
+            }
+            Kind::Agent if self.live(row) => Some(row.text.trim_start().into()),
+            Kind::Agent => Some(row.text.trim().into()),
             Kind::Log => None,
         }
     }
@@ -240,7 +261,7 @@ impl BlockView {
         };
         let live = self.live(row);
         let markdown = cx.new(|cx| {
-            let mut view = MarkdownView::new(text, cx).with_model(&self.model);
+            let mut view = MarkdownView::new(&text, cx).with_model(&self.model);
             view.set_writing(live, cx);
             view
         });
@@ -257,8 +278,29 @@ impl BlockView {
     }
 }
 
-fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, theme: &Theme) -> Div {
+fn mention_badge(index: usize, mention: &crate::host::store::SentMention, theme: &Theme) -> Stateful<Div> {
+    let glyph = match mention.machine_kind {
+        Some(_) => "Server",
+        None if mention.text.starts_with("Terminal output:") => "Terminal",
+        None if mention.text.starts_with("Conversation:") => "MessageSquare",
+        None if mention.text.starts_with("Working tree changes") || mention.text.starts_with("Branch ") => "GitBranch",
+        None => "FileText",
+    };
+    div().id(("sent-mention", index))
+        .tooltip(crate::design::key_badge::plain_tooltip(mention.name.clone()))
+        .flex().items_center().min_w_0().max_w_full().gap(px(6.))
+        .px(px(8.)).py(px(4.)).rounded(theme.radius_md).bg(theme.hover)
+        .text_size(theme.text_sm.size).text_color(theme.fg)
+        .child(kit::icon(glyph, theme.icon.xs, theme.info))
+        .child(div().min_w_0().truncate().child(mention.name.clone()))
+        .when_some(mention.machine_kind.as_ref(), |badge, kind| {
+            badge.child(div().flex_none().text_color(theme.muted).text_size(theme.text_xs.size).child(kind.to_uppercase()))
+        })
+}
+
+fn attached(model: &Entity<Model>, row: &Message, files: &[String], above_text: bool, theme: &Theme) -> Div {
     use crate::conversation::agent::context::{basename, is_image};
+    let id = row.id;
     let items = files.iter().enumerate().map(|(index, path)| {
         let open = {
             let (model, path) = (model.clone(), path.clone());
@@ -282,6 +324,8 @@ fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, 
                 .child(img(std::path::PathBuf::from(path)).size_full().object_fit(ObjectFit::ScaleDown))
         } else {
             item.flex()
+                .min_w_0()
+                .max_w_full()
                 .items_center()
                 .gap(px(6.))
                 .px(px(8.))
@@ -291,11 +335,13 @@ fn attached(model: &Entity<Model>, id: i64, files: &[String], above_text: bool, 
                 .text_size(theme.text_sm.size)
                 .text_color(theme.muted)
                 .child(kit::icon("File", theme.icon.xs, theme.muted))
-                .child(basename(path).to_owned())
+                .child(div().min_w_0().truncate().child(basename(path).to_owned()))
         };
         crate::conversation::media::Media::new(model, path).with_menu(attachment)
     });
-    div().flex().flex_wrap().items_start().gap(px(6.)).when(above_text, |this| this.mb(px(8.))).children(items)
+    div().flex().flex_wrap().items_start().gap(px(6.)).when(above_text, |this| this.mb(px(8.)))
+        .children(row.mentions.iter().enumerate().map(|(index, mention)| mention_badge(index, mention, theme)))
+        .children(items)
 }
 
 fn sources(model: &Entity<Model>, row: &Message, locale: &str, theme: &Theme, cx: &App) -> Option<Div> {
@@ -307,9 +353,11 @@ fn sources(model: &Entity<Model>, row: &Message, locale: &str, theme: &Theme, cx
         (1, "pt") => "1 fonte".to_owned(),
         (1, "es") => "1 fuente".to_owned(),
         (1, "fr") => "1 source".to_owned(),
+        (1, "de") => "1 Quelle".to_owned(),
         (n, "pt") => format!("{n} fontes"),
         (n, "es") => format!("{n} fuentes"),
         (n, "fr") => format!("{n} sources"),
+        (count, "de") => format!("{count} Quellen"),
         (1, _) => "1 source".to_owned(),
         (n, _) => format!("{n} sources"),
     };
@@ -375,9 +423,37 @@ fn spinner(spin: u8, size: Pixels, color: Hsla) -> Glyph {
         .with_transformation(Transformation::rotate(radians(spin as f32 * std::f32::consts::TAU / 12.)))
 }
 
-fn loader(theme: &Theme) -> Div {
-    let dot = || div().size(px(4.)).rounded_full().bg(theme.subtle);
-    div().h(px(20.)).flex().items_center().gap(px(3.)).child(dot()).child(dot()).child(dot())
+fn is_own_reply(row: &Message) -> bool {
+    row.role == "assistant" && port::sender_field(row, "id").is_none_or(|id| id == row.actor_id)
+}
+
+pub(super) fn pending_status(block: &Block, is_starting: bool, is_writing: bool, locale: &str) -> Option<&'static str> {
+    if is_starting {
+        return Some(pick(locale, "Preparando o agente…", "Preparing the agent…"));
+    }
+    match &block.body {
+        BlockBody::Row(row) if is_writing && is_own_reply(row) && row.text.trim().is_empty() => {
+            Some(pick(locale, "Preparando a resposta…", "Preparing the response…"))
+        }
+        _ => None,
+    }
+}
+
+fn render_pending_status(label: &'static str, spin: u8, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id("chat-pending")
+        .role(Role::Status)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_h(theme.control.xs)
+        .text_size(theme.text_sm.size)
+        .line_height(theme.text_sm.line)
+        .text_color(theme.muted)
+        .font_weight(FontWeight::MEDIUM)
+        .child(spinner(spin, theme.icon.sm, theme.accent))
+        .child(label)
 }
 
 fn chevron(open: bool, theme: &Theme) -> Glyph {
@@ -394,9 +470,10 @@ impl Render for BlockView {
             BlockBody::Row(row) => match message_kind(row) {
                 Kind::User => self.user_row(row, &props, &theme, cx),
                 Kind::Agent => self.agent_row(row, &props, &theme, cx),
-                Kind::Log => log_row(row, &props, &theme),
+                Kind::Log => self.execution_notice(row, &theme, cx).unwrap_or_else(|| log_row(row, &props, &theme)),
             },
             BlockBody::Steps(rows) => self.trail(rows, &props, &theme, cx),
+            BlockBody::Retries(notices) => self.retry_group(notices, &theme, cx),
         };
         let (height, moving) = (self.height.clone(), self.animating() || self.writing());
         let measure = move |bounds: Vec<Bounds<Pixels>>, window: &mut Window, _: &mut App| {
@@ -416,7 +493,10 @@ impl Render for BlockView {
             .text_size(theme.text_md.size)
             .line_height(theme.text_md.line)
             .child(body)
-            .when(props.loader, |this| this.child(div().mt(px(12.)).px(px(4.)).child(loader(&theme))));
+            .when_some(props.pending_status, |this, label| {
+                this.child(render_pending_status(label, self.spinner_step, &theme)
+                    .when(!props.writing, |status| status.mt(px(12.)).px(px(4.))))
+            });
         div().w_full().child(row).on_children_prepainted(measure)
     }
 }
@@ -446,7 +526,9 @@ impl BlockView {
             .bg(theme.surface)
             .px(px(16.))
             .py(px(10.))
-            .when(!files.is_empty(), |this| this.child(attached(&self.model, row.id, &files, !text.is_empty(), theme)))
+            .when(!files.is_empty() || !row.mentions.is_empty(), |this| {
+                this.child(attached(&self.model, row, &files, !text.is_empty(), theme))
+            })
             .when(!text.is_empty(), |this| {
                 this.child(
                     div()
@@ -464,7 +546,9 @@ impl BlockView {
             .gap(px(2.))
             .child(bubble)
             .child(div().flex().items_center().gap(px(8.))
-                .child(crate::conversation::agent::actions::bar(&self.model, row, props.locale, None, self.markdown.as_ref(), cx))
+                .when(props.is_persisted, |bar| {
+                    bar.child(crate::conversation::agent::actions::bar(&self.model, row, props.locale, None, self.markdown.as_ref(), cx))
+                })
                 .child(time(&row.recorded_at, props.locale, theme)))
             .into_any_element()
     }
@@ -496,8 +580,7 @@ impl BlockView {
         div()
             .when(props.head, |this| this.child(speaker(row, props, theme)))
             .when(some, |this| this.children(self.markdown.clone()))
-            .when(!some && live, |this| this.child(loader(theme)))
-            .when(some && !live, |this| {
+            .when(some && !live && props.is_persisted, |this| {
                 this.children(sources(&self.model, row, props.locale, theme, cx)).child(
                     div()
                         .flex()
@@ -542,8 +625,40 @@ impl BlockView {
             trail = trail.child(self.steps(&items, has_summary, props, theme, cx));
         } else if !pinned.is_empty() && (!props.writing || pinned.iter().any(|item| item.state == ToolState::Failed)) {
             trail = trail.child(self.steps(&pinned, true, props, theme, cx));
+        } else if self.open.is_none() {
+            let live: Vec<_> = pinned.into_iter().filter(has_live_output).collect();
+            if !live.is_empty() {
+                trail = trail.child(self.steps(&live, true, props, theme, cx));
+            }
         }
         div().children(head).child(trail).into_any_element()
+    }
+
+    fn retry_group(&self, notices: &[Arc<Message>], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let latest = notices.last().unwrap();
+        let props = &self.props;
+        let is_open = self.open.unwrap_or(self.is_search_match);
+        let summary = blocks::retry_summary(latest, props.writing, props.locale);
+        let toggle = kit::focusable_choice(div().id("retries"), summary.clone(), is_open, theme)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(theme.control.xs)
+            .text_size(theme.text_sm.size)
+            .text_color(theme.subtle)
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme.fg))
+            .child(kit::icon("RefreshCw", theme.icon.xs, theme.subtle))
+            .child(div().min_w_0().truncate().child(summary))
+            .child(chevron(is_open, theme))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open = Some(!is_open);
+                this.changed(cx);
+            }));
+        div()
+            .child(toggle)
+            .when(is_open, |group| group.children(notices.iter().map(|row| log_row(row, props, theme))))
+            .into_any_element()
     }
 
     fn render_trail_toggle(&self, summary: Div, is_open: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -624,6 +739,7 @@ impl BlockView {
             (ItemKind::Tool(_), Some(step)) => self.render_tool_step(item, step, duration, props.locale, theme),
         };
         let mark = self.render_step_status(state, theme);
+        let mark = crate::conversation::motion::reveal(div().child(mark), SharedString::from(format!("step-{id}-{state:?}")), cx);
         let open_now = body.is_some();
         let line = if toggles {
             let label = pick(props.locale, "Mostrar ou ocultar detalhes", "Show or hide details");
@@ -727,7 +843,7 @@ impl BlockView {
         let state = item.state;
         let failed = state == ToolState::Failed;
         let detail = step.detail.clone().filter(|detail| !detail.is_empty());
-        let open = detail.is_some() && self.steps_open.get(&id).copied().unwrap_or(failed);
+        let open = detail.is_some() && self.steps_open.get(&id).copied().unwrap_or(failed || state == ToolState::Running);
         let line = step_line(id, theme).w_full()
             .font_family(theme.mono.clone())
             .child(kit::icon(step_icon(step), theme.icon.sm, theme.subtle))
@@ -927,6 +1043,11 @@ fn reasoning_text(text: String, compact: bool, theme: &Theme) -> Div {
         .line_height(theme.text_sm.line)
         .text_color(theme.muted)
         .child(text)
+}
+
+fn has_live_output(item: &TrailItem) -> bool {
+    item.state == ToolState::Running
+        && item.step.as_ref().and_then(|step| step.detail.as_deref()).is_some_and(|text| !text.is_empty())
 }
 
 fn is_pinned(item: &TrailItem) -> bool {

@@ -6,8 +6,19 @@ export interface Change {
   index: string;
   worktree: string;
   conflict: boolean;
+  kind?: "nestedRepository" | "submodule";
+  hasSubmoduleCommitChange?: boolean;
 }
+export type Operation = "merge" | "rebase" | "cherry-pick" | "revert";
+export interface Tracking {
+  ahead: number;
+  behind: number;
+}
+export interface MutationWarning { warning: string }
 export interface Status {
+  operation?: Operation;
+  tracking?: Tracking;
+  canPublish: boolean;
   root: string;
   branch: string;
   head?: string;
@@ -25,6 +36,7 @@ export interface AiSession {
 export interface Patch {
   patch: string;
   hunks: string[];
+  isTooLarge?: boolean;
 }
 export interface Branch {
   name: string;
@@ -78,7 +90,12 @@ export interface Requests {
   gitBlameLine: { input: { file: string; head: string; line: number }; output: LineBlame | null };
   repositoryMention: { input: { kind: Parameters<RepositoryMention>[1] }; output: string };
   repositories: { input: void; output: Repository[] };
-  status: { input: void; output: Status };
+  status: { input: void; output: Status | null };
+  init: { input: void; output: string };
+  operation: {
+    input: { operation: Operation; action: "continue" | "abort"; confirmed?: boolean };
+    output: string;
+  };
   manage: {
     input: { action: AiAction; root: string; rootId: string; prompt?: string };
     output: AiSession;
@@ -89,21 +106,27 @@ export interface Requests {
     output: { message: string };
   };
   diff: { input: { path: string; staged: boolean }; output: Patch };
+  prepareStage: { input: { path: string }; output: boolean };
+  prepareDiscard: {
+    input: { path: string };
+    output: { expected: string; isUntracked: boolean };
+  };
   change: {
     input: {
       path: string;
       action: "stage" | "unstage" | "discard";
       expected?: string;
+      permanent?: boolean;
       confirmed?: boolean;
     };
-    output: void;
+    output: void | { needsPermanentConfirmation: true };
   };
   hunk: {
     input: { path: string; staged: boolean; index: number; expected: string };
     output: void;
   };
   commit: {
-    input: { message: string; amend: boolean; confirmed?: boolean };
+    input: { message: string; amend: boolean; amendedHead?: string; confirmed?: boolean };
     output: void;
   };
   branches: { input: void; output: Branch[] };
@@ -111,6 +134,7 @@ export interface Requests {
   branch: {
     input: {
       action: "create" | "switch" | "compare" | "delete";
+      force?: boolean;
       name: string;
       confirmed?: boolean;
     };
@@ -124,6 +148,7 @@ export interface Requests {
   history: { input: { path?: string }; output: Commit[] };
   show: { input: { hash: string; path?: string }; output: string };
   blame: { input: { path: string }; output: string };
+  headMessage: { input: void; output: string };
   stashes: { input: void; output: Stash[] };
   stash: {
     input: {
@@ -132,9 +157,12 @@ export interface Requests {
       message?: string;
       confirmed?: boolean;
     };
-    output: string;
+    output: string | MutationWarning;
   };
-  remote: { input: { action: "pull" | "push" | "fetch" }; output: string };
+  remote: {
+    input: { action: "pull" | "push" | "publish" | "fetch" | "merge" | "rebase" };
+    output: string | MutationWarning;
+  };
   prs: { input: void; output: PullRequest[] };
   checks: { input: { number: number }; output: Check[] };
   createPr: {

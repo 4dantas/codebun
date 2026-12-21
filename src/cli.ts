@@ -17,7 +17,7 @@ export function invocation() {
 const usage = () => `CodeBun ${VERSION}
 
 ${t("cli.usage")}: cb doctor [--json]
-     cb login <codex|claude|antigravity|cursor>
+     cb login <codex|claude|antigravity|cursor|opencode>
 
 ${t("cli.desktop")}`;
 async function main() {

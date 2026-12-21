@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { basename, join } from "node:path";
 import { matchInList, resolveWorkspaceFilePath } from "../src/host/workspace/file-resolve";
 
 const createdDirs: string[] = [];
@@ -213,7 +214,7 @@ describe("resolveWorkspaceFilePath", () => {
       }),
     ).toEqual({ path: deepFile, directory: false });
 
-    const rootName = root.split("/").pop()!;
+    const rootName = basename(root);
     expect(
       await resolveWorkspaceFilePath({
         path: `${rootName}/a/b/c/d/e/f/g/deep-target.ts`,
@@ -230,7 +231,7 @@ describe("resolveWorkspaceFilePath", () => {
 
     expect(
       await resolveWorkspaceFilePath({
-        path: `file://${deepFile}`,
+        path: pathToFileURL(deepFile).href,
         folders,
       }),
     ).toEqual({ path: deepFile, directory: false });

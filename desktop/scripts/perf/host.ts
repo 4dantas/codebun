@@ -95,7 +95,6 @@ const host = new Host({
   window: () => {},
   openExternal: () => {},
   newWindow: () => {},
-  zoom: () => {},
   statePath,
   native,
   workspace,

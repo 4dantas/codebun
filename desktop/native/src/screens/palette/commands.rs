@@ -2,10 +2,11 @@ use gpui_kit::SharedString;
 use serde_json::{Value, json};
 
 use super::files::{Found, file_query};
-use super::fuzzy::{Query, Scope, parse};
+use super::fuzzy::{Query, Scope, read_query};
 use crate::design::fuzzy::{closeness, fold, rank};
 use crate::design::format::{basename, dirname};
 use crate::design::i18n::pick;
+use crate::screens::files::EditorCommand;
 use crate::screens::settings::ZoomStep;
 use crate::screens::terminal::PanelCommand;
 use crate::screens::terminal::projects::ProjectCommands;
@@ -35,14 +36,14 @@ pub enum RowAction {
     Reload,
     Open(String, Option<u32>),
     Files,
-    Editor { rename: bool },
-    CallHierarchy,
+    Editor(EditorCommand),
     OpenAgents,
     Whiteboard,
     RoundChanges,
     PickFiles,
     Recent(bool),
     McpServers,
+    OpenExecution,
     Panel(&'static str),
     Terminals(PanelCommand),
     ShowRecent,
@@ -134,7 +135,7 @@ fn paired_theme(active: &str) -> &'static str {
 }
 
 pub(crate) fn theme_toggle(store: &Store) -> Value {
-    let scope = if store.snapshot["themes"]["workspace"].is_string() { "workspace" } else { "global" };
+    let scope = if store.snapshot["themes"]["space"].is_string() { "space" } else { "global" };
     json!({ "id": paired_theme(store.active_theme().unwrap_or("codebun")), "scope": scope })
 }
 
@@ -152,7 +153,7 @@ fn recent_commands(store: &Store, recent: &[String]) -> Vec<Command> {
                 icon,
                 recent.name,
                 pick(locale, "Abrir recente", "Open recent"),
-                "open recent abrir recente workspace projeto project",
+                &format!("open recent abrir recente workspace projeto project {}", recent.path),
                 RowAction::Call("workspaceOpen", json!({ "path": recent.path })),
             );
             row.0.hint = recent.place;
@@ -183,7 +184,7 @@ fn settings_commands(all: &mut Vec<Command>, store: &Store) {
         ("appearance", "Aparência", "Appearance"),
         ("editor", "Editor", "Editor"),
         ("voice", "Voz e ligação", "Voice and calls"),
-        ("remote", "Conexão remota", "Remote connection"),
+        ("remote", "Celular", "Phone"),
         ("memory", "Memória", "Memory"),
         ("storage", "Armazenamento", "Storage"),
         ("about", "Sobre", "About"),
@@ -216,7 +217,7 @@ fn action_commands(all: &mut Vec<Command>, store: &Store) {
     action("view:zoom-in", "ZoomIn", "Aumentar zoom", "Zoom in", "zoom in aumentar ampliar maior fonte font size tamanho", Some("Ctrl ="), RowAction::Zoom(ZoomStep::In));
     action("view:zoom-out", "ZoomOut", "Diminuir zoom", "Zoom out", "zoom out diminuir reduzir menor fonte font size tamanho", Some("Ctrl -"), RowAction::Zoom(ZoomStep::Out));
     action("view:zoom-reset", "RotateCcw", "Redefinir zoom", "Reset zoom", "zoom reset redefinir restaurar 100% fonte font size tamanho", Some("Ctrl 0"), RowAction::Zoom(ZoomStep::Reset));
-    action("agents:update", "RefreshCw", "Atualizar agentes", "Update agents", "update atualizar agentes agents claude codex antigravity cursor versão version", None, RowAction::Call("agentUpdate", Value::Null));
+    action("agents:update", "RefreshCw", "Atualizar agentes", "Update agents", "update atualizar agentes agents claude codex antigravity cursor opencode versão version", None, RowAction::Call("agentUpdate", Value::Null));
     if let Some(version) = snapshot["appUpdate"]["latest"].as_str() {
         action("app:update", "ArrowUp", "Atualizar CodeBun", "Update CodeBun", "update atualizar codebun app versão version", None, RowAction::Call("appUpdate", serde_json::json!({ "version": version })));
     }
@@ -240,7 +241,7 @@ fn action_commands(all: &mut Vec<Command>, store: &Store) {
         let language = pick(locale, "Idioma da interface", "Interface language");
         all.push(command(
             format!("locale:{code}"), "Languages", format!("{language} · {name}"), actions,
-            "language idioma langue português english español français",
+            "language idioma langue sprache português english español français deutsch",
             RowAction::Call("setLocale", json!({ "locale": code })),
         ));
     }
@@ -267,9 +268,9 @@ fn search_commands(all: &mut Vec<Command>, store: &Store) {
     let words = |pt_text, en_text| pick(locale, pt_text, en_text).to_owned();
     push("search:files".into(), "Search", words("Ir para arquivo…", "Go to file…"), pick(locale, "Arquivos", "Files"), "quick open abrir go to file", Some("Ctrl P"), RowAction::Files);
     push("search:symbols".into(), "Hash", words("Ir para símbolo no projeto…", "Go to symbol in project…"), pick(locale, "Arquivos", "Files"), "symbols símbolos workspace projeto project", Some("Ctrl T"), RowAction::Type("#".into()));
-    push("editor:references".into(), "Search", words("Referências do símbolo (no editor)", "Symbol references (in the editor)"), "Editor", "references referências usos usages", Some("Shift F12"), RowAction::Editor { rename: false });
-    push("editor:call-hierarchy".into(), "Network", crate::screens::files::call_hierarchy_label(locale).to_owned(), "Editor", "call hierarchy callers callees hierarquia chamadas", None, RowAction::CallHierarchy);
-    push("editor:rename".into(), "Pencil", words("Renomear símbolo (no editor)", "Rename symbol (in the editor)"), "Editor", "rename renomear refactor", Some("F2"), RowAction::Editor { rename: true });
+    push("editor:references".into(), "Search", words("Referências do símbolo (no editor)", "Symbol references (in the editor)"), "Editor", "references referências usos usages", Some("Shift F12"), RowAction::Editor(EditorCommand::FindReferences));
+    push("editor:call-hierarchy".into(), "Network", crate::screens::files::call_hierarchy_label(locale).to_owned(), "Editor", "call hierarchy callers callees hierarquia chamadas", None, RowAction::Editor(EditorCommand::CallHierarchy));
+    push("editor:rename".into(), "Pencil", words("Renomear símbolo (no editor)", "Rename symbol (in the editor)"), "Editor", "rename renomear refactor", Some("F2"), RowAction::Editor(EditorCommand::RenameSymbol));
     push("files:recent".into(), "History", words("Arquivos recentes", "Recent files"), pick(locale, "Arquivos", "Files"), "recent recentes ultimos", Some("Ctrl E"), RowAction::Recent(false));
     push("files:places".into(), "History", words("Lugares recentes", "Recent locations"), pick(locale, "Arquivos", "Files"), "recent locations lugares editados", Some("Ctrl Shift E"), RowAction::Recent(true));
     all.extend(feature_commands(store));
@@ -279,10 +280,9 @@ fn search_commands(all: &mut Vec<Command>, store: &Store) {
 }
 
 fn feature_action(id: &str, action: &str) -> Option<RowAction> {
-    let screen = find_feature_screen(id)?;
     match action {
-        "view" => screen.view.map(|_| RowAction::View(id.to_owned())),
-        "panel" => screen.panel.map(|_| RowAction::Panel(screen.id)),
+        "view" => find_feature_screen(id)?.view.map(|_| RowAction::View(id.to_owned())),
+        "panel" => find_feature_screen(id).filter(|screen| screen.panel.is_some()).map(|screen| RowAction::Panel(screen.id)),
         "whiteboard" => Some(RowAction::Whiteboard),
         "toggleBlame" => Some(RowAction::ToggleBlame),
         "clearTestRuns" => Some(RowAction::ClearTestRuns),
@@ -328,6 +328,7 @@ fn orchestrator_commands(all: &mut Vec<Command>, store: &Store) {
     let words = |pt_text, en_text| pick(locale, pt_text, en_text).to_owned();
     let orchestrator = pick(locale, "Orquestrador", "Orchestrator");
     push("orchestrator:open".into(), "Network", words("Orquestrador: ver os agentes", "Orchestrator: show the agents"), orchestrator, "agents agentes tasks tarefas work trabalho", Some("F4"), RowAction::OpenAgents);
+    push("orchestrator:execution".into(), "ShieldCheck", words("Execução e ambientes", "Execution and environments"), orchestrator, "execution execução ambientes environments virtual remote remoto ssh podman vps", None, RowAction::OpenExecution);
     let max = snapshot.pointer("/limits/maxActors").and_then(Value::as_i64);
     let range = &snapshot["limitRange"]["maxActors"];
     for (delta, icon) in [(1, "Plus"), (-1, "Minus")] {
@@ -348,7 +349,7 @@ fn orchestrator_commands(all: &mut Vec<Command>, store: &Store) {
         false => words("Ligar a delegação automática", "Turn automatic delegation on"),
     };
     push("orchestrator:auto".into(), "Split", title, orchestrator, "delegation delegação subagents subagentes", None, RowAction::Call("setAutoDelegate", json!({ "enabled": !auto })));
-    push("plugins:refresh".into(), "RefreshCw", words("Atualizar agentes", "Refresh agents"), pick(locale, "Extensões", "Extensions"), "refresh atualizar agents agentes probe", None, RowAction::Call("pluginsRefresh", Value::Null));
+    push("plugins:refresh".into(), "RefreshCw", words("Verificar agentes de novo", "Check agents again"), pick(locale, "Extensões", "Extensions"), "refresh atualizar agents agentes probe", None, RowAction::Call("pluginsRefresh", Value::Null));
 }
 
 fn terminal_commands(all: &mut Vec<Command>, store: &Store, terminals: &Terminals) {
@@ -404,11 +405,11 @@ fn theme_commands(commands: &mut Vec<Command>, store: &Store) {
         commands.push(row);
     }
     if !is_onboarding {
-        append_workspace_theme_commands(commands, snapshot, locale, is_theme_available);
+        append_space_theme_commands(commands, snapshot, locale, is_theme_available);
     }
 }
 
-fn append_workspace_theme_commands(
+fn append_space_theme_commands(
     commands: &mut Vec<Command>,
     snapshot: &Value,
     locale: &str,
@@ -416,31 +417,27 @@ fn append_workspace_theme_commands(
 ) {
     let theme_settings = &snapshot["themes"];
     let theme_group = pick(locale, "Tema", "Theme");
-    let workspace = snapshot["conversation"]["workspace"]["name"].as_str().unwrap_or_default().to_owned();
-    if theme_settings["workspace"].is_string() {
-        let mut row = command(
-            "theme:workspace:reset",
+    if theme_settings["space"].is_string() {
+        commands.push(command(
+            "theme:space:reset",
             "RotateCcw",
-            pick(locale, "Tema do projeto: usar padrão global", "Project theme: inherit global"),
+            pick(locale, "Tema do espaço: usar padrão global", "Space theme: inherit global"),
             theme_group,
-            "theme tema workspace projeto project reset global padrão inherit",
-            set_theme(Value::Null, "workspace"),
-        );
-        row.0.hint = workspace.clone();
-        commands.push(row);
+            "theme tema space espaço reset global padrão inherit",
+            set_theme(Value::Null, "space"),
+        ));
     }
-    let workspace_theme_id = theme_settings["workspace"].as_str().unwrap_or_default();
-    for &(id, name, is_light) in THEMES.iter().filter(|theme| is_theme_available(theme.0, workspace_theme_id)) {
+    let space_theme_id = theme_settings["space"].as_str().unwrap_or_default();
+    for &(id, name, is_light) in THEMES.iter().filter(|theme| is_theme_available(theme.0, space_theme_id)) {
         let mut row = command(
-            format!("theme:workspace:{id}"),
+            format!("theme:space:{id}"),
             "Palette",
-            format!("{}: {name}", pick(locale, "Tema do projeto", "Project theme")),
+            format!("{}: {name}", pick(locale, "Tema do espaço", "Space theme")),
             theme_group,
-            &format!("theme tema workspace projeto project {} {}", if is_light { "light claro" } else { "dark escuro" }, name.to_lowercase()),
-            set_theme(id.into(), "workspace"),
+            &format!("theme tema space espaço {} {}", if is_light { "light claro" } else { "dark escuro" }, name.to_lowercase()),
+            set_theme(id.into(), "space"),
         );
-        let is_selected = theme_settings["workspace"] == id;
-        row.0.hint = format!("{workspace}{}", if is_selected { " · ✓" } else { "" });
+        if theme_settings["space"] == id { row.0.hint = "✓".into(); }
         commands.push(row);
     }
 }
@@ -493,25 +490,23 @@ pub fn commands(
     store: &Store,
     catalog: &SlashCommandCatalog,
     recent: &[String],
-    recent_first: bool,
+    recent_only: bool,
     terminals: &Terminals,
 ) -> Vec<Command> {
     let recents = recent_commands(store, recent);
-    let mut all = Vec::new();
-    if recent_first {
-        all.extend(recents.clone());
+    if recent_only {
+        return recents;
     }
+    let mut all = Vec::new();
     view_commands(&mut all, store);
-    settings_commands(&mut all, store);
     action_commands(&mut all, store);
+    settings_commands(&mut all, store);
     search_commands(&mut all, store);
     orchestrator_commands(&mut all, store);
     terminal_commands(&mut all, store, terminals);
     theme_commands(&mut all, store);
     background_commands(&mut all, store);
-    if !recent_first {
-        all.extend(recents);
-    }
+    all.extend(recents);
     slash_commands(&mut all, catalog, store.locale());
     all
 }
@@ -547,6 +542,7 @@ pub struct Input<'a> {
     pub tasks: &'a [Value],
     pub files: &'a Found,
     pub files_first: bool,
+    pub is_literal: bool,
     pub locale: &'a str,
 }
 
@@ -797,7 +793,7 @@ fn limit_each_group(sections: &mut [Section], input: &Input, text: &str, first: 
 
 pub fn sections(input: &Input) -> Vec<Section> {
     let locale = input.locale;
-    let (scope, text) = match parse(input.query) {
+    let (scope, text) = match read_query(input.query, input.is_literal) {
         Query::Slash(line) => return slash_sections(input, line),
         Query::Line(line) => return line_sections(input, line),
         Query::Search(scope, text) => (scope.or(input.only), text),
@@ -911,6 +907,14 @@ mod tests {
     }
 
     #[test]
+    fn a_path_pasted_into_open_recent_finds_the_project_instead_of_a_slash_command() {
+        let recents = commands(&store(), &SlashCommandCatalog::default(), &["/home/a/shop".into(), "/home/a/other".into()], true, &Default::default());
+        let found = sections(&Input { query: "/home/a/shop", only: Some(Scope::Commands), commands: &recents, sessions: &SessionMatches::default(), tasks: &[], files: &Found::default(), files_first: false, is_literal: true, locale: "pt" });
+        let actions: Vec<_> = found.into_iter().flat_map(|section| section.rows).map(|row| row.act).collect();
+        assert_eq!(actions, [RowAction::Call("workspaceOpen", json!({ "path": "/home/a/shop" }))]);
+    }
+
+    #[test]
     fn a_theme_not_installed_is_not_offered() {
         let ids = |installed: serde_json::Value| {
             let mut store = crate::host::store::Store::default();
@@ -971,7 +975,7 @@ mod tests {
                 let action = RowAction::Call("setLocale", json!({"locale": code}));
                 assert_eq!(choices.iter().any(|entry| entry.0.act == action && entry.0.title.contains(name)), code != active);
             }
-            if matches!(active, "es" | "fr") {
+            if matches!(active, "es" | "fr" | "de") {
                 assert_eq!(super::feature_commands(&store).next().unwrap().0.title, "Show problems");
             }
         }
@@ -1011,7 +1015,7 @@ mod tests {
             total: 221,
         };
         let files = Found::default();
-        let mut input = Input { query: "cupom", only: None, commands: &[], sessions: &sessions, tasks: &[], files: &files, files_first: false, locale: "pt" };
+        let mut input = Input { query: "cupom", only: None, commands: &[], sessions: &sessions, tasks: &[], files: &files, files_first: false, is_literal: false, locale: "pt" };
         assert_eq!(sections(&input)[0].rows.last().unwrap().title, "Ver todos (221)");
         input.only = Some(Scope::Sessions);
         let groups = sections(&input);
@@ -1025,7 +1029,7 @@ mod tests {
         let commands = commands(&store(), &SlashCommandCatalog::default(), &["/w".into(), "/other".into()], false, &(None, 0));
         assert_eq!(commands.iter().filter(|c| c.0.id.starts_with("recent:")).count(), 1);
         let sessions = SessionMatches { results: vec![Session { id: "s".into(), title: "Checkout".into(), ..Session::default() }], total: 1, ..Default::default() };
-        let found = sections(&Input { query: "", only: None, commands: &commands, sessions: &sessions, tasks: &[], files: &Found::default(), files_first: false, locale: "pt" });
+        let found = sections(&Input { query: "", only: None, commands: &commands, sessions: &sessions, tasks: &[], files: &Found::default(), files_first: false, is_literal: false, locale: "pt" });
         assert_eq!(found.iter().map(|s| s.scope).collect::<Vec<_>>(), [Scope::Sessions, Scope::Commands]);
         let ids: Vec<_> = found[1].rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(ids, ["session:new", "search:files", "file:open", "workspace:open", "view:settings", "toggle:terminal", "more:Commands"]);
@@ -1047,7 +1051,7 @@ mod tests {
         let commands = commands(&store(), &catalog, &[], false, &(None, 0));
         let sessions = SessionMatches { results: vec![Session { id: "s".into(), title: "Painel de uso".into(), ..Session::default() }], total: 1, ..Default::default() };
         let tasks = [json!({"id": "t", "prompt": "usar o painel\nmais", "state": "running"})];
-        let ask = |query| sections(&Input { query, only: None, commands: &commands, sessions: &sessions, tasks: &tasks, files: &Found::default(), files_first: false, locale: "pt" });
+        let ask = |query| sections(&Input { query, only: None, commands: &commands, sessions: &sessions, tasks: &tasks, files: &Found::default(), files_first: false, is_literal: false, locale: "pt" });
         let uso = ask("uso");
         let views = uso.iter().find(|s| s.scope == Scope::Views).unwrap();
         assert_eq!(views.rows[0].act, RowAction::View("usage".into()));
@@ -1073,7 +1077,7 @@ mod tests {
     #[test]
     fn files_text_and_lines_open_documents() {
         let commands = commands(&store(), &SlashCommandCatalog::default(), &[], false, &(Some(("t".into(), "bash".into())), 2));
-        for id in ["orchestrator:open", "plugins:refresh", "terminal:new", "terminal:next", "terminal:close", "terminal:clear", "lsp:panel"] {
+        for id in ["orchestrator:open", "orchestrator:execution", "plugins:refresh", "terminal:new", "terminal:next", "terminal:close", "terminal:clear", "lsp:panel"] {
             assert!(commands.iter().any(|c| c.0.id == id), "{id}");
         }
         let files = Found {
@@ -1085,7 +1089,7 @@ mod tests {
         };
         let sessions = SessionMatches::default();
         let ask = |query, files_first| {
-            sections(&Input { query, only: None, commands: &commands, sessions: &sessions, tasks: &[], files: &files, files_first, locale: "pt" })
+            sections(&Input { query, only: None, commands: &commands, sessions: &sessions, tasks: &[], files: &files, files_first, is_literal: false, locale: "pt" })
         };
         let opened = ask("", true);
         assert_eq!(opened[0].scope, Scope::Files);
