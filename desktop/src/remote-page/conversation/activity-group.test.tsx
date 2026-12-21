@@ -62,3 +62,9 @@ test("a failure remains visible when several later actions succeed", () => {
   expect(markup).toContain("Ver erro");
   expect(markup).toContain("Mostrar todas");
 });
+
+test("running output opens automatically and successful output folds", () => {
+  const command = { id: 11, label: "Lint", detail: "Scanning", repeatCount: 1 };
+  expect(render([{ ...command, state: "running" }])).toContain("Scanning");
+  expect(render([{ ...command, state: "done" }])).not.toContain("Scanning");
+});

@@ -25,7 +25,7 @@ mod view;
 
 
 pub enum ExplorerEvent {
-    Open { path: String, preview: bool },
+    Open { path: String, preview: bool, focus_editor: bool },
     Moved { from: String, to: String },
     Trash(Vec<String>),
     Refresh,
@@ -317,11 +317,28 @@ impl Explorer {
         }
         self.current = path.clone();
         self.cursor = path.clone();
+        self.selection = path.iter().cloned().collect();
+        self.anchor = path.clone();
         if follow && let Some(path) = path {
             let folders = ancestors(&path, &self.roots);
             self.expand(&folders, true, cx);
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn is_naming(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn chosen_for_file_actions(&self) -> Vec<String> {
+        self.selection_or_row(None)
+    }
+
+    #[cfg(test)]
+    pub fn selected_and_focused(&self, window: &Window) -> (Vec<String>, bool) {
+        (self.selection.clone(), self.focus.is_focused(window))
     }
 
     pub fn reveal(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -348,7 +365,7 @@ impl Explorer {
         row.kind != Kind::Root || row.root.and_then(|index| self.roots.get(index)).is_some_and(|root| root.available)
     }
 
-    fn activate(&mut self, row: &Row, cx: &mut Context<Self>) {
+    fn activate(&mut self, row: &Row, focus_editor: bool, cx: &mut Context<Self>) {
         self.cursor = Some(row.path.clone());
         if row.kind != Kind::File {
             if self.openable(row) {
@@ -357,7 +374,7 @@ impl Explorer {
             }
         } else if self.mark(&row.path) != Some('D') {
             let preview = cx.try_global::<ExplorerPreferences>().is_some_and(|preferences| preferences.preview_tabs);
-            cx.emit(ExplorerEvent::Open { path: row.path.clone(), preview });
+            cx.emit(ExplorerEvent::Open { path: row.path.clone(), preview, focus_editor });
         }
         cx.notify();
     }
@@ -374,14 +391,22 @@ impl Explorer {
         }
     }
 
+    fn draft_under(&self, path: &str) -> Option<String> {
+        self.storage.draft_paths().find(|draft| draft == path || is_inside(draft, path))
+    }
+
     fn unsaved_under(&self, path: &str) -> Option<String> {
         self.dirty.iter().find(|unsaved| *unsaved == path || is_inside(unsaved, path)).cloned()
+    }
+
+    fn visible_selection(&self) -> Vec<String> {
+        self.selection.iter().filter(|path| self.row_index(path).is_some()).cloned().collect()
     }
 
     fn selection_or_row(&self, row: Option<&Row>) -> Vec<String> {
         let paths = match row {
             Some(row) if !self.selection.contains(&row.path) => vec![row.path.clone()],
-            _ if !self.selection.is_empty() => self.selection.clone(),
+            _ if !self.selection.is_empty() => self.visible_selection(),
             Some(row) => vec![row.path.clone()],
             None => Vec::new(),
         };
@@ -395,6 +420,7 @@ impl Explorer {
             let start = rows.iter().position(|other| other.path == *anchor).unwrap_or(end);
             self.selection = rows[start.min(end)..=start.max(end)].iter().map(|other| other.path.clone()).collect();
         } else if toggle {
+            self.selection = self.visible_selection();
             if let Some(position) = self.selection.iter().position(|path| *path == row.path) {
                 self.selection.remove(position);
             } else {

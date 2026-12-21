@@ -5,6 +5,7 @@ mod frames;
 mod formula;
 mod images;
 mod scan;
+pub(super) use scan::fence;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,6 @@ use gpui_kit::base::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin, RenderedText, TextView, TextViewState, markdown_ast::Node,
 };
-use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -352,16 +352,7 @@ pub(crate) fn follow(model: &Entity<Model>, url: &str, window: &mut Window, cx: 
     if external_url(url) && is_chat_shown {
         crate::conversation::agent::signal(model, "browse", serde_json::json!({ "url": url }), cx);
     } else if external_url(url) {
-        let call = model.read(cx).call("openExternal", serde_json::json!({ "url": url }), cx);
-        window
-            .spawn(cx, async move |cx| {
-                if let Err(error) = call.await {
-                    let _ = cx.update(|window, cx| {
-                        window.push_notification(Notification::error(error), cx);
-                    });
-                }
-            })
-            .detach();
+        crate::shell::open_external(model, url, window, cx).detach();
     } else if let Some(file) = parse_file_link(url) {
         let payload = serde_json::json!({ "path": file.path, "line": file.line });
         crate::conversation::agent::signal(model, "file", payload, cx);

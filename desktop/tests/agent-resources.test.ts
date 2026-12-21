@@ -119,7 +119,6 @@ test("the host answers agentResources from disk skills", async () => {
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit() {},
   });
   await host.start();

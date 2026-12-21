@@ -3,7 +3,7 @@ import { t } from "../../i18n/core";
 import { migrateStoredContracts, renameStoredColumns } from "./contract-migration";
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000;
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const incrementWorkspaceRevisionSql = (workspaceIdExpression: string) =>
   `INSERT INTO session_revisions(workspace_id,revision) VALUES(${workspaceIdExpression},1) ON CONFLICT(workspace_id) DO UPDATE SET revision=revision+1;`;
@@ -110,6 +110,7 @@ export function enableWriteAheadLog(database: Database) {
       };
       if (journalMode.journal_mode !== "wal")
         database.exec("PRAGMA journal_mode=WAL;");
+      database.exec("PRAGMA synchronous=NORMAL;");
       return;
     } catch (error) {
       if (
@@ -170,6 +171,7 @@ export function installSchema(database: Database) {
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       ${additiveSessionSchema}`);
       ensureStoredColumn(database, "messages", "sender");
+      ensureStoredColumn(database, "messages", "mention_ranges");
       if (previousVersion < 3) migrateStoredContracts(database);
       ensureStoredColumn(database, "session_snooze", "wake_at");
       database.exec(`PRAGMA user_version=${SCHEMA_VERSION};

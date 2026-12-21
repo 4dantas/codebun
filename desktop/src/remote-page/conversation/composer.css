@@ -1,0 +1,53 @@
+@layer components {
+  .remote-composer {
+    container-type: inline-size;
+  }
+  .remote-client .remote-chips .button:is(:hover, [aria-expanded="true"]) {
+    background: var(--color-hover);
+  }
+  .remote-client .remote-chips .remote-model-setting {
+    flex-shrink: 1;
+    min-width: var(--touch-target);
+  }
+  .remote-model-setting .truncate {
+    min-width: 0;
+  }
+  .remote-context {
+    align-self: flex-end;
+    max-width: 100%;
+    font-size: var(--text-xs);
+  }
+  @container (max-width: 33rem) {
+    .remote-client .remote-chips,
+    .remote-client .remote-field-row {
+      gap: var(--spacing);
+    }
+    .remote-client .remote-chips .button {
+      padding-inline: var(--spacing);
+    }
+    .remote-client .remote-chips :is(.remote-folder-setting, .remote-agent-setting) {
+      width: var(--touch-target);
+      justify-content: center;
+    }
+    .remote-client .remote-chips :is(.remote-folder-setting, .remote-agent-setting) .truncate,
+    .remote-client .remote-chips :is(.remote-folder-setting, .remote-agent-setting, .remote-mode-setting) .text-subtle:last-child {
+      display: none;
+    }
+    .remote-client .remote-chips .remote-model-setting {
+      flex: 1;
+      max-width: none;
+    }
+    .remote-field-row:has(.remote-steer) {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .remote-field-row:has(.remote-steer) .remote-chips {
+      flex-basis: 100%;
+    }
+  }
+  @container (max-width: 21rem) {
+    .remote-model-setting svg {
+      display: none;
+    }
+  }
+}

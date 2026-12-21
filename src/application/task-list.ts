@@ -35,6 +35,19 @@ export class TaskList {
     if (task.state === "starting") task.startedAt ??= task.updatedAt;
     if (terminalStates.includes(task.state))
       task.completedAt ??= task.updatedAt;
+    if (terminalStates.includes(task.state) && task.state !== "unknown" && task.recoveryId) {
+      delete task.recoveryId;
+      delete task.recoveryTarget;
+      delete task.recoveryDigest;
+    }
+    const lastEvent = task.history?.at(-1);
+    if (!lastEvent || lastEvent.state !== task.state || lastEvent.target !== task.executionTarget ||
+        lastEvent.bytes !== task.transferBytes || lastEvent.reason !== task.placementReason) {
+      (task.history ??= []).push({
+        state: task.state, at: task.updatedAt, target: task.executionTarget,
+        reason: task.placementReason, bytes: task.transferBytes,
+      });
+    }
     const savedTask = store.saveTask(task);
     const metric = taskMetric(task);
     const signature = JSON.stringify(metric);

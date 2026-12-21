@@ -1,7 +1,9 @@
 import { CODEBUN_VERSION } from "../../domain/version";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createMcpRelay } from "./oauth/relay";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -10,6 +12,7 @@ import {
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
   ListToolsRequestSchema,
+  McpError,
   ReadResourceRequestSchema,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
@@ -156,13 +159,30 @@ async function listUpstreamTools(client: Client): Promise<McpRegistryTestResult[
   return tools;
 }
 
+async function createRelayProbe(name: string, cwd?: string) {
+  const relay = await createMcpRelay(name, cwd);
+  const [transport, relayTransport] = InMemoryTransport.createLinkedPair();
+  await relay.connect(relayTransport);
+  const client = new Client({ name: "codebun-proxy", version: CODEBUN_VERSION });
+  return { client, transport };
+}
+
+function requiresMcpSignIn(error: unknown) {
+  if (error instanceof StreamableHTTPError) return error.code === 401;
+  if (!(error instanceof McpError) || !error.data || typeof error.data !== "object") return false;
+  return "needsSignIn" in error.data && error.data.needsSignIn === true;
+}
+
 export async function probeUpstreamMcp(
   name: string,
   config: PortableMcp,
   cwd?: string,
+  usesOAuth = false,
 ): Promise<McpRegistryTestResult> {
   try {
-    const { client, transport } = createUpstreamConnection(name, config, cwd);
+    const { client, transport } = usesOAuth
+      ? await createRelayProbe(name, cwd)
+      : createUpstreamConnection(name, config, cwd);
     try {
       const tools = await withTimeout(client.connect(transport).then(() => listUpstreamTools(client)), MCP_TIMEOUT_MS, name);
       return { ok: true, tools };
@@ -170,6 +190,8 @@ export async function probeUpstreamMcp(
       void client.close().catch(() => {});
     }
   } catch (error) {
+    if (requiresMcpSignIn(error))
+      return { ok: false, tools: [], needsSignIn: true, error: t("mcp.serverNeedsSignIn", { name }) };
     const key = error instanceof McpTimeoutError ? "mcp.testTimeout" : "mcp.testFailed";
     return { ok: false, tools: [], error: t(key, { name }) };
   }

@@ -17,6 +17,10 @@ pub enum Order {
     Front,
 }
 
+pub(super) fn is_text_style(key: &str) -> bool {
+    matches!(key, "fontSize" | "fontFamily" | "textAlign")
+}
+
 pub fn locked(element: &Value) -> bool {
     element.get("locked").and_then(Value::as_bool).unwrap_or(false)
 }
@@ -263,19 +267,29 @@ impl Scene {
         let font_family = element.get("fontFamily").and_then(Value::as_i64).unwrap_or(5);
         let original = element.get("originalText").and_then(Value::as_str).unwrap_or_else(|| text(element, "text")).to_owned();
         let owner = container(element).and_then(|owner_id| self.index_of(owner_id));
-        let content = match owner {
+        let label_width = match owner {
             Some(owner) if !linear(text(&self.elements[owner], "type")) => {
                 let share = match text(&self.elements[owner], "type") {
                     "ellipse" => std::f64::consts::FRAC_1_SQRT_2,
                     "diamond" => 0.5,
                     _ => 1.,
                 };
-                wrap(&original, bounds(&self.elements[owner]).width * share - 2. * BOUND_TEXT_PADDING, font_size, font_family)
+                Some(bounds(&self.elements[owner]).width * share - 2. * BOUND_TEXT_PADDING)
             }
-            _ => original,
+            _ => None,
+        };
+        let content = match label_width {
+            Some(available) => wrap(&original, available, font_size, font_family),
+            None => original,
         };
         let width = content.split('\n').map(|line| text_width(line, font_size, font_family)).fold(0., f64::max);
         let height = content.split('\n').count() as f64 * font_size * leading;
+        let half_gap = (label_width.unwrap_or(width) - width).max(0.) / 2.;
+        let offset = match text(element, "textAlign") {
+            "left" => -half_gap,
+            "right" => half_gap,
+            _ => 0.,
+        };
         if let Some(owner) = owner {
             let shape = &mut self.elements[owner];
             let label_center = if linear(text(shape, "type")) {
@@ -294,6 +308,7 @@ impl Scene {
                 center(shape)
             };
             let angle = if linear(text(shape, "type")) { 0. } else { num(shape, "angle") };
+            let label_center = rotate((label_center.0 + offset, label_center.1), label_center, angle);
             let element = &mut self.elements[index];
             element["x"] = json!(label_center.0 - width / 2.);
             element["y"] = json!(label_center.1 - height / 2.);
@@ -323,7 +338,7 @@ impl Scene {
         let group = self.elements[owner].get("groupIds").cloned().unwrap_or_else(|| json!([]));
         let element = &mut self.elements[index];
         element["containerId"] = json!(owner_id);
-        element["textAlign"] = json!("center");
+        element["textAlign"] = style.get("textAlign").cloned().unwrap_or_else(|| json!("center"));
         element["verticalAlign"] = json!("middle");
         element["groupIds"] = group;
         element["backgroundColor"] = json!("transparent");
@@ -337,26 +352,26 @@ impl Scene {
         let element = &mut self.elements[index];
         let is_text = text(element, "type") == "text";
         for (key, value) in style {
-            if !matches!(key.as_str(), "fontSize" | "fontFamily") || is_text {
+            if !is_text_style(key) || is_text {
                 element[key.as_str()] = value.clone();
             }
         }
     }
 
     pub fn restyle(&mut self, indexes: &[usize], key: &str, value: &Value) {
-        let is_font_property = matches!(key, "fontSize" | "fontFamily");
+        let targets_text = is_text_style(key);
         let mut targets = indexes.to_vec();
-        if is_font_property || matches!(key, "strokeColor" | "opacity" | "locked") {
+        if targets_text || matches!(key, "strokeColor" | "opacity" | "locked") {
             targets.extend(indexes.iter().filter_map(|&index| self.bound_text(index)).filter(|index| !indexes.contains(index)).collect::<Vec<_>>());
         }
         for &index in &targets {
             let element = &mut self.elements[index];
-            if is_font_property && text(element, "type") != "text" {
+            if targets_text && text(element, "type") != "text" {
                 continue;
             }
             element[key] = value.clone();
             Self::touch(element);
-            if is_font_property {
+            if targets_text {
                 self.layout_text(index);
             }
         }
@@ -529,6 +544,23 @@ mod tests {
         assert!(!scene.elements[arrow]["startBinding"].is_null());
         assert!(scene.elements[arrow]["endBinding"].is_null());
         assert_eq!(scene.elements[end_shape]["boundElements"], json!([]));
+    }
+
+    #[test]
+    fn alignment_moves_the_label_inside_a_shape_and_follows_its_rotation() {
+        let (mut scene, owner, ..) = board();
+        let label = scene.add_bound_text(owner, "OK", &Map::new());
+        assert_eq!(scene.elements[label]["textAlign"], "center");
+        scene.restyle(&[owner], "textAlign", &json!("left"));
+        assert_eq!(scene.elements[label]["x"], super::BOUND_TEXT_PADDING);
+        assert!(scene.elements[owner].get("textAlign").is_none());
+        scene.elements[owner]["angle"] = json!(std::f64::consts::FRAC_PI_2);
+        scene.restyle(&[owner], "textAlign", &json!("right"));
+        let (center_x, center_y) = super::center(&scene.elements[label]);
+        assert!((center_x - 50.).abs() < 1e-6);
+        assert!((center_y - 84.).abs() < 1e-6);
+        let restored = parse(&scene.to_json()).unwrap();
+        assert_eq!(restored.elements[label]["textAlign"], "right");
     }
 
     #[test]

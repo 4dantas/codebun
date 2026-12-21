@@ -1,3 +1,4 @@
+import type { TaskKind, Tier } from "./models/types";
 import type { EngineId, TaskState } from "./types";
 
 export type Phase = "planning" | "editing" | "running" | "waiting" | "delegating";
@@ -30,7 +31,42 @@ export interface DelegateNumbers extends ReportedCost {
   durationMs?: number;
   editing: boolean;
   tokens: number;
+  usageReported?: boolean;
   outcome?: string;
+}
+
+export interface OrchestrationNumbers {
+  tasks: number;
+  queue?: { tasks: number; totalMs: number; maxMs: number };
+  execution?: { tasks: number; wallMs: number; sumMs: number };
+  retries: { tasks: number; timed?: number; withUsage?: number; durationMs?: number; tokens?: number };
+  changes: {
+    total: number;
+    integrated: number;
+    conflicted: number;
+    failedAttempts?: number;
+    preparationMs?: number;
+    integrationMs?: number;
+  };
+  tasksWithUsage: number;
+}
+
+export interface DeliveryCost {
+  kind: TaskKind;
+  engine: EngineId;
+  model: string;
+  tier: Tier;
+  attempts: number;
+  accepted: number;
+  priced: number;
+  costUsd: number;
+  costPerAcceptedUsd?: number;
+  lowerCostPeer?: { engine: EngineId; model: string };
+}
+
+export interface Orchestration extends OrchestrationNumbers {
+  deliveryCosts?: DeliveryCost[];
+  byKind: (OrchestrationNumbers & { kind?: TaskKind })[];
 }
 
 export interface Comparison extends ReportedCost {
@@ -49,6 +85,7 @@ export interface Numbers {
   engines: EngineNumbers[];
   delegates: DelegateNumbers[];
   comparison?: Comparison[];
+  orchestration?: Orchestration;
   approximate: boolean;
 }
 

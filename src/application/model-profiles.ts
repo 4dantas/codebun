@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { engines, type EngineId, type ModelOption } from "../domain/types";
+import { engines, providerEngine, type EngineId, type ModelOption } from "../domain/types";
 import type { Preferences } from "../ports/persistence";
 import { t } from "../i18n/core";
 import { profiles } from "../domain/models/catalog";
@@ -92,7 +92,7 @@ export function modelProfiles(
         savedProfile(store, family);
       profilesByFamily.set(
         family,
-        profile && (!profile.engines || profile.engines.includes(engine))
+        profile && (!profile.engines || profile.engines.includes(providerEngine(engine)))
           ? profile
           : undefined,
       );

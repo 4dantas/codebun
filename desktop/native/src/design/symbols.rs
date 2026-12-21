@@ -13,6 +13,7 @@ pub enum Kind {
     Type,
     Function,
     Method,
+    Property,
     Module,
     Section,
 }

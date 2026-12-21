@@ -1,8 +1,8 @@
 # Extending CodeBun
 
-Extensions are compiled into the repository and arrive by pull request. Nothing is loaded at run time. Each kind of extension has one declaration and one registration point, listed below, so a contribution touches a small, predictable set of files.
+This contributor guide covers the built-in extension points. Start with the [runtime flows](architecture.md#how-extensions-reach-a-session-or-a-screen) to see which contract fits. Desktop features and built-in engine adapters ship with CodeBun. Users can also install [ACP agents](#agents-from-the-acp-registry), configure [MCP servers and skills](agent-extensions.md) and enable managed tools at runtime.
 
-Every kind follows the same shape:
+For a built-in contribution, follow these steps.
 
 1. **Declare** it in a manifest or definition: plain data that says what the extension is.
 2. **Implement** it behind a contract the centre already knows (a port, a service type, an adapter interface).
@@ -78,9 +78,9 @@ Besides the built-in engines, the user can install any agent listed in the offic
 
 ## Managed tool
 
-A managed tool is a program CodeBun installs, keeps up to date and prepares for every agent session, such as RTK, Lightpanda and CodeGraph.
+A managed tool prepares agent sessions. CodeBun installs Lightpanda, CodeGraph and RTK from their GitHub releases through `src/adapters/updates/verified-release-asset.ts`, which checks the published SHA-256, and turns each one on after a successful install.
 
-1. Implement `ManagedTool` from `src/ports/managed-tool.ts` in an adapter under `src/adapters`. It extends `SessionPreparer` from `src/ports/session-tools.ts`: `prepare` runs before a session opens, and `status`, `install`, `uninstall` and `setEnabled` back the card in the Extensions screen.
+1. Implement `ManagedTool` from `src/ports/managed-tool.ts` in an adapter under `src/adapters`. It extends `SessionPreparer` from `src/ports/session-tools.ts`: `prepare` runs before a session opens, and `status`, `setEnabled` and optional installation methods back the card in the Extensions screen.
 2. Add it to the session tools in `src/composition/local-coordinator.ts`. The order of that list is the order in which sessions are prepared.
 3. Add its entry to `createHostManagedTools` in `desktop/src/host/composition/managed-tools.ts`, which creates the tool for the desktop host and shuts it down with it.
 4. Add its card to the list in `desktop/native/src/screens/extensions/catalog.rs`, which still names each managed tool.
@@ -122,7 +122,7 @@ The host sends the catalog to the window in the `themes` event and the native th
 
 Anything else that reads or writes outside the process (a file format, a service, another program) follows the same pattern as the kinds above.
 
-1. Declare the port in `src/ports`, in the words of the use case that needs it. A port imports only `src/domain`.
+1. Declare the port in `src/ports`, in the words of the use case that needs it. A port may depend on domain types and other ports.
 2. Implement it in an adapter under `src/adapters`.
 3. Hand the adapter to the centre in `src/composition/local-coordinator.ts` for the core, or in `desktop/src/host/composition` for the desktop host.
 

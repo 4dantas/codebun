@@ -1,8 +1,10 @@
+import { machineWorkspace } from "./machine-workspace";
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import type { Locale } from "../../../../src/i18n";
 import { randomUUID } from "node:crypto";
 import type { EditorSnapshot } from "../../../../src/ports/editor-access";
 import { agentName } from "../../../../src/domain/agent-identity";
-import { workspaceAvailability } from "../../../../src/application/availability";
+import { permittedEngines } from "../../../../src/application/availability";
 import {
   type Conversation,
   type EngineAdapter,
@@ -50,6 +52,7 @@ export type InitialSessionSettings = Pick<
 >;
 
 export interface SessionSupervisionContext<Session extends DesktopSession> {
+  readonly spaces: import("./project-spaces").WindowSpaces;
   backgroundWorkspace(
     input: Omit<BackgroundInput, "prompt">,
   ): Promise<Workspace>;
@@ -106,7 +109,6 @@ export interface SessionSupervisionContext<Session extends DesktopSession> {
   readonly options: HostOptions;
   readonly locale: Locale;
   isWelcomeScreen: boolean;
-  readonly unretainedDrafts: Set<string>;
   readonly features: FeatureServices;
   markSeen: (id: string) => void;
   refreshModels: (
@@ -135,6 +137,8 @@ export async function backgroundWorkspace<Session extends DesktopSession>(
     throw new Error(t("core.conversationNotFound"));
   if (savedConversation && savedConversation.workspace.id !== workspace.id)
     throw new Error(t("core.conversationOtherWorkspace"));
+  if (workspace.id === MACHINE_WORKSPACE_ID && savedConversation)
+    return machineWorkspace(context.options.statePath, savedConversation.workspace.activeRootId);
   const rootId = savedConversation
     ? savedConversation.workspace.activeRootId
     : input.rootId;
@@ -266,7 +270,7 @@ export function startBackground<Session extends DesktopSession>(
       workspace,
       input.sessionId,
       (plugins) => {
-        const allowedAgents = workspaceAvailability(store, workspace.id).agents;
+        const allowedAgents = permittedEngines(store, workspace.id, plugins.ids());
         if (
           !input.sessionId &&
           allowedAgents &&
@@ -364,7 +368,9 @@ async function switchToDerivedConversation<Session extends DesktopSession>(
   conversation: Conversation,
 ) {
   await context.swap(source, conversation.id);
+  context.spaces.remember(context.core);
   context.isWelcomeScreen = false;
+  if (context.isPageListening) context.push();
   context.schedule();
   return { id: conversation.id };
 }

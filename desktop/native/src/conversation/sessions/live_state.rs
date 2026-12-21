@@ -112,6 +112,7 @@ pub struct SidebarSnapshot {
     pub background: Vec<BackgroundSession>,
     pub(crate) failed_background_sessions: HashSet<String>,
     pub projects: Vec<ProjectSummary>,
+    pub project_spaces: ProjectSpaces,
 }
 
 impl Default for SidebarSnapshot {
@@ -130,11 +131,16 @@ impl Default for SidebarSnapshot {
             background: Vec::new(),
             failed_background_sessions: HashSet::new(),
             projects: Vec::new(),
+            project_spaces: ProjectSpaces::default(),
         }
     }
 }
 
 impl SidebarSnapshot {
+    pub(super) fn is_in_independent_workspace(&self) -> bool {
+        self.workspace_id == Model::INDEPENDENT_WORKSPACE_ID
+    }
+
     pub fn from_store(store: &Store) -> Self {
         let snapshot = &store.snapshot;
         if !snapshot.is_object() {
@@ -195,6 +201,7 @@ impl SidebarSnapshot {
                 .filter_map(|id| id.as_str().map(str::to_owned))
                 .collect(),
             projects,
+            project_spaces: serde_json::from_value(snapshot["projectSpaces"].clone()).unwrap_or_default(),
         }
     }
 }

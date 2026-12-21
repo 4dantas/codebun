@@ -54,6 +54,8 @@ fn context_meter(usage: &Value, ui_locale: &'static str) -> Option<ContextMeter>
     let remaining = compact_rounded_tokens((context_capacity - used_tokens).max(0.), ui_locale);
     let (remaining, mut hint) = if ui_locale == "es" {
         (format!("{remaining} libres"), format!("Contexto · {used} de {capacity} tokens usados ({used_percent:.0}%) · {remaining} libres"))
+    } else if ui_locale == "de" {
+        (format!("{remaining} verbleibend"), format!("Kontext · {used} von {capacity} Tokens genutzt ({used_percent:.0} %) · {remaining} verbleibend"))
     } else if ui_locale == "fr" {
         (format!("{remaining} restants"), format!("Contexte · {used} tokens sur {capacity} utilisés ({used_percent:.0} %) · {remaining} restants"))
     } else if ui_locale == "pt" {
@@ -309,7 +311,7 @@ impl AgentHeader {
 
     fn reasoning_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let is_reasoning_visible = prefs::reasoning(cx);
-        let label = pick(self.locale(), "Mostrar ou ocultar o raciocínio (Ctrl+T)", "Show or hide reasoning (Ctrl+T)");
+        let label = pick(self.locale(), "Mostrar ou ocultar o raciocínio", "Show or hide reasoning");
         toolbar_button("reasoning", is_reasoning_visible, label, theme)
             .child(toolbar_icon("Brain", is_reasoning_visible, theme))
             .on_click(|_, _, cx| prefs::change(cx, |prefs| prefs.reasoning = !prefs.reasoning))
@@ -414,10 +416,9 @@ impl AgentHeader {
                     true => pick(locale, "Remover dos favoritos", "Unstar session"),
                     false => pick(locale, "Favoritar sessão", "Star session"),
                 };
-                let (find_model, review_model, star_model, orchestrator_model, insights_model) =
+                let (find_model, review_model, changes_model, star_model, insights_model) =
                     (model.clone(), model.clone(), model.clone(), model.clone(), model.clone());
                 let (star_conversation, insights_conversation) = (conversation.clone(), conversation.clone());
-                let (changes_model, browser_model) = (model.clone(), model.clone());
                 menu.item(entry(pick(locale, "Buscar na conversa", "Find in conversation"), "Ctrl+F", Some("Search"), move |_, cx| {
                     agent::signal(&find_model, "search", Value::Null, cx)
                 }))
@@ -427,17 +428,11 @@ impl AgentHeader {
                 .item(entry(pick(locale, "Ver alterações da sessão", "Show session changes"), "", Some("FileDiff"), move |_, cx| {
                     agent::signal(&changes_model, "changes", Value::Null, cx)
                 }))
-                .item(entry(pick(locale, "Abrir navegador", "Open browser"), "", Some("Globe"), move |_, cx| {
-                    agent::signal(&browser_model, "browse", Value::Null, cx)
-                }))
                 .item(entry(star_label, "", Some("Star"), move |_, cx| {
                     let input = json!({"id": star_conversation, "starred": !is_starred});
                     star_model.read(cx).call("setSessionStarred", input, cx).detach();
                 }))
                 .separator()
-                .item(entry(pick(locale, "Configurar o orquestrador", "Configure the orchestrator"), "", Some("Layers"), move |_, cx| {
-                    orchestrator_model.update(cx, |model, cx| model.navigate("orchestrator", cx))
-                }))
                 .item(entry(pick(locale, "Analisar sessão", "Analyze session"), "", Some("ScanSearch"), move |window, cx| {
                     let chat = insights_model.clone();
                     let show: ShowAnalysisMessage =

@@ -87,6 +87,7 @@ test("status: on by default, the preference persists, each agent's own setup is 
         claude: { configured: false },
         antigravity: { configured: false },
         cursor: { configured: false },
+        opencode: { configured: false },
       },
       savings: { tokens: 1500, percent: 42 },
     });
@@ -99,6 +100,7 @@ test("status: on by default, the preference persists, each agent's own setup is 
       claude: { configured: true },
       antigravity: { configured: true },
       cursor: { configured: true },
+      opencode: { configured: false },
     });
     expect(await harness.rtk.configured("antigravity", harness.directory)).toBe(false);
     await rm(join(harness.repo, ".agents/rules/antigravity-rtk-rules.md"));

@@ -1,9 +1,9 @@
-# RTK no CodeBun
+# RTK in CodeBun
 
-O RTK é uma ferramenta opcional que compacta a saída de comandos. O CodeBun procura o executável no PATH e apresenta seu estado em Extensões. A preferência **Usar RTK** controla a preparação de novas sessões; a ferramenta precisa estar instalada separadamente.
+RTK is an optional tool that compresses command output. CodeBun looks for it on `PATH` first. Without it, **Install** in **Extensions** downloads the RTK OSS release from GitHub, checks its SHA-256 and keeps it in `<state>/rtk/rtk`; a successful install turns **Use RTK** on. **Use RTK** controls how CodeBun prepares new sessions. The managed copy is added to `PATH` only for agent sessions, so the rest of the computer does not see it.
 
-Quando não encontra uma configuração existente para o agente, o CodeBun prepara um hook para Claude ou fornece instruções para usar o prefixo `rtk` nas demais engines. Se já houver configuração, ela continua responsável pela integração. O uso por instrução depende das decisões do agente e não garante que todos os comandos passem pelo RTK.
+If the agent has no existing integration, CodeBun prepares a hook for Claude or instructs other engines to prefix commands with `rtk`. Existing configuration takes precedence. Agents decide whether to follow the instruction, so some commands may bypass RTK.
 
-A ação **Configurar** executa `rtk init` em um terminal e altera a configuração do agente. A interface também apresenta dados de economia fornecidos pelo RTK quando disponíveis.
+**Configure** runs `rtk init` in a terminal and changes the agent's configuration. The hooks it writes call `rtk` by name, so Configure needs RTK on the user's `PATH` and refuses with only the managed copy. The interface also displays savings reported by RTK when available.
 
-Execute testes, lint, typecheck e builds sem filtrar a saída com pipes: o RTK já resume os resultados. Para obter a saída completa de um comando, execute-o sem o prefixo.
+Run tests, lint, type checks and builds without piping their output through filters. RTK already summarizes the results. Omit the prefix when you need the full output.

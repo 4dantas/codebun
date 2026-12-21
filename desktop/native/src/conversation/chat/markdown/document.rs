@@ -1,3 +1,8 @@
+pub(super) mod editing;
+
+use editing::{ActiveField, EditableBlocks};
+use gpui_kit::component::input::EditorState;
+use gpui_kit::prelude::FluentBuilder as _;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,25 +23,39 @@ pub(crate) struct MarkdownDocument {
     body: Entity<TextViewState>,
     host: Host,
     extensions: MarkdownExtensions,
+    inline_extensions: MarkdownExtensions,
+    editor: Entity<EditorState>,
+    active: Option<ActiveField>,
+    pressed: Option<(SharedString, Point<Pixels>)>,
     scan: Scan,
+    focus: FocusHandle,
 }
 
 impl MarkdownDocument {
-    pub(crate) fn open(path: &str, text: &str, model: &Entity<Model>, cx: &mut App) -> Entity<Self> {
-        let body = cx.new(|cx| TextViewState::markdown(text, cx));
-        let host = Host {
-            view: body.entity_id(),
-            model: Some(model.downgrade()),
-            document: Some(Navigation {
-                folder: Path::new(path).parent().unwrap_or(Path::new("")).into(),
-                body: body.downgrade(),
-            }),
-        };
-        cx.new(|_| Self {
-            body,
-            extensions: framed_extensions(host.clone()),
-            host,
-            scan: Scan::new(text),
+    pub(crate) fn open(path: &str, editor: Entity<EditorState>, model: &Entity<Model>, cx: &mut App) -> Entity<Self> {
+        let text = editor.read(cx).value();
+        let body = cx.new(|cx| TextViewState::markdown(&text, cx));
+        cx.new(|cx| {
+            let host = Host {
+                view: body.entity_id(),
+                model: Some(model.downgrade()),
+                document: Some(Navigation {
+                    folder: Path::new(path).parent().unwrap_or(Path::new("")).into(),
+                    body: body.downgrade(),
+                    document: cx.weak_entity(),
+                }),
+            };
+            Self {
+                body,
+                extensions: framed_extensions(host.clone()).plugin(EditableBlocks(cx.weak_entity())),
+                inline_extensions: super::plain_extensions().clone().plugin(super::formula::InlineFormula),
+                host,
+                editor,
+                active: None,
+                pressed: None,
+                scan: Scan::new(&text),
+                focus: cx.focus_handle(),
+            }
         })
     }
 
@@ -63,6 +82,10 @@ impl MarkdownDocument {
     }
 
     pub(crate) fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.has_pending_edit(text) {
+            return;
+        }
+        self.active = None;
         if self.scan.text == text {
             return;
         }
@@ -75,11 +98,16 @@ impl MarkdownDocument {
 impl Render for MarkdownDocument {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx);
+        let document = cx.weak_entity();
         let article = self.host.linked_view(TextView::new(&self.body))
             .style(style::document(theme, window.rem_size(), self.scan.ordered))
             .markdown_extensions(self.extensions.clone())
+            .when(self.editor.read(cx).is_editable(), |view| view.on_task_toggle(move |task, window, cx| {
+                let _ = document.update(cx, |this, cx| this.toggle_task(task.marker_range(), task.checked(), window, cx));
+            }))
             .scrollable(true);
         div()
+            .track_focus(&self.focus)
             .size_full()
             .min_w_0()
             .max_w(Theme::read_width_for(theme.read_width, window.viewport_size().width))
@@ -89,7 +117,11 @@ impl Render for MarkdownDocument {
             .font(theme.prose_font())
             .text_size(theme.text_md.size)
             .line_height(theme.text_md.size * 1.6)
-            .child(article)
+            .map(|page| if self.scan.text.trim().is_empty() {
+                page.child(self.empty_field(window, cx))
+            } else {
+                page.child(article)
+            })
     }
 }
 
@@ -97,6 +129,7 @@ impl Render for MarkdownDocument {
 pub(super) struct Navigation {
     pub folder: Arc<Path>,
     body: WeakEntity<TextViewState>,
+    pub(super) document: WeakEntity<MarkdownDocument>,
 }
 
 impl Navigation {

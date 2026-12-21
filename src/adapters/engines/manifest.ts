@@ -1,7 +1,10 @@
+import { accountDirectory } from "./account-environment";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   isBuiltinEngine,
+  isAccountEngine,
+  providerEngine,
   registryEnginePrefix,
   type BuiltinEngineId,
   type Capabilities,
@@ -19,7 +22,6 @@ export interface EngineMcpConfig {
   homeFiles: string[];
   configDirectoryFiles: string[];
   projectFiles: string[];
-  writableHomeFiles: string[];
   hasAncestorProjectConfigs: boolean;
 }
 
@@ -44,6 +46,7 @@ export interface AgentManifest {
   mcpConfig: EngineMcpConfig;
   homepage: string;
   install?: string;
+  installWithoutNpm?: string;
   capabilities: EngineCapabilities;
   staticCapabilities: Partial<Capabilities>;
 }
@@ -55,7 +58,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Codex CLI",
     vendor: "OpenAI",
     display: {
-      description: { pt: "Agente de código da OpenAI.", en: "OpenAI's coding agent.", es: "Agente de codificación de OpenAI.", fr: "Agent de codage de OpenAI." },
+      description: { pt: "Agente de código da OpenAI.", en: "OpenAI's coding agent.", es: "Agente de codificación de OpenAI.", fr: "Agent de codage de OpenAI.", de: "Programmieragent von OpenAI." },
       brandColor: { light: 0x1f2328, dark: 0xd0d3d8 },
       icon: "openai.svg",
     },
@@ -74,11 +77,11 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
       homeFiles: [],
       configDirectoryFiles: ["config.toml"],
       projectFiles: [".codex/config.toml"],
-      writableHomeFiles: [".codex/config.toml"],
       hasAncestorProjectConfigs: true,
     },
     homepage: "https://developers.openai.com/codex/cli",
     install: "npm install -g @openai/codex",
+    installWithoutNpm: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
     capabilities: { edits: true, imageGeneration: true, web: true },
     staticCapabilities: {
       resume: true,
@@ -94,7 +97,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Claude Code",
     vendor: "Anthropic",
     display: {
-      description: { pt: "Agente de código da Anthropic.", en: "Anthropic's coding agent.", es: "Agente de codificación de Anthropic.", fr: "Agent codant d'Anthropic." },
+      description: { pt: "Agente de código da Anthropic.", en: "Anthropic's coding agent.", es: "Agente de codificación de Anthropic.", fr: "Agent codant d'Anthropic.", de: "Programmieragent von Anthropic." },
       brandColor: { light: 0xc25735, dark: 0xd97757 },
       icon: "claude.svg",
       dashboardOrder: 0,
@@ -114,7 +117,6 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
       homeFiles: [".claude.json"],
       configDirectoryFiles: ["settings.json"],
       projectFiles: [".mcp.json", ".claude/settings.json"],
-      writableHomeFiles: [".claude.json"],
       hasAncestorProjectConfigs: false,
     },
     homepage: "https://code.claude.com/docs/en/setup",
@@ -134,7 +136,7 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
     cliName: "Antigravity CLI",
     vendor: "Google",
     display: {
-      description: { pt: "Agente de código do Google.", en: "Google's coding agent.", es: "Agente de codificación de Google.", fr: "Agent de codage de Google." },
+      description: { pt: "Agente de código do Google.", en: "Google's coding agent.", es: "Agente de codificación de Google.", fr: "Agent de codage de Google.", de: "Programmieragent von Google." },
       brandColor: { light: 0x2563eb, dark: 0x5c9dff },
       icon: "antigravity.svg",
       preservesIconColors: true,
@@ -156,10 +158,6 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
         "config/mcp_config.json",
       ],
       projectFiles: [".gemini/settings.json"],
-      writableHomeFiles: [
-        ".gemini/antigravity/mcp_config.json",
-        ".gemini/settings.json",
-      ],
       hasAncestorProjectConfigs: false,
     },
     homepage: "https://antigravity.google/docs/cli",
@@ -173,13 +171,51 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
       nativeSubagents: false,
     },
   },
+  opencode: {
+    id: "opencode",
+    name: "OpenCode",
+    cliName: "OpenCode CLI",
+    vendor: "Anomaly",
+    display: {
+      description: {
+        pt: "Use os modelos configurados no OpenCode nos modos Build e Plan.",
+        en: "Use models configured in OpenCode in Build and Plan modes.",
+        es: "Usa los modelos configurados en OpenCode en los modos Build y Plan.",
+        fr: "Utilisez les modèles configurés dans OpenCode en modes Build et Plan.",
+        de: "Verwende die in OpenCode konfigurierten Modelle in den Modi Build und Plan.",
+      },
+      brandColor: { light: 0x211e1e, dark: 0xf1ecec },
+      icon: "opencode.svg",
+    },
+    binary: "opencode",
+    npmPackage: "@opencode/cli",
+    configDirectory: ".config/opencode",
+    homeEnvironmentVariable: "OPENCODE_CONFIG_DIR",
+    loginArgs: ["auth", "login"],
+    rtkInitArgs: [],
+    skillPrefix: "/",
+    profileInstructionFiles: ["AGENTS.md"],
+    inheritedInstructionFiles: ["AGENTS.md"],
+    mcpConfig: {
+      format: "json",
+      homeFiles: [],
+      configDirectoryFiles: ["opencode.jsonc", "opencode.json"],
+      projectFiles: ["opencode.jsonc", "opencode.json"],
+      hasAncestorProjectConfigs: true,
+    },
+    homepage: "https://opencode.ai/docs/cli/acp",
+    install: "npm install -g @opencode/cli",
+    installWithoutNpm: "curl -fsSL https://opencode.ai/install | bash",
+    capabilities: { edits: true, web: true },
+    staticCapabilities: { resume: true, multiRoot: true, mcp: true, plan: true, nativeSubagents: false },
+  },
   cursor: {
     id: "cursor",
     name: "Cursor",
     cliName: "Cursor CLI",
     vendor: "Anysphere",
     display: {
-      description: { pt: "Agente do Cursor, com os modelos do Cursor.", en: "Cursor's agent, with Cursor's models.", es: "El agente de Cursor, con los modelos de Cursor.", fr: "Agent de Cursor, avec les modèles de Cursor." },
+      description: { pt: "Agente do Cursor, com os modelos do Cursor.", en: "Cursor's agent, with Cursor's models.", es: "El agente de Cursor, con los modelos de Cursor.", fr: "Agent de Cursor, avec les modèles de Cursor.", de: "Agent von Cursor mit den Modellen von Cursor." },
       brandColor: { light: 0x1f2328, dark: 0xedecec },
       icon: "cursor.svg",
     },
@@ -197,7 +233,6 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
       homeFiles: [],
       configDirectoryFiles: ["mcp.json"],
       projectFiles: [".cursor/mcp.json"],
-      writableHomeFiles: [".cursor/mcp.json"],
       hasAncestorProjectConfigs: false,
     },
     homepage: "https://cursor.com/docs/cli/overview",
@@ -262,7 +297,7 @@ export function registryAgentManifest(profile: RegistryAgentProfile): AgentManif
     cliName: profile.name,
     vendor: profile.vendor,
     display: {
-      description: { pt: profile.description, en: profile.description, es: profile.description, fr: profile.description },
+      description: { pt: profile.description, en: profile.description, es: profile.description, fr: profile.description, de: profile.description },
       brandColor: genericRegistryBrandColor,
       icon: "acp.svg",
     },
@@ -278,7 +313,6 @@ export function registryAgentManifest(profile: RegistryAgentProfile): AgentManif
       homeFiles: [],
       configDirectoryFiles: [],
       projectFiles: [],
-      writableHomeFiles: [],
       hasAncestorProjectConfigs: false,
     },
     homepage: profile.homepage,
@@ -301,6 +335,7 @@ export function rememberRegistryManifests(profiles: RegistryAgentProfile[]) {
 
 export function agentManifest(engine: EngineId): AgentManifest {
   if (isBuiltinEngine(engine)) return agentManifests[engine];
+  if (isAccountEngine(engine)) return { ...agentManifest(providerEngine(engine)), id: engine };
   const name = engine.slice(registryEnginePrefix.length);
   return (
     registryManifests.get(engine) ??
@@ -326,6 +361,7 @@ export function resolveEngineHome(
   customHome?: string,
 ): string {
   const { configDirectory, homeEnvironmentVariable } = agentManifest(engine);
+  if (isAccountEngine(engine)) return accountDirectory(engine);
   if (customHome) return join(customHome, configDirectory);
   const configuredHome = homeEnvironmentVariable
     ? process.env[homeEnvironmentVariable]

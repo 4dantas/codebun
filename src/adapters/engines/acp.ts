@@ -16,9 +16,12 @@ import { RpcProcess, OutcomeUnknownError } from "./rpc";
 import { buildModelCatalog, modelConfig, thoughtConfig } from "./acp-models";
 import { AcpSessionState } from "./acp-state";
 import { acpRequestHandler } from "./acp-requests";
+import { canAskAntigravityQuestions } from "./acp-questions";
 import { acpUpdateListener } from "./acp-updates";
 import {
   acpMcpServers,
+  acpSessionRequest,
+  configureOpenCodeMode,
   configSetter,
   applyEffort,
   discoverModels,
@@ -74,7 +77,7 @@ function inspectAcp(
         agent.description || agent.status || t("adapter.commandAnnounced"),
       ),
     }));
-  if (kind === "command" || kind === "skill")
+  if (kind === "command")
     return acpState.commands.map((command) => ({
       kind,
       name: command.name,
@@ -99,6 +102,7 @@ function acpTurns(
       if (active)
         throw new Error(t("adapter.turnRunning", { name: agentName }));
       acpState.text = "";
+      acpState.toolCalls.clear();
       const isCommand = prompt.startsWith("/");
       const content =
         areInstructionsPending && !isCommand
@@ -120,7 +124,7 @@ function acpTurns(
         }))
         .catch((error) => {
           throw (
-            (engine === "cursor" && nativeAuthenticationError(error, engine)) || error
+            ((engine === "cursor" || engine === "opencode") && nativeAuthenticationError(error, engine)) || error
           );
         })
         .finally(() => {
@@ -177,6 +181,9 @@ async function startAcpSession(
     clientCapabilities: {
       fs: { readTextFile: true, writeTextFile: true },
       terminal: false,
+      ...(agent.engine === "antigravity" && canAskAntigravityQuestions(options)
+        ? { elicitation: { form: {} } }
+        : {}),
       ...(agent.engine === "cursor" ? cursorPickerCapabilities : {}),
     },
   });
@@ -184,14 +191,8 @@ async function startAcpSession(
     await rpc.request("authenticate", { methodId: agent.authenticate });
   acpState.mcpServers = acpMcpServers(agent.engine, options, init);
   const resume = !!options.resume && !!init.agentCapabilities?.loadSession;
-  const session = await rpc.request(resume ? "session/load" : "session/new", {
-    cwd: options.cwd,
-    mcpServers: acpState.mcpServers,
-    ...((agent.multiRoot ?? true) && options.roots.length > 1
-      ? { roots: options.roots }
-      : {}),
-    ...(resume ? { sessionId: options.resume } : {}),
-  });
+  const request = acpSessionRequest(agent, options, init.agentCapabilities, resume);
+  const session = await rpc.request(request.method, { ...request.params, mcpServers: acpState.mcpServers });
   acpState.id = resume ? options.resume! : session.sessionId;
   acpState.configOptions = session.configOptions || [];
   acpState.legacyModels = session.models?.availableModels || [];
@@ -202,7 +203,8 @@ async function startAcpSession(
   const modes: any[] = session.modes?.availableModes || [];
   acpState.currentModeId = session.modes?.currentModeId;
   const discovered = await discoverModels(agent, acpState, modes);
-  await selectMode(
+  const configuredMode = agent.engine === "opencode" && await configureOpenCodeMode(rpc, acpState, options);
+  if (!configuredMode) await selectMode(
     rpc,
     agent,
     options,
@@ -265,7 +267,7 @@ async function startAcpSession(
       resume: !!init.agentCapabilities?.loadSession,
       multiRoot: agent.multiRoot ?? true,
       mcp: true,
-      plan: !!modes.find((mode) => mode.id === "plan"),
+      plan: configuredMode ? configuredMode.hasPlan : modes.some((mode) => mode.id === "plan"),
       nativeSubagents: acpState.agents.length > 0,
       get models() {
         return catalog().map((model) => model.id);
@@ -312,7 +314,7 @@ export async function openAcpSession(
   sink: EventSink,
 ): Promise<NativeSession> {
   const name = agentManifest(agent.engine).name;
-  const rpc = new RpcProcess(agent.executable, agent.args, options.cwd, sessionEnvironment(options, {
+  const rpc = new RpcProcess(agent.executable, agent.args, options.cwd, await sessionEnvironment(options, {
     ...process.env,
     ...agent.env,
   }));

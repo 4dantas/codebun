@@ -78,6 +78,15 @@ pub fn breadcrumbs(path: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+pub fn project_breadcrumbs(path: &str, roots: &[String]) -> Vec<(String, String)> {
+    let mut crumbs = breadcrumbs(path);
+    if let Some(root) = roots.iter().filter(|root| is_inside(path, root)).max_by_key(|root| root.len()) {
+        let is_root_named = roots.len() > 1;
+        crumbs.retain(|(_, target)| is_inside(target, root) || (is_root_named && target == root));
+    }
+    crumbs
+}
+
 pub const EXPLORER_MIN: f32 = 180.;
 pub const EXPLORER_MAX: f32 = 480.;
 pub const EXPLORER_DEFAULT: f32 = 240.;
@@ -98,7 +107,7 @@ pub fn explorer_limits(available: f32) -> (f32, f32) {
 mod tests {
     use super::{
         FileEntry, Indent, Kind, Panes, RootFolder, ancestors, basename, breadcrumbs, detect_indent, dirname,
-        explorer_limits, file_decorations, flat_rows, is_ignored, path_after_move, read_explorer_width, read_panes, read_status,
+        explorer_limits, file_decorations, flat_rows, project_breadcrumbs, is_ignored, path_after_move, read_explorer_width, read_panes, read_status,
         relative, resolve, apply_tidy_rules, detect_tidy_rules, tree_rows, type_ahead, is_valid_entry_name, is_inside,
     };
     use super::panes::Group;
@@ -289,5 +298,15 @@ mod tests {
         let windows = detect_tidy_rules("a\r\nb\r\n", "x.ts");
         assert!(windows.crlf && !detect_tidy_rules("a\r\nb\n", "x.ts").crlf && !detect_tidy_rules("a\n", "x.ts").crlf);
         assert_eq!(apply_tidy_rules("a\r\nnew  \nb", windows), "a\r\nnew\r\nb\r\n");
+    }
+
+    #[test]
+    fn the_breadcrumb_starts_at_the_project_and_names_the_folder_only_when_there_are_several() {
+        let names = |path: &str, roots: &[&str]| {
+            project_breadcrumbs(path, &owned(roots)).into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(names("/home/a/app/src/main.rs", &["/home/a/app"]), ["src", "main.rs"]);
+        assert_eq!(names("/home/a/app/src/main.rs", &["/home/a/app", "/home/a/lib"]), ["app", "src", "main.rs"]);
+        assert_eq!(names("/etc/hosts", &["/home/a/app"]), ["etc", "hosts"]);
     }
 }

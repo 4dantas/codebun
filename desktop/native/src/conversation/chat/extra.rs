@@ -99,9 +99,11 @@ impl ChatView {
             (1, "pt") => "1 arquivo alterado".to_owned(),
             (1, "es") => "1 archivo modificado".to_owned(),
             (1, "fr") => "1 fichier modifié".to_owned(),
+            (1, "de") => "1 Datei geändert".to_owned(),
             (count, "pt") => format!("{count} arquivos alterados"),
             (count, "es") => format!("{count} archivos modificados"),
             (count, "fr") => format!("{count} fichiers modifiés"),
+            (count, "de") => format!("{count} Dateien geändert"),
             (1, _) => "1 file changed".to_owned(),
             (count, _) => format!("{count} files changed"),
         });
@@ -208,9 +210,11 @@ impl ChatView {
             (1, "pt") => "1 mensagem fixada".to_owned(),
             (1, "es") => "1 mensaje fijado".to_owned(),
             (1, "fr") => "1 message épinglé".to_owned(),
+            (1, "de") => "1 angeheftete Nachricht".to_owned(),
             (n, "pt") => format!("{n} mensagens fixadas"),
             (n, "es") => format!("{n} mensajes fijados"),
             (n, "fr") => format!("{n} messages épinglés"),
+            (count, "de") => format!("{count} angeheftete Nachrichten"),
             (1, _) => "1 pinned message".to_owned(),
             (n, _) => format!("{n} pinned messages"),
         });

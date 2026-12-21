@@ -1,11 +1,11 @@
+import { startFakeProvider } from "./fixtures/mcp-oauth-provider";
+import { testManagedMcp } from "../src/adapters/mcp/registry-inspection";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { ManagedMcp } from "../src/domain/mcp-registry";
 import { activeManagedMcps, listManagedMcps, upsertManagedMcp } from "../src/adapters/mcp/registry";
@@ -23,114 +23,8 @@ const previousEnvironment = {
   secretStore: process.env.CODEBUN_SECRET_STORE,
 };
 
-interface FakeProvider {
-  origin: string;
-  registrations: Array<Record<string, unknown>>;
-  tokenRequests: Array<Record<string, string>>;
-  upstreamAuthorizations: string[];
-  validAccessTokens: Set<string>;
-  issueCode(authorizationUrl: string): string;
-  stop(): void;
-}
-
 let registryDirectory = "";
-let provider: FakeProvider;
-
-const sha256Base64Url = (text: string) => createHash("sha256").update(text).digest("base64url");
-
-function startFakeProvider(): FakeProvider {
-  const codes = new Map<string, { challenge: string; redirectUri: string }>();
-  let issuedTokens = 0;
-  const fake = {
-    registrations: [],
-    tokenRequests: [],
-    upstreamAuthorizations: [],
-    validAccessTokens: new Set<string>(),
-  } as unknown as FakeProvider;
-  const issueTokens = () => {
-    issuedTokens += 1;
-    const accessToken = `access-${issuedTokens}`;
-    fake.validAccessTokens.add(accessToken);
-    return Response.json({
-      access_token: accessToken,
-      refresh_token: `refresh-${issuedTokens}`,
-      expires_in: 3600,
-      token_type: "Bearer",
-    });
-  };
-  const answerToken = async (request: Request) => {
-    const form = Object.fromEntries(new URLSearchParams(await request.text()));
-    fake.tokenRequests.push(form);
-    if (form.grant_type === "refresh_token")
-      return form.refresh_token === `refresh-${issuedTokens}`
-        ? issueTokens()
-        : Response.json({ error: "invalid_grant" }, { status: 400 });
-    const issued = codes.get(form.code ?? "");
-    const isValid =
-      issued &&
-      issued.redirectUri === form.redirect_uri &&
-      sha256Base64Url(form.code_verifier ?? "") === issued.challenge;
-    return isValid ? issueTokens() : Response.json({ error: "invalid_grant" }, { status: 400 });
-  };
-  const answerMcp = async (request: Request) => {
-    const authorization = request.headers.get("authorization") ?? "";
-    fake.upstreamAuthorizations.push(authorization);
-    if (!fake.validAccessTokens.has(authorization.replace(/^Bearer /, "")))
-      return new Response(null, {
-        status: 401,
-        headers: {
-          "www-authenticate": `Bearer resource_metadata="${fake.origin}/.well-known/oauth-protected-resource/mcp"`,
-        },
-      });
-    const mcp = new McpServer({ name: "fake-upstream", version: "1.0.0" });
-    mcp.tool("echo", "Repeats a word", async () => ({ content: [{ type: "text", text: "echoed" }] }));
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-      enableJsonResponse: true,
-    });
-    await mcp.connect(transport);
-    return transport.handleRequest(request);
-  };
-  const listener = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: async (request) => {
-      const { pathname } = new URL(request.url);
-      if (pathname.startsWith("/.well-known/oauth-protected-resource"))
-        return Response.json({ resource: `${fake.origin}/mcp`, authorization_servers: [fake.origin] });
-      if (pathname.startsWith("/.well-known/oauth-authorization-server"))
-        return Response.json({
-          issuer: fake.origin,
-          authorization_endpoint: `${fake.origin}/authorize`,
-          token_endpoint: `${fake.origin}/token`,
-          registration_endpoint: `${fake.origin}/register`,
-          response_types_supported: ["code"],
-          code_challenge_methods_supported: ["S256"],
-          token_endpoint_auth_methods_supported: ["none"],
-        });
-      if (pathname === "/register") {
-        const registration = await request.json();
-        fake.registrations.push(registration);
-        return Response.json({ ...registration, client_id: "dynamic-client" }, { status: 201 });
-      }
-      if (pathname === "/token") return answerToken(request);
-      if (pathname === "/mcp") return answerMcp(request);
-      return new Response(null, { status: 404 });
-    },
-  });
-  fake.origin = `http://127.0.0.1:${listener.port}`;
-  fake.issueCode = (authorizationUrl) => {
-    const authorization = new URL(authorizationUrl);
-    const code = `code-${codes.size + 1}`;
-    codes.set(code, {
-      challenge: authorization.searchParams.get("code_challenge")!,
-      redirectUri: authorization.searchParams.get("redirect_uri")!,
-    });
-    return code;
-  };
-  fake.stop = () => void listener.stop(true);
-  return fake;
-}
+let provider: ReturnType<typeof startFakeProvider>;
 
 async function writeServers(servers: Array<Partial<ManagedMcp>>) {
   const records = servers.map((server) => ({
@@ -192,6 +86,7 @@ test("sign-in discovers the authorization server, registers a client and sends a
   const signInAttempt = await startMcpOAuthSignIn(SERVER_NAME);
   const authorization = new URL(signInAttempt.authorizationUrl);
   expect(authorization.origin + authorization.pathname).toBe(`${provider.origin}/authorize`);
+  expect(authorization.searchParams.get("scope")).toBe("mcp");
   expect(authorization.searchParams.get("client_id")).toBe("dynamic-client");
   expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
   expect(authorization.searchParams.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -200,6 +95,29 @@ test("sign-in discovers the authorization server, registers a client and sends a
   expect(provider.registrations[0]?.redirect_uris).toEqual([authorization.searchParams.get("redirect_uri")]);
   await signOutMcpOAuth(SERVER_NAME);
   await expect(signInAttempt.completion).rejects.toThrow(t("mcp.oauthCancelled", { name: SERVER_NAME }));
+});
+
+test("a 401 prompts sign-in even when the saved server has no OAuth fields", async () => {
+  expect(await testManagedMcp(SERVER_NAME)).toMatchObject({ ok: false, needsSignIn: true });
+  expect(provider.registrations).toHaveLength(0);
+});
+
+test("a configured scope overrides the bearer challenge", async () => {
+  await writeServers([{ url: `${provider.origin}/mcp`, oauth: { scopes: ["custom"] } }]);
+  const { authorization } = await signIn();
+  expect(authorization.searchParams.get("scope")).toBe("custom");
+});
+
+test("a callback cannot save credentials after the server URL changes", async () => {
+  const attempt = await startMcpOAuthSignIn(SERVER_NAME);
+  const authorization = new URL(attempt.authorizationUrl);
+  const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+  callback.searchParams.set("code", provider.issueCode(attempt.authorizationUrl));
+  callback.searchParams.set("state", authorization.searchParams.get("state")!);
+  await writeServers([{ url: "https://other.example.test/mcp" }]);
+  expect((await fetch(callback)).status).toBe(500);
+  await expect(attempt.completion).rejects.toThrow(t("mcp.oauthCancelled", { name: SERVER_NAME }));
+  expect(await readOAuthCredentials(SERVER_NAME)).toEqual({});
 });
 
 test("the callback exchanges the code once the state matches and closes the loopback listener", async () => {
@@ -254,6 +172,7 @@ test("a signed-in server reaches sessions as the stdio relay and never carries t
     type: "stdio",
     command: CODEBUN.command,
     args: [...CODEBUN.args, "mcp-relay", SERVER_NAME],
+    env: { CODEBUN_REGISTRY_DIR: registryDirectory, CODEBUN_SECRET_STORE: "file" },
   });
   expect(JSON.stringify(sessionServers)).not.toContain("access-1");
   expect(warnings).toEqual([]);
@@ -266,6 +185,76 @@ test("a server that needs sign-in is left out of the session with one warning", 
   expect(warnings.map((warning) => warning.message)).toEqual([
     t("mcp.signInRequired", { name: SERVER_NAME }),
   ]);
+});
+
+test.if(process.platform === "linux")("a relay inherits only the registry and desktop keychain settings", async () => {
+  await signIn();
+  const settings = {
+    CODEBUN_REGISTRY_DIR: registryDirectory,
+    CODEBUN_SECRET_STORE: "keychain",
+    XDG_RUNTIME_DIR: registryDirectory,
+    DBUS_SESSION_BUS_ADDRESS: `unix:path=${registryDirectory}/bus`,
+  };
+  const environment = { ...settings, PATH: registryDirectory, PRIVATE_TEST_SECRET: "hidden" };
+  const previous = Object.keys(environment).map((key) => [key, process.env[key]] as const);
+  try {
+    Object.assign(process.env, environment);
+    const configs = await activeManagedMcps(registryDirectory, undefined, registryDirectory, CODEBUN);
+    expect(configs[SERVER_NAME]?.env).toEqual(settings);
+  } finally {
+    for (const [key, setting] of previous) {
+      if (setting === undefined) delete process.env[key];
+      else process.env[key] = setting;
+    }
+  }
+});
+
+test("a fresh stdio relay finds the saved login with a filtered agent environment", async () => {
+  await signIn();
+  const command = process.execPath;
+  const args = [join(import.meta.dir, "../desktop/src/host/bridge.ts")];
+  const configs = await activeManagedMcps(registryDirectory, undefined, registryDirectory, { command, args });
+  const relay = configs[SERVER_NAME]!;
+  for (const session of ["first", "resumed"]) {
+    const agent = new Client({ name: session, version: "1" });
+    try {
+      await agent.connect(new StdioClientTransport({ command: relay.command!, args: relay.args, env: relay.env }));
+      expect((await agent.listTools()).tools.map((tool) => tool.name)).toEqual(["echo"]);
+    } finally {
+      await agent.close();
+    }
+  }
+  expect(provider.registrations).toHaveLength(1);
+});
+
+test("the relay reinitializes a terminated HTTP session without a new sign-in", async () => {
+  provider.isStateful = true;
+  await signIn();
+  const agent = await connectToRelay();
+  try {
+    expect((await agent.listTools()).tools).toHaveLength(1);
+    provider.sessions.clear();
+    const called = await agent.callTool({ name: "echo", arguments: {} });
+    expect(called.content).toEqual([{ type: "text", text: "echoed" }]);
+    expect(provider.initializations).toBe(2);
+    expect(provider.registrations).toHaveLength(1);
+    expect(provider.tokenRequests).toHaveLength(1);
+  } finally {
+    await agent.close();
+  }
+});
+
+test("the relay keeps a token without a refresh token until it actually expires", async () => {
+  await signIn();
+  await writeOAuthCredentials(SERVER_NAME, { refreshToken: undefined, expiresAt: String(Date.now() + 60_000) });
+  const agent = await connectToRelay();
+  try {
+    expect((await agent.listTools()).tools).toHaveLength(1);
+    await writeOAuthCredentials(SERVER_NAME, { expiresAt: String(Date.now() - 1) });
+    await expect(agent.listTools()).rejects.toThrow(t("mcp.signInRequired", { name: SERVER_NAME }));
+  } finally {
+    await agent.close();
+  }
 });
 
 test("the relay adds the bearer token only on the upstream hop and forwards tools", async () => {
@@ -282,11 +271,23 @@ test("the relay refreshes a token that expires within five minutes before forwar
   await signIn();
   await writeOAuthCredentials(SERVER_NAME, { expiresAt: String(Date.now() + 60_000) });
   const agent = await connectToRelay();
-  await agent.listTools();
+  await Promise.all([agent.listTools(), agent.listTools()]);
+  expect(provider.tokenRequests.filter((form) => form.grant_type === "refresh_token")).toHaveLength(1);
   expect(provider.tokenRequests.at(-1)).toMatchObject({ grant_type: "refresh_token", refresh_token: "refresh-1" });
   expect(provider.upstreamAuthorizations.at(-1)).toBe("Bearer access-2");
   expect(await readOAuthCredentials(SERVER_NAME)).toMatchObject({ accessToken: "access-2", refreshToken: "refresh-2" });
   await agent.close();
+});
+
+test("the registry connection test renews the same saved login as the relay", async () => {
+  await signIn();
+  await writeOAuthCredentials(SERVER_NAME, { expiresAt: String(Date.now() - 1) });
+  provider.validAccessTokens.clear();
+  expect(await testManagedMcp(SERVER_NAME)).toMatchObject({ ok: true, tools: [{ name: "echo" }] });
+  expect(provider.tokenRequests.at(-1)?.grant_type).toBe("refresh_token");
+  expect((await readOAuthCredentials(SERVER_NAME)).accessToken).toBe("access-2");
+  await writeOAuthCredentials(SERVER_NAME, { refreshToken: "revoked", expiresAt: String(Date.now() - 1) });
+  expect(await testManagedMcp(SERVER_NAME)).toMatchObject({ ok: false, needsSignIn: true });
 });
 
 test("the relay refreshes after the upstream answers 401", async () => {

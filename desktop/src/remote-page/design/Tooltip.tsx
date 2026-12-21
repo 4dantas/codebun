@@ -108,11 +108,12 @@ export function Tooltip({
     <span
       ref={anchor}
       className="contents"
-      onMouseEnter={() => {
+      onPointerEnter={(event) => {
+        if (event.pointerType === "touch") return;
         hovered.current = true;
         show(350);
       }}
-      onMouseLeave={leave}
+      onPointerLeave={leave}
       onFocus={(event) => {
         if (!event.target.matches(":focus-visible")) return;
         focused.current = true;

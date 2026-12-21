@@ -1,78 +1,30 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, type Ref, type RefObject } from "react";
 import { maxRemoteTextLength } from "../../contracts/remote";
 import { Description, TextArea } from "@heroui/react";
 import { call, useSnapshot, useTranscript } from "../host/store";
 import { useT } from "../i18n";
 import {
-  Badge,
   Button,
   EngineMark,
   Problem,
   Select,
-  Spinner,
   agentName,
 } from "../design";
 import {
   ArrowUp,
-  Square,
-  Orchestrator as OrchestratorIcon,
+  Folder,
 } from "../design/icons";
-import { isWorking } from "../host/task-status";
 import type { RunAction } from "../host/exclusive-action";
 import { formatCompactNumber } from "../../../../src/presentation/format";
 import { readReplyMetrics } from "./reply-metrics";
-import { currentActivity } from "../../../../src/presentation/activity";
+import { useConversationDraft } from "./draft";
+import { ModelPicker } from "./model-picker";
+import { readModelSelection } from "./model-selection";
+import { composerShortcut, firstQueuedRequest } from "./shortcuts";
+import { LiveStatus } from "./live-status";
+import "./composer.css";
 
 const COUNTER_VISIBLE_RATIO = 0.8;
-
-function LiveStatus({
-  disabled,
-  busy,
-  run,
-}: {
-  disabled: boolean;
-  busy: boolean;
-  run: RunAction;
-}) {
-  const t = useT();
-  const snapshot = useSnapshot();
-  const rows = useTranscript();
-  const activeTasks = snapshot.tasks.filter((task) => isWorking(task.state));
-  if (!snapshot.principal.busy && !activeTasks.length) return null;
-  const { principal } = snapshot;
-  const principalRows = rows.filter((row) => row.actorId === principal.id);
-  const label = principal.busy
-    ? currentActivity(principalRows, principal.state)
-    : t("remote.subagents");
-  return (
-    <div className="remote-live" role="status">
-      <Spinner />
-      <span className="min-w-0 flex-1 truncate">
-        {label}
-      </span>
-      {activeTasks.length > 0 && (
-        <span
-          role="img"
-          aria-label={`${t("remote.subagents")}: ${activeTasks.length}`}
-        >
-          <Badge tone="accent">
-            <OrchestratorIcon className="size-3" />
-            {activeTasks.length}
-          </Badge>
-        </span>
-      )}
-      <Button
-        size="sm"
-        variant="danger"
-        icon={<Square />}
-        disabled={disabled || busy}
-        onClick={() => void run(() => call("stopSessionWork"))}
-      >
-        {t("remote.stop")}
-      </Button>
-    </div>
-  );
-}
 
 function ContextUsage() {
   const t = useT();
@@ -81,7 +33,7 @@ function ContextUsage() {
   const capacity = usage?.contextWindow;
   if (used === undefined || used < 0 || !capacity || capacity < 0) return null;
   const percent = Math.min(100, Math.round(used * 100 / capacity));
-  return <span className="remote-model">{t("remote.contextLeft", {
+  return <span className="remote-model remote-context">{t("remote.contextLeft", {
     percent,
     tokens: formatCompactNumber(Math.max(0, capacity - used)),
   })}</span>;
@@ -98,6 +50,8 @@ function ConversationSettings({
   const snapshot = useSnapshot();
   const { conversation } = snapshot;
   const { workspace } = conversation;
+  const selection = readModelSelection(snapshot);
+  const { target } = selection;
   return (
     <div className="remote-chips">
       {workspace.folders.length > 1 && (
@@ -105,10 +59,12 @@ function ConversationSettings({
           label={t("orchestrator.detail.folder")}
           size="sm"
           value={workspace.activeRootId}
+          className="remote-folder-setting"
           disabled={disabled}
           options={workspace.folders.map((folder) => ({
             value: folder.id,
             label: folder.name,
+            icon: <Folder />,
             disabled: !folder.available,
           }))}
           onChange={(id) => void run(() => call("rootSelect", { id }))}
@@ -117,7 +73,9 @@ function ConversationSettings({
       <Select
         label={t("remote.agent")}
         size="sm"
-        value={conversation.engine}
+        value={target.engine}
+        className="remote-agent-setting"
+        placeholder={agentName(target.engine)}
         disabled={disabled}
         options={snapshot.availability.agents.map((engine) => ({
           value: engine,
@@ -126,10 +84,13 @@ function ConversationSettings({
         }))}
         onChange={(engine) => void run(() => call("configure", { engine }))}
       />
+      <ModelPicker key={JSON.stringify([conversation.id, workspace.activeRootId, target.engine])}
+        selection={selection} disabled={disabled} run={run} />
       <Select
         label={t("remote.mode")}
+        className="remote-mode-setting"
         size="sm"
-        value={conversation.mode === "code" ? "auto" : conversation.mode}
+        value={target.mode === "code" ? "auto" : target.mode}
         disabled={disabled}
         options={[
           { value: "auto", label: "Auto" },
@@ -138,52 +99,31 @@ function ConversationSettings({
         ]}
         onChange={(mode) => void run(() => call("configure", { mode }))}
       />
-      <ContextUsage />
-      <span className="remote-model">
-        {snapshot.model?.name ?? conversation.model ?? t("remote.model")}
-      </span>
     </div>
   );
 }
 
-function useConversationDraft(conversationId: string) {
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const storageKey = `codebun.remote.draft.${conversationId}`;
-  const restored = useMemo(() => {
-    try {
-      return sessionStorage.getItem(storageKey) ?? "";
-    } catch {
-      return "";
-    }
-  }, [storageKey]);
-  const draft = drafts[conversationId] ?? restored;
-  const setDraft = (text: string) => {
-    setDrafts((current) => ({ ...current, [conversationId]: text }));
-    try {
-      if (text) sessionStorage.setItem(storageKey, text);
-      else sessionStorage.removeItem(storageKey);
-    } catch {}
-  };
-  const latest = useRef(new Map<string, string>());
-  const editDraft = (text: string) => {
-    latest.current.set(conversationId, text);
-    setDraft(text);
-  };
-  const clearIfUnchanged = (sent: string) => {
-    if ((latest.current.get(conversationId) ?? restored) === sent) editDraft("");
-  };
-  return { draft, setDraft: editDraft, clearIfUnchanged };
+function resizeField(element: HTMLTextAreaElement) {
+  element.style.height = "auto";
+  element.style.height = `${element.scrollHeight}px`;
 }
 
-function useAutoGrowingField(text: string, shown: boolean) {
-  const field = useRef<HTMLTextAreaElement>(null);
+function useAutoGrowingField(field: RefObject<HTMLTextAreaElement | null>, text: string, shown: boolean) {
+  useLayoutEffect(() => {
+    if (field.current && shown) resizeField(field.current);
+  }, [field, text, shown]);
   useLayoutEffect(() => {
     const element = field.current;
     if (!element || !shown) return;
-    element.style.height = "auto";
-    element.style.height = `${element.scrollHeight}px`;
-  }, [text, shown]);
-  return field;
+    let previousWidth = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth === previousWidth) return;
+      previousWidth = element.clientWidth;
+      resizeField(element);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [field, shown]);
 }
 
 export function Composer({
@@ -192,31 +132,35 @@ export function Composer({
   busy,
   error,
   run,
+  quoteMessage,
+  onShowTasks,
 }: {
   disabled: boolean;
   shown: boolean;
   busy: boolean;
   error: string;
+  quoteMessage: Ref<(text: string) => void>;
+  onShowTasks: () => void;
   run: RunAction;
 }) {
   const t = useT();
   const snapshot = useSnapshot();
-  const { principal, conversation: { id: conversationId } } = snapshot;
+  const { principal } = snapshot;
   const rows = useTranscript();
   const latest = rows.findLast((row) => row.actorId === principal.id &&
     (row.role === "user" || (row.role === "assistant" && row.sender?.id === principal.id)));
   const interrupted = !principal.busy && (snapshot.sessionState === "failed" ||
-    readReplyMetrics(latest?.sender)?.interrupted === true);
-  const { draft, setDraft, clearIfUnchanged } =
-    useConversationDraft(conversationId);
-  const field = useAutoGrowingField(draft, shown);
+    readReplyMetrics(latest?.sender)?.interrupted === true ||
+    readReplyMetrics(latest?.sender)?.failed === true);
+  const { draft, setDraft, clearIfUnchanged, field } = useConversationDraft(snapshot.conversation.id, quoteMessage);
+  useAutoGrowingField(field, draft, shown);
   const limitId = useId();
   const isTooLong = draft.length > maxRemoteTextLength;
   const showsCounter =
     draft.length >= maxRemoteTextLength * COUNTER_VISIBLE_RATIO;
-  const canSend = !disabled && !busy && !isTooLong && !!draft.trim();
+  const canSend = !disabled && !busy && !snapshot.welcome && !isTooLong && !!draft.trim();
   const canSteer = principal.busy && principal.state === "running" && principal.startedAt !== undefined &&
-    (principal.engine === "codex" || principal.engine === "claude") && !draft.trimStart().startsWith("/");
+    /^(codex|claude)(@|$)/.test(principal.engine) && !draft.trimStart().startsWith("/");
   const submit = async (steer = false) => {
     if (!canSend) return;
     const sent = draft;
@@ -234,7 +178,7 @@ export function Composer({
         void submit();
       }}
     >
-      <LiveStatus disabled={disabled} busy={busy} run={run} />
+      <LiveStatus key={snapshot.conversation.id} disabled={disabled} busy={busy} run={run} onShowTasks={onShowTasks} />
       <Problem text={error} />
       {interrupted && !draft && (
         <Button type="button" size="sm" disabled={disabled} onClick={() => {
@@ -254,10 +198,17 @@ export function Composer({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
-            if (event.nativeEvent.isComposing) return;
+            if (event.key !== "Enter") return;
+            const desktopKeyboard = matchMedia("(pointer: fine)").matches && !!event.currentTarget.closest("[data-desktop]");
+            const shortcut = composerShortcut(event.nativeEvent, desktopKeyboard);
+            if (!shortcut) return;
             event.preventDefault();
-            void submit(canSteer);
+            if (shortcut === "prioritize" && !draft.trim()) {
+              const queued = firstQueuedRequest(snapshot);
+              if (queued && !disabled && !busy) void run(() => call("queueSendNow", queued));
+              return;
+            }
+            void submit(shortcut === "prioritize");
           }}
         />
         {showsCounter && (
@@ -270,10 +221,11 @@ export function Composer({
             {!isTooLong && <>{draft.length} / {maxRemoteTextLength}</>}
           </Description>
         )}
+        <ContextUsage />
         <div className="remote-field-row">
-          <ConversationSettings disabled={disabled} run={run} />
+          <ConversationSettings disabled={disabled || busy || snapshot.welcome} run={run} />
           {canSteer && canSend && (
-            <Button type="button" size="sm" onClick={() => void submit(true)}>
+            <Button type="button" className="remote-steer" size="sm" onClick={() => void submit(true)}>
               {t("remote.steer")}
             </Button>
           )}

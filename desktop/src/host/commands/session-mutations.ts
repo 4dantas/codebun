@@ -1,3 +1,4 @@
+import { removeSessionGitArtifacts, sessionGitArtifacts } from "../../../../src/adapters/workspace/session-artifacts";
 import { settledStates, type Conversation } from "../../../../src/domain/types";
 import { derivedT } from "../sessions/derived-conversation";
 import { working } from "../sessions/session-activity";
@@ -119,11 +120,13 @@ async function deleteSession<Session extends DesktopSession>(
   if (isSessionBusy(context, sessionId))
     throw new Error(derivedT(context.locale, "deleteBusy"));
   await leaveSessionForMutation(context, sessionId);
+  const artifacts = sessionGitArtifacts(context.core.store, sessionId);
   writeSessionChanges(context, sessionId, (store) => {
     if (findLiveSession(context, sessionId) || store.holder(sessionId))
       throw new Error(derivedT(context.locale, "deleteBusy"));
     store.deleteConversation(sessionId);
   });
+  await removeSessionGitArtifacts(artifacts);
 }
 
 function requireMovableSession<Session extends DesktopSession>(

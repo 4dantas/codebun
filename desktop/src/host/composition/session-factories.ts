@@ -1,4 +1,6 @@
-import { nativeAdapters } from "../../../../src/adapters/engines";
+import { readAgentAccounts } from "../../../../src/application/agent-accounts";
+import { isAccountEngine } from "../../../../src/domain/types";
+import { accountAdapter, nativeAdapters } from "../../../../src/adapters/engines";
 import { connectionManifest } from "../../../../src/adapters/engines/manifest";
 import { RegistryAgents } from "../../../../src/adapters/engines/registry/registry-agents";
 import { ControlServer } from "../../../../src/adapters/mcp/control";
@@ -37,7 +39,13 @@ export class SessionFactories {
       store,
       this.options.native ?? nativeAdapters(),
       connectionManifest,
-      () => this.registryAgents.adapters(),
+      () => [
+        ...this.registryAgents.adapters(),
+        ...readAgentAccounts(store).flatMap(({ id }) => {
+          if (!isAccountEngine(id)) return [];
+          return [accountAdapter(id, this.options.loginCommand?.(id).command)];
+        }),
+      ],
     );
   }
 

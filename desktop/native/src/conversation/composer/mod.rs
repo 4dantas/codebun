@@ -202,7 +202,8 @@ impl Composer {
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = read_snapshot(&self.model.read(cx).store, self.fetched.as_ref());
         let moved = next.conversation != self.view.conversation;
-        let project_changed = next.root_id != self.view.root_id;
+        let project_changed = next.root_id != self.view.root_id || next.space_id != self.view.space_id
+            || next.space_projects != self.view.space_projects;
         if moved || project_changed {
             self.flush_prompt_learning(cx);
         }
@@ -590,12 +591,12 @@ fn focus_toolbar_button(button: Stateful<Div>, theme: &Theme, background: Hsla) 
 
 fn ghost_pill_button(id: &'static str, diameter: Pixels, theme: &Theme) -> Stateful<Div> {
     let (hover, foreground) = (theme.hover, theme.fg);
-    pill(id, diameter)
+    pill(id, diameter, theme)
         .text_color(theme.muted)
         .hover(move |style| style.bg(hover).text_color(foreground))
 }
 
-fn pill(id: &'static str, diameter: Pixels) -> Stateful<Div> {
+fn pill(id: &'static str, diameter: Pixels, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -603,7 +604,7 @@ fn pill(id: &'static str, diameter: Pixels) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .size(diameter)
-        .rounded_full()
+        .rounded(theme.radius_pill)
 }
 
 #[cfg(test)]

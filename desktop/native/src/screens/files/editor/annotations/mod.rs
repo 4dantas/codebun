@@ -8,7 +8,6 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::{Client, EditorPreferences, FileTab, replace_keeping_view};
-use crate::design::i18n::pick;
 use crate::screens::files::{lsp, references, review};
 
 mod model;
@@ -135,18 +134,11 @@ impl FileTab {
             Ok(edits) => edits,
             Err(error) => return window.push_notification(Notification::error(error), cx),
         };
-        if edits.as_object().is_some_and(|edits| edits.keys().any(|path| path != &self.path)) {
-            let locale = self.model.read(cx).store.locale();
-            window.push_notification(
-                Notification::info(pick(
-                    locale,
-                    "O comando retornou edições em outros arquivos.",
-                    "The command returned edits in other files.",
-                )),
-                cx,
-            );
-        }
         if snapshot != (self.load_generation, self.revision) {
+            return;
+        }
+        if edits.as_object().is_some_and(|edits| edits.keys().any(|path| path != &self.path)) {
+            cx.emit(super::TabEvent::WorkspaceEdits(edits));
             return;
         }
         if self.takes_edits()

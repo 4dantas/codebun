@@ -1,9 +1,12 @@
-import { homedir } from "node:os";
+import { watchInstallations } from "./execution/installations";
+import { terminalScope } from "./sessions/machine-workspace";
+import { MACHINE_WORKSPACE_SOURCE } from "../../../src/domain/workspace-scope";
 import { resolve } from "node:path";
 import { CatalogueRefresh } from "../../../src/application/models";
 import type { ModelOption } from "../../../src/domain/types";
 import {
   errorMessage,
+  providerEngine,
   type EngineId,
   type QueuedMessage,
 } from "../../../src/domain/types";
@@ -42,6 +45,7 @@ import { runReportingErrors } from "./composition/run-reporting-errors";
 import { Containers } from "./workspace/containers";
 import * as focusNotifications from "./windows/focus-notifications";
 import { hostCommands, requireEngine } from "./commands/host-commands";
+import { returnDraftTo } from "./commands/returned-draft";
 import { AgentLogin } from "./services/agent-login";
 import { HostContextState } from "./composition/host-context-state";
 import {
@@ -53,6 +57,7 @@ import {
   createSessionSupervisionContext,
   type HostContextPorts,
 } from "./composition/host-contexts";
+import { spacesKey } from "./sessions/project-spaces";
 import { notificationsKey, workspaceKey, type HostOptions } from "./ports/host-ports";
 import * as hostWindow from "./windows/host-window";
 import { dropTasksLeftovers, memoryTimer } from "./services/memory";
@@ -119,6 +124,7 @@ export class Host {
       () => this.contextState.locale,
     );
     this.contextState.workspaceFiles = this.createWorkspaceFiles();
+    this.stopWatchingInstallations = watchInstallations(this.schedule);
 
     const whiteboard = this.createWhiteboardService();
     this.whiteboard = whiteboard;
@@ -161,7 +167,7 @@ export class Host {
       (terminalId, terminalOutput, workspaceId) => {
         if (
           !this.contextState.isStopping &&
-          (!workspaceId || workspaceId === this.core?.conversation.workspace.id)
+          (!workspaceId || (this.core && workspaceId === terminalScope(this.core.conversation.workspace)))
         )
           this.guarded("terminal output", () =>
             this.options.emit("terminalData", {
@@ -303,6 +309,7 @@ export class Host {
         ? savedLocale
         : systemLocale(Bun.env);
       const lastWorkspace = store.preference(workspaceKey);
+      if (!this.options.resume) this.contextState.spaces.restoreSelection(store);
       const subscription = observeSessions(store.path, {
         ownershipChanged: () =>
           this.guarded("session ownership", () => {
@@ -336,11 +343,11 @@ export class Host {
         (await repositoryOf(launchedPath).catch(() => undefined)) ??
         lastWorkspace;
     }
-    this.isWelcomeScreen = !workspaceToReopen;
+    this.isWelcomeScreen = false;
     try {
       if (workspaceToReopen)
-        await this.openWorkspace(workspaceToReopen, "last", launchedPath);
-      else await this.open(homedir(), "last");
+        await this.openWorkspace(workspaceToReopen, this.options.resume ?? "last", { focus: launchedPath });
+      else await this.open(MACHINE_WORKSPACE_SOURCE, welcome ? "new" : "last");
     } catch (error) {
       if (
         !workspaceToReopen ||
@@ -350,8 +357,7 @@ export class Host {
       )
         throw error;
       this.report("open remembered workspace", error);
-      this.isWelcomeScreen = true;
-      await this.open(homedir(), "last");
+      await this.open(MACHINE_WORKSPACE_SOURCE, "new");
     }
     this.guarded("drop tasks leftovers", () =>
       dropTasksLeftovers(this.core.store),
@@ -364,10 +370,17 @@ export class Host {
     );
   }
 
+  private polledSpaces?: string;
+
   private pollSessions() {
     const core = this.core;
     if (this.contextState.isStopping || !core || core.closing) return;
     this.contextState.ownership.sweepSessions(core.store);
+    const spaces = core.store.preference(spacesKey);
+    if (this.polledSpaces !== spaces) {
+      this.polledSpaces = spaces;
+      this.schedule();
+    }
     if (this.contextState.sentKeys.get("notificationsEnabled") !== this.notifications)
       this.schedule();
     const revision = core.store.sessionsVersion(core.conversation.workspace.id);
@@ -395,6 +408,7 @@ export class Host {
   );
 
   private shutdownTask?: Promise<void>;
+  private stopWatchingInstallations: () => void;
 
   shutdown() {
     this.contextState.isStopping = true;
@@ -403,6 +417,7 @@ export class Host {
 
   private async dispose() {
     this.contextState.isPageListening = false;
+    this.stopWatchingInstallations();
     this.contextState.unsavedFileCount = 0;
     clearTimeout(this.pushTimer);
     clearInterval(this.updateCheckTimer);
@@ -717,6 +732,17 @@ export class Host {
     return hostWindow.showModal(this.hostWindowContext, modal);
   }
 
+  private async startSession(projectPath: string, firstMessage: string): Promise<void> {
+    await this.handlers.sessionNew({ path: projectPath });
+    if (!firstMessage) return;
+    const draft = { draft: firstMessage, attachments: [] };
+    const destination = this.core;
+    const recordedBefore = destination.lastRecordedPromptId;
+    const accepted = await this.submitUserMessage(firstMessage, draft);
+    if (accepted || destination.lastRecordedPromptId !== recordedBefore) return;
+    returnDraftTo(destination, { core: this.core, options: this.options }, { text: firstMessage, attachments: [] });
+  }
+
   private runSlashCommand(line: string): Promise<void> {
     return hostWindow.runSlashCommand(this.hostWindowContext, line);
   }
@@ -724,13 +750,13 @@ export class Host {
   private openWorkspace(
     path: string,
     resume: "last" | "new" | (string & {}),
-    focus?: string,
+    target?: hostWindow.WorkspaceTarget,
   ): Promise<void> {
     return hostWindow.openWorkspace(
       this.hostWindowContext,
       path,
       resume,
-      focus,
+      target,
     );
   }
 
@@ -887,6 +913,16 @@ export class Host {
     settings: Omit<CommandInput<"configure">, "engine">,
   ) {
     const { mode, ...remainingSettings } = settings;
+    const original = core.conversation;
+    const changeAccount = engine !== original.engine && providerEngine(engine) === providerEngine(original.engine);
+    if (changeAccount && core.store.transcript(original.id, 1).length) {
+      const refusal = core.refusal(engine);
+      if (refusal) throw new Error(refusal);
+      if (core !== this.core) return;
+      await this.openWorkspace(this.currentWorkspaceSource(), "new");
+      if (this.core.conversation.workspace.id !== original.workspace.id || this.core === core) return;
+      core = this.core;
+    }
     await core.switch(engine, mode);
     if (Object.keys(remainingSettings).length)
       await core.configure(remainingSettings);
@@ -987,6 +1023,7 @@ export class Host {
       guarded: this.guarded,
       isBusy: (...parameters) => this.isBusy(...parameters),
       login: (...parameters) => this.login(...parameters),
+      isLoggingIn: (engine) => this.agentLogin.isLoggingIn(engine),
       makeControl: (...parameters) => this.sessionFactories.makeControl(...parameters),
       makeCoordinator: (...parameters) => this.sessionFactories.makeCoordinator(...parameters),
       makeAgentConnections: (...parameters) => this.sessionFactories.makeAgentConnections(...parameters),
@@ -1009,6 +1046,7 @@ export class Host {
         this.requireSessionFolderId(...parameters),
       runCommand: (...parameters) => this.runCommand(...parameters),
       runSlashCommand: (...parameters) => this.runSlashCommand(...parameters),
+      startSession: (...parameters) => this.startSession(...parameters),
       schedule: this.schedule,
       sessionList: (...parameters) => this.sessionList(...parameters),
       sessionRevision: (...parameters) => this.sessionRevision(...parameters),
@@ -1023,6 +1061,7 @@ export class Host {
       themeSnapshot: (...parameters) => this.themeSnapshot(...parameters),
       toast: (...parameters) => this.toast(...parameters),
       transcript: (...parameters) => this.transcript(...parameters),
+      loadEarlierMessages: () => sessionProjection.loadEarlierMessages(this.sessionProjectionContext),
       validateSessionName: (...parameters) =>
         this.validateSessionName(...parameters),
       workStartedAt: (...parameters) => this.workStartedAt(...parameters),

@@ -1,3 +1,4 @@
+mod retries;
 mod tools;
 mod trail;
 
@@ -9,7 +10,9 @@ use std::sync::Arc;
 
 use crate::host::store::Message;
 
-pub use tools::{TOOL_KINDS, ToolKind, ToolState, ToolStep, parse_step, step_status};
+pub(super) use retries::retry_summary;
+use retries::is_retry_notice;
+pub use tools::{TOOL_KINDS, ToolKind, ToolState, ToolStep, parse_step, read_step, step_status};
 pub use trail::{ItemKind, TrailItem, live_item, trail_end, trail_items, trail_open, trail_summary};
 pub(crate) use trail::duration;
 
@@ -24,13 +27,14 @@ pub struct Block {
 pub enum BlockBody {
     Row(Arc<Message>),
     Steps(Vec<Arc<Message>>),
+    Retries(Vec<Arc<Message>>),
 }
 
 impl Block {
-    fn rows(&self) -> &[Arc<Message>] {
+    pub(super) fn rows(&self) -> &[Arc<Message>] {
         match &self.body {
             BlockBody::Row(row) => std::slice::from_ref(row),
-            BlockBody::Steps(steps) => steps,
+            BlockBody::Steps(rows) | BlockBody::Retries(rows) => rows,
         }
     }
 }
@@ -43,6 +47,10 @@ fn has_sender(row: &Message) -> bool {
         Some(Value::String(value)) => !value.is_empty(),
         Some(_) => true,
     }
+}
+
+pub(super) fn is_notice(row: &Message) -> bool {
+    row.role == "system" && row.sender.is_none()
 }
 
 pub(crate) fn is_agent_row(row: &Message) -> bool {
@@ -90,10 +98,16 @@ fn group_tail<'a>(
 ) -> Vec<Block> {
     let mut subagents_only = blocks.last().is_some_and(|block| match &block.body {
         BlockBody::Steps(steps) => steps.iter().all(|row| is_subagent_to_principal(row)),
-        BlockBody::Row(_) => false,
+        BlockBody::Row(_) | BlockBody::Retries(_) => false,
     });
 
     for row in rows {
+        if is_retry_notice(row) {
+            append_retry(&mut blocks, row);
+            subagents_only = false;
+            host_previous = Some(row);
+            continue;
+        }
         let last = blocks.last_mut();
         if is_subagent_to_principal(row) {
             if let Some(Block {
@@ -152,6 +166,21 @@ fn group_tail<'a>(
     blocks
 }
 
+fn append_retry(blocks: &mut Vec<Block>, row: &Arc<Message>) {
+    if let Some(Block { body: BlockBody::Retries(notices), .. }) = blocks.last_mut()
+        && notices[0].conversation_id == row.conversation_id
+        && same_speaker(&notices[0], row)
+    {
+        notices.push(Arc::clone(row));
+    } else {
+        blocks.push(Block {
+            key: row.id,
+            head: false,
+            body: BlockBody::Retries(vec![Arc::clone(row)]),
+        });
+    }
+}
+
 pub fn regroup_rows(previous: &[Block], rows: &[Arc<Message>]) -> Vec<Block> {
     let mut tail = rows;
     let prefix = previous
@@ -184,7 +213,8 @@ pub fn regroup_rows(previous: &[Block], rows: &[Arc<Message>]) -> Vec<Block> {
                 || (old.id == row.id
                     && old.role == row.role
                     && old.conversation_id == row.conversation_id
-                    && same_speaker(old, row))
+                    && same_speaker(old, row)
+                    && is_retry_notice(old) == is_retry_notice(row))
         })
     }) && old_rows.next().is_none();
 
@@ -194,6 +224,7 @@ pub fn regroup_rows(previous: &[Block], rows: &[Arc<Message>]) -> Vec<Block> {
             let body = match &old.body {
                 BlockBody::Row(_) => BlockBody::Row(Arc::clone(&updated[0])),
                 BlockBody::Steps(_) => BlockBody::Steps(updated.to_vec()),
+                BlockBody::Retries(_) => BlockBody::Retries(updated.to_vec()),
             };
             blocks.push(Block {
                 key: old.key,

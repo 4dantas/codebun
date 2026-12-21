@@ -1,4 +1,5 @@
 import { t } from "../../i18n/core";
+import { formatCompactNumber, formatUsd } from "../../presentation/format";
 import { nativeAuthenticationError } from "./native-authentication";
 import type { AgentUsage, EngineId, UsageWindow } from "../../domain/types";
 import { NativeRpcError } from "./rpc";
@@ -291,4 +292,31 @@ export function cursorUsage(
       team.nextCycleStart,
     );
   return usageResult("cursor", windows, t("usage.sourceCursor"));
+}
+
+export function openCodeUsage(payload: any): AgentUsage {
+  const input = finiteNumber(payload?.tokens?.input);
+  const output = finiteNumber(payload?.tokens?.output);
+  const reasoning = finiteNumber(payload?.tokens?.reasoning) ?? 0;
+  const cacheRead = finiteNumber(payload?.tokens?.cache?.read) ?? 0;
+  const cacheWrite = finiteNumber(payload?.tokens?.cache?.write) ?? 0;
+  const cost = finiteNumber(payload?.cost);
+  if (input === undefined || output === undefined || cost === undefined)
+    throw new Error(t("usage.failed"));
+  const total = input + output + reasoning + cacheRead + cacheWrite;
+  return {
+    engine: "opencode",
+    status: "available",
+    checkedAt: new Date().toISOString(),
+    windows: [],
+    source: t("usage.sourceOpenCode"),
+    summary: t("usage.openCodeSummary", {
+      tokens: formatCompactNumber(total),
+      input: formatCompactNumber(input),
+      output: formatCompactNumber(output),
+      reasoning: formatCompactNumber(reasoning),
+      cache: formatCompactNumber(cacheRead + cacheWrite),
+      cost: formatUsd(cost),
+    }),
+  };
 }

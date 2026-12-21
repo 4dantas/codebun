@@ -59,3 +59,8 @@ test("partial replies retain an interruption label even without timing", () => {
   const untimed = readReplyMetrics({ reply: { interrupted: true } });
   expect(render(untimed!)).toContain("Resposta interrompida");
 });
+
+test("a failed reply says it failed instead of claiming an interruption", () => {
+  expect(render(readReplyMetrics({ reply: { durationMs: 2000, failed: true } })!)).toContain("Falhou após 2s");
+  expect(render(readReplyMetrics({ reply: { failed: true } })!)).toContain("Falhou");
+});

@@ -4,10 +4,12 @@ import {
   extensionThemes,
   isBuiltinTheme,
   isThemeId,
+  spaceThemeKey,
   workspaceThemeKey,
   type ThemeId,
   type ThemeSnapshot,
 } from "../../contracts/themes";
+import { projectSpace, readSpaces } from "./project-spaces";
 
 export const activeThemePreference = "theme:active";
 export const installedThemePreference = (themeId: ThemeId) =>
@@ -31,13 +33,19 @@ export function themeSnapshot(
       : undefined;
   const globalThemeId =
     availableThemeId(store.preference(activeThemePreference)) ?? defaultThemeId;
-  const workspaceThemeId = workspaceId
-    ? availableThemeId(store.preference(workspaceThemeKey(workspaceId)))
+  const spaceThemeId = workspaceId
+    ? availableThemeId(
+        store.preference(currentSpaceThemeKey(store, workspaceId)) ??
+          store.preference(workspaceThemeKey(workspaceId)),
+      )
     : undefined;
   return {
-    active: workspaceThemeId ?? globalThemeId,
+    active: spaceThemeId ?? globalThemeId,
     global: globalThemeId,
-    ...(workspaceThemeId ? { workspace: workspaceThemeId } : {}),
+    ...(spaceThemeId ? { space: spaceThemeId } : {}),
     installed,
   };
 }
+
+export const currentSpaceThemeKey = (store: Preferences, workspaceId: string) =>
+  spaceThemeKey(projectSpace(readSpaces(store), workspaceId));

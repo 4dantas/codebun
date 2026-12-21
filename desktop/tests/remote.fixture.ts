@@ -29,7 +29,6 @@ const host = new Host({
   window() {},
   openExternal() {},
   newWindow() {},
-  zoom() {},
 });
 await host.start();
 host.plugins.setConnected("codex", true);

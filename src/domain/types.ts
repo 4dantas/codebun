@@ -1,11 +1,24 @@
+import type { SentPrompt } from "./message-mentions";
+import type { TaskRequirements } from "./execution-settings";
+import type { GitHubAccount } from "./github-account";
 import type { TaskKind, Tier } from "./models/types";
 import type { Review } from "./review-findings";
 
-export const engines = ["codex", "claude", "antigravity", "cursor"] as const;
+export const engines = ["codex", "claude", "antigravity", "cursor", "opencode"] as const;
 export type BuiltinEngineId = (typeof engines)[number];
 export const registryEnginePrefix = "acp:";
 export type RegistryEngineId = `acp:${string}`;
-export type EngineId = BuiltinEngineId | RegistryEngineId;
+export type AccountProvider = "codex" | "claude";
+export type AccountEngineId = `${AccountProvider}@${string}`;
+export type EngineId = BuiltinEngineId | RegistryEngineId | AccountEngineId;
+export const accountEnginePattern = /^(?:claude|codex)@[0-9a-f]{32}$/;
+export function isAccountEngine(engine: string): engine is AccountEngineId {
+  return accountEnginePattern.test(engine);
+}
+export function providerEngine(engine: EngineId): BuiltinEngineId | RegistryEngineId {
+  if (!isAccountEngine(engine)) return engine;
+  return engine.startsWith("claude@") ? "claude" : "codex";
+}
 export const registryEnginePattern = /^acp:[a-z0-9][a-z0-9._-]{0,63}$/;
 export const enginesWithProgressiveTools: readonly EngineId[] = ["codex", "cursor", "antigravity"];
 export type Mode = "goal" | "plan" | "auto" | "code";
@@ -31,6 +44,7 @@ export interface GoalStep {
 }
 export interface PlanProposal {
   id: string;
+  rootId: string;
   summary: string;
   recommendedMode: "auto" | "goal";
   goalObjective?: string;
@@ -38,9 +52,18 @@ export interface PlanProposal {
   createdAt: string;
 }
 export interface GoalState {
+  mentionRanges?: SentPrompt["mentionRanges"];
+  budget?: import("./project-recipe").GoalLimits;
+  recipe?: string;
+  rootId?: string;
+  attempts?: number;
+  tokens?: number;
+  costUsd?: number;
+  checks?: VerificationCheck[];
   objective: string;
   status: "active" | "paused" | "complete" | "blocked";
   evidence?: string;
+  pauseReason?: string;
   turns: number;
   startedAt?: string;
   steps?: GoalStep[];
@@ -116,17 +139,55 @@ export interface Conversation {
   generation: number;
   createdAt: string;
 }
-export interface Message {
+export interface Message extends SentPrompt {
   id: number;
   conversationId: string;
   actorId: string;
   role: "user" | "assistant" | "system" | "tool" | "reasoning" | "activity";
-  text: string;
   engine?: EngineId;
   sender?: { id: string; name: string; engine: EngineId; model?: string; effort?: string; reply?: import("./reply-metrics").ReplyMetrics };
   recordedAt: string;
 }
+export interface VerificationCheck {
+  kind: "test" | "typecheck" | "lint" | "build" | "custom";
+  command: string;
+  passed: boolean;
+  origin: "agent" | "project" | "remote";
+  output?: string;
+}
+
+export interface ExecutionEvent {
+  at: string;
+  state: TaskState;
+  target?: string;
+  bytes?: number;
+  reason?: string;
+}
+
+export function canRecoverTask(task: Task) {
+  return task.state === "unknown" && !!task.isolated && !task.discarded && !!task.recoveryId;
+}
+
 export interface Task {
+  history?: ExecutionEvent[];
+  machineName?: string;
+  placementReason?: string;
+  transferBytes?: number;
+  remoteChecks?: VerificationCheck[];
+  recoveryId?: string;
+  recoveryDigest?: string;
+  recoveryTarget?: string;
+  dependsOn?: string[];
+  requiresApplied?: string[];
+  writePaths?: string[];
+  contextTaskIds?: string[];
+  priority?: "normal" | "high" | "low";
+  infrastructureFailure?: boolean;
+  executionTarget?: string;
+  requestedMachineId?: string;
+  requirements?: TaskRequirements;
+  sshDirectory?: string;
+  isolated?: boolean;
   id: string;
   name?: string;
   conversationId: string;
@@ -167,6 +228,8 @@ export interface Task {
   completedAt?: string;
 }
 export interface TaskOutcome {
+  revision?: string;
+  checks?: VerificationCheck[];
   verdict: "success" | "failure" | "tainted" | "unverified";
   reason: string;
   verifier?: { command: string; passed: boolean };
@@ -185,8 +248,13 @@ export interface ChangeSet {
   filesChanged?: number;
   linesAdded?: number;
   linesRemoved?: number;
+  preparationMs?: number;
+  integrationMs?: number;
+  integrationFailures?: number;
   setupLog?: string;
   worktreeFinishLog?: string;
+  finishChecks?: VerificationCheck[];
+  evidence?: string[];
   didWorktreeFinishFail?: boolean;
   status: "pending" | "applied" | "conflict" | "unknown" | "discarded";
   conflicts?: string[];
@@ -211,6 +279,8 @@ export interface Probe {
   available: boolean;
   authenticated?: boolean;
   auth: string;
+  identity?: string;
+  plan?: string;
   error?: string;
   capabilities?: Partial<Capabilities>;
 }
@@ -255,6 +325,12 @@ export interface Permission {
   actorId: string;
   title: string;
   detail: string;
+  operation?: {
+    command?: string;
+    directory?: string;
+    scope?: string;
+    file?: string;
+  };
   kind?: "secret";
   questions?: Question[];
 }
@@ -302,6 +378,7 @@ export type EngineEvent =
       name?: string;
       title: string;
       state: NativeAgentState;
+      reply?: string;
       detail?: string;
       background?: boolean;
     };
@@ -402,6 +479,7 @@ export interface PortableMcp {
   headers?: Record<string, string>;
 }
 export interface SessionOptions {
+  requireIsolation?: boolean;
   actorId: string;
   cwd: string;
   originCwd: string;
@@ -417,6 +495,7 @@ export interface SessionOptions {
   readOnly?: boolean;
   canReadWorkspace?: boolean;
   rtk?: string;
+  githubAccount?: GitHubAccount;
   rtkDirectory?: string;
 }
 export interface TurnResult {
@@ -429,10 +508,13 @@ export interface NativeResource {
   path?: string;
   origin: string;
   status: string;
+  mcpToolCount?: number;
   description?: string;
   command?: string;
 }
 export interface NativeSession {
+  isStateless?: boolean;
+  isExecutionCurrent?(): boolean;
   id: string;
   engine: EngineId;
   capabilities: Capabilities;
@@ -441,6 +523,7 @@ export interface NativeSession {
   listModels?(): Promise<ModelOption[]>;
   turn(prompt: string): Promise<TurnResult>;
   steer?(text: string): Promise<void>;
+  subagentMessenger?(agentId: string): ((text: string) => Promise<void>) | undefined;
   interrupt(): Promise<void>;
   close(): Promise<void>;
 }
@@ -498,7 +581,7 @@ export function registryEngineId(registryAgentId: string): RegistryEngineId {
   return `${registryEnginePrefix}${registryAgentId}`;
 }
 export function isEngine(engine: string): engine is EngineId {
-  return isBuiltinEngine(engine) || isRegistryEngine(engine);
+  return isBuiltinEngine(engine) || isRegistryEngine(engine) || isAccountEngine(engine);
 }
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

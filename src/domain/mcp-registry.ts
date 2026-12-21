@@ -1,6 +1,5 @@
-import type { EngineId } from "./types";
-
 export interface CuratedMcp {
+  homepage?: string;
   id: string;
   name: string;
   description: string;
@@ -34,6 +33,7 @@ export type ManagedMcpInput = Omit<ManagedMcp, "installedAt" | "oauth"> & {
 };
 
 export interface ManagedSkill {
+  packageHash?: string;
   name: string;
   description?: string;
   enabled: boolean;
@@ -41,18 +41,6 @@ export interface ManagedSkill {
   path: string;
   installedAt: string;
   disabledProjects?: string[];
-}
-
-export type ExternalTargetId = EngineId;
-
-export interface ExternalTargetStatus {
-  id: ExternalTargetId;
-  name: string;
-  configPath: string;
-  detected: boolean;
-  connected: boolean;
-  command?: string;
-  error?: string;
 }
 
 export interface McpWarning {

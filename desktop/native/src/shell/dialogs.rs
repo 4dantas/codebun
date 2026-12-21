@@ -18,22 +18,17 @@ use crate::design::kit;
 use crate::design::theme::Theme;
 
 use self::modal::{Menu, ModalView};
-use self::questions::{QuestionDialog, QuestionDraft, Request};
+use self::questions::{QuestionDialog, Request};
 
 #[derive(Default)]
 struct Windows(HashMap<WindowId, WeakEntity<Dialogs>>);
 impl Global for Windows {}
 
-struct DeferredQuestion {
-    conversation: Option<String>,
-    draft: Option<QuestionDraft>,
-}
-
 pub(crate) struct Dialogs {
     model: Entity<Model>,
     locale: String,
     pending: Vec<Request>,
-    later: HashMap<String, DeferredQuestion>,
+    later: HashMap<String, Option<String>>,
     conversation: Option<String>,
     sending: HashSet<String>,
     question: Option<QuestionDialog>,
@@ -100,17 +95,15 @@ impl Dialogs {
         self.locale = locale;
         self.conversation = conversation;
         self.pending = pending;
-        self.later.retain(|id, deferred| {
-            if deferred.conversation != self.conversation {
+        self.later.retain(|id, conversation| {
+            if *conversation != self.conversation {
                 return true;
             }
-            let Some(request) = self.pending.iter().find(|request| request.id == *id) else {
-                return false;
-            };
-            if request.is_secret() {
-                deferred.draft = None;
+            let pending = self.pending.iter().any(|request| request.id == *id);
+            if !pending {
+                questions::forget(id, cx);
             }
-            deferred.draft.as_ref().is_none_or(|draft| draft.matches(request))
+            pending
         });
         if let Some(question) = &mut self.question {
             match self
@@ -195,13 +188,7 @@ impl Dialogs {
                     && window
                         .focused_input(cx)
                         .is_some_and(|input| !input.value(cx).trim().is_empty());
-                self.question = Some(QuestionDialog::new(
-                    request.clone(),
-                    quiet,
-                    &self.locale,
-                    window,
-                    cx,
-                ));
+                self.question = Some(Self::open_question(request.clone(), quiet, &self.locale, window, cx));
                 if self.open {
                     self.focus(window, cx);
                 }
@@ -235,20 +222,31 @@ impl Dialogs {
         let Some(request) = self.pending.iter().find(|request| request.id == id) else {
             return;
         };
-        let deferred = self.later.remove(id);
+        self.later.remove(id);
         if self
             .question
             .as_ref()
             .is_none_or(|question| question.request.id != id)
         {
-            let mut question = QuestionDialog::new(request.clone(), false, &self.locale, window, cx);
-            if let Some(draft) = deferred.and_then(|deferred| deferred.draft) {
-                question.restore_draft(draft, window, cx);
-            }
-            self.question = Some(question);
+            self.question = Some(Self::open_question(request.clone(), false, &self.locale, window, cx));
         }
         self.present(window, cx);
         self.focus(window, cx);
+    }
+
+    fn open_question(
+        request: Request,
+        quiet: bool,
+        locale: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> QuestionDialog {
+        let draft = questions::saved(&request.id, cx).cloned();
+        let mut question = QuestionDialog::new(request, quiet, locale, window, cx);
+        if let Some(draft) = draft {
+            question.restore_draft(draft, window, cx);
+        }
+        question
     }
 
     fn is_deferred(&self, request: &Request) -> bool {
@@ -286,7 +284,7 @@ impl Dialogs {
                 let input = json!({"id": id, "answer": {"allow": false}});
                 self.send_answer(id, input, window, cx);
             } else {
-                self.keep_question_for_later(question);
+                self.keep_question_for_later(question, cx);
             }
         }
         if native_closed {
@@ -296,15 +294,17 @@ impl Dialogs {
         self.restore_focus(window, cx);
     }
 
-    fn keep_question_for_later(&mut self, question: QuestionDialog) {
+    fn keep_question_for_later(&mut self, question: QuestionDialog, cx: &mut App) {
         let request_id = question.request.id.clone();
-        let draft = (!question.request.is_secret()).then(|| question.into_draft());
-        self.later.insert(request_id, DeferredQuestion { conversation: self.conversation.clone(), draft });
+        if !question.request.is_secret() {
+            questions::keep(request_id.clone(), question.into_draft(), cx);
+        }
+        self.later.insert(request_id, self.conversation.clone());
     }
 
     fn defer_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(question) = self.question.take() {
-            self.keep_question_for_later(question);
+            self.keep_question_for_later(question, cx);
             self.present(window, cx);
             self.restore_focus(window, cx);
         }
@@ -352,6 +352,9 @@ impl Dialogs {
             let result = call.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.sending.remove(&id);
+                if result.is_ok() {
+                    questions::forget(&id, cx);
+                }
                 if let Err(error) = result {
                     window.push_notification(Notification::error(error), cx);
                     this.present(window, cx);
@@ -410,7 +413,7 @@ impl Dialogs {
                         .top(px(-4.))
                         .right(px(-4.))
                         .size(theme.control.xs)
-                        .rounded_full()
+                        .rounded(theme.radius_pill)
                         .bg(theme.active)
                         .hover(|style| style.bg(theme.line_strong))
                         .focus_visible(|style| style.shadow(focus_ring(theme)))
@@ -605,6 +608,23 @@ mod tests {
     }
 
     #[test]
+    fn what_was_picked_before_answering_later_reaches_the_card() {
+        with_dialogs(|dialogs, window, cx| {
+            let questions = json!([{"question":"Pick", "options":["a","b"]}, {"question":"Why?", "options":["c"]}]);
+            snapshot(dialogs, question_snapshot(questions), window, cx);
+            window.draw(cx).clear(cx);
+            press("2", window, cx);
+            dialogs.update(cx, |dialogs, cx| dialogs.defer_question(window, cx));
+            let mut draft = super::questions::saved("req", cx).unwrap().clone();
+            assert_eq!(draft.step(), 1);
+            assert_eq!(
+                draft.advance(true),
+                super::questions::Advance::Finished(json!({"allow":true, "answers":{"Pick":"b"}}))
+            );
+        });
+    }
+
+    #[test]
     fn deferred_secret_survives_snapshot_updates_until_its_id_disappears() {
         with_dialogs(|dialogs, window, cx| {
             let mut original = question_snapshot(json!([{"question":"Token"}]));
@@ -613,7 +633,7 @@ mod tests {
             dialogs.update(cx, |dialogs, cx| dialogs.defer_question(window, cx));
             original["permissions"][0]["questions"][0]["question"] = json!("Token updated");
             snapshot(dialogs, original.clone(), window, cx);
-            assert!(dialogs.read(cx).later["req"].draft.is_none());
+            assert!(super::questions::saved("req", cx).is_none());
             assert!(dialogs.read(cx).question.is_none());
             assert!(!dialogs.read(cx).sending.contains("req"));
 

@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 
 use super::catalog::{Extension, State};
 use super::registry_forms::strings;
+use super::mcp_access::{access_details, access_summary};
 use super::{ExtensionsScreen, run_host_command, ui};
 use crate::design::{i18n::pick, theme::Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum ServerGroup {
-    Connected,
+    SignedIn,
     NeedsLogin,
     Other,
     Suggested,
@@ -21,7 +22,7 @@ pub(super) enum ServerGroup {
 impl ServerGroup {
     pub(super) fn label(self, locale: &str) -> &'static str {
         match self {
-            Self::Connected => pick(locale, "Conectados", "Connected"),
+            Self::SignedIn => pick(locale, "Com login", "Signed in"),
             Self::NeedsLogin => pick(locale, "Precisam de login", "Need sign-in"),
             Self::Other => pick(locale, "Outros servidores", "Other servers"),
             Self::Suggested => pick(locale, "Sugestões", "Suggestions"),
@@ -42,7 +43,7 @@ pub(super) fn server_group(extension: &Extension) -> ServerGroup {
         return ServerGroup::Suggested;
     }
     match extension.mcp_server.as_ref().and_then(|server| server["signIn"].as_str()) {
-        Some("signed-in") => ServerGroup::Connected,
+        Some("signed-in") => ServerGroup::SignedIn,
         Some("needs-sign-in") => ServerGroup::NeedsLogin,
         _ => ServerGroup::Other,
     }
@@ -91,13 +92,20 @@ impl ServerTests {
     }
 }
 
-fn enabled_for_project(record: &Value, path: &str) -> bool {
+pub(super) fn enabled_for_project(record: &Value, path: &str) -> bool {
     !record["disabledProjects"]
         .as_array()
         .is_some_and(|paths| paths.iter().any(|project| project == path))
 }
 
 impl ExtensionsScreen {
+    fn test_needs_sign_in(&self, name: &str) -> bool {
+        matches!(
+            self.tests.replies.get(&self.server_project(name)),
+            Some(ServerTest::Completed(reply)) if reply["needsSignIn"] == true
+        )
+    }
+
     pub(super) fn server_summary(&self, extension: &Extension) -> Option<String> {
         let server = extension.mcp_server.as_ref()?;
         let locale = &self.shown.locale;
@@ -125,15 +133,11 @@ impl ExtensionsScreen {
             _ if server["scope"] == "project" && server["projectPath"].as_str() != project.as_deref() => {
                 pick(locale, "Configurado para outro projeto.", "Configured for another project.")
             }
-            _ if server["signIn"] == "signed-in" => pick(locale, "Login concluído.", "Signed in."),
-            _ if server["signIn"] == "needs-sign-in" => {
+            _ if server["signIn"] == "needs-sign-in" || self.test_needs_sign_in(&extension.name) => {
                 pick(locale, "Entre para usar este servidor.", "Sign in to use this server.")
             }
-            _ if server["signIn"] == "none" => pick(
-                locale,
-                "Não precisa de login. Todos os agentes recebem.",
-                "No sign-in needed. Every agent gets it.",
-            ),
+            _ if self.mcp.access[&extension.name].is_object() => return access_summary(&self.mcp.access[&extension.name], locale),
+            _ if server["signIn"] == "signed-in" => pick(locale, "Login concluído.", "Signed in."),
             _ => pick(locale, "Servidor configurado.", "Server configured."),
         };
         Some(summary.to_owned())
@@ -152,12 +156,9 @@ impl ExtensionsScreen {
         self.pending = Some(format!("mcp:{}", input["name"].as_str().unwrap_or_default()));
         let answer = run_host_command(&self.model, command, input, window, cx);
         cx.spawn(async move |this, cx| {
-            let succeeded = answer.await.is_some();
+            let _ = answer.await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
-                if succeeded && command == "mcpOAuthStart" {
-                    this.mcp.awaiting_oauth = true;
-                }
                 this.reload_mcp_registry(cx);
                 cx.notify();
             });
@@ -221,6 +222,7 @@ impl ExtensionsScreen {
             let reply = answer.await.unwrap_or_else(|error| json!({"error":error}));
             let _ = this.update(cx, |this, cx| {
                 this.tests.accept_reply(key, request, reply);
+                this.reload_mcp_registry(cx);
                 cx.notify();
             });
         })
@@ -231,6 +233,7 @@ impl ExtensionsScreen {
     pub(super) fn mcp_controls(&self, server: &Value, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = &self.shown.locale;
         let key = self.server_project(server["name"].as_str().unwrap_or_default());
+        let access = access_details(&self.mcp.access[&key.0], locale, theme);
         let test_key = key.clone();
         let testing = matches!(self.tests.replies.get(&key), Some(ServerTest::Pending(_)));
         let mut actions = div().flex().gap(px(8.)).child(ui::button(
@@ -248,7 +251,7 @@ impl ExtensionsScreen {
         ));
         if let Some((command, label)) = match server["signIn"].as_str() {
             Some("signed-in") => Some(("mcpOAuthSignOut", pick(locale, "Sair", "Sign out"))),
-            Some("needs-sign-in") => Some(("mcpOAuthStart", pick(locale, "Entrar", "Sign in"))),
+            _ if server["transport"] == "http" => Some(("mcpOAuthStart", pick(locale, "Entrar", "Sign in"))),
             _ => None,
         } {
             let name = key.0.clone();
@@ -277,6 +280,7 @@ impl ExtensionsScreen {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .children(access)
             .child(actions)
             .children(report)
             .child(self.project_control(server, theme, cx))
@@ -293,7 +297,7 @@ impl ExtensionsScreen {
                     messages.join(", ")
                 )];
             }
-            if reply["needsSignIn"] == true {
+            if reply["needsSignIn"] == true && !reply["error"].is_string() {
                 messages.push(pick(locale, "Precisa de login.", "Sign-in required.").into());
             }
             if let Some(error) = reply["error"].as_str() {
@@ -379,7 +383,7 @@ mod tests {
         assert_eq!(
             grouped.iter().take(4).map(server_group).collect::<Vec<_>>(),
             [
-                ServerGroup::Connected,
+                ServerGroup::SignedIn,
                 ServerGroup::NeedsLogin,
                 ServerGroup::Other,
                 ServerGroup::Suggested

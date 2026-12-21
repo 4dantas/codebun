@@ -9,19 +9,23 @@ use crate::design::theme::Theme;
 pub mod chat_data;
 pub mod html;
 pub mod mermaid;
+mod player;
 pub mod pdf;
 pub mod table;
+pub mod workbook;
 
 const ALERT_TINT_OPACITY: f32 = 0.12;
 const ALERT_BORDER_OPACITY: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Media(&'static str),
     Pdf,
     Mermaid,
     Html,
     Scene,
     Table(u8),
+    Workbook,
 }
 
 pub fn kind(path: &Path) -> Option<Kind> {
@@ -35,17 +39,20 @@ pub fn kind(path: &Path) -> Option<Kind> {
         "html" | "htm" | "xhtml" => Kind::Html,
         "csv" => Kind::Table(b','),
         "tsv" => Kind::Table(b'\t'),
-        _ => return None,
+        "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => Kind::Workbook,
+        _ => Kind::Media(crate::conversation::media::playback_type(&name)?),
     })
 }
 
 pub fn document(path: &str, model: Entity<Model>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let path = PathBuf::from(path);
     Some(match kind(&path)? {
+        Kind::Media(mime) => cx.new(|_| player::Player::new(path, mime, model)).into(),
         Kind::Pdf => cx.new(|cx| pdf::PdfPreview::new(path, model, cx)).into(),
         Kind::Mermaid => cx.new(|cx| mermaid::MermaidPreview::new(path, model, cx)).into(),
         Kind::Html => cx.new(|cx| html::HtmlPreview::new(path, model, cx)).into(),
-        Kind::Table(separator) => cx.new(|cx| table::TablePreview::new(path, separator, model, window, cx)).into(),
+        Kind::Table(separator) => cx.new(|cx| table::TablePreview::new(path, move |path| table::read_delimited(path, separator), model, window, cx)).into(),
+        Kind::Workbook => cx.new(|cx| table::TablePreview::new(path, workbook::read, model, window, cx)).into(),
         Kind::Scene => super::whiteboard::file(path, model, window, cx),
     })
 }
@@ -58,7 +65,7 @@ pub(crate) fn button(id: &'static str, label: &'static str, theme: &Theme) -> St
         .items_center()
         .min_h(theme.control.xs)
         .px(px(10.))
-        .rounded_full()
+        .rounded(theme.radius_pill)
         .border_1()
         .border_color(theme.line)
         .bg(theme.surface)
@@ -120,6 +127,14 @@ mod tests {
         assert_eq!(kind_for_filename("data.json"), None);
         assert_eq!(kind_for_filename("d.csv"), Some(Kind::Table(b',')));
         assert_eq!(kind_for_filename("d.tsv"), Some(Kind::Table(b'\t')));
+        assert_eq!(kind_for_filename("/a/Plan.XLSX"), Some(Kind::Workbook));
+        assert_eq!(kind_for_filename("old.xls"), Some(Kind::Workbook));
+        assert_eq!(kind_for_filename("calc.ods"), Some(Kind::Workbook));
+        assert_eq!(kind_for_filename("/a/voz-pt-br.WAV"), Some(Kind::Media("audio/wav")));
+        assert_eq!(kind_for_filename("clip.Mp4"), Some(Kind::Media("video/mp4")));
+        assert_eq!(kind_for_filename("track.opus"), Some(Kind::Media("audio/ogg")));
+        assert_eq!(kind_for_filename("movie.webm"), Some(Kind::Media("video/webm")));
+        assert_eq!(kind_for_filename("track.wav.txt"), None);
         assert_eq!(kind_for_filename("README"), None);
         assert_eq!(kind_for_filename("main.rs"), None);
     }

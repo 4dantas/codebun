@@ -33,7 +33,7 @@ fn assert_theme_at_checkpoint(
     assert_eq!(theme.mode, component.highlight_theme.appearance);
     match checkpoint {
         "dark" => {
-            assert_editor_colors(highlighter, &component.highlight_theme, [0xff9248, 0x7db8f7, 0xf2f5f0]);
+            assert_editor_colors(highlighter, &component.highlight_theme, [0xffb627, 0x7db8f7, 0xf5f3ee]);
             assert_eq!(theme.mode, ThemeMode::Dark);
             assert_eq!(theme.app, Hsla::from(rgb(0x222222)));
         }

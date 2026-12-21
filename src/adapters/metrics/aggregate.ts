@@ -55,7 +55,7 @@ function eventTally(scope: MetricsScope, models: ModelTally) {
       models.record(
         meta.engine,
         meta.projectId,
-        compositeKey(event.conversationId, meta.nativeId || event.actorId),
+        { ...event, nativeId: meta.nativeId },
         meta.model,
         meta.effort,
         !event.data.version,
@@ -163,7 +163,7 @@ export function aggregateMetrics(
   const nativeAgents = nativeAgentBuckets(tally.latestNative.values(), scope);
   const tools = toolBuckets(tally.latestTools.values(), scope);
   const calls = summarizeCalls(tally.calls.values(), scope);
-  const modelBuckets = [...models.buckets.values()];
+  const modelBuckets = models.summarize();
   return {
     usage: [...tally.usage.buckets.values()],
     delegates: delegates.buckets,

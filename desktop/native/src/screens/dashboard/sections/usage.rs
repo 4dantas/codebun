@@ -35,7 +35,7 @@ impl DashboardPainter<'_> {
 
     fn usage_stats(&self, usage: &Usage) -> Div {
         let (theme, locale, totals) = (self.theme, self.locale, &usage.totals);
-        let pair = |first: f64, second: f64| format!("{} · {}", compact_through_trillions(first, locale), compact_through_trillions(second, locale));
+        let detail = |label: &str, tokens: f64| Some(format!("{label}: {}", compact_through_trillions(tokens, locale)));
         let exact = |label: &str, first: f64, second: f64| format!("{label}: {} · {}", format_integer(first, locale), format_integer(second, locale));
         div()
             .grid()
@@ -47,16 +47,18 @@ impl DashboardPainter<'_> {
             ))
             .child(self.estimated_cost_stat(usage))
             .child(self.stat_card(
-                StatCard::new("ArrowDownUp", theme.muted, self.translate("Entrada · saída", "Input · output"), pair(totals.input, totals.output))
+                StatCard::new("ArrowDownUp", theme.muted, self.translate("Tokens de entrada", "Input tokens"), compact_through_trillions(totals.input, locale))
+                    .detail(detail(self.translate("Saída", "Output"), totals.output))
                     .hint(exact(self.translate("Entrada · saída", "Input · output"), totals.input, totals.output)),
             ))
             .child(self.stat_card(
                 StatCard::new(
                     "Database",
                     theme.muted,
-                    self.translate("Cache lido · criado", "Cache read · write"),
-                    pair(usage.cache_read, usage.cache_creation),
+                    self.translate("Cache lido", "Cache read"),
+                    compact_through_trillions(usage.cache_read, locale),
                 )
+                .detail(detail(self.translate("Cache criado", "Cache written"), usage.cache_creation))
                 .hint(exact(self.translate("Cache lido · criado", "Cache read · write"), usage.cache_read, usage.cache_creation)),
             ))
     }
@@ -117,7 +119,7 @@ impl DashboardPainter<'_> {
 
     fn usage_chart_legend(&self, usage: &Usage) -> Div {
         let theme = self.theme;
-        let swatch = |color: Hsla, width: f32, height: f32| div().w(px(width)).h(px(height)).rounded_full().bg(color);
+        let swatch = |color: Hsla, width: f32, height: f32| div().w(px(width)).h(px(height)).rounded(theme.radius_pill).bg(color);
         let entry = |mark: Div, label: SharedString| {
             div().flex().items_center().gap(px(6.)).child(mark).child(label)
         };

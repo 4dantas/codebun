@@ -1,13 +1,51 @@
-import { classifyOutcome, outcomeStats as summarizeOutcomes } from "../domain/models/outcomes";
+import type { TaskRequirements } from "../domain/execution-settings";
+import {
+  classifyOutcome,
+  outcomeStats as summarizeOutcomes,
+} from "../domain/models/outcomes";
 import { selectRoute } from "../domain/models/select";
 import { taskKinds, type TaskKind, type Tier } from "../domain/models/types";
 import type { DelegationContext } from "./delegation";
-import { terminalStates, type EngineId, type Task, type TaskOutcome } from "../domain/types";
+import {
+  terminalStates,
+  type EngineId,
+  type Task,
+  type TaskOutcome,
+} from "../domain/types";
+
+export interface DelegationRequest {
+  isolated?: boolean;
+  machineId?: string;
+  requirements?: TaskRequirements;
+  name?: string;
+  engine?: EngineId;
+  prompt: string;
+  rootId?: string;
+  editing?: boolean;
+  fresh?: boolean;
+  model?: string;
+  effort?: string;
+  timeoutMs?: number;
+  task?: TaskKind;
+  tier?: Tier;
+  reason?: string;
+  avoid?: EngineId[];
+  avoidFamilies?: string[];
+  dependsOn?: string[];
+  requiresApplied?: string[];
+  writePaths?: string[];
+  contextTaskIds?: string[];
+  priority?: Task["priority"];
+  retryOf?: string;
+  group?: string;
+}
 
 export function selectTaskRoute(
   coordinator: DelegationContext,
   input: {
     task: TaskKind;
+    isolated?: boolean;
+    machineId?: string;
     tier?: Tier;
     effort?: string;
     engine?: EngineId;
@@ -32,7 +70,10 @@ export function selectTaskRoute(
     coordinator
       .routeCandidates(fallback)
       .filter(
-        (candidate) => !input.engine || candidate.engine === input.engine,
+        (candidate) =>
+          (!input.engine || candidate.engine === input.engine) &&
+          (!input.isolated ||
+            coordinator.supportsRemote?.(candidate.engine, input.machineId) !== false),
       ),
   );
 }
@@ -63,7 +104,12 @@ function outcomeStats(
   const now = Date.now();
   if (!coordinator.verified || now - coordinator.verified.at > 60_000) {
     const samples = coordinator.store.verifiedTaskOutcomes();
-    coordinator.verified = { at: now, byKind: new Map(taskKinds.map((kind) => [kind, summarizeOutcomes(samples, kind)])) };
+    coordinator.verified = {
+      at: now,
+      byKind: new Map(
+        taskKinds.map((kind) => [kind, summarizeOutcomes(samples, kind)]),
+      ),
+    };
   }
   return coordinator.verified.byKind.get(kind) ?? {};
 }
@@ -75,21 +121,13 @@ export function evaluateTaskOutcome(
 ): TaskOutcome | undefined {
   if (!terminalStates.includes(task.state)) return task.outcome;
   const review = coordinator.tasks
-    .filter((candidate) => candidate.review?.reviewTarget === task.id && candidate.state === "completed")
+    .filter(
+      (candidate) =>
+        candidate.review?.reviewTarget === task.id &&
+        candidate.state === "completed",
+    )
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-  let tools = coordinator.store.toolEvents(task.conversationId, task.id);
-  const recordedVerifier = task.outcome?.verifier;
-  if (!tools.length && recordedVerifier)
-    tools = [
-      {
-        type: "tool",
-        id: "kept",
-        title: "",
-        kind: "run",
-        target: recordedVerifier.command,
-        state: recordedVerifier.passed ? "completed" : "failed",
-      },
-    ];
+  const tools = coordinator.store.toolEvents(task.conversationId, task.id);
   const outcome = classifyOutcome({
     task,
     tools,
@@ -99,7 +137,9 @@ export function evaluateTaskOutcome(
   });
   if (
     outcome.verdict === task.outcome?.verdict &&
-    outcome.reason === task.outcome?.reason
+    outcome.reason === task.outcome?.reason &&
+    outcome.revision === task.outcome.revision &&
+    JSON.stringify(outcome.checks) === JSON.stringify(task.outcome.checks)
   )
     return task.outcome;
   task.outcome = outcome;
@@ -108,8 +148,22 @@ export function evaluateTaskOutcome(
   return outcome;
 }
 
-export function hasReplacementTask(coordinator: DelegationContext, task: Task): boolean {
+export function reevaluateReviewedTasks(coordinator: DelegationContext) {
+  const reviewTargets = new Set(
+    coordinator.tasks
+      .filter((reviewer) => reviewer.state === "completed")
+      .map((reviewer) => reviewer.review?.reviewTarget),
+  );
+  for (const task of coordinator.tasks)
+    if (reviewTargets.has(task.id)) evaluateTaskOutcome(coordinator, task);
+}
+
+export function hasReplacementTask(
+  coordinator: DelegationContext,
+  task: Task,
+): boolean {
   return (
-    !!task.escalatedTo || coordinator.tasks.some((retry) => retry.retryOf === task.id)
+    !!task.escalatedTo ||
+    coordinator.tasks.some((retry) => retry.retryOf === task.id)
   );
 }

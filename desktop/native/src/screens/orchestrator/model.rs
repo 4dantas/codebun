@@ -9,7 +9,7 @@ use crate::design::format::format_duration;
 use crate::host::store::Message;
 
 pub use crate::design::format::{bytes_from_integer as bytes, compact_through_millions, usd_without_grouping};
-pub use crate::host::delegation::{ChangeSet, Finding, NativeAgent, Task, is_active, read_snapshot_list};
+pub use crate::host::delegation::{ChangeSet, Finding, NativeAgent, Task, is_active, latest_review, read_snapshot_list};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -209,9 +209,19 @@ pub fn tokens(usage: Option<Usage>) -> u64 {
     usage.map_or(0, |usage| usage.input_tokens + usage.output_tokens)
 }
 
+pub fn task_duration(task: &Task) -> Option<i64> {
+    let span = |from: Option<&str>, to: Option<&str>| Some((millis(to?)? - millis(from?)?).max(0));
+    let (started, completed) = (task.started_at.as_deref(), task.completed_at.as_deref());
+    span(started, completed).or_else(|| {
+        terminal(&task.state)
+            .then(|| span(started.or(Some(&task.created_at)), completed.or(Some(&task.updated_at))))
+            .flatten()
+    })
+}
+
 pub fn task_agent(task: &Task, step: Option<ToolStep>, usage: Option<Usage>) -> AgentView {
     let live = is_live(task);
-    let created = millis(&task.created_at);
+    let started = millis(task.started_at.as_deref().unwrap_or(&task.created_at));
     let status = task.change_set.as_ref().map(|set| set.status.as_str());
     AgentView {
         role: Role::Task,
@@ -225,8 +235,8 @@ pub fn task_agent(task: &Task, step: Option<ToolStep>, usage: Option<Usage>) -> 
         state: task.state.clone(),
         step: step.filter(|_| live),
         error: task.error.clone(),
-        since: created.filter(|_| live && task.state != "queued"),
-        took: (!live).then(|| millis(&task.updated_at).zip(created).map(|(end, start)| end - start)).flatten(),
+        since: started.filter(|_| live && task.state != "queued"),
+        took: task_duration(task).filter(|_| !live),
         tokens: tokens(usage),
         cost_usd: usage.and_then(|usage| usage.cost_usd),
         editing: task.editing,
@@ -462,19 +472,6 @@ pub fn with_model(value: &Value, engine: &str, shown: &[String], id: Option<&str
     Value::Object(next)
 }
 
-pub fn latest_review<'a>(tasks: &'a [Task], review_target: &str, root_id: Option<&str>) -> Option<&'a Task> {
-    let mut latest: Option<&Task> = None;
-    for task in tasks {
-        if task.review.as_ref().is_some_and(|review| review.review_target == review_target)
-            && (review_target != "local" || Some(task.root_id.as_str()) == root_id)
-            && latest.is_none_or(|latest| task.created_at > latest.created_at)
-        {
-            latest = Some(task);
-        }
-    }
-    latest
-}
-
 const FIRST_NAMES: [&str; 32] = [
     "Alex", "Ari", "Bento", "Bia", "Caio", "Clara", "Davi", "Dora", "Eli", "Eva", "Flora", "Gael", "Hugo", "Iara",
     "Ivo", "Jade", "Lia", "Lina", "Luca", "Luna", "Maia", "Mila", "Nara", "Nico", "Noa", "Otto", "Ravi", "Rita",
@@ -493,31 +490,6 @@ pub fn agent_name(id: &str, name: Option<&str>) -> String {
 
 pub fn duration(milliseconds: i64) -> String {
     format_duration(milliseconds, false)
-}
-
-pub fn patch_stats(patch: &str) -> (u64, u64, u64) {
-    let (mut files, mut added, mut removed) = (0, 0, 0);
-    let (mut in_hunk, mut has_header) = (false, false);
-    let lines: Vec<&str> = patch.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
-        if line.starts_with("diff --git a/") || line.starts_with("diff --cc ") || line.starts_with("diff --combined ") {
-            files += 1;
-            (has_header, in_hunk) = (true, false);
-        } else if line.starts_with("--- ") && lines.get(index + 1).is_some_and(|next| next.starts_with("+++ ")) {
-            if !has_header {
-                files += 1;
-            }
-            (has_header, in_hunk) = (false, false);
-        } else if line.starts_with("@@") {
-            files = files.max(1);
-            in_hunk = true;
-        } else if in_hunk && line.starts_with('+') {
-            added += 1;
-        } else if in_hunk && line.starts_with('-') {
-            removed += 1;
-        }
-    }
-    (files, added, removed)
 }
 
 fn mentions_tests(line: &str) -> bool {
@@ -595,22 +567,8 @@ pub fn group_comparisons(tasks: &[Task], snapshot: &Value) -> Vec<Comparison> {
 fn comparison_participant(task: &Task, snapshot: &Value, has_winner: bool) -> Participant {
     let usage = usage_of(snapshot, &task.id);
     let change = task.change_set.as_ref();
-    let (files, added, removed) = match change {
-        Some(set) if set.files_changed.is_some() => (
-            set.files_changed.unwrap_or(0),
-            set.lines_added.unwrap_or(0),
-            set.lines_removed.unwrap_or(0),
-        ),
-        _ => patch_stats(change.and_then(|set| set.patch.as_deref()).unwrap_or_default()),
-    };
-    let span = |from: Option<&str>, to: Option<&str>| {
-        Some((millis(to?)? - millis(from?)?).max(0))
-    };
-    let (started, completed) = (task.started_at.as_deref(), task.completed_at.as_deref());
-    let duration_ms = span(started, completed).or_else(|| {
-        terminal(&task.state)
-            .then(|| span(started.or(Some(&task.created_at)), completed.or(Some(&task.updated_at))))
-            .flatten()
+    let (files, added, removed) = change.map_or((0, 0, 0), |set| {
+        (set.files_changed.unwrap_or(0), set.lines_added.unwrap_or(0), set.lines_removed.unwrap_or(0))
     });
     Participant {
         status: if task.discarded {
@@ -618,7 +576,7 @@ fn comparison_participant(task: &Task, snapshot: &Value, has_winner: bool) -> Pa
         } else {
             change.map_or_else(|| "pending".into(), |set| set.status.clone())
         },
-        duration_ms,
+        duration_ms: task_duration(task),
         tokens: tokens(usage),
         cost_usd: usage.and_then(|usage| usage.cost_usd),
         files,

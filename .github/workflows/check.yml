@@ -28,6 +28,9 @@ jobs:
             rust-toolchain rust-toolchain.toml .github/workflows/check.yml; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3

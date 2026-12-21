@@ -33,7 +33,6 @@ test("context distinguishes session, project and personal history, without assis
     store.addMessage("active", "main", "assistant", "reply");
     store.addMessage("active", "call:1", "user", "phone");
     store.setPreference("draft:active", "unsent");
-    expect(commands.promptHistory()).toHaveLength(3);
     expect(commands.promptContext().history).toEqual([
       { text: "current", scope: "session" },
       { text: "same project", scope: "project" },

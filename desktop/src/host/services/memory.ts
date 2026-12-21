@@ -168,7 +168,10 @@ export function memoryHandlers(
     const dailyJobs = jobs(current);
     const job = dailyJobs.find((job) => job.directory === memory.directory);
     return {
-      notes: memory.list(),
+      notes: memory.list().map((note) => ({
+        ...note,
+        sessionTitle: current.store.conversation(note.session)?.title,
+      })),
       daily: dailyJobs.length > 0,
       next: job?.next ?? nextMemoryMaintenance(current),
       canUndo: memory.canUndo(),

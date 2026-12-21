@@ -24,23 +24,40 @@ pub(super) fn resolve_title_edit(original: &str, typed: &str) -> TitleEdit {
 
 pub(super) struct InlineRename {
     row_key: SharedString,
-    session_id: String,
-    original_title: String,
+    target: SessionMenuTarget,
     input: Entity<InputState>,
     has_input_focus: bool,
     _subscription: Subscription,
+}
+
+pub(super) fn project_session_key(session_id: &str) -> SharedString {
+    SharedString::from(format!("project-session:{session_id}"))
+}
+
+pub(super) fn elsewhere_session_key(session_id: &str) -> SharedString {
+    SharedString::from(format!("elsewhere:{session_id}"))
+}
+
+impl VirtualRow {
+    pub(super) fn focus_key(&self) -> Option<SharedString> {
+        match self {
+            Self::SessionRow { row_key, .. } => Some(row_key.clone()),
+            Self::ListedSession { session, .. } => Some(project_session_key(&session.id)),
+            Self::ElsewhereSession(session) => Some(elsewhere_session_key(&session.id)),
+            _ => None,
+        }
+    }
 }
 
 impl SessionsView {
     pub(super) fn start_rename(
         &mut self,
         row_key: SharedString,
-        session_id: String,
-        original_title: String,
+        target: SessionMenuTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(original_title.clone()));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(target.title().to_owned()));
         let _subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
             InputEvent::Focus => {
@@ -53,7 +70,7 @@ impl SessionsView {
             }
             _ => {}
         });
-        self.rename = Some(InlineRename { row_key, session_id, original_title, input: input.clone(), has_input_focus: false, _subscription });
+        self.rename = Some(InlineRename { row_key, target, input: input.clone(), has_input_focus: false, _subscription });
         cx.notify();
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| {
@@ -69,14 +86,25 @@ impl SessionsView {
             .iter()
             .find(|(_, focus)| focus.open.is_focused(window))
             .map(|(row_key, _)| row_key.clone());
-        let target = self.rows.iter().find_map(|row| match row {
-            VirtualRow::SessionRow { row_key, session } if Some(row_key) == focused_key.as_ref() => {
-                Some((row_key.clone(), session.id.clone(), session.title.clone()))
+        let Some(row_key) = focused_key else { return };
+        let target = self.rows.iter()
+            .find(|row| row.focus_key().as_ref() == Some(&row_key))
+            .and_then(|row| self.row_menu_target(row, cx));
+        if let Some(target) = target {
+            self.start_rename(row_key, target, window, cx);
+        }
+    }
+
+    fn row_menu_target(&self, row: &VirtualRow, cx: &App) -> Option<SessionMenuTarget> {
+        match row {
+            VirtualRow::SessionRow { session, .. } => {
+                Some(SessionMenuTarget::current(&self.model, session, &self.sidebar_snapshot.workspace_id, cx))
             }
+            VirtualRow::ListedSession { session, home } => {
+                Some(SessionMenuTarget::other(&self.model, session, &home.workspace_id, &home.path))
+            }
+            VirtualRow::ElsewhereSession(session) => Some(SessionMenuTarget::background(&self.model, session, cx)),
             _ => None,
-        });
-        if let Some((row_key, session_id, title)) = target {
-            self.start_rename(row_key, session_id, title, window, cx);
         }
     }
 
@@ -91,14 +119,14 @@ impl SessionsView {
     fn finish_rename(&mut self, should_restore_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.rename.take() else { return };
         let typed = rename.input.read(cx).value().to_string();
-        match resolve_title_edit(&rename.original_title, &typed) {
+        match resolve_title_edit(rename.target.title(), &typed) {
             TitleEdit::Unchanged => {}
             TitleEdit::Empty => {
                 let message = pick(&self.sidebar_snapshot.locale, "O título não pode ficar vazio", "Title cannot be empty");
                 window.push_notification(Notification::warning(message), cx);
             }
             TitleEdit::Rename(title) => {
-                self.run_change("sessionRename", json!({ "id": rename.session_id, "title": title }), window, cx);
+                rename.target.rename(title, window, cx);
             }
         }
         if should_restore_focus {

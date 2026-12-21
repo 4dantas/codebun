@@ -1,5 +1,5 @@
 import type { Attachment } from "../../../src/domain/types";
-import type { FileEntry, Preview } from "../../../src/domain/workspace-files";
+import type { FileEntry, Preview, TextFormat } from "../../../src/domain/workspace-files";
 import type { FileRevision } from "./file-history";
 import type { ReplacementPreview, ReplacementReceipt } from "./replacements";
 
@@ -11,6 +11,7 @@ export interface DocumentCommands {
     text: string;
     expectedMtimeMs: number;
     expectedText?: string;
+    format?: TextFormat | null;
   }): number;
   fileHistoryList(input: { path: string }): FileRevision[];
   fileHistoryRead(input: { path: string; id: string }): string | null;
@@ -30,12 +31,8 @@ export interface DocumentCommands {
     sourcePath: string;
     text: string;
     suggestedName?: string;
+    format?: TextFormat | null;
   }): { path: string; mtimeMs: number } | null;
-  extractDocumentText(input: { path: string }): {
-    text: string;
-    pages?: number;
-    truncated: boolean;
-  };
   readFileBase64(input: { path: string }): string;
   fileCreate(input: { path: string; directory?: boolean }): void;
   fileRename(input: { from: string; to: string }): void;
@@ -52,10 +49,11 @@ export interface DocumentCommands {
     folders?: boolean;
   }): string[];
   mentionSources(): {
+    machines: { id: string; title: string; detail: string }[];
     terminals: { id: string; title: string }[];
     sessions: { id: string; title: string }[];
   };
-  mentionRead(input: { kind: "terminal" | "session"; id?: string }): Attachment;
+  mentionRead(input: { kind: "terminal" | "session" | "machine"; id?: string }): Attachment;
   searchText(input: {
     query: string;
     rootId?: string;
@@ -91,7 +89,6 @@ const documentCommandNames = {
   fileCheckpoints: true,
   readFileCheckpoint: true,
   fileSaveAs: true,
-  extractDocumentText: true,
   readFileBase64: true,
   fileCreate: true,
   fileRename: true,

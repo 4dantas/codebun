@@ -1,9 +1,12 @@
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
+import { checkKind } from "../../domain/models/outcomes";
 import { patchStats } from "../../application/best-of-n";
 import type { ChangeIntegration } from "../../ports/change-integration";
-import type { OperationJournal } from "../../ports/persistence";
+import { checkIntegration } from "./integration-checks";
+import { approvedRecipe } from "./project-recipe";
+import type { Preferences, OperationJournal } from "../../ports/persistence";
 import { git, run } from "../process/process";
 import type { ChangeSet, RootFolder } from "../../domain/types";
 import { t } from "../../i18n/core";
@@ -21,13 +24,16 @@ export { snapshot } from "./git-snapshot";
 export async function createChangeSet(
   root: RootFolder,
   directory: string,
+  { runActions = true } = {},
 ): Promise<ChangeSet> {
   if (!root.repository) throw new Error(t("changes.needsCommit"));
+  const started = performance.now();
   const baseline = await snapshot(root.repository);
   const id = randomUUID();
   const worktree = join(directory, id);
   await mkdir(dirname(worktree), { recursive: true, mode: 0o700 });
   await git(root.repository, [
+    ...(runActions ? [] : ["-c", "core.hooksPath=/dev/null"]),
     "worktree",
     "add",
     "--detach",
@@ -35,7 +41,7 @@ export async function createChangeSet(
     baseline,
   ]);
   const executionRoot = join(worktree, relative(root.repository, root.path));
-  const setupLog = await setupNewWorktree(worktree, executionRoot, root.repository);
+  const setupLog = runActions ? await setupNewWorktree(worktree, executionRoot, root.repository) : undefined;
   return {
     id,
     repository: root.repository,
@@ -43,6 +49,7 @@ export async function createChangeSet(
     worktree,
     executionRoot,
     baseline,
+    preparationMs: Math.round(performance.now() - started),
     status: "pending",
     ...(setupLog === undefined ? {} : { setupLog }),
   };
@@ -67,11 +74,12 @@ async function runWorktreeCommand(
   cwd: string,
   worktree: string,
   repository: string,
+  evidenceDirectory?: string,
 ) {
   try {
     const result = await run(command, {
       cwd,
-      env: { CODEBUN_ORIGIN_ROOT: repository, CODEBUN_WORKTREE: worktree },
+      env: { CODEBUN_ORIGIN_ROOT: repository, CODEBUN_WORKTREE: worktree, ...(evidenceDirectory && { CODEBUN_EVIDENCE_DIR: evidenceDirectory }) },
       timeoutMs: 600_000,
       maxOutput: 1024 * 1024,
       keep: "tail",
@@ -137,43 +145,64 @@ export async function finishChangeSet(
     resultCommit,
     patch,
     ...patchStats(patch),
-    ...(runActions ? await runFinish(change) : { worktreeFinishLog: undefined, didWorktreeFinishFail: undefined }),
+    ...(runActions ? await runFinish(change) : { worktreeFinishLog: undefined, didWorktreeFinishFail: undefined, finishChecks: undefined, evidence: undefined }),
   };
 }
+const maxEvidenceFiles = 24;
+const maxCheckOutput = 1600;
+
+async function listEvidence(directory: string) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  return entries.filter(entry => entry.isFile() && /\.(png|jpe?g|webp|gif|mp4|webm|txt|log|json|xml|pdf)$/i.test(entry.name))
+    .slice(0, maxEvidenceFiles).map(entry => join(directory, entry.name));
+}
+
 async function runFinish(
   change: ChangeSet,
-): Promise<Pick<ChangeSet, "worktreeFinishLog" | "didWorktreeFinishFail">> {
+): Promise<Pick<ChangeSet, "worktreeFinishLog" | "didWorktreeFinishFail" | "finishChecks" | "evidence">> {
   const log: string[] = [];
   let didWorktreeFinishFail = false;
+  const finishChecks: NonNullable<ChangeSet["finishChecks"]> = [];
+  let evidence: string[] | undefined;
   try {
-    for (const { command } of (await readActions(change.executionRoot)).runOnFinish) {
-      const { code, failed, output } = await runWorktreeCommand(command, change.executionRoot, change.worktree, change.repository);
+    const actions = (await readActions(change.executionRoot)).runOnFinish;
+    const directory = join(dirname(change.worktree) + ".evidence", change.id);
+    if (actions.length) await mkdir(directory, { recursive: true, mode: 0o700 });
+    for (const { command } of actions) {
+      const { code, failed, output } = await runWorktreeCommand(command, change.executionRoot, change.worktree, change.repository, directory);
+      finishChecks.push({ kind: checkKind(command.join(" ")), command: command.join(" "), origin: "project", passed: !failed, output: output.slice(-maxCheckOutput) });
       didWorktreeFinishFail ||= failed;
       log.push(logEntry(command.join(" "), failed ? `${output}\nexit code ${code}`.trim() : output));
     }
+    if (actions.length) evidence = await listEvidence(directory);
   } catch (error) {
     didWorktreeFinishFail = true;
     log.push(`${ACTIONS_FILE}: ${error instanceof Error ? error.message : error}`);
   }
   return {
+    finishChecks, evidence,
     worktreeFinishLog: log.length ? log.join("\n").slice(-4000) : undefined,
     didWorktreeFinishFail: didWorktreeFinishFail || undefined,
   };
 }
 
+type CandidateCheck = (tree: string) => Promise<void>;
+
 export function incorporate(
   change: ChangeSet,
   store: OperationJournal,
   operationId: string,
+  verifyCandidate?: CandidateCheck,
 ): Promise<ChangeSet> {
   return serializeRepositoryOperation(change.repository, () =>
-    incorporateWithRepositoryLock(change, store, operationId),
+    incorporateWithRepositoryLock(change, store, operationId, verifyCandidate),
   );
 }
 async function incorporateWithRepositoryLock(
   change: ChangeSet,
   store: OperationJournal,
   operationId: string,
+  verifyCandidate?: CandidateCheck,
 ): Promise<ChangeSet> {
   const previousOperation = store.operation(operationId);
   if (previousOperation) {
@@ -212,6 +241,11 @@ async function incorporateWithRepositoryLock(
       };
     }
     if (code !== 0) throw new Error(t("changes.mergeTree", { diagnostic }));
+    try {
+      await verifyCandidate?.(mergedTree!.trim());
+    } catch (error) {
+      return { ...change, status: "pending", conflicts: undefined, error: String(error) };
+    }
     return {
       ...change,
       error: undefined,
@@ -266,25 +300,51 @@ async function mergeDelegateTree(change: ChangeSet, currentTree: string, resultT
 }
 
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-async function workingDiff(repository: string, base?: string): Promise<string> {
+async function reviewChanges(repository: string, base?: string, previous?: string) {
   const current = await snapshot(repository);
   const from = base ?? (await git(repository, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(
     (output) => output.toString().trim(),
     () => emptyTree,
   ));
-  return diffWithoutExternalDrivers(repository, from, current);
+  const diff = await diffWithoutExternalDrivers(repository, from, current);
+  const delta = previous && /^[a-f0-9]{40,64}$/.test(previous)
+    ? await diffWithoutExternalDrivers(repository, previous, current).catch(() => undefined)
+    : undefined;
+  return { diff, revision: current, delta };
 }
 
-export function gitChangeIntegration(directory: string, journal: OperationJournal & WorktreeOwners): ChangeIntegration {
+async function workingDiff(repository: string, base?: string) {
+  return (await reviewChanges(repository, base)).diff;
+}
+
+export function gitChangeIntegration(directory: string, journal: OperationJournal & WorktreeOwners, preferences?: Preferences): ChangeIntegration {
   return {
     repositoryOf,
-    prepare: (root) => createChangeSet(root, directory),
-    finish: finishChangeSet,
-    apply: async (change, expectedRevision, operationId) => {
-      if (change.resultCommit !== expectedRevision) throw new Error(t("core.reviewBeforeApply"));
-      return incorporate(change, journal, operationId);
+    recipe: root => preferences && approvedRecipe(preferences, root),
+    async verifyGoal(root, commands, signal) {
+      const checks: NonNullable<ChangeSet["finishChecks"]> = [];
+      for (const command of commands) {
+        signal.throwIfAborted();
+        const finished = await run(command, { cwd: root, signal, timeoutMs: 600_000, keep: "tail", maxOutput: maxCheckOutput });
+        const label = command.join(" ");
+        checks.push({
+          kind: checkKind(label), command: label, origin: "project", passed: finished.code === 0 && !finished.timedOut,
+          output: (finished.stdout + "\n" + finished.stderr).trim().slice(-maxCheckOutput),
+        });
+      }
+      return checks;
     },
-    workingDiff,
+    prepare: (root, options) => createChangeSet(root, directory, options),
+    finish: finishChangeSet,
+    apply: async (change, expectedRevision, operationId, policy) => {
+      if (change.resultCommit !== expectedRevision) throw new Error(t("core.reviewBeforeApply"));
+      return incorporate(change, journal, operationId, async tree => {
+        policy?.verifyEligibility();
+        if (preferences) await checkIntegration(change, tree, preferences, policy);
+        policy?.verifyEligibility();
+      });
+    },
+    workingDiff, reviewChanges,
     status: async (repository) => (await git(repository, ["status", "--short"])).toString(),
     createCheckpoint,
     listCheckpoints,

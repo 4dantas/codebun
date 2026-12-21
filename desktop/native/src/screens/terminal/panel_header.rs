@@ -182,7 +182,7 @@ impl TerminalPanel {
     pub(super) fn header(&self, shows_fixed_tab: bool, shown_terminal_id: Option<&str>, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let ui_locale = self.state.ui_locale;
         let new_label = crate::design::i18n::pick(ui_locale, "Novo terminal", "New terminal");
-        let opening = self.is_opening_shell;
+        let opening = self.pending_shell.is_some();
         let new_button = kit::icon_button("terminal-new", "Plus", new_label, theme)
             .when(opening, |button| button.opacity(0.5))
             .on_click(cx.listener(|this, _, _, cx| {

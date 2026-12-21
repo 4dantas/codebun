@@ -23,16 +23,17 @@ impl GitView {
             .enumerate()
             .map(|(index, branch)| self.branch_row(index, &branch, cx))
             .collect();
-        let list = self.rows_panel("branches", rows, None, cx);
+        let list = self.rows_panel("branches", rows, Some(self.translate("noBranches")), cx);
         self.tab_page("git-branches", [Some(form), list].into_iter().flatten(), cx)
     }
 
     fn branch_row(&self, index: usize, branch: &Branch, cx: &mut Context<Self>) -> Div {
         let is_busy = self.repository.is_busy;
         let input = |action: &str| json!({"action": action, "name": branch.name});
-        let (switch, compare, delete) = (input("switch"), input("compare"), json!({"action": "delete", "name": branch.name, "confirmed": true}));
+        let (switch, compare, delete) = (input("switch"), input("compare"), json!({"action": "delete", "name": branch.name, "confirmed": true, "force": !branch.merged}));
         let title = self.translate("comparing").replace("{name}", &branch.name);
-        let question = self.translate_with_name("deleteQuestion", &branch.name);
+        let question_key = if branch.merged { "deleteQuestion" } else { "deleteUnmergedQuestion" };
+        let question = self.translate_with_name(question_key, &branch.name);
         let theme = Theme::global(cx).clone();
         let buttons = [
             icon_action(
@@ -49,7 +50,7 @@ impl GitView {
             ),
             icon_action(
                 kit::IconButton::new(("git-delete", index), "Trash2", self.translate_with_name("deleteBranch", &branch.name), &theme),
-                is_busy || branch.current || !branch.merged,
+                is_busy || branch.current,
                 cx.listener(move |this, _, window, cx| {
                     this.confirm(question.clone(), "branch", delete.clone(), FollowUp::ShowOutput, window, cx)
                 }),

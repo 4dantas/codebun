@@ -10,6 +10,7 @@ import type { EventSink, TurnResult } from "../../domain/types";
 import type { ClaudePromptStream } from "./claude-metadata";
 import { withTimeout } from "./model-settings";
 import { deferred, OutcomeUnknownError } from "./rpc";
+import { ClaudeSubagentInbox } from "./claude-subagent-inbox";
 import { claudeSubagents } from "./subagents";
 import { describeClaudeTool } from "./tool-activity";
 
@@ -87,6 +88,7 @@ export class ClaudeTurns {
   private text = "";
   private readonly steered = new Set<string>();
   private readonly mainContext: MainContext = {};
+  readonly inbox = new ClaudeSubagentInbox();
   private readonly trackSubagents: ReturnType<typeof claudeSubagents>;
 
   constructor(
@@ -95,7 +97,10 @@ export class ClaudeTurns {
     resumedSessionId?: string,
   ) {
     this.sessionId = resumedSessionId || "";
-    this.trackSubagents = claudeSubagents((event) => sink.emit(event));
+    this.trackSubagents = claudeSubagents((event) => {
+      if (event.state !== "running") this.inbox.finish(event.id);
+      sink.emit(event);
+    }, this.inbox);
   }
 
   async consume(stream: Query) {
@@ -110,6 +115,7 @@ export class ClaudeTurns {
       this.active = undefined;
     } finally {
       this.closed = true;
+      this.inbox.close();
       this.active?.reject(
         new OutcomeUnknownError(t("claude.sessionEndedEarly")),
       );

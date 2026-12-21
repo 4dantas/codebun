@@ -42,6 +42,7 @@ pub fn key_sequence(key: &str, typed: Option<&str>, mods: Mods, app_cursor: bool
         "f1" => ss3("P"),
         "f2" => ss3("Q"),
         "f3" => ss3("R"),
+        "f4" if cfg!(windows) && mods.alt && !mods.ctrl && !mods.shift => return None,
         "f4" => ss3("S"),
         "f5" => tilde(15),
         "f6" => tilde(17),
@@ -122,6 +123,14 @@ mod tests {
 
     fn send(key: &str, typed: Option<&str>, mods: Mods) -> Option<String> {
         key_sequence(key, typed, mods, false)
+    }
+
+    #[test]
+    fn windows_keeps_its_close_shortcut_when_the_terminal_has_focus() {
+        let alt_f4 = if cfg!(windows) { None } else { Some("\x1b[1;3S") };
+        assert_eq!(send("f4", None, ALT).as_deref(), alt_f4);
+        assert_eq!(send("f4", None, NONE).as_deref(), Some("\x1bOS"));
+        assert_eq!(send("f4", None, CTRL).as_deref(), Some("\x1b[1;5S"));
     }
 
     #[test]

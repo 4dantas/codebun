@@ -1,127 +1,70 @@
-# Lightpanda: navegador MCP dos agentes
+# Lightpanda for agent sessions
 
-[Lightpanda](https://github.com/lightpanda-io/browser) oferece um servidor MCP por stdio
-(`lightpanda mcp`). Quando instalado e ativado, ele é acrescentado às novas sessões de
-agentes abertas pelo CodeBun. Cada sessão inicia um processo próprio. A integração não usa
-`lightpanda agent` nem configura um provedor de modelos.
+[Lightpanda](https://github.com/lightpanda-io/browser) runs a stdio MCP server with `lightpanda mcp`. Once installed and enabled, it starts a separate process for each new agent session. CodeBun never runs `lightpanda agent` or configures a model provider for this integration.
 
-Na IDE, abra **Extensões → Extensões para agentes → Lightpanda**. O cartão permite instalar,
-cancelar uma instalação, tentar novamente e ativar **Usar nas sessões**. A mudança vale
-para novas sessões; instalar não ativa o navegador automaticamente. Desinstalar remove só o
-binário gerenciado, nunca um executável do PATH.
+Open **Extensions** and select **Lightpanda** to install, cancel, retry or enable **Use in sessions**. Installation leaves activation off by default. Changes apply to new sessions. Uninstalling removes only the managed binary and preserves executables on `PATH`.
 
-Fontes oficiais:
+Use Lightpanda to navigate, interact and inspect content and the DOM. Its `screenshot` tool renders text into a PNG without the page's images, fonts or CSS colors. Use a graphical browser to validate appearance. The session instructions explain this limit.
 
-- [MCP e transporte stdio](https://github.com/lightpanda-io/browser#native-mcp-and-skill);
-- [assets, plataformas e requisitos Linux](https://github.com/lightpanda-io/browser#install);
-- [desativação da telemetria](https://github.com/lightpanda-io/browser#telemetry);
-- [ferramentas e limites da captura de tela](https://lightpanda.io/docs/reference/browser-tools#screenshot);
-- [última release e digests dos assets](https://api.github.com/repos/lightpanda-io/browser/releases/latest).
+## Implementation
 
-Lightpanda serve para navegar, interagir e inspecionar conteúdo e DOM. Sua ferramenta
-`screenshot` produz uma representação textual em PNG, sem imagens, fontes ou cores CSS da
-página. Isso não valida a aparência visual de uma interface; essa etapa exige um navegador
-com renderização gráfica. A instrução fornecida às sessões explicita essa limitação.
+The [browser adapter](../src/adapters/browser/) handles detection, installation, preferences and session preparation. The [Extensions screen](../desktop/native/src/screens/extensions/) shows status. [Integration tests](../tests/lightpanda.test.ts) cover the lifecycle.
 
-## Código
+The server goes into each session's MCP configuration through Codex `mcp_servers` overrides, the Claude Code SDK's `mcpServers` or ACP's `session/new.mcpServers`. User configuration files remain unchanged.
 
-A detecção, a instalação, a preferência e a preparação da sessão ficam em `src/adapters/browser`; a tela, em `desktop/native/src/screens/extensions`; os testes, em `tests/lightpanda.test.ts`.
+The screen polls during installation with one request at a time. After cancellation, installation may still appear active during cleanup. The host shares one instance across conversations, cancels installation at shutdown and waits for cleanup.
 
-O servidor entra na configuração MCP da própria sessão: overrides `mcp_servers` no Codex, `mcpServers` no SDK do Claude Code e `session/new.mcpServers` no ACP. Os arquivos de configuração do usuário não são escritos.
+## Detection and status
 
-A tela consulta o status durante a instalação, sem sobrepor consultas; cancelar pode ainda responder com a instalação em andamento enquanto os temporários são limpos. O host compartilha uma instância entre conversas e, antes de fechar, cancela a instalação e espera a limpeza.
+Status includes the `enabled` preference and one of `absent`, `installing` (with progress), `ready`, `error` or `unsupported`. An available browser includes `source` (`managed` or `path`), `version` and `path`. If reinstallation fails but the old browser still works, status remains `ready` with an `error` for display and retry.
 
-## Detecção e status
+Detection checks `$XDG_STATE_HOME/codebun/lightpanda/lightpanda` (default `~/.local/state/codebun/lightpanda/lightpanda`) before `PATH`. Candidates must be executable and respond to `lightpanda version`. The version cache tracks file identity and metadata. Removing, replacing or changing permissions on a file invalidates a previous success.
 
-O status é `absent`, `installing` (com progresso), `ready`, `error` ou `unsupported`,
-sempre com a preferência `enabled`. Um navegador disponível inclui `source` (`managed` ou
-`path`), `version` e `path`. Se uma reinstalação falhar e o navegador anterior ainda funcionar,
-o status continua `ready`, com `error` para informar a falha e permitir retry.
+The installer selects `lightpanda-{x86_64|aarch64}-{linux|macos}`. It has no native Windows target. WSL uses the Linux installation. The version check rejects incompatible binaries.
 
-A detecção prefere o binário gerenciado em
-`$XDG_STATE_HOME/codebun/lightpanda/lightpanda` (por padrão,
-`~/.local/state/codebun/lightpanda/lightpanda`) e depois procura no PATH. Cada candidato
-precisa ser executável e responder a `lightpanda version`. O cache da versão considera a
-identidade e os metadados do arquivo; remoção, substituição e mudança de permissão invalidam
-um sucesso anterior.
+## Managed installation
 
-Os assets oficiais são `lightpanda-{x86_64|aarch64}-{linux|macos}`. Não existe binário nativo
-Windows; o uso no WSL segue a instalação Linux. Um binário incompatível é recusado na verificação de versão.
+1. Query GitHub's latest stable release API. Reject metadata above 1 MiB, invalid JSON or an asset without a valid size.
+2. Select the platform asset. Require a URL under `https://github.com/lightpanda-io/browser/releases/download/` and a `sha256:…` digest. A missing digest blocks download (`no-digest`).
+3. Stream into an exclusive `.part` file in the same directory. Await each write and stop on disk errors. Compute SHA-256 incrementally. The received size must match the published size and any `Content-Length`.
+4. Verify the hash, apply `chmod 755` and run `lightpanda version` with telemetry off. Allow ten seconds and 4 KiB each for stdout and stderr.
+5. Stage metadata and check cancellation again. Renaming the executable publishes it. Failure or cancellation before that point keeps the old binary. A later failure to publish `install.json` is reported separately and leaves the verified browser available. These two files have separate commit points.
+6. Remove temporary files on success, error or cancellation. Abrupt termination can leave temporary files behind. Detection ignores them.
 
-## Instalação gerenciada
+The total deadline is five minutes, including stalled transfers. Each asset is limited to 256 MiB. Cancelling during the version check terminates the probe and prevents publication. Concurrent installation requests share the same operation.
 
-1. Consulta a última release estável na API oficial do GitHub. Os metadados têm limite de
-   1 MiB; JSON inválido ou asset sem tamanho válido é recusado.
-2. Seleciona o asset da plataforma. Sua URL precisa pertencer a
-   `https://github.com/lightpanda-io/browser/releases/download/`, com digest `sha256:…`.
-   Digest ausente impede o download (`no-digest`).
-3. Grava em um `.part` exclusivo no mesmo diretório. As escritas são aguardadas uma a uma;
-   falhas de disco encerram a operação. O SHA-256 é calculado durante o fluxo. O tamanho
-   recebido precisa corresponder ao publicado e, quando presente, ao `Content-Length`.
-4. Verifica o hash, aplica `chmod 755` e executa `lightpanda version`, com telemetria desligada.
-   Essa execução tem limite de 10 s e de 4 KiB por saída (stdout e stderr).
-5. Prepara os metadados em arquivo temporário e revalida o cancelamento. O `rename` do
-   executável é o ponto de publicação: antes dele, falha ou cancelamento mantém o binário
-   anterior. Depois dele, o binário validado já está instalado; uma falha ao publicar
-   `install.json` é informada sem ocultar o navegador disponível. Esse registro auxiliar não
-   forma uma transação atômica junto com o executável.
-6. Remove os arquivos temporários da tentativa em sucesso, erro ou cancelamento. Se o processo
-   CodeBun for morto abruptamente, arquivos temporários podem sobrar; a detecção nunca os usa.
+GitHub supplies both digest and release metadata over TLS. The comparison detects corruption or substitution of the download. It provides no independent signature verification.
 
-A instalação tem prazo total de 5 minutos e limite de 256 MiB por asset. O prazo também
-interrompe uma transferência que deixou de enviar bytes. Cancelar durante `version` mata o
-processo de verificação e impede a publicação. Pedidos de instalação
-simultâneos compartilham a operação.
+## Activation and precedence
 
-O digest vem da API do GitHub por TLS, a mesma origem dos metadados de release. A conferência
-detecta corrupção ou troca do arquivo baixado; não é uma verificação de assinatura independente.
+The `lightpanda` preference defaults to off. CodeBun skips injection when disabled, when the browser is missing or when it finds an existing configuration. It recognizes the exact case-insensitive name `lightpanda` or the executable name, including official asset names. A name like `lightpanda-docs` alone does not block injection.
 
-## Ativação e precedência
+The adapter checks session MCP servers and the following files for both the working and original folders when they differ.
 
-A preferência `lightpanda` começa desligada e afeta sessões abertas depois da mudança.
-O servidor não é injetado se a preferência estiver desligada, o navegador não for
-encontrado ou já houver configuração de Lightpanda. Ela é reconhecida pelo nome exato
-`lightpanda` (sem diferenciar maiúsculas) ou pelo nome do executável, incluindo os nomes dos
-assets oficiais. Nomes como `lightpanda-docs` não bloqueiam a integração automaticamente.
+| Agent | Configuration checked |
+| --- | --- |
+| Codex | `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) and `.codex/config.toml` between the nearest Git root and each session directory |
+| Claude Code | `~/.claude.json`, including `projects[<directory>]`, `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`), `.mcp.json` and `.claude/settings.json` |
+| Cursor | `~/.cursor/mcp.json` and `.cursor/mcp.json` |
+| Antigravity | `~/.gemini/settings.json`, `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/config/mcp_config.json` and `.gemini/settings.json` |
 
-São consultados os MCPs da sessão e os seguintes arquivos, no diretório atual e no diretório
-de origem quando distintos:
+These checks avoid duplicate injection. They cover only part of each engine's configuration, managed policies and profiles. Additional Codex profiles and custom root markers fall outside this scan.
 
-- Codex: `$CODEX_HOME/config.toml` (padrão `~/.codex/config.toml`) e `.codex/config.toml`
-  entre a raiz Git mais próxima e cada diretório da sessão;
-- Claude Code: `~/.claude.json`, incluindo `projects[<diretório>]`,
-  `$CLAUDE_CONFIG_DIR/settings.json` (padrão `~/.claude/settings.json`), `.mcp.json`
-  e `.claude/settings.json`;
-- Cursor: `~/.cursor/mcp.json` e `.cursor/mcp.json`;
-- Antigravity: `~/.gemini/settings.json`, `~/.gemini/antigravity/mcp_config.json`,
-  `~/.gemini/config/mcp_config.json` e `.gemini/settings.json`.
+The injected server uses `{ type: "stdio", command: <binary>, args: ["mcp"], env: { LIGHTPANDA_DISABLE_TELEMETRY: "true" } }`. User-managed servers retain their own telemetry settings.
 
-A leitura desses arquivos evita a injeção adicional; não reimplementa toda a resolução de
-configurações, políticas gerenciadas ou perfis dos motores. Em particular, configurações
-Codex em perfis adicionais ou com marcadores personalizados de raiz não são enumeradas aqui.
+## Isolation and shutdown
 
-O servidor injetado usa `{ type: "stdio", command: <binário>, args: ["mcp"],
-env: { LIGHTPANDA_DISABLE_TELEMETRY: "true" } }`. A configuração própria do usuário permanece
-sob seu controle, inclusive sua política de telemetria.
+Separate stdio processes isolate pages and cookies. Tools retain process access to the network, filesystem and environment. For example, `getEnv` can read environment variables. The agent adapter's permissions remain in effect.
 
-## Isolamento e encerramento
+CodeBun adds no separate process supervisor for the browser. Closing stdin ends an idle process. A pending tool can delay shutdown until its operation or timeout completes. The MCP SDK transport can escalate to SIGKILL.
 
-Processos stdio distintos mantêm páginas e cookies separados. Isso não é um sandbox de rede,
-filesystem ou ambiente: as ferramentas continuam com o acesso do processo. Por exemplo,
-`getEnv` pode consultar suas variáveis de ambiente. A integração preserva a configuração de
-permissões que o adapter do agente já usa.
+## Sources and tests
 
-O CodeBun não acrescenta um supervisor de processos. Fechar o stdin encerra um processo
-ocioso, mas não há garantia de encerramento imediato durante uma ferramenta pendente: a
-duração depende da operação e do seu timeout. O fechamento do transporte pelo SDK MCP escala
-até SIGKILL quando necessário.
-
-## Testes
+See the upstream guides for [stdio MCP](https://github.com/lightpanda-io/browser#native-mcp-and-skill), [installation and Linux requirements](https://github.com/lightpanda-io/browser#install), [telemetry](https://github.com/lightpanda-io/browser#telemetry), [screenshot limitations](https://lightpanda.io/docs/reference/browser-tools#screenshot) and [release digests](https://api.github.com/repos/lightpanda-io/browser/releases/latest).
 
 ```sh
 bun test tests/lightpanda.test.ts
-LIGHTPANDA_BIN=/caminho/lightpanda bun test tests/lightpanda.test.ts
+LIGHTPANDA_BIN=/path/to/lightpanda bun test tests/lightpanda.test.ts
 ```
 
-Sem `LIGHTPANDA_BIN`, apenas o teste contra o binário oficial é pulado. Os demais usam
-executáveis simulados e servidores locais.
+Without `LIGHTPANDA_BIN`, only the official binary test is skipped. The other tests use simulated executables and local servers.

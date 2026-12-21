@@ -134,7 +134,7 @@ test("copies read-only folders before restoring their permissions", async () => 
   try {
     await copyEntry(source, target, [root]);
     expect(await readFile(join(target, "file"), "utf8")).toBe("kept");
-    expect((await stat(target)).mode & 0o777).toBe(0o555);
+    expect((await stat(target)).mode & 0o777).toBe((await stat(source)).mode & 0o777);
   } finally {
     await chmod(source, 0o755);
     await chmod(target, 0o755).catch(() => {});

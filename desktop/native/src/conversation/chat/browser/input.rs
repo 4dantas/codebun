@@ -1,5 +1,7 @@
-use gpui_kit::Modifiers;
+use gpui_kit::{Keystroke, Modifiers};
 use serde_json::{Value, json};
+
+use super::PreviewMode;
 
 const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 const LOCAL_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "0.0.0.0"];
@@ -17,7 +19,7 @@ pub fn is_web_url(url: &str) -> bool {
     has_scheme(url, "https://") || has_scheme(url, "http://")
 }
 
-fn encode_query(text: &str) -> String {
+pub(super) fn encode_query(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
@@ -82,6 +84,10 @@ fn named_key(key: &str) -> Option<NamedKey> {
     Some(NamedKey { key: name, virtual_key, text })
 }
 
+pub(crate) fn dom_key_name(key: &str) -> Option<&'static str> {
+    named_key(key).map(|named| named.key)
+}
+
 fn editing_command(key: &str, modifiers: &Modifiers) -> Option<(&'static str, u32)> {
     if !modifiers.control || modifiers.alt {
         return None;
@@ -95,12 +101,12 @@ fn editing_command(key: &str, modifiers: &Modifiers) -> Option<(&'static str, u3
 }
 
 pub enum PageKey {
-    Press(Vec<Value>),
+    Press([Value; 2]),
     Copy,
     Paste,
 }
 
-fn press(key: &str, virtual_key: u32, text: Option<&str>, flags: u8, commands: &[&str]) -> Vec<Value> {
+fn press(key: &str, virtual_key: u32, text: Option<&str>, flags: u8, commands: &[&str]) -> [Value; 2] {
     let mut down = json!({ "type": if text.is_some() { "keyDown" } else { "rawKeyDown" }, "key": key, "windowsVirtualKeyCode": virtual_key, "modifiers": flags });
     if let Some(text) = text {
         down["text"] = text.into();
@@ -109,7 +115,35 @@ fn press(key: &str, virtual_key: u32, text: Option<&str>, flags: u8, commands: &
         down["commands"] = json!(commands);
     }
     let up = json!({ "type": "keyUp", "key": key, "windowsVirtualKeyCode": virtual_key, "modifiers": flags });
-    vec![down, up]
+    [down, up]
+}
+
+pub(super) fn preview_key(keystroke: &Keystroke, mode: PreviewMode) -> Option<[Value; 2]> {
+    let key = keystroke.key.as_str();
+    let modifiers = &keystroke.modifiers;
+    if mode == PreviewMode::Static && !matches!(key, "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end" | "space") {
+        return None;
+    }
+    if mode != PreviewMode::Static && (modifiers.control || modifiers.platform || modifiers.alt || key == "tab") {
+        return None;
+    }
+    let text = if key == "space" { Some(" ") } else { keystroke.key_char.as_deref() };
+    let PageKey::Press(mut events) = page_key(key, text, modifiers)? else { return None };
+    if let Some(code) = physical_key_code(key) {
+        for event in &mut events {
+            event["code"] = json!(code);
+        }
+    }
+    Some(events)
+}
+
+fn physical_key_code(key: &str) -> Option<String> {
+    match key.as_bytes() {
+        b"space" => Some("Space".to_owned()),
+        [b'a'..=b'z' | b'A'..=b'Z'] => Some(format!("Key{}", key.to_ascii_uppercase())),
+        [b'0'..=b'9'] => Some(format!("Digit{key}")),
+        _ => dom_key_name(key).map(str::to_owned),
+    }
 }
 
 pub fn page_key(key: &str, key_char: Option<&str>, modifiers: &Modifiers) -> Option<PageKey> {
@@ -141,8 +175,31 @@ fn character_key_code(text: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PageKey, address_url, is_web_url, modifier_flags, page_key};
-    use gpui_kit::Modifiers;
+    use super::{PageKey, PreviewMode, address_url, is_web_url, modifier_flags, page_key, preview_key};
+    use gpui_kit::{Keystroke, Modifiers};
+
+    #[test]
+    fn preview_arrows_have_matching_key_and_code_on_press_and_release() {
+        for (key, expected) in [("left", "ArrowLeft"), ("up", "ArrowUp"), ("right", "ArrowRight"), ("down", "ArrowDown")] {
+            let [down, up] = preview_key(&Keystroke::parse(key).unwrap(), PreviewMode::Interactive).unwrap();
+            assert_eq!(down["type"], "rawKeyDown");
+            assert_eq!(up["type"], "keyUp");
+            for event in [down, up] {
+                assert_eq!(event["key"], expected);
+                assert_eq!(event["code"], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn preview_keys_leave_app_shortcuts_and_clipboard_alone() {
+        let letter = Keystroke { key: "w".into(), key_char: Some("w".into()), ..Default::default() };
+        assert!(preview_key(&letter, PreviewMode::Static).is_none());
+        assert_eq!(preview_key(&letter, PreviewMode::Interactive).unwrap()[0]["code"], "KeyW");
+        for key in ["ctrl-c", "ctrl-v", "ctrl-a", "alt-left", "tab"] {
+            assert!(preview_key(&Keystroke::parse(key).unwrap(), PreviewMode::Interactive).is_none());
+        }
+    }
 
     #[test]
     fn typed_addresses_become_web_urls_and_other_schemes_are_refused() {

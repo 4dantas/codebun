@@ -1,3 +1,5 @@
+import { visiblePrompt } from "../sessions/message-mentions";
+import { defaultSpaceId, projectSpace, readSpaces } from "../sessions/project-spaces";
 import { splitReferences } from "../../../../src/adapters/workspace/composer-content";
 import type { PromptCommands, PromptFeedback, PromptLearning } from "../../contracts/prompt-learning";
 import type { DesktopSession } from "../ports/session-port";
@@ -10,10 +12,10 @@ const MAX_CORRECTION_LENGTH = 150;
 const MAX_SAVED_CHARACTERS = 400;
 type PromptStore = Pick<
   DesktopSession["store"],
-  "preference" | "setPreference" | "writeSessionChanges" | "userMessages" | "promptMessages"
+  "preference" | "setPreference" | "writeSessionChanges" | "promptMessages"
 >;
 interface PromptSession {
-  conversation: { id: string; workspace: { activeRootId: string } };
+  conversation: { id: string; workspace: { id: string; activeRootId: string } };
   store: PromptStore;
 }
 
@@ -82,14 +84,22 @@ function appendLearning(store: PromptStore, rootId: string, updates: PromptLearn
   });
 }
 
-function readContext({ conversation, store }: PromptSession): ReturnType<PromptCommands["promptContext"]> {
+function scopedRoot(rootId: string, spaceId: string) {
+  return !rootId || spaceId === defaultSpaceId ? rootId : `${spaceId}:${rootId}`;
+}
+
+function learningScope({ conversation, store }: PromptSession) {
+  return scopedRoot(conversation.workspace.activeRootId, projectSpace(readSpaces(store), conversation.workspace.id));
+}
+
+function readContext({ conversation, store }: PromptSession, workspaceIds?: string[]): ReturnType<PromptCommands["promptContext"]> {
   const rootId = conversation.workspace.activeRootId;
   return {
     conversationId: conversation.id,
     rootId,
-    ...readLearning(store, rootId),
-    history: store.promptMessages(PROMPT_HISTORY_LIMIT).map((message) => ({
-      text: splitReferences(message.text).text,
+    ...readLearning(store, learningScope({ conversation, store })),
+    history: store.promptMessages(PROMPT_HISTORY_LIMIT, workspaceIds).map((message) => ({
+      text: splitReferences(visiblePrompt(message)).text,
       scope:
         message.conversationId === conversation.id
           ? "session"
@@ -100,14 +110,17 @@ function readContext({ conversation, store }: PromptSession): ReturnType<PromptC
   };
 }
 
-export function promptCommands(session: () => PromptSession): PromptCommands & { promptHistory(): string[] } {
+export function promptCommands(session: () => PromptSession, projects?: () => string[]): PromptCommands {
   return {
-    promptHistory: () => session().store.userMessages(PROMPT_HISTORY_LIMIT),
-    promptContext: () => readContext(session()),
-    recordPromptLearning: (updates) => appendLearning(session().store, updates.rootId, updates),
+    promptContext: () => readContext(session(), projects?.()),
+    recordPromptLearning: (updates) => {
+      const { conversation, store } = session();
+      const spaceId = updates.spaceId ?? projectSpace(readSpaces(store), conversation.workspace.id);
+      appendLearning(store, scopedRoot(updates.rootId, spaceId), updates);
+    },
     promptStatistics: () => {
       const { conversation, store } = session();
-      const { feedback } = readLearning(store, conversation.workspace.activeRootId);
+      const { feedback } = readLearning(store, learningScope({ conversation, store }));
       return {
         evaluated: feedback.length,
         accepted: feedback.filter((signal) => signal.retained === 1).length,

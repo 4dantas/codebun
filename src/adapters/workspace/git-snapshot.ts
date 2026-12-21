@@ -72,13 +72,16 @@ async function clearSnapshotIndexFlags(repository: string, environment: Record<s
   }
 }
 
+export function diffBytesWithoutExternalDrivers(repository: string, base: string, result: string) {
+  return git(repository, [
+    "-c", "core.quotepath=off", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+    "--src-prefix=a/", "--dst-prefix=b/", base, result, "--",
+  ]);
+}
 export async function diffWithoutExternalDrivers(
   repository: string,
   base: string,
   result: string,
 ): Promise<string> {
-  return (await git(repository, [
-    "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-    "--src-prefix=a/", "--dst-prefix=b/", base, result, "--",
-  ])).toString();
+  return (await diffBytesWithoutExternalDrivers(repository, base, result)).toString();
 }

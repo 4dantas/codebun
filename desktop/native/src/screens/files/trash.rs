@@ -1,6 +1,7 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::collections::HashSet;
 use serde_json::json;
 
 use super::model::abbreviate_home;
@@ -24,7 +25,7 @@ impl Files {
             let this = files.read(cx);
             let ui_locale = this.ui_locale(cx);
             let Some(trash) = &this.trash else { return dialog };
-            let unsaved: Vec<String> = tabs_under(this.dirty.iter(), &trash.paths);
+            let unsaved = this.unsaved_for_trash(&trash.paths);
             let busy = trash.busy;
             frame(dialog, fill(text::trash_title(ui_locale), &[("count", &trash.paths.len().to_string())]), 480., &theme)
                 .overlay_closable(!busy)
@@ -33,22 +34,27 @@ impl Files {
         });
     }
 
-    fn run_trash(&mut self, save_first: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn unsaved_for_trash(&self, paths: &[String]) -> Vec<String> {
+        let pending: HashSet<_> = self.dirty.iter().cloned().chain(self.storage.draft_paths()).collect();
+        let mut unsaved = tabs_under(pending.iter(), paths);
+        unsaved.sort();
+        unsaved
+    }
+
+    pub(super) fn run_trash(&mut self, save_first: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(trash) = &mut self.trash else { return };
-        if trash.busy {
-            return;
-        }
+        if trash.busy { return; }
         trash.busy = true;
         trash.error = None;
         let paths = trash.paths.clone();
         let ui_locale = self.ui_locale(cx);
-        let affected: Vec<String> = tabs_under(self.dirty.iter(), &paths);
+        let affected = self.unsaved_for_trash(&paths);
+        if save_first && affected.iter().any(|path| !self.tabs.contains_key(path)) {
+            self.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx);
+            return;
+        }
         let saves: Vec<Task<bool>> = if save_first {
-            affected
-                .iter()
-                .filter_map(|path| self.tabs.get(path).cloned())
-                .map(|tab| tab.update(cx, |tab, cx| tab.save(None, window, cx)))
-                .collect()
+            affected.iter().map(|path| self.tabs[path].update(cx, |tab, cx| tab.save(None, window, cx))).collect()
         } else {
             Vec::new()
         };
@@ -62,17 +68,26 @@ impl Files {
                 }
             }
             for path in paths {
+                if save_first && this.read_with(cx, |this, _| !this.unsaved_for_trash(std::slice::from_ref(&path)).is_empty()).unwrap_or(true) {
+                    this.update(cx, |this, cx| this.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx)).ok();
+                    return;
+                }
                 let Ok(call) = cx.update(|_, cx| model.read(cx).call("fileTrash", json!({ "path": path }), cx)) else { return };
                 if let Err(error) = call.await {
                     this.update(cx, |this, cx| this.fail_trash(error, cx)).ok();
                     return;
                 }
                 this.update_in(cx, |this, window, cx| {
-                    let gone = tabs_under(this.panes.all_tabs().iter(), std::slice::from_ref(&path));
+                    let mut gone = tabs_under(this.panes.all_tabs().iter(), std::slice::from_ref(&path));
+                    if !save_first {
+                        gone.extend(tabs_under(affected.iter(), std::slice::from_ref(&path)));
+                        gone.sort();
+                        gone.dedup();
+                    }
                     if let Some(trash) = &mut this.trash {
                         trash.paths.retain(|pending| *pending != path);
                     }
-                    this.close_tabs(gone, true, window, cx);
+                    this.close_tabs(gone, !save_first, window, cx);
                 })
                 .ok();
             }

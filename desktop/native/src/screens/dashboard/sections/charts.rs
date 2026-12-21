@@ -67,7 +67,7 @@ impl DashboardPainter<'_> {
             .w_full()
             .h(px(height))
             .flex()
-            .rounded_full()
+            .rounded(self.theme.radius_pill)
             .overflow_hidden()
             .bg(self.theme.raised)
             .children(

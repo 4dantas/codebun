@@ -1,4 +1,4 @@
-import type { EngineId } from "../types";
+import { providerEngine, type EngineId } from "../types";
 import {
   compareVersions,
   isNumericVersion,
@@ -177,7 +177,7 @@ function canRouteModel(
     profiledModel.engine !== engine ||
     !profile ||
     profile.status !== "verified" ||
-    (profile.engines && !profile.engines.includes(engine))
+    (profile.engines && !profile.engines.includes(providerEngine(engine)))
   )
     return false;
   const architectureFallback =

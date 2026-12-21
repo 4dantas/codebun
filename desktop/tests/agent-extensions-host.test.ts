@@ -41,7 +41,6 @@ async function setup(welcome = false) {
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit() {},
   });
   await host.start();
@@ -64,9 +63,9 @@ test("agent extensions share installation and preferences across conversation sw
   const status = await host.handlers.codegraphStatus(undefined);
   expect(status.state).toBe("absent");
   expect(status.project).toBeUndefined();
-  await host.handlers.setCodegraph({ enabled: true });
-  await host.handlers.setBrowser({ enabled: true });
-  await host.handlers.setRtk({ enabled: false });
+  await host.handlers.extensionEnable({ id: "tool:codegraph", enabled: true });
+  await host.handlers.extensionEnable({ id: "tool:lightpanda", enabled: true });
+  await host.handlers.extensionEnable({ id: "tool:rtk", enabled: false });
   await host.handlers.workspaceOpen({ path: second });
   const [nextRtk, nextBrowser, nextGraph] = host.core.infrastructure.sessionTools;
   expect(nextRtk).toBe(rtk);
@@ -75,7 +74,7 @@ test("agent extensions share installation and preferences across conversation sw
   expect((await host.handlers.rtkStatus(undefined)).enabled).toBe(false);
   expect((await host.handlers.codegraphStatus(undefined)).enabled).toBe(true);
   expect((await host.handlers.browserStatus(undefined)).enabled).toBe(true);
-  await host.handlers.setCodegraph({ enabled: false });
+  await host.handlers.extensionEnable({ id: "tool:codegraph", enabled: false });
   expect((await host.handlers.codegraphStatus(undefined)).enabled).toBe(false);
   expect((await host.handlers.browserStatus(undefined)).enabled).toBe(true);
 });
@@ -158,5 +157,66 @@ test("shutdown awaits extension cleanup while the preference store is still open
   } finally {
     gate.resolve();
     stop.mockRestore();
+  }
+});
+
+test("the Skills view reviews local files before installation and manages the registered copy", async () => {
+  const { host, f: harness } = await setup();
+  const registry = process.env.CODEBUN_REGISTRY_DIR;
+  process.env.CODEBUN_REGISTRY_DIR = join(harness.directory, "skill-registry");
+  try {
+    const directory = join(harness.directory, "writing");
+    await mkdir(directory);
+    await writeFile(join(directory, "SKILL.md"), "---\nname: writing\n---\nReview text");
+    await writeFile(join(directory, "examples.md"), "Examples");
+    const preview = await host.handlers.skillPreview({ directory });
+    expect(preview.files).toEqual(["SKILL.md", "examples.md"]);
+    expect(await host.handlers.skillRegistryList(undefined)).toEqual([]);
+    const installed = await host.handlers.skillPackageInstall({ token: preview.token! });
+    expect(installed.name).toBe("writing");
+    const record = await host.handlers.skillRegistryToggle({ name: installed.name, enabled: false, projectPath: harness.repo });
+    expect(record.disabledProjects).toEqual([harness.repo]);
+    expect((await host.handlers.skillPreview({ name: installed.name })).markdown).toContain("Review text");
+    await host.handlers.skillRegistryRemove({ name: installed.name });
+    expect(await host.handlers.skillRegistryList(undefined)).toEqual([]);
+  } finally {
+    if (registry === undefined) delete process.env.CODEBUN_REGISTRY_DIR;
+    else process.env.CODEBUN_REGISTRY_DIR = registry;
+  }
+});
+
+test("the store routes public repository metadata and loads the README on demand", async () => {
+  const previousRegistry = process.env.CODEBUN_REGISTRY_DIR;
+  const harness = await fixture();
+  cleanup.push(harness.cleanup);
+  process.env.CODEBUN_REGISTRY_DIR = join(harness.directory, "metadata-registry");
+  try {
+    const { host } = await setup();
+    const source = "example/project";
+    const urls: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (url: string) => {
+      urls.push(url);
+      if (url.endsWith("/readme")) return new Response("# Documentation");
+      if (url.endsWith(source)) return Response.json({
+        owner: { login: "example", id: 123 },
+        description: "Public project",
+        stargazers_count: 5,
+      });
+      return new Response(null, { status: 404 });
+    }) as typeof fetch);
+    try {
+      const summary = await host.handlers.extensionRepository({ source, includeSkills: false });
+      expect(summary.repository?.description).toBe("Public project");
+      expect(urls).toHaveLength(2);
+      expect((await host.handlers.extensionReadme({ source })).markdown).toBe("# Documentation");
+      expect(urls.at(-1)).toBe("https://api.github.com/repos/example/project/readme");
+      await host.handlers.extensionRepository({ source, includeSkills: false });
+      expect(urls).toHaveLength(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  } finally {
+    if (previousRegistry === undefined) delete process.env.CODEBUN_REGISTRY_DIR;
+    else process.env.CODEBUN_REGISTRY_DIR = previousRegistry;
   }
 });

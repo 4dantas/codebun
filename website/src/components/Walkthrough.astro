@@ -1,0 +1,41 @@
+---
+import type { Feature } from "../features";
+import { site } from "../locales/en/site";
+import Scene from "./Scene.astro";
+
+interface Props { feature: Feature }
+const { feature } = Astro.props;
+---
+<section class="walkthrough" aria-label={site.tour}>
+  <div class="theater">
+    <svg class="ribbons" viewBox="0 0 700 500" preserveAspectRatio="none" aria-hidden="true">
+      {Array.from({ length: 48 }, (_, offset) =>
+        <path d={`M -10 ${280 + offset * 5} C 200 ${-350 + offset * 14} 415 ${860 - offset * 6} 710 ${offset * 6 - 20}`} />
+      )}
+    </svg>
+    <div class="tour-label">{site.tour}</div>
+    {feature.steps.map(([label, explanation, scene], step) =>
+      <figure class="frame" id={"scene-" + step}>
+        <div class="scene"><Scene scene={scene} step={step}/></div>
+        <figcaption><strong>{label}</strong> {explanation}</figcaption>
+      </figure>
+    )}
+  </div>
+  <div class="transport" hidden>
+    <button class="playback" data-play={site.play} data-pause={site.pause} data-restart={site.restart}>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3L17 10L5 17Z"/></svg>
+      <span>{site.play}</span>
+    </button>
+    <div class="track">
+      {feature.steps.map(([label], step) =>
+        <button aria-controls={"scene-" + step} aria-label={label} title={label}><span>{label}</span></button>
+      )}
+    </div>
+    <button class="previous" aria-label={site.previous}>←</button>
+    <button class="next" aria-label={site.forward}>→</button>
+  </div>
+</section>
+<script>
+  import { enableWalkthrough } from "../walkthrough";
+  document.querySelectorAll<HTMLElement>(".walkthrough").forEach(enableWalkthrough);
+</script>

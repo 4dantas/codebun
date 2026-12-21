@@ -1,7 +1,7 @@
 import type { Handlers } from "../api/host";
 import type { Requests, Worktree } from "./shared";
 import { fullHashPattern } from "./guards";
-import { patchFormatArgs } from "./commands";
+import { maxOutputLength, patchFormatArgs } from "./commands";
 import type { GitSession } from "./session";
 
 export function createBranchHandlers({
@@ -19,6 +19,7 @@ export function createBranchHandlers({
     remoteBranches,
     worktrees,
     requireValidBranch,
+    untrackedPatch,
   } = queries;
 
   const announceBranch = async (output: string) => {
@@ -26,12 +27,23 @@ export function createBranchHandlers({
     return output;
   };
 
-  const compareWithMainWorktree = (
+  const appendUntrackedPatches = async (trackedPatch: string, folder: string) => {
+    const listed = await gitIn(folder, ["ls-files", "--others", "--exclude-standard", "-z"]);
+    let patches = trackedPatch;
+    for (const path of listed.split("\0").filter(Boolean)) {
+      patches += (await untrackedPatch(path, folder)) ?? "";
+      if (patches.length >= maxOutputLength) fail("resultTooLarge");
+    }
+    return patches;
+  };
+
+  const compareWithMainWorktree = async (
     main: Worktree | undefined,
     tree: Worktree,
   ) => {
     if (!main?.head || !fullHashPattern.test(main.head)) fail("noCommit");
-    return gitIn(tree.path, ["diff", ...patchFormatArgs, main!.head, "--"]);
+    const tracked = await gitIn(tree.path, ["diff", ...patchFormatArgs, main!.head, "--"]);
+    return appendUntrackedPatches(tracked, tree.path);
   };
 
   const removeWorktree = async ({
@@ -59,7 +71,7 @@ export function createBranchHandlers({
   return {
     branches,
     remoteBranches,
-    branch: ({ action, name, confirmed }) =>
+    branch: ({ action, name, confirmed, force }) =>
       runMutation(action, async () => {
         const branch = await requireValidBranch(name);
         if (action === "create")
@@ -86,8 +98,9 @@ export function createBranchHandlers({
           return announceBranch(await git(["switch", branch]));
         if (action === "delete") {
           requireConfirmation(confirmed);
-          if (local!.current || !local!.merged) fail("unmergedBranch");
-          return git(["branch", "-d", "--", branch]);
+          if (local!.current) fail("currentBranch");
+          if (!local!.merged && force !== true) fail("unmergedBranch");
+          return git(["branch", local!.merged ? "-d" : "-D", "--", branch]);
         }
         return fail("invalidAction");
       }),

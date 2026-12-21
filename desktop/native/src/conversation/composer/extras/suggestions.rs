@@ -394,6 +394,7 @@ impl Composer {
             let (glyph, label, detail) = match choice {
                 Choice::Context(row) => (
                     match row.kind {
+                        "machine" => "Server",
                         "terminal" => "SquareTerminal",
                         "changes" => "FileDiff",
                         "branch" => "GitBranch",

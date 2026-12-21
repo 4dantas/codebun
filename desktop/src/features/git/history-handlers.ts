@@ -35,10 +35,21 @@ export function createHistoryHandlers({
   const { fail, requireConfirmation, requireCommitHash, requireStashRef } =
     guards;
   const { git } = commands;
-  const { head, requirePathInRepository } = queries;
+  const { head, changes, requirePathInRepository } = queries;
 
-  const optionalPathspec = async (path?: string) =>
-    path ? [await requirePathInRepository(path)] : [];
+  const pathsInCommit = async (hash: string, path?: string) => {
+    if (!path) return [];
+    const repositoryPath = await requirePathInRepository(path);
+    const statuses = await git([
+      "show", "--format=", "--name-status", "-z", "--find-renames",
+      "--diff-merges=first-parent", hash,
+    ]);
+    const fields = statuses.split("\0");
+    const renamedAt = fields.findIndex(
+      (field, index) => /^R\d+$/.test(field) && fields[index + 2] === repositoryPath,
+    );
+    return renamedAt < 0 ? [repositoryPath] : [fields[renamedAt + 1]!, repositoryPath];
+  };
 
   return {
     history: async ({ path }) => {
@@ -54,15 +65,20 @@ export function createHistoryHandlers({
       const output = await git(["log", "-n", "100", `--format=${commitFormat}`, "--"]);
       return nonEmptyLines(output).map((line) => readHistoryCommit(line.split("\0")));
     },
-    show: async ({ hash, path }) =>
-      git([
+    show: async ({ hash, path }) => {
+      const commit = requireCommitHash(hash);
+      return git([
         "show",
         ...patchFormatArgs,
+        "--diff-merges=first-parent",
         "--format=",
-        requireCommitHash(hash),
+        commit,
         "--",
-        ...(await optionalPathspec(path)),
-      ]),
+        ...(await pathsInCommit(commit, path)),
+      ]);
+    },
+    headMessage: async () =>
+      (await head()) ? (await git(["log", "-1", "--format=%B", "HEAD", "--"])).trim() : "",
     blame: async ({ path }) =>
       git(["blame", "--date=short", "--", await requirePathInRepository(path)]),
     stashes: async () =>
@@ -74,7 +90,8 @@ export function createHistoryHandlers({
       ),
     stash: ({ action, stashReference, message, confirmed }) =>
       runMutation("stash", async () => {
-        if (action === "save")
+        if (action === "save") {
+          if (!(await changes()).length) fail("noChanges");
           return git([
             "stash",
             "push",
@@ -82,6 +99,7 @@ export function createHistoryHandlers({
             "-m",
             message?.trim() || "CodeBun",
           ]);
+        }
         const stashRef = requireStashRef(stashReference);
         if (action === "show")
           return git([
@@ -96,7 +114,15 @@ export function createHistoryHandlers({
           requireConfirmation(confirmed);
         if (!["apply", "pop", "drop"].includes(action))
           return fail("invalidAction");
-        return git(["stash", action, stashRef]);
+        if (action === "drop") return git(["stash", action, stashRef]);
+        const hadConflicts = (await changes()).some((change) => change.conflict);
+        try {
+          return await git(["stash", action, stashRef]);
+        } catch (error) {
+          if (!hadConflicts && (await changes()).some((change) => change.conflict))
+            return { warning: guards.messages().stashAppliedWithConflicts };
+          throw error;
+        }
       }),
   } satisfies Partial<Handlers<Requests>>;
 }

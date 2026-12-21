@@ -14,12 +14,13 @@ import type {
 
 interface DesktopSessionStore extends CoordinatorStore, SavedWorkspaceFolders {
   readonly writes: number;
+  allConversations(): Conversation[];
+  preferenceKeys(prefix: string): string[];
   addWorkspaceFolder(workspaceId: string, path: string): void;
   removeWorkspaceFolders(workspaceId: string, paths: string[]): void;
   touchedSince(previousWriteCount: number): number[] | undefined;
   transcriptRows(conversationId: string, ids: number[]): Message[];
-  promptMessages(limit: number): { text: string; conversationId: string; rootId: string | null }[];
-  userMessages(limit?: number): string[];
+  promptMessages(limit: number, workspaceIds?: string[]): { text: string; conversationId: string; rootId: string | null }[];
   sessionRows(workspaceId: string, now?: Date): StoredSession[];
   inactiveSessionRows(cutoff: string, now: string): StoredSession[];
   expireSessionSnoozes(now: string): boolean;
@@ -42,6 +43,7 @@ interface DesktopSessionStore extends CoordinatorStore, SavedWorkspaceFolders {
     shouldSummarize?: boolean,
     taskId?: string,
   ): { task: Task; open?: number }[];
+  pendingSessionIds(): Set<string>;
   pendingPermissions(conversationId: string): Permission[];
   isConversationUndispatched(conversationId: string): boolean;
   deleteUndispatchedConversation(conversationId: string): void;

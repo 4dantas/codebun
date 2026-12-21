@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use self::process::BrowserProcess;
 use self::profile::Profile;
+use super::PreviewMode;
 
 const MESSAGE_END: u8 = 0;
 const QUEUED_COMMAND_LIMIT: usize = 1024;
@@ -38,7 +39,7 @@ pub enum ChromeMessage {
 
 pub struct Chrome {
     browser: Option<RunningBrowser>,
-    commands: SyncSender<Vec<u8>>,
+    commands: SyncSender<Value>,
     next_id: u64,
 }
 
@@ -53,8 +54,8 @@ fn framed(message: &Value) -> Vec<u8> {
     bytes
 }
 
-fn bgra_frame(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut pixels = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+pub(crate) fn bgra_frame(encoded: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut pixels = image::load_from_memory(encoded)
         .ok()?
         .into_rgba8();
     for pixel in pixels.chunks_exact_mut(4) {
@@ -78,11 +79,11 @@ fn decoded(raw: &[u8]) -> Option<ChromeMessage> {
     if method != "Page.screencastFrame" {
         return Some(ChromeMessage::Event { method, params });
     }
-    let jpeg = params["data"]
+    let encoded = params["data"]
         .as_str()
         .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
     Some(ChromeMessage::Frame {
-        image: jpeg.as_deref().and_then(bgra_frame),
+        image: encoded.as_deref().and_then(bgra_frame),
         number: params["sessionId"].clone(),
     })
 }
@@ -106,15 +107,15 @@ fn read_replies(replies: impl Read, messages: UnboundedSender<ChromeMessage>) {
     let _ = messages.unbounded_send(ChromeMessage::Closed);
 }
 
-fn write_commands(mut pipe: impl Write, commands: Receiver<Vec<u8>>) {
-    for bytes in commands {
-        if pipe.write_all(&bytes).is_err() {
+fn write_commands(mut pipe: impl Write, commands: Receiver<Value>) {
+    for command in commands {
+        if pipe.write_all(&framed(&command)).is_err() {
             break;
         }
     }
 }
 
-fn build_chrome_command(executable: &Path, profile: &Path) -> Command {
+fn build_chrome_command(executable: &Path, profile: &Path, mode: Option<PreviewMode>) -> Command {
     let mut command = Command::new(executable);
     let mut profile_argument = OsString::from("--user-data-dir=");
     profile_argument.push(profile);
@@ -128,23 +129,29 @@ fn build_chrome_command(executable: &Path, profile: &Path) -> Command {
             "--disable-background-networking",
             "--disable-component-update",
             "--disable-sync",
-            "--mute-audio",
             "--force-color-profile=srgb",
         ])
         .arg(profile_argument);
+    if mode != Some(PreviewMode::Media) {
+        command.arg("--mute-audio");
+    }
+    if mode.is_some() {
+        command.args(["--incognito", "--host-resolver-rules=MAP * ~NOTFOUND"]);
+    }
     command
 }
 
 impl Chrome {
-    pub fn launch() -> Result<(Self, UnboundedReceiver<ChromeMessage>), String> {
+    pub fn launch(mode: Option<PreviewMode>) -> Result<(Self, UnboundedReceiver<ChromeMessage>), String> {
         let executable = installations::find_chrome().ok_or("chrome-missing")?;
         let cache = profile::cache_directory().ok_or("Chrome profile cache directory unavailable")?;
-        Self::launch_in_cache(&executable, &cache).map_err(|error| error.to_string())
+        let cache = if mode.is_some() { cache.join("codebun/html") } else { cache };
+        Self::launch_in_cache(&executable, &cache, mode).map_err(|error| error.to_string())
     }
 
-    fn launch_in_cache(executable: &Path, cache: &Path) -> std::io::Result<(Self, UnboundedReceiver<ChromeMessage>)> {
+    fn launch_in_cache(executable: &Path, cache: &Path, mode: Option<PreviewMode>) -> std::io::Result<(Self, UnboundedReceiver<ChromeMessage>)> {
         let profile = Profile::claim(cache)?;
-        let command = build_chrome_command(executable, &profile.directory);
+        let command = build_chrome_command(executable, &profile.directory, mode);
         let (child, commands_pipe, replies_pipe) = process::spawn(command)?;
         let (commands, queued_commands) = sync_channel(QUEUED_COMMAND_LIMIT);
         let (messages, received) = unbounded();
@@ -163,11 +170,12 @@ impl Chrome {
 
     pub fn send(&mut self, method: &str, params: Value, session: Option<&str>) -> u64 {
         self.next_id += 1;
-        let mut message = json!({ "id": self.next_id, "method": method, "params": params });
+        let mut message = json!({ "id": self.next_id, "method": method });
+        message["params"] = params;
         if let Some(session) = session {
             message["sessionId"] = session.into();
         }
-        let _ = self.commands.try_send(framed(&message));
+        let _ = self.commands.try_send(message);
         self.next_id
     }
 }
@@ -189,6 +197,20 @@ mod tests {
 
     use super::{Chrome, ChromeMessage, Profile, decoded, framed, installations};
 
+    #[test]
+    fn only_media_previews_enable_sound_and_they_still_block_external_hosts() {
+        use super::{PreviewMode, build_chrome_command};
+        use std::path::Path;
+
+        let placeholder = Path::new("browser");
+        for mode in [None, Some(PreviewMode::Static), Some(PreviewMode::Interactive), Some(PreviewMode::Media)] {
+            let command = build_chrome_command(placeholder, placeholder, mode);
+            let has_flag = |flag: &str| command.get_args().any(|argument| argument == flag);
+            assert_eq!(has_flag("--mute-audio"), mode != Some(PreviewMode::Media));
+            assert_eq!(has_flag("--host-resolver-rules=MAP * ~NOTFOUND"), mode.is_some());
+        }
+    }
+
     const BROWSER_START_TIMEOUT: Duration = Duration::from_secs(15);
     const BROWSER_POLL: Duration = Duration::from_millis(20);
 
@@ -198,7 +220,7 @@ mod tests {
         let executable = installations::find_chrome().expect("install Chrome or Chromium");
         let cache = tempfile::Builder::new().prefix("codebun browser ").tempdir().unwrap();
         let first_directory = Profile::claim(cache.path()).unwrap().directory.clone();
-        let (mut chrome, mut messages) = Chrome::launch_in_cache(&executable, cache.path()).unwrap();
+        let (mut chrome, mut messages) = Chrome::launch_in_cache(&executable, cache.path(), None).unwrap();
         let version_request = chrome.send("Browser.getVersion", json!({}), None);
         let deadline = Instant::now() + BROWSER_START_TIMEOUT;
         loop {
@@ -242,7 +264,7 @@ mod tests {
             decoded(br#"{"method":"Page.screencastFrame","params":{"data":"bm90IGEganBlZw==","sessionId":3},"sessionId":"S"}"#);
         assert!(
             matches!(frame, Some(ChromeMessage::Frame { image: None, ref number }) if *number == json!(3)),
-            "a frame that is not a JPEG is still numbered for its acknowledgement"
+            "an invalid frame is still numbered for its acknowledgement"
         );
         assert!(decoded(b"not json").is_none());
     }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { enginesWithProgressiveTools, type EngineId } from "../../domain/types";
+import { enginesWithProgressiveTools, isEngine, providerEngine } from "../../domain/types";
 
 export interface BridgeToolDefinition {
   name: string;
@@ -39,7 +39,7 @@ export const toolCallDescription =
   "Run a CodeBun tool found with tool_search. Pass its exact name and its arguments object; arguments are checked against the tool's schema.";
 
 export function usesProgressiveTools(engine: string | undefined) {
-  return enginesWithProgressiveTools.includes(engine as EngineId);
+  return !!engine && isEngine(engine) && enginesWithProgressiveTools.includes(providerEngine(engine));
 }
 
 export function splitByExposure(

@@ -6,6 +6,8 @@ use serde_json::{Map, Value, json};
 use super::geometry::screen_bounds;
 use super::rough::{self, StrokeStyle};
 
+const PEN_DOT_LENGTH: f64 = 0.01;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     pub x: f64,
@@ -332,6 +334,13 @@ impl Scene {
     pub fn finish_drawing(&mut self, index: usize) -> bool {
         let element = &mut self.elements[index];
         let area = bounds(element);
+        if text(element, "type") == "freedraw" {
+            if area.width == 0. && area.height == 0. {
+                element["points"] = json!([[0, 0], [PEN_DOT_LENGTH, 0]]);
+                element["width"] = json!(PEN_DOT_LENGTH);
+            }
+            return true;
+        }
         if area.width < 2. && area.height < 2. {
             self.elements.remove(index);
             return false;
@@ -661,8 +670,8 @@ mod tests {
         let scene = parse(SAMPLE).unwrap();
         let area = scene.extent().unwrap();
         let view = Area { x: area.x - 20., y: area.y - 20., width: area.width + 40., height: area.height + 40. };
-        let svg = scene.to_svg(view, view.width, view.height, true, "#0b0f14");
-        let (pixels, _) = render(&tree(&svg).unwrap(), 2., [11, 15, 20, 255]).unwrap();
+        let svg = scene.to_svg(view, view.width, view.height, true, "#08090a");
+        let (pixels, _) = render(&tree(&svg).unwrap(), 2., [8, 9, 10, 255]).unwrap();
         let bright_pixels = pixels.rgba.chunks(4).filter(|pixel| pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180).count();
         assert!(bright_pixels > 300, "dark mode draws the black text and arrow light ({bright_pixels})");
         std::fs::write(std::env::temp_dir().join("codebun-preview-scene.png"), pixels.png().unwrap()).unwrap();

@@ -1,3 +1,4 @@
+import { skillsDir } from "../src/adapters/mcp/registry-files";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -132,6 +133,7 @@ export const fakeAdapters = () => ({
   claude: new FakeAdapter("claude"),
   antigravity: new FakeAdapter("antigravity"),
   cursor: new FakeAdapter("cursor"),
+  opencode: new FakeAdapter("opencode"),
 });
 export async function until(check: () => boolean, timeout = 3000) {
   const end = Date.now() + timeout;
@@ -139,4 +141,12 @@ export async function until(check: () => boolean, timeout = 3000) {
     if (Date.now() > end) throw new Error("Condition timed out");
     await Bun.sleep(10);
   }
+}
+
+export async function writeSkill(name: string, content: string) {
+  const directory = join(skillsDir(), name);
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, "SKILL.md");
+  await writeFile(path, content);
+  return path;
 }

@@ -17,7 +17,7 @@ use super::symbols::{self, Symbol};
 use super::decorations::{self, EditorDecorations};
 use super::sticky::{self, Sticky};
 use super::model::{Indent, TidyRules, basename, detect_indent, detect_tidy_rules, language};
-use super::storage::{Base, Draft, Storage};
+use super::storage::{Base, Draft, Storage, TextFormat};
 use super::ui::base64;
 use super::{EditorPreferences, Fold, FoldAll, Unfold, UnfoldAll, text};
 use crate::conversation::chat::markdown::MarkdownDocument;
@@ -31,9 +31,12 @@ mod code_intelligence;
 mod diagnostic_card;
 mod drafts;
 mod file_kind;
+mod header_actions;
 mod history_restore;
 mod loading;
+pub(super) mod options;
 mod saving;
+mod save_actions;
 mod syntax_errors;
 mod view;
 
@@ -42,7 +45,7 @@ use self::syntax_errors::SyntaxError;
 
 const CONFIRMATION_FLASH: Duration = Duration::from_millis(2500);
 
-fn replace_keeping_view(editor: &Entity<EditorState>, text: String, window: &mut Window, cx: &mut App) {
+pub(super) fn replace_keeping_view(editor: &Entity<EditorState>, text: String, window: &mut Window, cx: &mut App) {
     editor.update(cx, |editor, cx| {
         let cursor = editor.cursor_position();
         let scroll = editor.scroll_offset();
@@ -59,16 +62,18 @@ pub struct Disk {
     pub mtime_ms: f64,
     pub binary: bool,
     pub truncated: bool,
+    #[serde(default)]
+    pub format: Option<TextFormat>,
     pub text: String,
 }
 
 impl Disk {
     fn from_draft(draft: &Draft) -> Self {
-        Self { size: draft.base.text.len() as u64, mtime_ms: draft.base.mtime_ms, binary: false, truncated: false, text: draft.base.text.clone() }
+        Self { size: draft.base.text.len() as u64, mtime_ms: draft.base.mtime_ms, binary: false, truncated: false, text: draft.base.text.clone(), format: draft.base.format }
     }
 
     fn base(&self) -> Base {
-        Base { text: self.text.clone(), mtime_ms: self.mtime_ms }
+        Base { text: self.text.clone(), mtime_ms: self.mtime_ms, format: self.format }
     }
 }
 
@@ -91,8 +96,10 @@ pub enum Mode {
 pub enum TabEvent {
     Dirty(bool),
     Reveal(String),
-    Open(String),
+    SavedCopy(String),
     Symbols,
+    CodeAction(Value),
+    WorkspaceEdits(Value),
     Moved { edited: bool },
 }
 
@@ -110,6 +117,9 @@ pub struct FileTab {
     base: Base,
     tidy_rules: TidyRules,
     indent: Indent,
+    detected_indent: Indent,
+    project_key: String,
+    options_scope: Option<options::Scope>,
     crlf: bool,
     pub dirty: bool,
     text_dirty: bool,
@@ -118,11 +128,13 @@ pub struct FileTab {
     revision: u64,
     conflict: Option<Disk>,
     missing: bool,
+    is_access_lost: bool,
     recovery: Option<Draft>,
     recovery_disk: Option<Disk>,
     has_draft_failure: bool,
     updated: bool,
     copied: bool,
+    header_width: f32,
     saved_as: Option<String>,
     mode: Mode,
     preview: Option<Entity<MarkdownDocument>>,
@@ -157,6 +169,7 @@ impl FileTab {
         let name = basename(&path).to_owned();
         let mode = if is_markdown(&name) || has_external_preview(&name) { Mode::Preview } else { Mode::Code };
         let preferences = cx.try_global::<EditorPreferences>().cloned().unwrap_or_default();
+        let project_key = model.read(cx).store.snapshot.pointer("/conversation/workspace/id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let preference_changes = cx.observe_global_in::<EditorPreferences>(window, Self::on_editor_preferences_changed);
         let mut this = Self {
             model,
@@ -167,9 +180,12 @@ impl FileTab {
             load: Load::Loading,
             editor: None,
             commands: Default::default(),
-            base: Base { text: String::new(), mtime_ms: 0. },
+            base: Base { text: String::new(), mtime_ms: 0., format: None },
             tidy_rules: TidyRules::default(),
             indent: Indent { tabs: false, width: 2 },
+            detected_indent: Indent { tabs: false, width: 2 },
+            project_key,
+            options_scope: None,
             crlf: false,
             dirty: false,
             text_dirty: false,
@@ -178,11 +194,13 @@ impl FileTab {
             revision: 0,
             conflict: None,
             missing: false,
+            is_access_lost: false,
             recovery: None,
             recovery_disk: None,
             has_draft_failure: false,
             updated: false,
             copied: false,
+            header_width: 0.,
             saved_as: None,
             mode,
             preview: None,
@@ -218,8 +236,10 @@ impl FileTab {
 
     fn on_editor_preferences_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preferences = cx.global::<EditorPreferences>().clone();
+        self.indent = self.options(cx).indent;
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| {
+                editor.set_tab_size(TabSize { tab_size: self.indent.width, hard_tabs: self.indent.tabs }, cx);
                 editor.set_soft_wrap(preferences.wrap, window, cx);
                 editor.set_show_whitespaces(preferences.whitespace, window, cx);
                 editor.set_cursor_surrounding_lines((!preferences.hide_sticky).then_some(3), window, cx);
@@ -241,6 +261,7 @@ impl FileTab {
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| {
                 editor.set_value(text.to_owned(), window, cx);
+                editor.set_tab_size(TabSize { tab_size: self.indent.width, hard_tabs: self.indent.tabs }, cx);
                 editor.set_readonly(readonly, cx);
             });
             super::review::changed(self, cx);
@@ -560,14 +581,15 @@ impl FileTab {
         (is_markdown(&self.name) || has_external_preview(&self.name)) && matches!(self.load, Load::Text { .. })
     }
 
-    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        if self.mode == Mode::Code || !is_markdown(&self.name) {
+    pub(crate) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        if !is_markdown(&self.name) || (self.mode == Mode::Code && self.model.read(cx).store.ui.view != "agent") {
             return;
         }
-        let Some(text) = self.text(cx) else { return };
+        let Some(editor) = &self.editor else { return };
+        let text = editor.read(cx).value();
         match &self.preview {
             Some(view) => view.update(cx, |view, cx| view.set_text(&text, cx)),
-            None => self.preview = Some(MarkdownDocument::open(&self.path, &text, &self.model, cx)),
+            None => self.preview = Some(MarkdownDocument::open(&self.path, editor.clone(), &self.model, cx)),
         }
     }
 
@@ -611,7 +633,7 @@ mod tests {
         assert_eq!(parse_line("0"), None);
         assert_eq!(parse_line("x"), None);
         assert!(is_markdown("README.MD") && !is_markdown("a.ts"));
-        assert!(has_external_preview("flow.mmd") && has_external_preview("page.html") && !has_external_preview("a.rs"));
+        assert!(has_external_preview("flow.mmd") && has_external_preview("page.html") && has_external_preview("Plan.XLS") && !has_external_preview("a.rs"));
         assert!(picture_format("a.PNG").is_some() && picture_format("a.pdf").is_none());
     }
 }

@@ -592,12 +592,15 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { agentCapabilities: { steer: true, agents: [{ name: "reviewer" }] } } });
   else if (m.method === "authenticate") send({ jsonrpc: "2.0", id: m.id, result: {} });
   else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s", modes: { availableModes: [{ id: "agent", name: "Agent" }] }, ...(m.params.roots ? { configOptions: [] } : {}), models: { currentModelId: "auto", availableModels: [{ modelId: "auto", name: "auto" }] } } });
-  else if (m.method === "session/set_mode") send({ jsonrpc: "2.0", id: m.id, result: {} });
+  else if (m.method === "session/set_mode") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact" }] } } });
+    send({ jsonrpc: "2.0", id: m.id, result: {} });
+  }
   else if (m.method === "session/steer") send({ jsonrpc: "2.0", id: m.id, result: {} });
   else if (m.method === "session/prompt") {
     prompt = m.id;
     send({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "subagent_update", id: "a1", name: "reviewer", status: "running" } } });
-    send({ jsonrpc: "2.0", id: "q", method: "session/request_permission", params: { title: "Pick", questions: [{ question: "Which?", options: ["Yes"] }], options: [{ optionId: "o1", name: "Yes", kind: "allow_once" }, { optionId: "o2", name: "No", kind: "reject_once" }] } });
+    send({ jsonrpc: "2.0", id: "q", method: "session/request_permission", params: { title: "Pick", toolCall: { rawInput: { command: "bun test", cwd: "/workspace", unrelated: "hidden" } }, scope: "project", questions: [{ question: "Which?", options: ["Yes"] }], options: [{ optionId: "o1", name: "Yes", kind: "allow_once" }, { optionId: "o2", name: "No", kind: "reject_once" }] } });
   } else if (m.id === "q") {
     send({ jsonrpc: "2.0", id: prompt, result: { stopReason: m.result.outcome.outcome === "selected" ? "end_turn" : "cancelled" } });
   }
@@ -623,9 +626,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(session.capabilities.multiRoot).toBe(true);
     expect((await session.inspect!("mcp")).map((r) => r.name)).toEqual(["m"]);
     expect((await session.inspect!("agent")).map((r) => r.name)).toEqual(["reviewer"]);
+    expect((await session.inspect!("command")).map((r) => r.name)).toEqual(["compact"]);
+    expect(await session.inspect!("skill")).toEqual([]);
     expect(session.steer).toBeFunction();
     expect((await session.turn("go")).status).toBe("completed");
     expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ operation: { command: "bun test", directory: "/workspace", scope: "project" } });
+    expect(JSON.stringify(asked)).not.toContain("hidden");
     expect(sandbox.events.some((e) => e.type === "subagent" && e.id === "a1")).toBe(true);
   } finally {
     await session.close();

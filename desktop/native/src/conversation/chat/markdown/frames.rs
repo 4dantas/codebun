@@ -14,13 +14,15 @@ use gpui_kit::*;
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::conversation::media::Media;
+use crate::design::mermaid::Palette;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
+use super::document::editing::Field;
 use super::{document::Navigation, style, with_link_handling};
 
 const COPY_CONFIRMATION_DURATION: Duration = Duration::from_millis(1500);
-const MAX_TABLE_HEIGHT: Pixels = px(320.);
+pub(super) const MAX_TABLE_HEIGHT: Pixels = px(320.);
 
 #[derive(Clone)]
 pub(super) struct Host {
@@ -284,7 +286,7 @@ impl Drawing {
 
 #[derive(Default)]
 struct Diagrams {
-    cached: std::collections::HashMap<(SharedString, bool, u32), Option<Drawing>>,
+    cached: std::collections::HashMap<(SharedString, Palette, u32), Option<Drawing>>,
 }
 
 impl Global for Diagrams {}
@@ -292,14 +294,14 @@ impl Global for Diagrams {}
 fn diagram(code: &SharedString, window: &Window, cx: &mut App) -> Option<Drawing> {
     use crate::design::mermaid::{MIN_DIAGRAM_RESOLUTION, picture, to_svg};
     const MAX_CACHED_DIAGRAMS: usize = 16;
-    let is_dark = Theme::global(cx).mode.is_dark();
+    let palette = Palette::of(Theme::global(cx));
     let scale = window.scale_factor().max(MIN_DIAGRAM_RESOLUTION);
-    let key = (code.clone(), is_dark, scale.to_bits());
+    let key = (code.clone(), palette.clone(), scale.to_bits());
     if let Some(drawing) = cx.try_global::<Diagrams>().and_then(|all| all.cached.get(&key)) {
         return drawing.clone();
     }
-    let drawing = to_svg(code, is_dark)
-        .and_then(|svg| picture(&svg, scale))
+    let drawing = to_svg(code, &palette)
+        .and_then(|drawn| picture(&drawn, scale))
         .ok()
         .map(|(pixels, (width, _))| Drawing { image: pixels.image(), width: px(width) });
     if !cx.has_global::<Diagrams>() {
@@ -329,10 +331,20 @@ mod tests {
 }
 
 struct Table {
+    fields: Vec<Vec<Field>>,
     rows: Arc<Vec<Vec<String>>>,
     source: SharedString,
     markdown: SharedString,
     csv: SharedString,
+}
+
+fn table_size(rows: usize, columns: usize, locale: &str) -> String {
+    let counted = |count: usize, one: &'static str, many: &'static str| {
+        if count == 1 { one.to_owned() } else { many.replace("{count}", &count.to_string()) }
+    };
+    let rows = counted(rows, pick(locale, "1 linha", "1 row"), pick(locale, "{count} linhas", "{count} rows"));
+    let columns = counted(columns, pick(locale, "1 coluna", "1 column"), pick(locale, "{count} colunas", "{count} columns"));
+    format!("{rows} × {columns}")
 }
 
 pub(super) struct TableFrame(pub Host);
@@ -373,7 +385,12 @@ impl MarkdownPlugin for TableFrame {
             .map(|line| line.trim_start_matches([' ', '\t', '>']))
             .collect();
         let text: Vec<String> = rows.iter().map(|row| row.join(" ")).collect();
+        let fields = self.0.document.as_ref().map(|_| table.children.iter()
+            .filter_map(Node::children)
+            .map(|cells| cells.iter().filter_map(|cell| Field::from_node(cell, cx)).collect())
+            .collect()).unwrap_or_default();
         let table_content = Table {
+            fields,
             source: unquoted_lines.join("\n").into(),
             markdown: to_markdown(&rows).into(),
             csv: to_csv(&rows).into(),
@@ -393,11 +410,7 @@ impl MarkdownPlugin for TableFrame {
         let locale = self.0.locale(cx);
         let rows = table_content.rows.len().saturating_sub(1);
         let columns = table_content.rows.first().map_or(0, Vec::len);
-        let size = if locale != "en" {
-            format!("{rows} linhas × {columns} colunas")
-        } else {
-            format!("{rows} rows × {columns} columns")
-        };
+        let size = table_size(rows, columns, locale);
         let csv = table_content.csv.clone();
         let host = self.0.clone();
         let expanded_id = host.id("expanded-table", node);
@@ -482,14 +495,12 @@ impl MarkdownPlugin for TableFrame {
                     });
                 }),
             );
-        let body = self.0.table_body(
-            self.0.id("table", node),
-            table_content.source.clone(),
-            columns,
-            MAX_TABLE_HEIGHT,
-            theme,
-            window,
-        );
+        let id = self.0.id("table", node);
+        let body = if let Some(document) = self.0.document.as_ref().and_then(|navigation| navigation.document.upgrade()) {
+            super::document::editing::table_fields(&document, id, &table_content.fields, window, cx)
+        } else {
+            self.0.table_body(id, table_content.source.clone(), columns, MAX_TABLE_HEIGHT, theme, window).into_any_element()
+        };
         frame(theme, theme.radius)
             .text_size(theme.text_sm.size)
             .child(header)
@@ -661,4 +672,13 @@ pub(super) fn to_markdown(rows: &[Vec<String>]) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod table_size_tests {
+    #[test]
+    fn a_table_with_one_row_or_column_is_named_in_the_singular() {
+        assert_eq!(super::table_size(1, 2, "pt"), "1 linha × 2 colunas");
+        assert_eq!(super::table_size(3, 1, "en"), "3 rows × 1 column");
+    }
 }

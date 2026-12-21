@@ -2,7 +2,7 @@
 
 The agentic IDE: CodeBun's coordinator in a window. A Bun host owns the coordinator and starts the
 native interface, a GPUI app in Rust (`native/`, see its README), one process per window. The
-[release workflow](../.github/workflows/release.yml) packages the Linux x64 desktop.
+[release workflow](../.github/workflows/release.yml) builds on native Linux, macOS and Windows runners.
 
 ```
 desktop/
@@ -24,6 +24,18 @@ desktop/
 The core lives one level up in `../src` (`domain`, `application`, `adapters/engines`, `adapters/workspace`, `adapters/storage`, `adapters/mcp`,
 `i18n`). The interface holds no agent state: it renders the last
 `Snapshot`, keeps transcript rows from `TranscriptDelta`s and asks for changes through `Commands`.
+
+## GitHub accounts
+
+CodeBun uses the accounts signed in to the GitHub CLI, which must support `gh auth status --json hosts` and `gh auth token --user`. In **Manage spaces**, choose a space and open **GitHub account…**, or click **GitHub** or the displayed login in the Git panel. From the Git panel the dialog has two tabs: the project's space and the project folder. A folder follows its space until you pick an account, the system settings or no pull requests for it. Saving writes only the tabs you changed.
+
+**Connect another account** runs `gh auth login` in a terminal. When it ends, CodeBun makes the previously active CLI account active again, so projects on system settings keep their account. Picking an account fills the commit author with its name and public email, or its GitHub `noreply` address. The dialog asks GitHub for the name, email and avatar of each signed-in account when it opens.
+
+Each Git panel request uses the folder override, the project's current space, then system settings. CodeBun stores the login and options. The GitHub CLI manages the credentials. PR requests verify the selected login and stop if it is unavailable, and the dialog marks that account as unavailable until you reconnect it. Switching spaces never runs `gh auth switch` or writes Git configuration. Removing a space or project removes its choices.
+
+- Optional name and email apply to Git authorship. Leave both blank to keep the existing Git identity.
+- HTTPS uses a credential helper scoped to github.com. SSH keys, other hosts and credentials embedded in remote URLs remain under the system's configuration.
+- The local sessions option applies Git authorship and the HTTPS helper to newly started local agent processes and interactive terminals. Restart existing sessions to adopt changes. A separate opt-in exposes the selected account’s `GH_TOKEN` to those processes and their children, including shell commands and tools they launch. Only enable this for trusted projects. Without it, direct `gh` commands in those sessions use their existing authentication. Isolated executors manage their own authentication. Processes can still use the machine's existing credentials. Space preferences do not provide a security sandbox.
 
 ## Running
 
@@ -86,7 +98,7 @@ CodeBun session: the installer replaces the app folder that session runs from.
 build/CodeBun/
   bin/bun                                   the Bun that ran the build
   Resources/version.json                    name, identifier, version, channel
-  Resources/app/bun/native.js               the host, beside bridge.js, storage-worker.js and pdf-data/
+  Resources/app/bun/native.js               the host, beside bridge.js, storage-worker.js, ssh-*.js and pdf-data/
   Resources/app/native/codebun-ui, assets/  the interface
   Resources/app/remote/remote.html, assets/ the phone page
 ```
@@ -300,23 +312,23 @@ user picks a value.
 orchestrator (`taskCompare` command, or `spawn_agent` with a shared `group` parameter) dispatch the
 same editing prompt to multiple models in isolated worktrees, respecting `maxActors`. The
 comparison board shows each participant's state, duration, tokens, cost, changed files/lines and
-test summary, opens its diff, and incorporates only the chosen winner (`taskChoose` /
+test summary, opens its diff, and incorporates only the chosen winner (`chooseComparisonTask` /
 `apply_changes`), marking the remaining participants in the group as `discarded`.
 
 ## Languages
 
-The desktop, CLI and remote page support Portuguese, English, Spanish and French. The host reads
+The desktop, CLI and remote page support Portuguese, English, Spanish, French and German. The host reads
 the saved `locale` preference before checking `LC_ALL`, `LC_MESSAGES` and `LANG`. Regional tags
 select their base language. Unsupported languages fall back to English. Change the interface
 language from the welcome screen, Appearance settings or the command palette. The choice applies
 to all windows. Spoken language has a separate setting.
 
 The host and CLI use the typed catalogs in `../src/i18n`. Native views call
-`pick(locale, "Sessões", "Sessions")`. The English text indexes the Spanish and French entries in
+`pick(locale, "Sessões", "Sessions")`. The English text indexes the Spanish, French and German entries in
 `native/src/design/i18n/`. Add translations there when adding or changing native labels. Keep
 placeholders and command identifiers intact. The remote page loads its selected dictionary
 from `src/remote-page/i18n/` on demand. Older extension manifests can supply just Portuguese
-and English. New manifests can also include `es` and `fr`.
+and English. New manifests can also include `es`, `de` and `fr`.
 
 ## Interface rules
 

@@ -18,7 +18,6 @@ const calmReading: HostReading = {
   memoryStall: { someAverage10: 0, fullAverage10: 0 },
   cpuStall: { someAverage10: 2, fullAverage10: 0 },
   ioStall: { someAverage10: 1, fullAverage10: 0 },
-  volumes: [{ path: "/tmp", freeBytes: 15 * GIBIBYTE, totalBytes: 16 * GIBIBYTE }],
 };
 
 const heavyAgent = { actorId: "heavy", memoryBytes: 6 * GIBIBYTE, cpuPercent: 10 };
@@ -27,6 +26,26 @@ const busyAgent = { actorId: "busy", memoryBytes: 1 * GIBIBYTE, cpuPercent: 300 
 describe("host pressure classification", () => {
   test("a calm machine reports nothing", () => {
     expect(classifyHostPressure(calmReading, [heavyAgent])).toBeNull();
+  });
+
+  test("low disk space alone never raises an agent warning", () => {
+    const reading = {
+      ...calmReading,
+      volumes: [
+        { path: "/tmp", freeBytes: 4.9 * GIBIBYTE, totalBytes: 16 * GIBIBYTE },
+        { path: "/work", freeBytes: 0.2 * GIBIBYTE, totalBytes: 100 * GIBIBYTE },
+      ],
+    };
+    expect(classifyHostPressure(reading, [heavyAgent])).toBeNull();
+  });
+
+  test("I/O stalls still identify the busiest agent", () => {
+    const reading = { ...calmReading, ioStall: { someAverage10: 80, fullAverage10: 75 } };
+    expect(classifyHostPressure(reading, [heavyAgent, busyAgent])).toMatchObject({
+      kinds: ["io"],
+      severity: "critical",
+      heaviest: busyAgent,
+    });
   });
 
   test("low available memory is a warning, then critical", () => {
@@ -40,14 +59,6 @@ describe("host pressure classification", () => {
   test("memory stall alone raises memory pressure", () => {
     const stalled = classifyHostPressure({ ...calmReading, memoryStall: { someAverage10: 50, fullAverage10: 45 } }, []);
     expect(stalled).toMatchObject({ kinds: ["memory"], severity: "critical" });
-  });
-
-  test("a nearly full volume names its path and free space", () => {
-    const full = classifyHostPressure(
-      { ...calmReading, volumes: [...calmReading.volumes, { path: "/work", freeBytes: 0.2 * GIBIBYTE, totalBytes: 100 * GIBIBYTE }] },
-      [],
-    );
-    expect(full).toMatchObject({ kinds: ["disk"], severity: "critical", diskPath: "/work" });
   });
 
   test("the most severe kind comes first", () => {

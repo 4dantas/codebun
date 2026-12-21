@@ -1,6 +1,6 @@
 import type { ManagedSkill } from "../../domain/mcp-registry";
-import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { t } from "../../i18n/core";
 import {
   readJsonArray,
@@ -10,17 +10,21 @@ import {
   writeJson,
 } from "./registry-files";
 import { isEnabledInProject, setProjectVisibility } from "./project-visibility";
-import { DEFAULT_FILE_MODE, writeAtomic } from "./write-atomic";
+
+export function skillFrontmatter(markdown: string) {
+  if (!/^---\r?\n/.test(markdown)) return undefined;
+  return /^---\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(markdown)?.[1];
+}
 
 export function parseFrontmatter(markdown: string): {
   name?: string;
   description?: string;
 } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(markdown);
-  if (!match) return {};
+  const frontmatter = skillFrontmatter(markdown);
+  if (!frontmatter) return {};
   const meta: { name?: string; description?: string } = {};
-  for (const line of match[1]!.split(/\r?\n/)) {
-    const keyValueMatch = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line.trim());
+  for (const line of frontmatter.split(/\r?\n/)) {
+    const keyValueMatch = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line);
     if (!keyValueMatch) continue;
     const key = keyValueMatch[1]!.toLowerCase();
     const unquoted = keyValueMatch[2]!.trim().replace(/^["']|["']$/g, "");
@@ -31,13 +35,13 @@ export function parseFrontmatter(markdown: string): {
   return meta;
 }
 
-function normalizeSkillName(name: string): string {
+export function normalizeSkillName(name: string): string {
   const clean = name
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  if (!clean) throw new Error(t("registry.skillNameInvalid"));
+  if (!clean || clean === "." || clean === "..") throw new Error(t("registry.skillNameInvalid"));
   return clean;
 }
 
@@ -45,7 +49,7 @@ export function listManagedSkills(): Promise<ManagedSkill[]> {
   return withRegistryFile(skillRegistryFile(), readManagedSkillRegistry);
 }
 
-async function readManagedSkillRegistry(): Promise<ManagedSkill[]> {
+export async function readManagedSkillRegistry(): Promise<ManagedSkill[]> {
   const indexedSkills = await readJsonArray<ManagedSkill>(skillRegistryFile());
   const known = new Map(indexedSkills.map((skill) => [skill.name, skill]));
   const directories = await readdir(skillsDir(), { withFileTypes: true }).catch(
@@ -79,80 +83,6 @@ async function readManagedSkillRegistry(): Promise<ManagedSkill[]> {
   return merged;
 }
 
-async function readSkillSource(sourcePath: string) {
-  const candidate = resolve(sourcePath);
-  const candidateStat = await stat(candidate).catch(() => null);
-  if (!candidateStat)
-    throw new Error(t("registry.skillSourceMissing", { path: candidate }));
-  const file = candidateStat.isDirectory()
-    ? join(candidate, "SKILL.md")
-    : candidate;
-  const fileStat = await stat(file).catch(() => null);
-  if (!fileStat?.isFile())
-    throw new Error(t("registry.skillSourceMissing", { path: file }));
-  return {
-    markdown: await readFile(file, "utf8"),
-    source: candidate,
-    directoryName: candidateStat.isDirectory()
-      ? basename(candidate)
-      : basename(dirname(file)),
-  };
-}
-
-export async function installManagedSkill(input: {
-  name?: string;
-  sourcePath?: string;
-  content?: string;
-  description?: string;
-}): Promise<ManagedSkill> {
-  const sourcePath = input.sourcePath?.trim();
-  const { markdown, source, directoryName } = sourcePath
-    ? await readSkillSource(sourcePath)
-    : {
-        markdown: input.content?.trim() ?? "",
-        source: "inline",
-        directoryName: "",
-      };
-
-  if (!markdown.trim()) throw new Error(t("registry.skillContentRequired"));
-  const frontmatter = parseFrontmatter(markdown);
-  const name = normalizeSkillName(
-    input.name?.trim() || frontmatter.name || directoryName,
-  );
-  const description =
-    input.description?.trim() || frontmatter.description || undefined;
-  return withRegistryFile(skillRegistryFile(), () => saveManagedSkill({ name, markdown, source, description }));
-}
-
-async function saveManagedSkill(
-  { name, markdown, source, description }: { name: string; markdown: string; source: string; description?: string },
-): Promise<ManagedSkill> {
-  const targetDir = join(skillsDir(), name);
-  const targetFile = join(targetDir, "SKILL.md");
-  await mkdir(targetDir, { recursive: true });
-  await writeAtomic(
-    targetFile,
-    markdown.endsWith("\n") ? markdown : markdown + "\n",
-    DEFAULT_FILE_MODE,
-  );
-
-  const skills = await readManagedSkillRegistry();
-  const previous = skills.find((skill) => skill.name === name);
-  const record: ManagedSkill = {
-    name,
-    ...(previous?.disabledProjects ? { disabledProjects: previous.disabledProjects } : {}),
-    ...(description ? { description } : {}),
-    enabled: true,
-    source,
-    path: targetFile,
-    installedAt: new Date().toISOString(),
-  };
-  const next = skills.filter((skill) => skill.name !== name);
-  next.push(record);
-  await writeJson(skillRegistryFile(), next);
-  return record;
-}
-
 export async function toggleManagedSkill(
   name: string,
   enabled: boolean,
@@ -173,11 +103,10 @@ export async function toggleManagedSkill(
 export async function removeManagedSkill(name: string): Promise<void> {
   return withRegistryFile(skillRegistryFile(), async () => {
     const skills = await readManagedSkillRegistry();
-    const next = skills.filter((skill) => skill.name !== name);
-    await writeJson(skillRegistryFile(), next);
-    await rm(join(skillsDir(), name), { recursive: true, force: true }).catch(
-      () => {},
-    );
+    if (!skills.some((skill) => skill.name === name) || !name || /[\\/]/.test(name) || /^\.+$/.test(name))
+      throw new Error(t("registry.skillNotFound", { name }));
+    await rm(join(skillsDir(), name), { recursive: true, force: true });
+    await writeJson(skillRegistryFile(), skills.filter((skill) => skill.name !== name));
   });
 }
 

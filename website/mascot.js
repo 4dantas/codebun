@@ -60,14 +60,14 @@
   function requestMascotParts() {
     mascotPartsRequest ??= Promise.all([
       readMascotMesh(),
-      decodeImage("assets/mascot-skin.webp"),
+      decodeImage("/assets/mascot-skin.webp"),
     ]);
     return mascotPartsRequest;
   }
 
   async function readMascotMesh() {
     const isPacked = typeof PACKED_MASCOT_MESH !== "undefined";
-    const response = await fetch(isPacked ? PACKED_MASCOT_MESH : "assets/mascot.mesh");
+    const response = await fetch(isPacked ? PACKED_MASCOT_MESH : "/assets/mascot.mesh");
     if (!response.ok) throw new Error("mascot mesh unavailable");
     if (!isPacked) return response.arrayBuffer();
     const mesh = response.body.pipeThrough(new DecompressionStream("gzip"));

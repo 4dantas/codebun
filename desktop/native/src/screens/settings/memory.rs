@@ -128,8 +128,8 @@ impl Memory {
             state
         });
         let (view, scope) = (cx.entity().downgrade(), self.scope.clone());
-        summary.focus_handle(cx).focus(window, cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        let summary_focus = summary.focus_handle(cx);
+        window.open_dialog(cx, move |dialog, _, cx| {
             let (view, scope, note) = (view.clone(), scope.clone(), note.clone());
             let (summary_field, body_field) = (summary.clone(), body.clone());
             let submit = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -138,10 +138,11 @@ impl Memory {
                 let _ = view.update(cx, |this, cx| this.mutate_if_idle("memorySave", input, Some(saved_notice), window, cx));
                 false
             };
+            let is_summary_empty = summary.read(cx).value().trim().is_empty();
             let save_by_click = submit.clone();
             let footer = DialogFooter::new()
                 .child(ui::button("memory-note-cancel", cancel).on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(ui::button("memory-note-save", save).primary().on_click(move |event, window, cx| {
+                .child(ui::button("memory-note-save", save).primary().disabled(is_summary_empty).on_click(move |event, window, cx| {
                     save_by_click(event, window, cx);
                 }));
             dialog
@@ -153,6 +154,7 @@ impl Memory {
                     .child(div().flex().flex_col().gap(px(4.)).child(summary_label).child(Input::new(&summary)))
                     .child(div().flex().flex_col().gap(px(4.)).child(body_label).child(Textarea::new(&body))))
         });
+        window.on_next_frame(move |window, cx| summary_focus.focus(window, cx));
     }
 
     fn confirm_note_removal(&mut self, note: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,10 +201,28 @@ impl Memory {
         ui::panel(theme).child(consolidate.child(daily))
     }
 
+    fn note_origin(&self, index: usize, note: &Value, date: String, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let line = div().flex().flex_wrap().gap(px(4.)).child(ui::mono(date, theme));
+        let Some(title) = note["sessionTitle"].as_str() else {
+            return line;
+        };
+        let session = note["session"].as_str().unwrap_or_default().to_owned();
+        let source = pick(locale_code, "Sessão de origem: {session}", "Source session: {session}").replace("{session}", title);
+        let link = div()
+            .id(("memory-origin", index))
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.underline())
+            .child(ui::mono(format!("· {source}"), theme))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                crate::shell::open_session(&this.model, &session, window, cx)
+            }));
+        line.child(link)
+    }
+
     fn note_panel(&self, index: usize, note: Value, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_busy = self.is_busy;
         let text = |key: &str| note[key].as_str().unwrap_or_default().to_owned();
-        let source = pick(locale_code, "Sessão de origem: {session}", "Source session: {session}").replace("{session}", &text("session"));
         let date: String = text("createdAt").chars().take(10).collect();
         let (summary, body) = (text("summary"), text("body"));
         let (edit, remove) = (note.clone(), note.clone());
@@ -216,7 +236,7 @@ impl Memory {
         );
         ui::panel(theme)
             .child(ui::panel_header(summary, None, theme).child(edit).child(remove))
-            .child(div().p(px(12.)).flex().flex_col().gap(px(8.)).child(body).child(ui::mono(format!("{date} · {source}"), theme)))
+            .child(div().p(px(12.)).flex().flex_col().gap(px(8.)).child(body).child(self.note_origin(index, &note, date, locale_code, theme, cx)))
     }
 }
 

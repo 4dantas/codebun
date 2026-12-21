@@ -24,6 +24,7 @@ pub(super) struct RoundFile {
     pub(super) kind: Kind,
     pub(super) base: Option<Arc<str>>,
     pub(super) version: u64,
+    pub(super) is_latin1_origin: bool,
 }
 
 #[derive(Default)]
@@ -51,6 +52,10 @@ impl Round {
         self.files.iter().find(|file| file.path == path)
     }
 
+    pub(super) fn is_latin1_origin(&self, path: &str) -> bool {
+        self.file(path).is_some_and(|file| file.is_latin1_origin)
+    }
+
     pub(super) fn set_review_base(&mut self, path: &str, base: String) -> u64 {
         self.next_version += 1;
         let version = self.next_version;
@@ -67,6 +72,7 @@ impl Round {
             "pt" => format!("Rodada {} do {agent}", self.number),
             "es" => format!("Ronda {} de {agent}", self.number),
             "fr" => format!("Tour {} de {agent}", self.number),
+            "de" => format!("Runde {} von {agent}", self.number),
             _ => format!("Round {} by {agent}", self.number),
         }
     }
@@ -93,6 +99,7 @@ pub(super) fn locale(cx: &App) -> &'static str {
 }
 
 pub(in crate::screens::files) fn watch(model: &Entity<Model>, cx: &mut App) {
+    cx.set_global(CurrentModel(model.clone()));
     if cx.has_global::<Watch>() {
         return;
     }
@@ -175,7 +182,11 @@ async fn patched_files(reviews: Vec<PendingReview>) -> (Vec<(String, PatchFile)>
         let Ok(answer) = review.await else { continue };
         truncated |= answer["truncated"] == true;
         let patch = answer["patch"].as_str().unwrap_or_default();
-        files.extend(parse_patch(patch).into_iter().map(|file| (format!("{directory}/{}", file.path), file)));
+        let latin1_paths = answer["latin1Paths"].as_array().cloned().unwrap_or_default();
+        files.extend(parse_patch(patch).into_iter().map(|mut file| {
+            file.is_latin1_origin = latin1_paths.iter().any(|path| path.as_str() == Some(file.path.as_str()));
+            (format!("{directory}/{}", file.path), file)
+        }));
     }
     (files, truncated)
 }
@@ -189,7 +200,7 @@ async fn text_after_round(read: Option<Task<Result<Value, String>>>, file: &Patc
     }
 }
 
-type RebuiltFile = (String, String, Kind, Option<Arc<str>>);
+type RebuiltFile = (String, String, Kind, Option<Arc<str>>, bool);
 
 fn rebuild_bases(files: Vec<(String, PatchFile)>, afters: Vec<Option<String>>) -> Vec<RebuiltFile> {
     files
@@ -203,7 +214,7 @@ fn rebuild_bases(files: Vec<(String, PatchFile)>, afters: Vec<Option<String>>) -
                 _ if file.deleted => Kind::Deleted,
                 _ => Kind::Changed,
             };
-            (path, file.path, kind, base)
+            (path, file.path, kind, base, file.is_latin1_origin)
         })
         .collect()
 }
@@ -213,9 +224,9 @@ impl Round {
         let mut version = self.next_version;
         self.files = rebuilt
             .into_iter()
-            .map(|(path, relative_path, kind, base)| {
+            .map(|(path, relative_path, kind, base, is_latin1_origin)| {
                 version += 1;
-                RoundFile { path, relative_path, kind, base, version }
+                RoundFile { path, relative_path, kind, base, version, is_latin1_origin }
             })
             .collect();
         self.next_version = version;
@@ -270,4 +281,57 @@ pub(super) fn load(model: &Entity<Model>, choice: Option<Checkpoint>, cx: &mut A
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use gpui_kit::{AppContext as _, platform};
+    use serde_json::json;
+
+    use super::{locale, watch};
+    use crate::host::bridge::Bridge;
+    use crate::host::model::Model;
+    use crate::screens::files::text;
+
+    #[test]
+    fn the_round_dialog_speaks_the_app_language_before_the_editor_was_ever_visited() {
+        let (done, finished) = std::sync::mpsc::channel();
+        platform::headless().run(move |cx| {
+            let (bridge, _) = Bridge::replay(json!({"answers": {"checkpointList": []}}), Vec::new(), std::time::Duration::ZERO);
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            model.update(cx, |model, _| model.store.snapshot = json!({"locale": "pt-BR"}));
+            watch(&model, cx);
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    done.send(locale(cx)).unwrap();
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+        assert_eq!(finished.try_recv().unwrap(), "pt");
+        assert_eq!(text::hunks_in_files(1, 1, "pt"), "1 trecho em 1 arquivo");
+        assert_eq!(text::occurrences_in_files(3, 2, "en"), "3 occurrences in 2 files");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::rust_2024::test;
+
+    #[test]
+    fn a_review_marks_the_files_whose_removed_lines_were_latin1() {
+        let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-café\n+cafe\ndiff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-café\n+cafe\n";
+        let answer = json!({"patch": patch, "truncated": false, "latin1Paths": ["a.txt"]});
+        let (files, _) = futures::executor::block_on(patched_files(vec![("/repo".to_owned(), Task::ready(Ok(answer)))]));
+        let marked: Vec<bool> = files.iter().map(|(_, file)| file.is_latin1_origin).collect();
+        assert_eq!(marked, [true, false]);
+        let rebuilt = rebuild_bases(files, vec![Some("cafe\n".to_owned()), Some("cafe\n".to_owned())]);
+        let mut round = Round::default();
+        round.replace_files(rebuilt);
+        assert!(round.is_latin1_origin("/repo/a.txt"));
+        assert!(!round.is_latin1_origin("/repo/b.txt"));
+    }
 }

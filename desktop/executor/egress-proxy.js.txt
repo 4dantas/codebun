@@ -1,0 +1,175 @@
+import { Resolver } from "node:dns/promises";
+import { BlockList, connect, createServer, isIPv4 } from "node:net";
+
+const HTTPS_PORT = 443;
+const MAX_CONNECTIONS = 32;
+const MAX_HEADER_BYTES = 8192;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const DNS_TIMEOUT_MS = 3_000;
+const IDLE_TIMEOUT_MS = 120_000;
+const SOCKET_UMASK = 0o177;
+const HEADER_END = "\r\n\r\n";
+const CONNECT_LINE = /^CONNECT ([a-zA-Z0-9.-]+):443 HTTP\/1\.[01]$/;
+const HEADER_LINE = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\t\x20-\x7e]*)$/;
+
+const SPECIAL_IPV4_SUBNETS = [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.0.2.0", 24],
+  ["192.88.99.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
+  ["224.0.0.0", 3],
+];
+const specialAddresses = new BlockList();
+for (const [network, prefix] of SPECIAL_IPV4_SUBNETS)
+  specialAddresses.addSubnet(network, prefix, "ipv4");
+
+function startProxy({
+  socketPath,
+  hosts,
+  resolveAddresses = resolveHost,
+  connectUpstream = connect,
+}) {
+  const allowedHosts = new Set(hosts);
+  let activeConnections = 0;
+  const server = createServer({ allowHalfOpen: true }, (client) => {
+    client.on("error", () => client.destroy());
+    if (activeConnections >= MAX_CONNECTIONS) {
+      client.destroy();
+      return;
+    }
+    activeConnections++;
+    const deadline = setTimeout(() => client.destroy(), HANDSHAKE_TIMEOUT_MS);
+    client.once("close", () => {
+      activeConnections--;
+      clearTimeout(deadline);
+    });
+    readConnectRequest(client, (headers, pendingBytes) => {
+      const hostname = readConnectHostname(headers);
+      if (!hostname) return rejectConnect(client, "400 Bad Request");
+      if (!allowedHosts.has(hostname))
+        return rejectConnect(client, "403 Forbidden");
+      void openTunnel(client, {
+        hostname,
+        pendingBytes,
+        deadline,
+        resolveAddresses,
+        connectUpstream,
+      }).catch(() => rejectConnect(client, "502 Bad Gateway"));
+    });
+  });
+  process.umask(SOCKET_UMASK);
+  server.listen(socketPath);
+  return server;
+}
+
+function readConnectRequest(client, readRequest) {
+  let buffered = Buffer.alloc(0);
+  function collectHeaders(chunk) {
+    const remaining = MAX_HEADER_BYTES - buffered.length;
+    const headers = Buffer.concat([buffered, chunk.subarray(0, remaining)]);
+    const separator = headers.indexOf(HEADER_END);
+    if (separator === -1 && headers.length < MAX_HEADER_BYTES) {
+      buffered = headers;
+      return;
+    }
+    client.pause();
+    client.off("data", collectHeaders);
+    client.off("end", closeIncompleteRequest);
+    if (separator === -1)
+      return rejectConnect(client, "431 Request Header Fields Too Large");
+    const consumed = separator + HEADER_END.length - buffered.length;
+    readRequest(
+      headers.toString("latin1", 0, separator),
+      chunk.subarray(consumed),
+    );
+  }
+  function closeIncompleteRequest() {
+    client.destroy();
+  }
+  client.on("data", collectHeaders);
+  client.once("end", closeIncompleteRequest);
+}
+
+function readConnectHostname(headers) {
+  const [requestLine, ...headerLines] = headers.split("\r\n");
+  const authority = CONNECT_LINE.exec(requestLine);
+  if (
+    !authority ||
+    authority[0] !== requestLine ||
+    !headerLines.every(isConnectHeader)
+  )
+    return undefined;
+  return authority[1].toLowerCase();
+}
+
+function isConnectHeader(line) {
+  const header = HEADER_LINE.exec(line);
+  if (!header || header[0] !== line) return false;
+  const name = header[1].toLowerCase();
+  if (name === "transfer-encoding") return false;
+  return name !== "content-length" || header[2].trim() === "0";
+}
+
+async function resolveHost(hostname, client) {
+  const resolver = new Resolver({ timeout: DNS_TIMEOUT_MS, tries: 1 });
+  const cancelLookup = () => resolver.cancel();
+  client.once("close", cancelLookup);
+  try {
+    return await resolver.resolve4(`${hostname}.`);
+  } finally {
+    client.off("close", cancelLookup);
+  }
+}
+
+function isPublicIpv4(address) {
+  return isIPv4(address) && !specialAddresses.check(address, "ipv4");
+}
+
+async function openTunnel(
+  client,
+  { hostname, pendingBytes, deadline, resolveAddresses, connectUpstream },
+) {
+  const addresses = await resolveAddresses(hostname, client);
+  if (client.destroyed) return;
+  if (!addresses.length || !addresses.every(isPublicIpv4))
+    return rejectConnect(client, "403 Forbidden");
+
+  const upstream = connectUpstream({
+    host: addresses[0],
+    port: HTTPS_PORT,
+    family: 4,
+    allowHalfOpen: true,
+  });
+  let established = false;
+  client.once("close", () => upstream.destroy());
+  upstream.on("error", () => {
+    if (established) client.destroy();
+    else rejectConnect(client, "502 Bad Gateway");
+  });
+  upstream.once("connect", () => {
+    established = true;
+    clearTimeout(deadline);
+    client.setTimeout(IDLE_TIMEOUT_MS, () => client.destroy());
+    upstream.once("close", () => client.end());
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (pendingBytes.length) upstream.write(pendingBytes);
+    client.pipe(upstream).pipe(client);
+  });
+}
+
+function rejectConnect(client, status) {
+  if (client.destroyed) return;
+  client.end(
+    `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+    () => client.destroy(),
+  );
+}

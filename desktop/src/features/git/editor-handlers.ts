@@ -45,7 +45,7 @@ export function createEditorHandlers({
     return runInFolder(parent, async () => {
       const top = await root().catch(() => undefined);
       if (!top || !isInsideFolder(parent, top)) return fallback;
-      return work(top, relative(top, join(parent, basename(path))));
+      return work(top, relative(top, join(parent, basename(path))).split(sep).join("/"));
     });
   };
 

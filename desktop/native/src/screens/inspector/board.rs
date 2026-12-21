@@ -133,9 +133,29 @@ fn compact_card(agent: &AgentView, context: &CardContext<'_>) -> Div {
                     this.child(text_xs(theme).truncate().text_color(theme.muted).child(agent.title.clone()))
                 }),
         )
+        .children(theme.agents.account_tag(&agent.engine).map(|tag| parts::badge(tag, Tone::Info, theme)))
         .children(change_or_error_note)
         .children(time_label(agent, now, theme))
-        .when(agent.task_id.is_some(), |this| this.child(kit::icon("ChevronRight", theme.icon.xs, theme.subtle)))
+        .child(kit::icon("ChevronRight", theme.icon.xs, theme.subtle))
+}
+
+fn agent_screen(
+    preview: Entity<super::detail::live::LiveView>,
+    is_live: bool,
+    locale: &str,
+    theme: &Theme,
+) -> Div {
+    div().relative().w_full().mt(px(4.)).child(preview).when(is_live, |screen| {
+        screen.child(
+            div()
+                .absolute()
+                .top(px(8.))
+                .left(px(8.))
+                .rounded(theme.radius_pill)
+                .bg(theme.surface)
+                .child(parts::badge(pick(locale, "Ao vivo", "Live"), Tone::Info, theme)),
+        )
+    })
 }
 
 fn agent_card(agent: &AgentView, context: &CardContext<'_>) -> Div {
@@ -176,11 +196,13 @@ fn agent_card_header(agent: &AgentView, context: &CardContext<'_>) -> Div {
         .gap(px(6.))
         .child(identity_mark)
         .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(agent.label()))
+        .children(theme.agents.account_tag(&agent.engine).map(|tag| parts::badge(tag, Tone::Info, theme)))
         .when(agent.role == Role::Native, |this| {
             this.child(parts::badge(pick(locale, "nativo", "native"), Tone::Neutral, theme))
         })
         .child(state_mark(agent, locale, theme))
         .children(time_label(agent, now, theme))
+        .when(agent.role != Role::Principal, |header| header.child(kit::icon("ChevronRight", theme.icon.xs, theme.subtle)))
 }
 
 fn agent_activity_details(agent: &AgentView, locale: &str, theme: &Theme) -> Div {
@@ -211,7 +233,7 @@ fn principal_view(snapshot: &serde_json::Value) -> AgentView {
     AgentView {
         role: Role::Principal,
         id: session_id.clone(),
-        name: "Principal".into(),
+        name: read_session_text("machineName").map(|machine| format!("Principal · {machine}")).unwrap_or_else(|| "Principal".into()),
         engine: read_session_text("engine").unwrap_or_default(),
         model: read_session_text("model"),
         effort: read_session_text("effort"),
@@ -274,19 +296,37 @@ impl Inspector {
         let (active_rows, finished_members) = model::board(&tasks, &native_agents);
         let principal = principal_view(snapshot);
         let context = CardContext { palette: &self.palette, now, locale, theme };
-        let mut board = col().child(agent_card(&principal, &context)).children(self.answer_button(&principal, 0, locale, theme, cx));
+        let screen = snapshot["principal"]["id"].as_str().and_then(|actor| self.previews.get(actor));
+        let lead_is_live = snapshot["principal"]["liveDesktop"] == true;
+        let lead = agent_card(&principal, &context).when_some(screen, |card, preview| {
+            card.child(agent_screen(preview.clone(), lead_is_live, locale, theme))
+        });
+        let mut board = col().child(self.delivery_center(&tasks, locale, theme, cx))
+            .child(lead).children(self.answer_button(&principal, 0, locale, theme, cx));
         let mut index = 1;
         for (guides, member) in &active_rows {
             let agent = member_view(member, snapshot);
             let is_active = matches!(member.state(), "running" | "starting");
-            let body = agent_card(&agent, &context);
+            let is_live = matches!(member, Member::Task(task) if task.live_browser);
+            let preview = agent.task_id.as_ref().and_then(|task_id| self.previews.get(task_id));
+            let body = agent_card(&agent, &context).when_some(preview, |card, preview| {
+                card.child(agent_screen(preview.clone(), is_live, locale, theme))
+            });
+            let body = match member {
+                Member::Task(task) if task.machine_name.is_some() => body.child(
+                    row().text_color(theme.muted)
+                        .child(parts::hint_icon(("agent-machine",index),"Server",theme.icon.xs,theme.subtle,pick(locale,"Destino","Target")))
+                        .child(text_xs(theme).truncate().child(task.machine_name.clone().unwrap_or_default()))
+                ),
+                _ => body,
+            };
             board = board.child(
                 div().flex().items_stretch().child(guide_rail(guides, is_active, theme)).child(
                     col()
                         .flex_1()
                         .min_w_0()
                         .pt(px(8.))
-                        .child(self.openable_if_delegated(&agent, index, body, cx))
+                        .child(self.member_card(*member, index, body, cx))
                         .children(self.answer_button(&agent, index, locale, theme, cx)),
                 ),
             );
@@ -315,19 +355,17 @@ impl Inspector {
         })
     }
 
-    fn openable_if_delegated(&self, agent: &AgentView, index: usize, card: Div, cx: &mut Context<Self>) -> impl IntoElement {
+    fn member_card(&self, member: Member<'_>, index: usize, card: Div, cx: &mut Context<Self>) -> impl IntoElement {
         let hover = Theme::global(cx).hover;
         let radius = Theme::global(cx).radius_xl;
-        let task_id = agent.task_id.clone();
+        let key = super::selection::selection_key(member);
         div()
             .id(("agent", index))
             .w_full()
             .rounded(radius)
-            .when_some(task_id, |card, task_id| {
-                card.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(move |inspector, _, _, cx| inspector.open_task(task_id.clone(), None, cx)))
-            })
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |inspector, _, _, cx| inspector.open_task(key.clone(), None, cx)))
             .child(card)
     }
 
@@ -358,7 +396,7 @@ impl Inspector {
         for member in finished.members.iter().filter(|_| is_open) {
             let agent = member_view(member, finished.snapshot);
             let body = compact_card(&agent, context);
-            fold = fold.child(self.openable_if_delegated(&agent, index, body, cx));
+            fold = fold.child(self.member_card(*member, index, body, cx));
             index += 1;
         }
         fold

@@ -157,7 +157,7 @@ fn inside_containers(line: &str) -> &str {
     }
 }
 
-fn fence(content: &str) -> Option<(char, usize)> {
+pub(in crate::conversation::chat) fn fence(content: &str) -> Option<(char, usize)> {
     let mark = content.chars().next().filter(|c| matches!(c, '`' | '~' | '$'))?;
     let length = content.chars().take_while(|c| *c == mark).count();
     let least = if mark == '$' { 2 } else { 3 };

@@ -1,13 +1,14 @@
-import { workspaceAvailability } from "../../../../src/application/availability";
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
+import { permittedEngines } from "../../../../src/application/availability";
 import type { Preferences } from "../../../../src/ports/persistence";
 import {
-  engines,
   errorMessage,
   type EngineId,
   type Workspace,
 } from "../../../../src/domain/types";
 import { t } from "../../../../src/i18n/core";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
+import { projectSpace, readSpaces } from "./project-spaces";
 import { working, type Parked } from "./session-activity";
 import {
   close,
@@ -24,11 +25,7 @@ function startableEngines(
   workspaceId: string,
   connected: EngineId[],
 ) {
-  const allowedAgents = workspaceAvailability(store, workspaceId).agents;
-  const usable = connected.filter(
-    (engine) => !allowedAgents || allowedAgents.includes(engine),
-  );
-  return usable.length ? usable : connected;
+  return permittedEngines(store, workspaceId, connected);
 }
 
 export class WorkspaceOpenError extends Error {}
@@ -49,26 +46,10 @@ export async function swap<Session extends DesktopSession>(
       throw new WorkspaceOpenError(errorMessage(error), { cause: error });
     });
   if (context.stopping) throw new Error(t("core.sessionClosing"));
-  requireRetainedDrafts(context, workspace.id);
   if (isAlreadyActive(context, workspace.id, resume)) return;
   const parkedSession = findParkedSession(context, workspace.id, resume);
   requireRoomToParkCurrent(context, parkedSession);
   return activateDestination(context, workspace, resume, parkedSession);
-}
-
-function requireRetainedDrafts<Session extends DesktopSession>(
-  context: SessionSupervisionContext<Session>,
-  workspaceId: string,
-) {
-  if (
-    context.unretainedDrafts.size &&
-    context.core?.conversation.workspace.id !== workspaceId
-  )
-    throw new Error(
-      t("host.saveBeforeSwitch", {
-        path: context.unretainedDrafts.values().next().value!,
-      }),
-    );
 }
 
 function isAlreadyActive<Session extends DesktopSession>(
@@ -130,7 +111,6 @@ async function activateDestination<Session extends DesktopSession>(
     context.swapsInProgress--;
     if (prepared) await close(context, prepared.core, prepared.control);
   }
-  if (context.isPageListening) context.push();
 }
 
 function refreshActiveSession<Session extends DesktopSession>(
@@ -187,13 +167,16 @@ function findResumableConversationId<Session extends DesktopSession>(
   store: Session["store"],
   workspaceId: string,
 ) {
-  return store
-    .conversations(workspaceId)
-    .find(
-      (conversation) =>
-        !store.holder(conversation.id) &&
-        !context.ownership.heldElsewhere(conversation.id, context.core),
-    )?.id;
+  const conversations = store.conversations(workspaceId);
+  const canOpen = (sessionId: string) =>
+    !store.holder(sessionId) && !context.ownership.heldElsewhere(sessionId, context.core);
+  const spaceId = workspaceId === MACHINE_WORKSPACE_ID ? workspaceId : projectSpace(readSpaces(store), workspaceId);
+  const remembered = context.spaces.lastSession(store, spaceId);
+  if (remembered && conversations.some((conversation) => conversation.id === remembered) &&
+      !store.isSessionArchived(remembered) && canOpen(remembered)) return remembered;
+  return conversations.find((conversation) =>
+    (workspaceId !== MACHINE_WORKSPACE_ID || !store.isSessionArchived(conversation.id)) &&
+    canOpen(conversation.id))?.id;
 }
 
 function applyWorkspaceDefaults<Session extends DesktopSession>(
@@ -206,7 +189,7 @@ function applyWorkspaceDefaults<Session extends DesktopSession>(
   const connected = startableEngines(
     store,
     workspace.id,
-    engines.filter(plugins.connected),
+    plugins.ids().filter(plugins.connected),
   );
   const preferred = store.preference("engine") as EngineId | null;
   if (!id && connected.length && !connected.includes(preferred!))

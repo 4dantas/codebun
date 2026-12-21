@@ -27,8 +27,17 @@ fn list_input(message: Option<i64>) -> Value {
 }
 
 enum Compared {
+    Unchanged,
     Parsed(Entity<DiffState>, Entity<LineComments>),
     Raw(SharedString),
+}
+
+fn is_restore_useful(compared: Option<&Compared>, did_compare_fail: bool) -> bool {
+    match compared {
+        Some(Compared::Unchanged) => false,
+        Some(_) => true,
+        None => did_compare_fail,
+    }
 }
 
 struct Review {
@@ -40,7 +49,8 @@ struct Review {
     patch: Option<(Compared, bool)>,
     error: Option<SharedString>,
     confirming: bool,
-    backup: Option<Value>,
+    backups: Vec<Value>,
+    just_restored: bool,
     working: bool,
     task: Option<Task<()>>,
 }
@@ -66,7 +76,8 @@ fn show(model: &Entity<Model>, message: Option<i64>, restore_only: bool, window:
             patch: None,
             error: None,
             confirming: restore_only,
-            backup: None,
+            backups: Vec::new(),
+            just_restored: false,
             working: false,
             task: None,
         };
@@ -93,7 +104,9 @@ impl Review {
             let _ = this.update(cx, |this, cx| {
                 match answer {
                     Ok(list) => {
-                        let list = list.as_array().cloned().unwrap_or_default();
+                        let mut list = list.as_array().cloned().unwrap_or_default();
+                        this.backups = restore_backups(&list);
+                        list.retain(|item| is_offered(item, this.message));
                         if !list.iter().any(|item| key(item) == this.selected) {
                             this.selected = list.first().map(key).unwrap_or_default();
                         }
@@ -111,12 +124,13 @@ impl Review {
         self.items.as_ref()?.iter().find(|item| key(item) == self.selected)
     }
 
+    fn undo_target(&self) -> Option<&Value> {
+        backup_of_shown_folder(&self.backups, self.target().map(|target| &target["rootId"]))
+    }
+
     fn compare(&mut self, cx: &mut Context<Self>) {
         self.patch = None;
         self.error = None;
-        if self.restore_only {
-            return;
-        }
         let Some(target) = self.target() else { return };
         let input = json!({ "ref": target["ref"], "rootId": target["rootId"] });
         let answer = self.model.read(cx).call("checkpointReview", input, cx);
@@ -127,6 +141,7 @@ impl Review {
                     Ok(value) => {
                         let patch = field(&value, "patch");
                         let compared = match DiffFile::parse(patch) {
+                            _ if patch.trim().is_empty() => Compared::Unchanged,
                             Ok(files) if !files.is_empty() => {
                                 let state = cx.new(|cx| DiffState::new(files, cx));
                                 let target = Target::Composer { origin: None };
@@ -143,9 +158,18 @@ impl Review {
         }));
     }
 
-    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let undo = self.backup.is_some();
-        let Some(checkpoint) = self.backup.as_ref().or_else(|| self.target()) else { return };
+    fn has_nothing_to_restore(&self) -> bool {
+        matches!(self.patch, Some((Compared::Unchanged, _)))
+    }
+
+    fn can_restore(&self) -> bool {
+        let compared = self.patch.as_ref().map(|(compared, _)| compared);
+        self.target().is_some() && is_restore_useful(compared, self.error.is_some())
+    }
+
+    fn restore(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let checkpoint = if undo { self.undo_target() } else { self.target() };
+        let Some(checkpoint) = checkpoint else { return };
         let (root, reference) = (checkpoint["rootId"].clone(), checkpoint["ref"].clone());
         let input = json!({ "ref": reference, "rootId": root });
         let answer = self.model.read(cx).call("checkpointRestore", input, cx);
@@ -157,10 +181,15 @@ impl Review {
                 this.working = false;
                 match answer {
                     Ok(result) if result["status"] == "applied" => {
+                        if let Some(warning) = result["warning"].as_str() {
+                            crate::shell::toast_error(warning.to_owned(), window, cx);
+                        }
                         if undo {
                             window.close_dialog(cx);
                         } else {
-                            this.backup = Some(json!({ "ref": result["backup"]["ref"], "rootId": root }));
+                            this.backups.retain(|backup| backup["rootId"] != root);
+                            this.backups.push(json!({ "ref": result["backup"]["ref"], "rootId": root }));
+                            this.just_restored = true;
                         }
                     }
                     Ok(result) => {
@@ -170,7 +199,7 @@ impl Review {
                             "Não foi possível concluir. Inspecione os arquivos antes de continuar.",
                             "Could not finish. Inspect the files before continuing.",
                         );
-                        this.error = Some(result["message"].as_str().unwrap_or(fallback).to_owned().into());
+                        this.error = Some(result["error"].as_str().unwrap_or(fallback).to_owned().into());
                     }
                     Err(error) => this.error = Some(error.into()),
                 }
@@ -195,7 +224,7 @@ impl Render for Review {
         let locale = store.locale().to_owned();
         let locale = locale.as_str();
         let blocked = store.busy() || store.snapshot.pointer("/conversation/mode") == Some(&json!("plan"));
-        let restored = self.backup.is_some();
+        let restored = self.just_restored;
         let checkpoints = self.items.clone().unwrap_or_default();
         let has_checkpoints = !checkpoints.is_empty();
         let mut body = div().flex().flex_col().text_color(theme.fg)
@@ -212,7 +241,7 @@ impl Review {
     fn render_heading(&self, locale: &str, restored: bool, theme: &Theme) -> Option<Div> {
         if restored {
             return Some(review_note(pick(locale, "Arquivos restaurados", "Files restored"), theme));
-        } else if self.confirming && self.target().is_some() {
+        } else if self.confirming && self.can_restore() {
             return Some(review_note(pick(
                 locale,
                 "Os arquivos voltam ao estado anterior a este pedido. A conversa continua e dá para desfazer.",
@@ -268,7 +297,7 @@ impl Review {
             body = body.child(
                 div().mt(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.error).child(error.clone()),
             );
-        } else if self.items.is_none() || (!self.restore_only && has_checkpoints && self.patch.is_none()) {
+        } else if self.items.is_none() || (has_checkpoints && self.patch.is_none()) {
             body = body.child(review_note(pick(locale, "Carregando alterações…", "Loading changes…"), theme));
         } else if !has_checkpoints {
             body = body.child(review_note(if self.restore_only {
@@ -280,8 +309,15 @@ impl Review {
                     "No checkpoint is available for this message or conversation. Checkpoints require a Git project.",
                 )
             }, theme));
+        } else if self.has_nothing_to_restore() && !restored {
+            body = body.child(review_note(pick(
+                locale,
+                "Nenhuma alteração desde o checkpoint.",
+                "No changes since the checkpoint.",
+            ), theme));
         } else if let Some((compared, cut)) = &self.patch
             && !restored
+            && !self.restore_only
         {
             if *cut {
                 body = body.child(review_note(pick(
@@ -296,7 +332,9 @@ impl Review {
     }
 
     fn render_footer(&self, locale: &str, restored: bool, blocked: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let can_restore = self.target().is_some() || restored;
+        let can_restore = self.can_restore() && !restored;
+        let can_undo = self.undo_target().is_some();
+        let is_cancel = self.confirming && can_restore;
         div()
             .mt(px(16.))
             .flex()
@@ -307,9 +345,9 @@ impl Review {
                     .small()
                     .ghost()
                     .disabled(self.working)
-                    .label(if self.confirming && !restored { pick(locale, "Cancelar", "Cancel") } else { pick(locale, "Fechar", "Close") })
+                    .label(if is_cancel { pick(locale, "Cancelar", "Cancel") } else { pick(locale, "Fechar", "Close") })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.confirming && !this.restore_only && this.backup.is_none() {
+                        if this.confirming && !this.restore_only && !this.just_restored {
                             this.confirming = false;
                             cx.notify();
                         } else {
@@ -326,31 +364,58 @@ impl Review {
                         })),
                 )
             })
-            .when(can_restore, |footer| footer.child(self.render_restore(locale, restored, blocked, cx)))
+            .when(can_undo, |footer| footer.child(self.render_undo(locale, restored, blocked, cx)))
+            .when(can_restore, |footer| footer.child(self.render_restore(locale, blocked, cx)))
     }
 
-    fn render_restore(&self, locale: &str, restored: bool, blocked: bool, cx: &mut Context<Self>) -> Button {
-        let label = if restored {
-            pick(locale, "Desfazer", "Undo")
-        } else if self.confirming {
+    fn render_undo(&self, locale: &str, restored: bool, blocked: bool, cx: &mut Context<Self>) -> Button {
+        Button::new("checkpoint-undo")
+            .small()
+            .outline()
+            .disabled(self.working || blocked)
+            .label(if restored { pick(locale, "Desfazer", "Undo") } else { pick(locale, "Desfazer restauração", "Undo restore") })
+            .on_click(cx.listener(|this, _, window, cx| this.restore(true, window, cx)))
+    }
+
+    fn render_restore(&self, locale: &str, blocked: bool, cx: &mut Context<Self>) -> Button {
+        let label = if self.confirming {
             pick(locale, "Restaurar", "Restore")
         } else {
             pick(locale, "Restaurar checkpoint…", "Restore checkpoint…")
         };
         Button::new("checkpoint-restore")
             .small()
-            .when(self.confirming && !restored, |button| button.primary())
-            .disabled(self.working || (blocked && (self.confirming || restored)))
+            .when(self.confirming, |button| button.primary())
+            .disabled(self.working || (blocked && self.confirming))
             .label(label)
             .on_click(cx.listener(|this, _, window, cx| {
-                if this.confirming || this.backup.is_some() {
-                    this.restore(window, cx);
+                if this.confirming {
+                    this.restore(false, window, cx);
                 } else {
                     this.confirming = true;
                     cx.notify();
                 }
             }))
     }
+}
+
+fn restore_backups(checkpoints: &[Value]) -> Vec<Value> {
+    checkpoints.iter().filter(|item| item["undoesRestore"] == true).cloned().collect()
+}
+
+fn backup_of_shown_folder<'a>(backups: &'a [Value], shown_root: Option<&Value>) -> Option<&'a Value> {
+    let root = shown_root.or_else(|| backups.first().map(|backup| &backup["rootId"]))?;
+    if shown_root.is_none() && backups.iter().any(|backup| backup["rootId"] != *root) {
+        return None;
+    }
+    backups
+        .iter()
+        .filter(|backup| backup["rootId"] == *root)
+        .max_by_key(|backup| field(backup, "createdAt"))
+}
+
+fn is_offered(checkpoint: &Value, message: Option<i64>) -> bool {
+    message.is_none_or(|message| checkpoint["messageId"] == message)
 }
 
 fn review_note(text: &'static str, theme: &Theme) -> Div {
@@ -360,6 +425,7 @@ fn review_note(text: &'static str, theme: &Theme) -> Div {
 fn render_checkpoint_patch(compared: &Compared, theme: &Theme, cx: &mut App) -> Div {
     let frame = div().mt(px(12.)).h(CHECKPOINT_PATCH_HEIGHT).rounded(theme.radius).border_1().border_color(theme.line).overflow_hidden();
     match compared {
+        Compared::Unchanged => div(),
         Compared::Parsed(state, comments) => {
             frame.child(LineComments::wire(comments, Diff::new(state), Vec::new(), |_, _, _| div().into_any_element(), cx).size_full())
         }
@@ -381,8 +447,37 @@ fn render_checkpoint_patch(compared: &Compared, theme: &Theme, cx: &mut App) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::list_input;
+    use super::{Compared, backup_of_shown_folder, is_offered, is_restore_useful, list_input, restore_backups};
     use serde_json::json;
+
+    #[test]
+    fn a_reopened_dialog_offers_the_undo_of_the_last_restore_of_the_shown_folder() {
+        let checkpoints = [
+            json!({"ref": "a/1", "rootId": "r", "messageId": 7, "createdAt": "2026-12-16T10:00:00Z"}),
+            json!({"ref": "a/2", "rootId": "r", "createdAt": "2026-12-16T11:00:00Z", "undoesRestore": true}),
+            json!({"ref": "a/3", "rootId": "other", "createdAt": "2026-12-16T12:00:00Z", "undoesRestore": true}),
+        ];
+        let backups = restore_backups(&checkpoints);
+        let offered = |root: Option<&str>| {
+            let root = root.map(|root| json!(root));
+            backup_of_shown_folder(&backups, root.as_ref()).map(|backup| backup["ref"].clone())
+        };
+        assert_eq!(offered(Some("r")), Some(json!("a/2")));
+        assert_eq!(offered(Some("other")), Some(json!("a/3")));
+        assert_eq!(offered(Some("untouched")), None);
+        assert_eq!(offered(None), None);
+        assert_eq!(backup_of_shown_folder(&backups[..1], None), Some(&backups[0]));
+        assert!(is_offered(&checkpoints[0], Some(7)) && !is_offered(&checkpoints[1], Some(7)));
+        assert!(is_offered(&checkpoints[1], None));
+    }
+
+    #[test]
+    fn restore_is_offered_only_when_something_would_change() {
+        assert!(!is_restore_useful(Some(&Compared::Unchanged), false));
+        assert!(!is_restore_useful(None, false));
+        assert!(is_restore_useful(Some(&Compared::Raw("+a".into())), false));
+        assert!(is_restore_useful(None, true));
+    }
 
     #[test]
     fn listing_every_checkpoint_sends_no_message_id() {

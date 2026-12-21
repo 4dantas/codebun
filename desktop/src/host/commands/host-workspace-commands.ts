@@ -1,3 +1,4 @@
+import { terminalScope } from "../sessions/machine-workspace";
 import type { RootFolder } from "../../../../src/domain/types";
 import { t } from "../../../../src/i18n/core";
 import type { DesktopSession } from "../ports/session-port";
@@ -6,7 +7,7 @@ import { discoverCommands, markRunning, processes } from "./project-commands";
 import type { HostCommandsContext } from "../ports/host-command-context";
 
 import { sessionMutationCommands } from "./session-mutations";
-import { projectIdAt, projectPathOf } from "../sessions/host-projects";
+import { sessionWorkspaceId, projectPathOf, projectSummaries } from "../sessions/host-projects";
 
 const reviewPatchLimit = 500_000;
 
@@ -24,7 +25,7 @@ export function checkpointCommands<Session extends DesktopSession>(
       );
       const checkpoints = checkpointsByRoot.flat();
       if (messageId === undefined) return checkpoints;
-      return roots.flatMap((root) =>
+      const ofMessage = roots.flatMap((root) =>
         checkpoints
           .filter(
             (checkpoint) =>
@@ -34,6 +35,10 @@ export function checkpointCommands<Session extends DesktopSession>(
           .sort((first, second) => first.number - second.number)
           .slice(0, 1),
       );
+      return [
+        ...ofMessage,
+        ...checkpoints.filter((checkpoint) => checkpoint.undoesRestore && !ofMessage.includes(checkpoint)),
+      ];
     },
     checkpointRestore: ({ ref, rootId }) =>
       context.core.restoreCheckpoint(String(ref), String(rootId)),
@@ -43,8 +48,9 @@ export function checkpointCommands<Session extends DesktopSession>(
         (folder) => folder.id === rootId && folder.available,
       );
       if (!root?.repository) throw new Error(t("changes.checkpointNeedsGit"));
-      const patch = await core.reviewCheckpoint(root.repository, String(ref));
+      const { patch, latin1Paths } = await core.reviewCheckpoint(root.repository, String(ref));
       return {
+        latin1Paths,
         patch: patch.slice(0, reviewPatchLimit),
         truncated: patch.length > reviewPatchLimit,
       };
@@ -73,7 +79,7 @@ function emptySessionOfToday<Session extends DesktopSession>(
   const store = context.core.store;
   const today = new Date().toDateString();
   return context
-    .sessionList(projectIdAt(store, source))
+    .sessionList(sessionWorkspaceId(store, source))
     .find(
       (session) =>
         !session.running &&
@@ -81,6 +87,7 @@ function emptySessionOfToday<Session extends DesktopSession>(
         !session.archived &&
         new Date(session.createdAt).toDateString() === today &&
         !store.preference(`draft:${session.id}`) &&
+        (store.preference(`attachments:${session.id}`) ?? "[]") === "[]" &&
         store.isConversationUndispatched(session.id),
     )?.id;
 }
@@ -91,6 +98,22 @@ export function sessionCommands<Session extends DesktopSession>(
   let pendingSessionNew: Promise<void> | undefined;
   return {
     sessions: () => context.sessionList(),
+    pendingSessions: () => {
+      const {store, conversation} = context.core;
+      const pending = store.pendingSessionIds();
+      const projects = projectSummaries(store,conversation.workspace.id)
+        .filter(project => !project.archived && !project.missing);
+      const names = new Map(projects.map(project => [project.workspaceId,project.name]));
+      names.set(conversation.workspace.id,conversation.workspace.name);
+      for (const {core} of context.parked.values()) {
+        const workspace = core.conversation.workspace;
+        names.set(workspace.id, workspace.name);
+      }
+      return [...names].flatMap(([workspaceId, name]) => context.sessionList(workspaceId)
+        .filter(session => !session.current && !session.archived && !session.snoozed &&
+          (session.waiting || session.state === "failed" || session.needsYou || pending.has(session.id)))
+        .map(session => ({...session,project:name})));
+    },
     sessionOpen: ({ id }) => {
       const { store } = context.core;
       store.setSessionArchived(id, false);
@@ -149,7 +172,7 @@ export function workspaceCommands<Session extends DesktopSession>(
     workspacePick: async () => {
       const path = await context.options.pickFolder();
       if (!path) return false;
-      await context.openWorkspace(path, "last", path);
+      await context.openWorkspace(path, "last", { focus: path });
       return true;
     },
     rootSelect: ({ id }) =>
@@ -190,7 +213,7 @@ export function projectCommandHandlers<Session extends DesktopSession>(
     projectCommands: async () => {
       const systemProcesses = await processes();
       const ownTerminals = context.terminals
-        .list(context.core.conversation.workspace.id)
+        .list(terminalScope(context.core.conversation.workspace))
         .filter((terminal) => terminal.commandExitCode === undefined && terminal.exitCode === undefined);
       return Promise.all(
         context.core.conversation.workspace.folders.map(async (root) => {
@@ -219,7 +242,7 @@ export function projectCommandHandlers<Session extends DesktopSession>(
         throw new Error(t("workspace.activeUnavailable"));
       const command = project.commands.find((candidate) => candidate.id === id);
       if (!command) throw new Error(t("project.commands.unavailable"));
-      const workspaceId = core.conversation.workspace.id;
+      const workspaceId = terminalScope(core.conversation.workspace);
       const matchingTerminals = context.terminals
         .list(workspaceId)
         .filter(
@@ -259,6 +282,7 @@ async function rootCheckpoints(core: DesktopSession, root: RootFolder) {
     ref: checkpoint.ref,
     number: checkpoint.number,
     createdAt: checkpoint.createdAt,
+    undoesRestore: checkpoint.undoesRestore,
     rootId: root.id,
     rootName: root.name,
     messageId:

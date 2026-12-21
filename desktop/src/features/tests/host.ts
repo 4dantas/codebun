@@ -86,6 +86,8 @@ async function detectTestCommand(context: HostContext<Notices>, root: string) {
   return detect();
 }
 
+const hiddenAgentMarkers = { CLAUDECODE: "", REPL_ID: "", AGENT: "" };
+
 const service: FeatureService<Requests, Notices> = (context) => {
   const messages = () => hostMessages[context.locale()];
   const testRoot = (rootId?: string) => {
@@ -154,7 +156,7 @@ const service: FeatureService<Requests, Notices> = (context) => {
           const result = await context.exec(command, {
             cwd: root,
             timeoutMs: 5 * 60_000,
-            env: { CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
+            env: { CI: "1", NO_COLOR: "1", FORCE_COLOR: "0", ...hiddenAgentMarkers },
           });
           const output =
             result.stdout + (result.stderr ? "\n" + result.stderr : "");

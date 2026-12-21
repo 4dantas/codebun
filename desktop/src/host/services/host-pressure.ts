@@ -8,10 +8,6 @@ export const MEMORY_WARNING_FLOOR_BYTES = 2 * GIBIBYTE;
 export const MEMORY_CRITICAL_FLOOR_BYTES = 1 * GIBIBYTE;
 export const MEMORY_STALL_WARNING_PERCENT = 20;
 export const MEMORY_STALL_CRITICAL_PERCENT = 40;
-export const DISK_WARNING_FRACTION = 0.1;
-export const DISK_CRITICAL_FRACTION = 0.03;
-export const DISK_WARNING_FLOOR_BYTES = 5 * GIBIBYTE;
-export const DISK_CRITICAL_FLOOR_BYTES = 1 * GIBIBYTE;
 export const CPU_STALL_WARNING_PERCENT = 60;
 export const CPU_STALL_CRITICAL_PERCENT = 85;
 export const IO_STALL_WARNING_PERCENT = 40;
@@ -20,12 +16,6 @@ export const IO_STALL_CRITICAL_PERCENT = 70;
 export interface StallReading {
   someAverage10: number;
   fullAverage10: number;
-}
-
-export interface VolumeReading {
-  path: string;
-  freeBytes: number;
-  totalBytes: number;
 }
 
 export interface AgentUsageReading {
@@ -40,7 +30,6 @@ export interface HostReading {
   memoryStall: StallReading | null;
   cpuStall: StallReading | null;
   ioStall: StallReading | null;
-  volumes: VolumeReading[];
 }
 
 const SEVERITY_ORDER: HostPressureSeverity[] = ["warning", "critical"];
@@ -54,49 +43,18 @@ function severityByLevel(level: number, warningAt: number, criticalAt: number) {
   return undefined;
 }
 
-function severityByFreeSpace(
-  freeBytes: number,
-  totalBytes: number,
-  limits: { warningFraction: number; criticalFraction: number; warningFloor: number; criticalFloor: number },
-) {
-  if (freeBytes < Math.max(totalBytes * limits.criticalFraction, limits.criticalFloor)) return "critical";
-  if (freeBytes < Math.max(totalBytes * limits.warningFraction, limits.warningFloor)) return "warning";
+function availableMemorySeverity({ memoryAvailableBytes, memoryTotalBytes }: HostReading) {
+  if (memoryAvailableBytes === null || memoryTotalBytes === null) return undefined;
+  if (memoryAvailableBytes < Math.max(memoryTotalBytes * MEMORY_CRITICAL_FRACTION, MEMORY_CRITICAL_FLOOR_BYTES)) return "critical";
+  if (memoryAvailableBytes < Math.max(memoryTotalBytes * MEMORY_WARNING_FRACTION, MEMORY_WARNING_FLOOR_BYTES)) return "warning";
   return undefined;
 }
 
 export function memorySeverity(reading: HostReading) {
-  const byFreeSpace =
-    reading.memoryAvailableBytes === null || reading.memoryTotalBytes === null
-      ? undefined
-      : severityByFreeSpace(reading.memoryAvailableBytes, reading.memoryTotalBytes, {
-          warningFraction: MEMORY_WARNING_FRACTION,
-          criticalFraction: MEMORY_CRITICAL_FRACTION,
-          warningFloor: MEMORY_WARNING_FLOOR_BYTES,
-          criticalFloor: MEMORY_CRITICAL_FLOOR_BYTES,
-        });
   const byStall = reading.memoryStall
     ? severityByLevel(reading.memoryStall.fullAverage10, MEMORY_STALL_WARNING_PERCENT, MEMORY_STALL_CRITICAL_PERCENT)
     : undefined;
-  return strongest([byFreeSpace, byStall]);
-}
-
-export function worstVolume(volumes: VolumeReading[]) {
-  let worst: { volume: VolumeReading; severity: HostPressureSeverity } | undefined;
-  for (const volume of volumes) {
-    const severity = severityByFreeSpace(volume.freeBytes, volume.totalBytes, {
-      warningFraction: DISK_WARNING_FRACTION,
-      criticalFraction: DISK_CRITICAL_FRACTION,
-      warningFloor: DISK_WARNING_FLOOR_BYTES,
-      criticalFloor: DISK_CRITICAL_FLOOR_BYTES,
-    });
-    if (!severity) continue;
-    const isWorse =
-      !worst ||
-      SEVERITY_ORDER.indexOf(severity) > SEVERITY_ORDER.indexOf(worst.severity) ||
-      (severity === worst.severity && volume.freeBytes < worst.volume.freeBytes);
-    if (isWorse) worst = { volume, severity };
-  }
-  return worst;
+  return strongest([availableMemorySeverity(reading), byStall]);
 }
 
 function strongest(severities: (HostPressureSeverity | undefined)[]) {
@@ -121,8 +79,6 @@ export function classifyHostPressure(reading: HostReading, agents: AgentUsageRea
   const found: { kind: HostPressureKind; severity: HostPressureSeverity }[] = [];
   const memory = memorySeverity(reading);
   if (memory) found.push({ kind: "memory", severity: memory });
-  const disk = worstVolume(reading.volumes);
-  if (disk) found.push({ kind: "disk", severity: disk.severity });
   const cpu = reading.cpuStall && severityByLevel(reading.cpuStall.someAverage10, CPU_STALL_WARNING_PERCENT, CPU_STALL_CRITICAL_PERCENT);
   if (cpu) found.push({ kind: "cpu", severity: cpu });
   const io = reading.ioStall && severityByLevel(reading.ioStall.fullAverage10, IO_STALL_WARNING_PERCENT, IO_STALL_CRITICAL_PERCENT);
@@ -135,9 +91,6 @@ export function classifyHostPressure(reading: HostReading, agents: AgentUsageRea
     severity: found[0]!.severity,
     memoryAvailableBytes: reading.memoryAvailableBytes,
     memoryTotalBytes: reading.memoryTotalBytes,
-    diskFreeBytes: disk?.volume.freeBytes ?? null,
-    diskTotalBytes: disk?.volume.totalBytes ?? null,
-    diskPath: disk?.volume.path ?? null,
     heaviest: pickHeaviestAgent(agents, kinds) ?? null,
   };
 }

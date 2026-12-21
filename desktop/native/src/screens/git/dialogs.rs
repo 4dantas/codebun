@@ -1,4 +1,7 @@
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,6 +17,8 @@ fn muted_line(text: SharedString, theme: &Theme) -> Div {
     div().text_color(theme.muted).text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(text)
 }
 
+pub(super) type Confirmed = Rc<dyn Fn(&mut GitView, &mut Window, &mut Context<GitView>)>;
+
 enum AiSessionRequest {
     Dialog(&'static str),
     Conflict(ConflictTarget),
@@ -21,28 +26,35 @@ enum AiSessionRequest {
 
 impl GitView {
     pub(super) fn confirm(&mut self, title: String, name: &'static str, input: Value, after: FollowUp, window: &mut Window, cx: &mut Context<Self>) {
+        let request = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.run_exclusive_request(name, input.clone(), after.clone(), window, cx)
+        };
+        self.ask_confirmation(title, Rc::new(request), window, cx);
+    }
+
+    pub(super) fn ask_confirmation(&mut self, title: String, on_confirmed: Confirmed, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let ui_locale = self.scope.ui_locale;
         let title = SharedString::from(title);
         let target_when_asked = request_target(&self.scope, &self.root);
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (view, input, after, target_when_asked) = (view.clone(), input.clone(), after.clone(), target_when_asked.clone());
-            let footer = div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .child(Button::new("git-cancel").small().label(translate(ui_locale, "cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                .child(Button::new("git-confirm").small().danger().label(translate(ui_locale, "confirm")).on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (view, on_confirmed, target_when_asked) = (view.clone(), on_confirmed.clone(), target_when_asked.clone());
+            let buttons = DialogButtonProps::default()
+                .show_cancel(true)
+                .cancel_text(translate(ui_locale, "cancel"))
+                .ok_text(translate(ui_locale, "confirm"))
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| {
                         if request_target(&this.scope, &this.root) != target_when_asked {
                             this.repository.error = translate(ui_locale, "targetChanged").into();
                             return cx.notify();
                         }
-                        this.run_exclusive_request(name, input.clone(), after.clone(), window, cx)
+                        on_confirmed(this, window, cx)
                     });
-                }));
-            dialog.title(title.clone()).footer(footer)
+                    true
+                });
+            dialog.title(title.clone()).button_props(buttons)
         });
     }
 

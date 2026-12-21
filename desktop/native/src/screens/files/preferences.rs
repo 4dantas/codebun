@@ -27,6 +27,7 @@ fn load_preferences(cx: &mut App) {
     let saved_editor_preferences = storage.get("codebun.editor");
     let flag = |saved_preferences: &Value, key: &str| saved_preferences.get(key).and_then(Value::as_bool).unwrap_or(false);
     cx.set_global(EditorPreferences {
+        scopes: Rc::new(serde_json::from_value(saved_editor_preferences["scopes"].clone()).unwrap_or_default()),
         wrap: flag(&saved_editor_preferences, "wrap"),
         whitespace: flag(&saved_editor_preferences, "whitespace"),
         format_on_save: flag(&saved_editor_preferences, "formatOnSave"),
@@ -83,6 +84,7 @@ fn screen_key_bindings() -> Vec<KeyBinding> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditorPreferences {
+    pub(super) scopes: Rc<std::collections::BTreeMap<String, super::editor::options::Overrides>>,
     pub wrap: bool,
     pub whitespace: bool,
     pub format_on_save: bool,
@@ -103,6 +105,7 @@ pub fn set_editor_preferences(cx: &mut App, change: impl FnOnce(&mut EditorPrefe
         "codebun.editor",
         &json!({
             "wrap": preferences.wrap,
+            "scopes": preferences.scopes.as_ref(),
             "whitespace": preferences.whitespace,
             "formatOnSave": preferences.format_on_save,
             "hideSticky": preferences.hide_sticky,

@@ -296,6 +296,11 @@ test("choosing a winner incorporates only its changes, marks the other participa
     });
     expect(claudeView.durationMs).toBeGreaterThanOrEqual(0);
 
+    await until(() => core.tasks.filter(task => task.review && task.state === "running").length === 3);
+    for (const adapter of Object.values(adapters))
+      for (const session of adapter.sessions.slice(1))
+        session.wait?.resolve({ text: '{"findings":[]}', status: "completed" });
+    await until(() => core.latestReview(claudeView.task.id)?.state === "completed");
     const applied = await core.choose(claudeView.task.id);
     expect(applied.status).toBe("applied");
     expect(await readFile(join(sandbox.repo, "main.txt"), "utf8")).toBe(
@@ -341,6 +346,7 @@ test("principal can start, list and apply a best-of-N comparison through MCP too
     undefined,
     4,
   );
+  core.setReviewDeliveries(false);
   const server = new ControlServer(core, {
     command: process.execPath,
     args: [resolve("src/cli.ts")],

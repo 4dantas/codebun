@@ -77,6 +77,14 @@ test("a codex bridge lists tool_search and tool_call and routes hidden tools thr
   }
 }, 15000);
 
+test("only phone attendants can discover end_call", () => {
+  for (const role of [undefined, "btw", "call", "call-task"]) {
+    const { direct, deferred } = listedBridgeTools(role, "codex");
+    expect(direct.some((tool) => tool.name === "end_call")).toBe(role === "call" || role === "call-task");
+    expect(deferred.some((tool) => tool.name === "end_call")).toBe(false);
+  }
+});
+
 test("ask_user is listed directly for every engine and hidden from btw and call roles", () => {
   for (const engine of ["claude", "codex", "cursor", "antigravity", "acp:example"])
     expect(listedBridgeTools(undefined, engine).direct.map((tool) => tool.name)).toContain("ask_user");

@@ -3,7 +3,11 @@ use super::*;
 impl TaskDetail {
     pub(super) fn header(&mut self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let task = self.task.clone();
-        let actions = self.header_actions(&task, locale, theme, cx);
+        let actions = if self.target.is_native() {
+            parts::badge(pick(locale, "nativo", "native"), model::Tone::Neutral, theme)
+        } else {
+            self.header_actions(&task, locale, theme, cx)
+        };
         let top = row()
             .gap(px(4.))
             .child(
@@ -18,12 +22,18 @@ impl TaskDetail {
             .gap(px(8.))
             .p(px(12.))
             .child(top)
+            .when(!self.target.is_native(), |header| header.child(self.execution_label(locale, theme)))
             .child(prompt)
             .children(task.error.clone().map(|error| tinted_note(error, theme.error, theme)))
     }
 
     fn header_actions(&mut self, task: &Task, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mut actions = row().gap(px(2.)).flex_shrink_0().child(self.details_popover(locale, theme, cx));
+        if task.state == "unknown" && task.recovery_id.is_some() {
+            let (model, id) = (self.model.clone(), task.id.clone());
+            actions = actions.child(kit::icon_button("recover", "RefreshCw", pick(locale, "Recuperar resultado", "Recover result"), theme)
+                .on_click(move |_, window, cx| parts::fire(&model, "taskRecover", json!({"id":id}), window, cx)));
+        }
         if model::is_active(task) {
             let (model, id) = (self.model.clone(), task.id.clone());
             actions = actions.child(

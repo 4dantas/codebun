@@ -12,7 +12,8 @@ use crate::design::theme::Theme;
 pub(super) enum Action {
     Insert(String),
     Open(String),
-    Manage,
+    ManageServers,
+    ManageSkills,
     Nothing,
 }
 
@@ -58,12 +59,26 @@ pub(super) fn entries(resources: &Value, locale: &str) -> Vec<Entry> {
     group("/instructions", pick(locale, "Regras e instruções", "Rules and instructions"), usize::MAX, &|item| {
         (field(item, "name"), "FileText", Action::Open(field(item, "path")))
     });
-    group("/mcp", pick(locale, "Servidores MCP", "MCP servers"), 20, &|item| (field(item, "name"), "Plug", Action::Nothing));
+    group("/mcp", pick(locale, "Servidores MCP", "MCP servers"), 20, &|server| {
+        let name = field(server, "name");
+        let action = if name != "import" && name.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '-' | '_')) {
+            Action::Insert(format!("/mcp {name}"))
+        } else {
+            Action::Insert("/mcp".into())
+        };
+        (name, "Plug", action)
+    });
     entries.push(Entry {
         group: Some(pick(locale, "Gerenciar", "Manage")),
-        label: pick(locale, "Gerenciar servidores MCP e Skills", "Manage MCP servers and Skills").to_owned(),
+        label: pick(locale, "Servidores MCP", "MCP servers").to_owned(),
         icon: "Server",
-        action: Action::Manage,
+        action: Action::ManageServers,
+    });
+    entries.push(Entry {
+        group: None,
+        label: "Skills".to_owned(),
+        icon: "Zap",
+        action: Action::ManageSkills,
     });
     entries
 }
@@ -92,7 +107,11 @@ impl Composer {
                         menu = menu.item(PopupMenuItem::label(heading));
                     }
                     let (composer, action) = (composer.clone(), entry.action.clone());
-                    menu.item(PopupMenuItem::new(entry.label.clone()).icon(icon(entry.icon, icon_size)).on_click(
+                    let item = PopupMenuItem::new(entry.label.clone()).icon(icon(entry.icon, icon_size));
+                    if action == Action::Nothing {
+                        return menu.item(item.disabled(true));
+                    }
+                    menu.item(item.on_click(
                         move |_, window, cx| {
                             let action = action.clone();
                             let _ = composer.update(cx, |_, cx| {
@@ -102,7 +121,8 @@ impl Composer {
                                         let document = DocumentRef { path, line: None, reveal: false };
                                         ScreenRequest::OpenDocument(document).emit(&this.model, cx);
                                     }
-                                    Action::Manage => crate::conversation::agent::navigate(&this.model, "plugins", cx),
+                                    Action::ManageServers => ScreenRequest::ManageServers.emit(&this.model, cx),
+                                    Action::ManageSkills => ScreenRequest::ManageSkills.emit(&this.model, cx),
                                     Action::Nothing => {}
                                 });
                             });
@@ -119,10 +139,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn server_entries_insert_the_connection_menu_command() {
+        let servers = entries(&json!({"mcp": [{"name":"agent-space"}, {"name":"import path"}]}), "pt");
+        assert_eq!(servers[0].action, Action::Insert("/mcp agent-space".into()));
+        assert_eq!(servers[1].action, Action::Insert("/mcp".into()));
+    }
+
+    #[test]
     fn each_group_has_one_heading_and_its_action() {
         let all = entries(&json!({"skills": [{"name": "a", "trigger": "$a"}, {"name": "b", "trigger": "$b"}],
             "instructions": [{"name": "AGENTS.md", "path": "/p/AGENTS.md"}]}), "en");
-        assert_eq!(all.iter().map(|e| e.group).collect::<Vec<_>>(), [Some("Skills"), None, Some("Rules and instructions"), Some("Manage")]);
+        assert_eq!(all.iter().map(|e| e.group).collect::<Vec<_>>(), [Some("Skills"), None, Some("Rules and instructions"), Some("Manage"), None]);
+        assert_eq!(all[4].action, Action::ManageSkills);
         assert_eq!(all[1].action, Action::Insert("$b".into()));
         assert_eq!(all[2].action, Action::Open("/p/AGENTS.md".into()));
     }

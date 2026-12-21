@@ -1,6 +1,7 @@
 import type { EventSink, NativeAgentState } from "../../domain/types";
 import { describeAcpTool, fileLocation } from "./tool-activity";
 import type { AcpSessionState } from "./acp-state";
+import { isToolTerminal } from "../../domain/tool-step";
 
 const subagentStates: Record<string, NativeAgentState> = {
   completed: "completed",
@@ -14,13 +15,27 @@ const subagentStates: Record<string, NativeAgentState> = {
 const subagentState = (status: unknown): NativeAgentState =>
   subagentStates[String(status)] || "running";
 
+const isUnreported = (field: unknown) =>
+  field == null || (typeof field === "object" && !Object.keys(field).length);
+
+function rememberToolCall(update: any, acpState: AcpSessionState) {
+  if (update.sessionUpdate === "tool_call") acpState.toolCalls.delete(update.toolCallId);
+  const reported = Object.fromEntries(Object.entries(update).filter(([, field]) => !isUnreported(field)));
+  const toolCall: Record<string, unknown> = { ...acpState.toolCalls.get(update.toolCallId), ...reported };
+  if (isToolTerminal(String(update.status)))
+    acpState.toolCalls.delete(update.toolCallId);
+  else acpState.toolCalls.set(update.toolCallId, toolCall);
+  return toolCall;
+}
+
 function toolEvent(update: any, acpState: AcpSessionState) {
   const location = update.locations?.[0];
+  const toolCall = rememberToolCall(update, acpState);
   return {
     type: "tool" as const,
     id: update.toolCallId,
-    ...(update.sessionUpdate === "tool_call" || update.title || update.kind
-      ? describeAcpTool(update, acpState.mcpServers.map((server) => server.name))
+    ...(update.sessionUpdate === "tool_call" || update.title || update.kind || update.rawInput
+      ? describeAcpTool(toolCall, acpState.mcpServers.map((server) => server.name))
       : { title: "", ...fileLocation(location?.path, location?.line) }),
     state: update.status || "running",
     detail:

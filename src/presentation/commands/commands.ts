@@ -1,13 +1,14 @@
-import { agentLabel } from "../../domain/agent-identity";
+import type { McpSessionState } from "../../domain/mcp-status";
+import { agentLabel, agentName } from "../../domain/agent-identity";
 import { parseBestOfN } from "../../application/best-of-n";
 import type { WorkspaceDiscovery } from "../../ports/workspace-discovery";
 import type { Coordinator } from "../../application/coordinator";
-import { errorMessage, isEngine, type EngineId } from "../../domain/types";
+import { errorMessage, isEngine, type EngineId, type Message } from "../../domain/types";
 import { t } from "../../i18n/core";
 import { openMcp, runNativeShortcut, showNativeCommands, showPlugins, showSkills, useSkillFile } from "./command-resources";
 import { configureAgent, configureEffort, configureMode, configureModel, configureUltracode } from "./command-settings";
 import { openConversation, selectWorkspace, showSessions } from "./command-workspaces";
-import type { DesktopSlashCommandName, SlashCommandName } from "./slash-commands";
+import { slashCommands, type DesktopSlashCommandName, type SlashCommandName } from "./slash-commands";
 
 export interface Choice {
   name: string;
@@ -33,11 +34,20 @@ export interface Modal {
   selectedValue?: string;
   choose?: (value: string) => void | Promise<void>;
 }
+export interface McpSelection {
+  state?: McpSessionState;
+  name: string;
+  origin: string;
+  status: string;
+  path?: string;
+}
+
 export interface CommandInterface {
   workspaceDiscovery: WorkspaceDiscovery;
+  mcpActions?: (server: McpSelection) => Promise<Modal>;
   modal: (modal: Modal) => void;
   selectTask: (taskId: string) => void;
-  open: (path: string, resume?: string) => Promise<void>;
+  open: (path: string, resume?: string, firstMessage?: string) => Promise<void>;
   quit: () => Promise<void>;
   login: (engine: EngineId) => Promise<void>;
   files: () => void;
@@ -80,7 +90,7 @@ const commandHandlers = {
   "/btw": null,
   "/login": loginToEngine,
   "/help": ({ interfaceActions }) =>
-    interfaceActions.modal({ title: t("cmd.helpTitle"), text: t("cmd.help") }),
+    interfaceActions.modal({ title: t("cmd.helpTitle"), text: helpText() }),
   "/quit": ({ interfaceActions }) => interfaceActions.quit(),
   "/usage": showUsage,
   "/goal": runGoalCommand,
@@ -107,6 +117,13 @@ const commandHandlers = {
   "/history": showHistory,
 } satisfies Record<Exclude<SlashCommandName, DesktopSlashCommandName>, CommandHandler>
   & Record<DesktopSlashCommandName, null>;
+
+function helpText(): string {
+  const commandLines = slashCommands(true).map(({ name, argumentHint, description }) =>
+    `${[name, argumentHint].filter(Boolean).join(" ")}  ${description}`,
+  );
+  return [...commandLines, "", t("cmd.help")].join("\n");
+}
 
 export async function command(
   core: Coordinator,
@@ -204,10 +221,35 @@ async function reconcileWork({ core, argumentText, interfaceActions }: CommandIn
     await core.acknowledgeReconciliation();
     return;
   }
+  const report = await core.reconcile();
   interfaceActions.modal({
     title: t("cmd.reconcileTitle"),
-    text: (await core.reconcile()) + "\n\n" + t("cmd.reconcileText"),
+    text: report === undefined ? t("cmd.nothingToReconcile") : `${report}\n\n${reconcileGuidance(core)}`,
   });
+}
+
+function reconcileGuidance(core: Coordinator): string {
+  return t(core.main.state === "unknown" ? "cmd.reconcileText" : "cmd.reconcileIdleText");
+}
+
+const roleLabels = {
+  user: "cmd.roleUser",
+  assistant: "cmd.roleAssistant",
+  system: "cmd.roleSystem",
+  tool: "tool.generic",
+  reasoning: "cmd.roleReasoning",
+  activity: "cmd.roleActivity",
+} as const;
+
+type TranscriptMessage = Pick<Message, "id" | "role" | "text" | "sender" | "engine">;
+
+function transcriptEntry(core: Coordinator, message: TranscriptMessage): string {
+  const isAgentSpeaking = message.role !== "user" && message.role !== "system";
+  const engine = message.sender?.engine ?? message.engine;
+  const speaker = isAgentSpeaking && engine ? core.engineName(engine) : undefined;
+  const sender = isAgentSpeaking && message.sender ? agentName(message.sender) : undefined;
+  const header = [t(roleLabels[message.role]), sender, speaker].filter(Boolean).join(" · ");
+  return `[${message.id}] ${header}\n${message.text}`;
 }
 
 function searchHistory({ core, argumentText, interfaceActions }: CommandInvocation) {
@@ -217,7 +259,7 @@ function searchHistory({ core, argumentText, interfaceActions }: CommandInvocati
     title: t("cmd.searchTitle", { query: argumentText }),
     text: rows.length
       ? rows
-          .map((message) => `[${message.id}] ${message.role} · ${message.actorId}\n${message.text}`)
+          .map((message) => transcriptEntry(core, message))
           .join("\n\n")
       : t("cmd.searchEmpty"),
   });
@@ -232,10 +274,7 @@ function showHistory({ core, argumentText, interfaceActions }: CommandInvocation
     title: t("cmd.historyTitle"),
     text: rows.length
       ? rows
-          .map(
-            (message) =>
-              `[${message.id}] ${message.role} · ${message.engine || "CodeBun"}\n${message.text}`,
-          )
+          .map((message) => transcriptEntry(core, message))
           .join("\n\n")
       : t("cmd.historyEmpty"),
   });

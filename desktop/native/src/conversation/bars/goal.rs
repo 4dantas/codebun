@@ -14,6 +14,48 @@ use super::text_of;
 use super::BarsView;
 use gpui_kit::prelude::FluentBuilder as _;
 
+fn current_step(goal: &Value) -> Option<&Value> {
+    let status = match text_of(&goal["status"]) {
+        "active" => "in_progress",
+        "blocked" => "blocked",
+        _ => return None,
+    };
+    items_of(&goal["steps"]).iter().find(|step| step["status"] == status)
+}
+
+fn compact_step(step: &Value, theme: &Theme, cx: &App) -> AnyElement {
+    let (icon, color) = if step["status"] == "blocked" {
+        ("TriangleAlert", theme.error)
+    } else {
+        ("CircleDashed", theme.accent)
+    };
+    let title = text_of(&step["title"]);
+    let line = row().gap(px(8.)).px(px(8.)).pb(px(6.)).text_color(theme.muted)
+        .child(kit::icon(icon, theme.icon.sm, color))
+        .child(div().min_w_0().truncate().child(title.to_owned()));
+    let key = SharedString::from(format!("goal-current-{}", text_of(&step["id"])));
+    crate::conversation::motion::reveal(line, key, cx)
+}
+
+fn budget_label(goal: &Value) -> Option<String> {
+    let budget = goal["budget"].as_object()?;
+    let fields = [
+        ("maxTurns", "turns", "↻"), ("maxAttempts", "attempts", "✓"),
+        ("maxTokens", "tokens", "tok"), ("maxCostUsd", "costUsd", "USD"),
+    ];
+    let mut lines: Vec<String> = fields.iter().filter_map(|(limit, used, label)| {
+        let maximum = budget.get(*limit)?;
+        let current = goal.get(*used).cloned().unwrap_or(json!(0));
+        Some(format!("{current} / {maximum} {label}"))
+    }).collect();
+    if let Some(minutes) = budget.get("maxMinutes") { lines.push(format!("≤ {minutes} min")); }
+    for check in items_of(&goal["checks"]) {
+        let mark = if check["passed"] == true { "✓" } else { "×" };
+        lines.push(format!("{mark} {}", text_of(&check["command"])));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 impl BarsView {
     pub(super) fn goal(&self, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
@@ -21,8 +63,16 @@ impl BarsView {
         let complete = goal["status"] == "complete";
         let open = !self.folded.contains("goal");
         let mut card_view = card(&theme).child(self.goal_header(open, cx));
+        if !open && let Some(step) = current_step(goal) {
+            card_view = card_view.child(compact_step(step, &theme, cx));
+        }
         for step in items_of(&goal["steps"]).iter().filter(|_| open) {
             card_view = self.goal_step(card_view, step, cx);
+        }
+        if let Some(reason) = goal["pauseReason"].as_str().filter(|_| goal["status"] == "paused") {
+            card_view = card_view.child(footer().px(px(8.)).pb(px(8.)).child(
+                div().flex_1().min_w_0().text_color(theme.muted).child(reason.to_owned()),
+            ));
         }
         if complete || goal["status"] == "blocked" {
             card_view = card_view.child(
@@ -62,12 +112,19 @@ impl BarsView {
                     .child(text_of(&goal["objective"]).to_owned()),
             );
         if !active {
-            let (key, color) = match text_of(&goal["status"]) {
-                "blocked" => ("goal.blocked", theme.error),
-                "paused" => ("goal.paused", theme.warning),
-                _ => ("goal.complete", theme.success),
+            let status = match text_of(&goal["status"]) {
+                "blocked" => Some(("goal.blocked", theme.error)),
+                "paused" => Some(("goal.paused", theme.warning)),
+                "complete" => Some(("goal.complete", theme.success)),
+                _ => None,
             };
-            title = title.child(div().text_color(color).child(self.label(key)));
+            if let Some((key, color)) = status {
+                title = title.child(div().text_color(color).child(self.label(key)));
+            }
+        }
+        if let Some(limits) = budget_label(goal) {
+            title = title.child(div().id("goal-limits").flex().tooltip(tooltip(limits))
+                .child(kit::icon("Gauge", theme.icon.sm, theme.muted)));
         }
         title = self.goal_progress(title, &theme);
         if !items_of(&goal["steps"]).is_empty() {
@@ -100,7 +157,7 @@ impl BarsView {
                 div()
                     .w(px(64.))
                     .h(px(6.))
-                    .rounded_full()
+                    .rounded(theme.radius_pill)
                     .overflow_hidden()
                     .bg(theme.raised)
                     .child(div().h_full().w(relative(done as f32 / steps.len() as f32)).bg(bar_color)),
@@ -166,7 +223,10 @@ impl BarsView {
                 .min_h(theme.control.xs)
                 .px(px(8.))
                 .gap(px(8.))
-                .child(kit::icon(mark, theme.icon.sm, color))
+                .child(crate::conversation::motion::reveal(
+                    div().child(kit::icon(mark, theme.icon.sm, color)),
+                    SharedString::from(format!("goal-mark-{mark}")), cx,
+                ))
                 .child(
                     div()
                         .truncate()
@@ -181,5 +241,23 @@ impl BarsView {
             return card_view.child(div().px(theme.icon.sm + px(16.)).text_color(subtle).child(note.to_owned()));
         }
         card_view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{current_step, json};
+
+    #[test]
+    fn folded_goal_tracks_the_current_state_without_stale_work() {
+        let mut goal = json!({"status":"active","steps":[
+            {"title":"Read","status":"done"}, {"title":"Check","status":"in_progress"},
+            {"title":"Release","status":"blocked"}
+        ]});
+        assert_eq!(current_step(&goal).unwrap()["title"], "Check");
+        goal["status"] = json!("blocked");
+        assert_eq!(current_step(&goal).unwrap()["title"], "Release");
+        goal["status"] = json!("complete");
+        assert_eq!(current_step(&goal), None);
     }
 }

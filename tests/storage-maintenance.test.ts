@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Store } from "../src/adapters/storage/store";
@@ -116,6 +116,69 @@ test("the host service waits for idle, converts legacy databases in its worker a
   } finally {
     await service.stop();
     store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("WAL connections do not wait for the disk on each write", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codebun-synchronous-"));
+  const store = new Store(join(directory, "db"));
+  try {
+    expect(store.db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+    expect(store.db.query("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("expired attachments stay while a message, draft or queue of an existing session cites them", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codebun-attachments-"));
+  const clipboard = join(directory, "clipboard");
+  const stale = new Date(Date.now() - 8 * 86400000);
+  const names = ["sent.png", 'draft "quoted".png', "queued.png", "orphan.png", "deleted.png"];
+  const store = new Store(join(directory, "db"));
+  try {
+    await mkdir(clipboard, { recursive: true });
+    for (const name of names) {
+      await writeFile(join(clipboard, name), "bytes");
+      await utimes(join(clipboard, name), stale, stale);
+    }
+    const cited = (name: string) => JSON.stringify([{ kind: "file", path: join(clipboard, name) }]);
+    store.db.query("INSERT INTO conversations VALUES(?,?,?)").run("kept", "workspace", "{}");
+    store.addMessage("kept", "principal:0", "user", `look\n\n- ${JSON.stringify(join(clipboard, "sent.png"))}`);
+    store.setPreference("attachments:kept", cited('draft "quoted".png'));
+    store.setPreference("queue:kept", JSON.stringify([{ text: cited("queued.png") }]));
+    store.setPreference("attachments:gone", cited("deleted.png"));
+    await cleanStateFiles(directory, Date.now(), store.attachmentCitations());
+    expect((await readdir(clipboard)).sort()).toEqual(['draft "quoted".png', "queued.png", "sent.png"]);
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an expired attachment is kept only by a citation of its own full path", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "codebun-attachments-"));
+  const clipboard = join(directory, "clipboard");
+  const stale = new Date(Date.now() - 8 * 86400000);
+  const names = ["report.png", "copied.png", "older.png", "other.png", "listed.png", "ended.png", "linked.png"];
+  try {
+    await mkdir(clipboard, { recursive: true });
+    for (const name of names) {
+      await writeFile(join(clipboard, name), "bytes");
+      await utimes(join(clipboard, name), stale, stale);
+    }
+    await cleanStateFiles(directory, Date.now(), [
+      `backup at ${join(clipboard, "report.png")}.bak`,
+      `/backup${join(clipboard, "copied.png")} and ${join(clipboard, "older.png")}~`,
+      `file://${join(clipboard, "linked.png")}`,
+      "see /another/project/clipboard/other.png",
+      JSON.stringify([{ text: `- ${join(clipboard, "listed.png")}\n- next` }]),
+      `look at ${join(clipboard, "ended.png")}.`,
+    ]);
+    expect((await readdir(clipboard)).sort()).toEqual(["ended.png", "linked.png", "listed.png"]);
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });

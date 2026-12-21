@@ -59,11 +59,12 @@ test("the desktop catalog includes all locales and takes agent hints from its ca
     en: "claude|codex",
     es: "claude|codex",
     fr: "claude|codex",
+    de: "claude|codex",
   });
   expect(commands.find((command) => command.name === "/skills")).toEqual({
     name: "/skills",
-    description: { pt: "Buscar uma skill para usar no chat", en: "Search for a skill to use in the chat", es: "Buscar una habilidad para usar en el chat", fr: "Rechercher une compétence à utiliser dans le chat" },
-    argumentHint: { pt: "busca", en: "search", es: "buscar", fr: "recherche" },
+    description: { pt: "Buscar uma skill para usar no chat", en: "Search for a skill to use in the chat", es: "Buscar una habilidad para usar en el chat", fr: "Rechercher une compétence à utiliser dans le chat", de: "Skill für den Chat suchen" },
+    argumentHint: { pt: "busca", en: "search", es: "buscar", fr: "recherche", de: "Suche" },
     opensMenu: false,
     showInPalette: true,
   });

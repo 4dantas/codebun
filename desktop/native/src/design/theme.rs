@@ -54,7 +54,6 @@ pub struct AppearancePreferences {
     pub code_size: Option<f32>,
     pub style: Style,
     pub reduce_motion: bool,
-    pub show_reasoning: bool,
     pub shows_prompt_suggestions: bool,
 }
 
@@ -68,7 +67,7 @@ pub enum Style {
 
 impl Default for AppearancePreferences {
     fn default() -> Self {
-        Self { sans: None, mono: None, ui_scale: 1., code_size: None, style: Style::Default, reduce_motion: false, show_reasoning: false, shows_prompt_suggestions: true }
+        Self { sans: None, mono: None, ui_scale: 1., code_size: None, style: Style::Default, reduce_motion: false, shows_prompt_suggestions: true }
     }
 }
 
@@ -77,7 +76,7 @@ impl Theme {
         match style {
             Style::Default => {}
             Style::Brutal => {
-                (self.radius_sm, self.radius_md, self.radius, self.radius_xl) = (px(2.), px(2.), px(2.), px(2.));
+                (self.radius_sm, self.radius_md, self.radius, self.radius_xl, self.radius_pill) = (px(2.), px(2.), px(2.), px(2.), px(2.));
                 self.line = self.line_strong;
                 self.line_subtle = self.line_strong;
             }
@@ -93,6 +92,10 @@ impl Theme {
                 self.line_subtle = edge.opacity(alpha);
             }
         }
+    }
+
+    pub fn scale_with_text(&self, length: Pixels) -> Pixels {
+        length * (self.font_size / DESIGN_FONT_SIZE)
     }
 
     fn with_appearance(mut self, appearance: &AppearancePreferences) -> Self {
@@ -239,6 +242,7 @@ pub struct Theme {
     pub radius_md: Pixels,
     pub radius: Pixels,
     pub radius_xl: Pixels,
+    pub radius_pill: Pixels,
     pub read_width: Pixels,
     pub title_bar_height: Pixels,
     pub status_bar_height: Pixels,
@@ -261,6 +265,7 @@ pub struct ControlHeights {
     pub lg: Pixels,
 }
 
+const DESIGN_FONT_SIZE: Pixels = px(13.);
 const READING_COLUMN_FRACTION: f32 = 0.65;
 const MAX_READING_COLUMN_WIDTH: Pixels = px(880.);
 const MAX_RGB_CHANNEL: f32 = 255.;
@@ -290,35 +295,35 @@ impl Default for Theme {
             shows_prompt_suggestions: true,
             syntax: HashMap::new(),
             terminal: HashMap::new(),
-            app: color(0x0b0f14),
-            surface: color(0x161c24),
-            raised: color(0x1c232d),
-            overlay: color(0x222a35),
-            hover: color(0x28313d),
-            active: color(0x303a47),
-            fg: color(0xf2f5f0),
-            muted: color(0x9aa4ae),
-            subtle: color(0x88929c),
-            disabled: color(0x5a6470),
-            line_subtle: color(0x1f2630),
-            line: color(0x2a323d),
-            line_strong: color(0x3e4856),
-            accent: color(0xe4e8ee),
+            app: color(0x08090a),
+            surface: color(0x101114),
+            raised: color(0x17181b),
+            overlay: color(0x1b1c20),
+            hover: color(0x212327),
+            active: color(0x2a2c31),
+            fg: color(0xf5f3ee),
+            muted: color(0xa5a7ab),
+            subtle: color(0x8b8d92),
+            disabled: color(0x5c5e63),
+            line_subtle: color(0x1a1b1e),
+            line: color(0x26282c),
+            line_strong: color(0x3b3d43),
+            accent: color(0xece9e2),
             accent_hover: color(0xffffff),
-            on_accent: color(0x0b0f14),
-            chrome: color(0x222832),
-            chrome_line: color(0x697787),
-            teal: color(0xa7b1be),
+            on_accent: color(0x08090a),
+            chrome: color(0x1d1f23),
+            chrome_line: color(0x6f7279),
+            teal: color(0xb1b3b7),
             error: color(0xff7a85),
             success: color(0x8fd694),
-            warning: color(0xff9248),
+            warning: color(0xffb627),
             info: color(0x7db8f7),
-            reasoning: color(0xa7b1be),
-            scrim: Hsla::from(Rgba { r: 4. / MAX_RGB_CHANNEL, g: 6. / MAX_RGB_CHANNEL, b: 9. / MAX_RGB_CHANNEL, a: 0.66 }),
+            reasoning: color(0xb1b3b7),
+            scrim: Hsla::from(Rgba { r: 0., g: 0., b: 0., a: 0.7 }),
             sans: "DM Sans Variable".into(),
             emoji_fallbacks: None,
             mono: "DM Mono".into(),
-            font_size: px(13.),
+            font_size: DESIGN_FONT_SIZE,
             text_xs: text_step(11., 16.),
             text_sm: text_step(12., 16.),
             text_base: text_step(13., 20.),
@@ -332,6 +337,7 @@ impl Default for Theme {
             radius_md: px(6.),
             radius: px(8.),
             radius_xl: px(12.),
+            radius_pill: px(9999.),
             read_width: px(720.),
             title_bar_height: px(36.),
             status_bar_height: px(24.),
@@ -556,10 +562,17 @@ mod tests {
     }
 
     #[test]
+    fn lengths_scale_with_the_chosen_text_size() {
+        let larger = super::AppearancePreferences { ui_scale: 18. / 13., ..Default::default() };
+        assert_eq!(Theme::default().scale_with_text(px(520.)), px(520.));
+        assert_eq!(Theme::default().with_appearance(&larger).scale_with_text(px(520.)), px(720.));
+    }
+
+    #[test]
     fn styles_change_tokens_and_flags_follow_the_choices() {
         let choose = |style, reduce_motion| super::AppearancePreferences { style, reduce_motion, ..Default::default() };
         let brutal = Theme::default().with_appearance(&choose(super::Style::Brutal, true));
-        assert_eq!((brutal.radius, brutal.line, brutal.reduce_motion), (px(2.), brutal.line_strong, true));
+        assert_eq!((brutal.radius, brutal.radius_pill, brutal.line, brutal.reduce_motion), (px(2.), px(2.), brutal.line_strong, true));
         let glass = Theme::default().with_appearance(&choose(super::Style::Glass, false));
         assert_eq!((glass.radius, glass.surface.a, glass.line.a), (px(10.), 0.88, 0.08));
         assert_eq!(Theme::default().with_appearance(&Default::default()).line, Theme::default().line);

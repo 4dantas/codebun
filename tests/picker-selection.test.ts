@@ -60,6 +60,7 @@ async function setup() {
     claude: new PickerAdapter("claude"),
     antigravity: new PickerAdapter("antigravity"),
     cursor: new PickerAdapter("cursor"),
+    opencode: new PickerAdapter("opencode"),
   };
   const core = createCoordinator(
     new Store(join(sandbox.directory, "state/db")),

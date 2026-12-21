@@ -2,6 +2,7 @@ pub(crate) mod symbols;
 pub(crate) mod assets;
 pub(crate) mod glyph;
 pub(crate) mod icon_pack;
+pub(crate) mod inline_image;
 pub mod agents;
 pub(crate) mod raster;
 pub(crate) mod mermaid;

@@ -1,3 +1,5 @@
+import { machineWorkspace } from "../sessions/machine-workspace";
+import { MACHINE_WORKSPACE_ID, MACHINE_WORKSPACE_SOURCE } from "../../../../src/domain/workspace-scope";
 import type { CatalogueRefresh } from "../../../../src/application/models";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
 import type { RtkStatus } from "../../../../src/domain/rtk";
@@ -13,6 +15,7 @@ import * as insights from "../services/insights";
 import { memoryHandlers } from "../services/memory";
 import { modelProfileHandlers } from "../sessions/models";
 import type { RemoteDispatchContext } from "../commands/remote-dispatch";
+import { projectsInSpace } from "../sessions/host-projects";
 import { searchSessions } from "../workspace/search";
 import type { SessionProjectionContext } from "../sessions/session-projection";
 import type { SessionSupervisionContext } from "../sessions/session-supervision";
@@ -41,9 +44,11 @@ export interface HostContextPorts {
   snapshot: HostCommandsContext<Coordinator>["snapshot"];
   primeSnapshot: HostCommandsContext<Coordinator>["primeSnapshot"];
   transcript: HostCommandsContext<Coordinator>["transcript"];
+  loadEarlierMessages: HostCommandsContext<Coordinator>["loadEarlierMessages"];
   sessionsDelta: HostCommandsContext<Coordinator>["sessionsDelta"];
   runCommand: HostCommandsContext<Coordinator>["runCommand"];
   runSlashCommand: HostCommandsContext<Coordinator>["slash"];
+  startSession: HostWindowContext<Coordinator>["startSession"];
   submitUserMessage: HostCommandsContext<Coordinator>["submitUserMessage"];
   toast: HostCommandsContext<Coordinator>["toast"];
   configure: HostCommandsContext<Coordinator>["configure"];
@@ -53,6 +58,7 @@ export interface HostContextPorts {
   engineBusy: HostCommandsContext<Coordinator>["engineBusy"];
   startPeriodicUpdateCheck: HostCommandsContext<Coordinator>["startPeriodicUpdateCheck"];
   login: HostCommandsContext<Coordinator>["login"];
+  isLoggingIn: HostCommandsContext<Coordinator>["isLoggingIn"];
   project: HostCommandsContext<Coordinator>["project"];
   setLocale: HostCommandsContext<Coordinator>["setLocale"];
   activeRootPath: HostCommandsContext<Coordinator>["activeRootPath"];
@@ -91,6 +97,7 @@ export function createCommandsContext(
   wakeMemory: () => void,
 ): HostCommandsContext<Coordinator> {
   return {
+    spaces: sessionState.spaces,
     liveSessions: () => sessionState.ownership.liveSessions(),
     localCommands: {
       ...modelProfileHandlers(() => host.core.store),
@@ -105,7 +112,7 @@ export function createCommandsContext(
       searchSessions: ({ query, offset }) =>
         searchSessions(
           host.core.store,
-          host.core.conversation.workspace.id,
+          [MACHINE_WORKSPACE_ID, ...projectsInSpace(host.core, sessionState.spaces)],
           query,
           offset,
         ),
@@ -172,9 +179,6 @@ export function createCommandsContext(
     setEditorSnapshot(snapshot) {
       sessionState.editorSnapshot = snapshot;
     },
-    get unretainedDrafts() {
-      return sessionState.unretainedDrafts;
-    },
     get hasAskedForUpdates() {
       return sessionState.hasAskedForUpdates;
     },
@@ -194,6 +198,7 @@ export function createCommandsContext(
     snapshot: host.snapshot,
     primeSnapshot: host.primeSnapshot,
     transcript: host.transcript,
+    loadEarlierMessages: host.loadEarlierMessages,
     sessionsDelta: host.sessionsDelta,
     runCommand: host.runCommand,
     slash: host.runSlashCommand,
@@ -224,6 +229,7 @@ export function createCommandsContext(
       return sessionState.isInstallationStateRequested;
     },
     login: host.login,
+    isLoggingIn: host.isLoggingIn,
     project: host.project,
     get locale() {
       return sessionState.locale;
@@ -269,7 +275,9 @@ export function createSessionSupervisionContext(
       readingStore((store) => store.importWorkspaceFile(workspaceId, declaredFolders)),
   };
   return {
+    spaces: sessionState.spaces,
     loadWorkspace(path, options) {
+      if (path === MACHINE_WORKSPACE_SOURCE) return Promise.resolve(machineWorkspace(host.options.statePath));
       return loadWorkspace(path, {
         ...options,
         savedFolders,
@@ -370,9 +378,6 @@ export function createSessionSupervisionContext(
     set isWelcomeScreen(isWelcome) {
       host.isWelcomeScreen = isWelcome;
     },
-    get unretainedDrafts() {
-      return sessionState.unretainedDrafts;
-    },
     get features() {
       return host.features;
     },
@@ -437,6 +442,7 @@ export function createSessionProjectionContext(
   host: HostContextPorts,
 ): SessionProjectionContext<Coordinator> {
   return {
+    spaces: sessionState.spaces,
     snapshot: host.snapshot,
     delta: host.snapshotDelta,
     transcript: host.transcript,
@@ -595,6 +601,11 @@ export function createHostWindowContext(
   host: HostContextPorts,
 ): HostWindowContext<Coordinator> {
   return {
+    liveSessions: () => sessionState.ownership.liveSessions(),
+    spaces: sessionState.spaces,
+    get isPageListening() {
+      return sessionState.isPageListening;
+    },
     get plugins() {
       return host.plugins;
     },
@@ -669,6 +680,7 @@ export function createHostWindowContext(
       return sessionState.btw;
     },
     closeRequest: host.closeRequest,
+    startSession: host.startSession,
     login: host.login,
     open: host.open,
     get catalogues() {

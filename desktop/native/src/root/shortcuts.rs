@@ -13,6 +13,7 @@ pub(super) struct ShortcutContext {
     pub(super) workbench: bool,
     pub(super) dialog: bool,
     pub(super) whiteboard: bool,
+    pub(super) files: bool,
     pub(super) chat: bool,
     pub(super) session_row_focused: bool,
 }
@@ -31,6 +32,7 @@ pub(super) enum Shortcut {
     Agent,
     Inspector,
     WorkspaceMenu,
+    Space(usize),
     Zoom(ZoomStep),
     Session(SessionStep),
     RenameSession,
@@ -63,7 +65,8 @@ pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: Short
     let is_command_chord = has_command_modifier && !modifiers.shift && !modifiers.alt;
     let is_terminal_toggle = has_command_modifier && is_terminal_toggle_key(key);
     if has_command_modifier && !modifiers.alt && !shortcut_context.whiteboard {
-        if let Some(step) = zoom_step(key) {
+        let is_files_forward = shortcut_context.files && (key == "_" || key == "-" && modifiers.shift);
+        if let Some(step) = zoom_step(key).filter(|_| !is_files_forward) {
             return Some(Shortcut::Zoom(step));
         }
     }
@@ -86,6 +89,10 @@ pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: Short
     }
     if !shortcut_context.workbench {
         return None;
+    }
+    if has_command_modifier && modifiers.alt && !modifiers.shift
+        && let Ok(number @ 0..=9) = key.parse::<usize>() {
+        return Some(Shortcut::Space(number));
     }
     if shortcut_context.chat {
         if let Some(step) = session_step(key, modifiers) {

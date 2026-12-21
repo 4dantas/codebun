@@ -327,7 +327,9 @@ fn comparisons_group_by_task_group_and_offer_a_choice_until_one_wins() {
         result: Some("Done.\n- `bun test` → 3 pass".into()),
         change_set: Some(super::ChangeSet {
             status: status.into(),
-            patch: Some("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".into()),
+            files_changed: Some(1),
+            lines_added: Some(1),
+            lines_removed: Some(1),
             ..Default::default()
         }),
         ..Task::default()
@@ -349,4 +351,30 @@ fn usage_numbers_follow_the_webview_locale_and_units() {
     assert_eq!([compact_through_millions(54_330, "en"), compact_through_millions(48_200, "pt"), compact_through_millions(999, "en")], ["54.3K", "48,2 mil", "999"]);
     assert_eq!([usd_without_grouping(0.94, "en"), usd_without_grouping(1.5, "pt")], ["$0.94", "US$ 1,50"]);
     assert_eq!([bytes(512, "en"), bytes(1_500_000, "pt")], ["512 byte", "1,5 MB"]);
+}
+
+#[test]
+fn a_finished_task_keeps_its_run_time_after_later_updates() {
+    let finished = Task {
+        state: "completed".into(),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        started_at: Some("2026-01-01T00:00:01.000Z".into()),
+        completed_at: Some("2026-01-01T00:00:03.000Z".into()),
+        updated_at: "2026-01-01T00:05:00.000Z".into(),
+        ..task("chosen", "principal")
+    };
+    assert_eq!(task_agent(&finished, None, None).took, Some(2000));
+}
+
+#[test]
+fn a_live_task_counts_from_its_start_like_a_finished_one() {
+    let started = Task {
+        state: "running".into(),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        started_at: Some("2026-01-01T00:05:00.000Z".into()),
+        ..task("t1", "principal")
+    };
+    assert_eq!(task_agent(&started, None, None).since, millis("2026-01-01T00:05:00.000Z"));
+    let legacy = Task { started_at: None, ..started };
+    assert_eq!(task_agent(&legacy, None, None).since, millis("2026-01-01T00:00:00.000Z"));
 }

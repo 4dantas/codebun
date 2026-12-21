@@ -1,0 +1,131 @@
+@layer components {
+  .remote-operation {
+    min-width: 0;
+    padding-inline: calc(3 * var(--spacing));
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+  }
+
+  .remote-operation summary {
+    cursor: pointer;
+    line-height: var(--touch-target);
+    color: var(--color-accent);
+  }
+
+  .remote-operation[open] .when-closed,
+  .remote-operation:not([open]) .when-open {
+    display: none;
+  }
+
+  .remote-operation dl {
+    display: grid;
+    gap: calc(2 * var(--spacing));
+    overflow-wrap: anywhere;
+    padding-bottom: calc(3 * var(--spacing));
+  }
+
+  .remote-step-state {
+    color: var(--color-muted);
+  }
+
+  .remote-step-state[data-state="in_progress"] { color: var(--color-accent); }
+  .remote-step-state[data-state="done"] { color: var(--color-success); }
+  .remote-step-state[data-state="blocked"] { color: var(--color-error); }
+
+  .remote-work {
+    container: work / inline-size;
+  }
+
+  .remote-compact-counts {
+    display: none;
+  }
+
+  @container work (max-width: 32rem) {
+    .remote-work-summary .remote-counts,
+    .remote-work-summary .text-muted {
+      display: none;
+    }
+    .remote-compact-counts {
+      display: flex;
+      flex-wrap: wrap;
+      column-gap: calc(2 * var(--spacing));
+      font-size: var(--text-sm);
+    }
+  }
+
+  .remote-work-summary {
+    display: grid;
+    min-width: 0;
+    flex: 1;
+    align-content: center;
+    min-height: var(--touch-target);
+    text-align: start;
+    cursor: pointer;
+    color: var(--color-fg);
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: calc(2 * var(--spacing));
+  }
+
+  .remote-work-summary > span {
+    grid-column: 1;
+  }
+
+  .remote-work-summary::after {
+    content: "";
+    grid-area: 1 / 2 / 3;
+    align-self: center;
+    width: calc(1.5 * var(--spacing));
+    height: calc(1.5 * var(--spacing));
+    border: solid currentColor;
+    border-width: 0 var(--border-width) var(--border-width) 0;
+    transform: rotate(45deg);
+  }
+
+  .remote-work-summary[aria-expanded="true"]::after {
+    transform: rotate(225deg);
+  }
+
+  .remote-work-list {
+    overflow: auto;
+    max-height: min(14rem, 28dvh);
+    padding-inline: calc(3 * var(--spacing));
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+    background: var(--color-surface);
+    border-radius: var(--radius-lg);
+  }
+
+  .remote-work-line {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: calc(2 * var(--spacing));
+    padding-block: calc(2 * var(--spacing));
+  }
+
+  .remote-work-line span:not(.text-error) {
+    flex: 1;
+    color: var(--color-muted);
+  }
+
+  .remote-delivery summary {
+    cursor: pointer;
+    min-height: var(--touch-target);
+    line-height: var(--touch-target);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .remote-client .remote-reveal {
+    animation: remote-status-reveal 160ms ease-out;
+  }
+
+  .remote-client .remote-work-summary::after {
+    transition: transform 160ms ease-out;
+  }
+}
+
+@keyframes remote-status-reveal {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}

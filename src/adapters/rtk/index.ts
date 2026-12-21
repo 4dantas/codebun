@@ -1,17 +1,18 @@
 import type { RtkStatus, RtkSavingsReport, RtkDay, RtkSavings } from "../../domain/rtk";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { Database } from "bun:sqlite";
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { t } from "../../i18n/core";
 import type { ManagedTool } from "../../ports/managed-tool";
 import type { Preferences } from "../../ports/persistence";
-import { engines, type EngineId, type SessionOptions } from "../../domain/types";
+import { engines, providerEngine, type EngineId, type SessionOptions } from "../../domain/types";
 import { agentManifest, resolveEngineHome } from "../engines/manifest";
 import { run } from "../process/process";
 import { executableFingerprint } from "../engines/executable-fingerprint";
 import { stateDirectory } from "../storage/store";
+import { rtkDetectors } from "./engine-configuration";
 import {
   installRtkExecutable,
   probeRtkVersion,
@@ -66,9 +67,6 @@ function installationFailure(error: unknown, abort: AbortSignal, deadline: Abort
   return { code: "network", detail: error instanceof Error ? error.message : String(error) };
 }
 
-const readTextOrEmpty = (path: string) =>
-  readFile(path, "utf8").catch(() => "");
-
 export function filteredByDay(path: string, cwd?: string) {
   try {
     const db = new Database(path, { readonly: true });
@@ -92,49 +90,6 @@ export function filteredByDay(path: string, cwd?: string) {
     return undefined;
   }
 }
-
-async function hasRtkHook(
-  settingsPath: string,
-  hooksIn: (settings: any) => any[],
-) {
-  try {
-    const settings = JSON.parse((await readTextOrEmpty(settingsPath)) || "{}");
-    return hooksIn(settings).some((hook: any) =>
-      /\brtk\b/.test(hook.command || ""),
-    );
-  } catch {
-    return false;
-  }
-}
-
-const rtkDetectors: Record<
-  EngineId,
-  (engineHome: string, cwd: string) => Promise<boolean>
-> = {
-  claude: (engineHome) =>
-    hasRtkHook(join(engineHome, "settings.json"), (settings) =>
-      (settings.hooks?.PreToolUse || []).flatMap(
-        (matcher: any) => matcher.hooks || [],
-      ),
-    ),
-  codex: async (engineHome) =>
-    /\bRTK\.md\b/.test(await readTextOrEmpty(join(engineHome, "AGENTS.md"))),
-  cursor: (engineHome) =>
-    hasRtkHook(
-      join(engineHome, "hooks.json"),
-      (settings) => settings.hooks?.preToolUse || [],
-    ),
-  antigravity: async (engineHome, cwd) => {
-    const found = await Promise.all(
-      [
-        join(cwd, ".agents/rules/antigravity-rtk-rules.md"),
-        join(cwd, ".agents/plugins/rtk/hooks.json"),
-        join(engineHome, "config/plugins/rtk/hooks.json"),
-      ].map(readTextOrEmpty),
-    );
-    return found.some(Boolean);
-  },
-};
 
 function reportedDays(
   daily: unknown,
@@ -283,7 +238,7 @@ export class Rtk implements ManagedTool<RtkStatus> {
   }
 
   async configured(engine: EngineId, cwd: string): Promise<boolean> {
-    return rtkDetectors[engine]?.(
+    return rtkDetectors[providerEngine(engine)]?.(
       resolveEngineHome(engine, this.options.home),
       cwd,
     ) ?? false;
@@ -378,7 +333,7 @@ export class Rtk implements ManagedTool<RtkStatus> {
       if (!found) return;
       if (found.source === "managed") options.rtkDirectory = dirname(found.executable);
       if (!(await this.configured(engine, options.cwd))) {
-        if (engine === "claude") options.rtk = found.executable;
+        if (providerEngine(engine) === "claude") options.rtk = found.executable;
         else options.instructions += "\n\n" + prefixCommandsInstruction;
       }
       options.instructions += "\n\n" + filteringHabitsInstruction;
@@ -389,7 +344,9 @@ export class Rtk implements ManagedTool<RtkStatus> {
     const found = await this.detect();
     if (!found) throw new Error(t("rtk.notInstalled"));
     if (found.source === "managed") throw new Error(t("rtk.configureRequiresPath"));
-    return [found.executable, "init", ...agentManifest(engine).rtkInitArgs];
+    const args = agentManifest(engine).rtkInitArgs;
+    if (!args.length) throw new Error(t("rtk.sessionOnly"));
+    return [found.executable, "init", ...args];
   }
 }
 

@@ -1,4 +1,5 @@
 import { SQLiteError } from "bun:sqlite";
+import { fileErrorCode } from "../../../../src/adapters/workspace/file-errors";
 import { errorMessage } from "../../../../src/domain/types";
 import { coreLocale } from "../../../../src/i18n/core";
 import {
@@ -45,7 +46,7 @@ export function nativeLink(
         send({ id, result: (await handler(input)) ?? null });
       } catch (error) {
         report(String(command), error);
-        send({ id, error: nativeRequestError(command, error) });
+        send({ id, error: nativeRequestError(command, error), errorCode: typeof command === "string" && isDocumentCommand(command) ? fileErrorCode(error) : undefined });
       }
     },
   };
@@ -78,6 +79,15 @@ const requestFailure = {
     busy: "El almacenamiento está ocupado. Inténtalo de nuevo.",
     full: "El almacenamiento está lleno. Libera algo de espacio e intenta de nuevo.",
     readonly: "El almacenamiento es de solo lectura. Compruebe los permisos e intente de nuevo.",
+  },
+  de: {
+    submit: "Nachricht konnte nicht gesendet werden.",
+    sessionNew: "Sitzung konnte nicht erstellt werden.",
+    extensionInstall: "Erweiterung konnte nicht installiert werden.",
+    fallback: "Vorgang konnte nicht abgeschlossen werden.",
+    busy: "Der Speicher ist belegt. Versuche es erneut.",
+    full: "Der Speicher ist voll. Gib Speicherplatz frei und versuche es erneut.",
+    readonly: "Der Speicher ist schreibgeschützt. Prüfe die Berechtigungen und versuche es erneut.",
   },
   fr: {
     submit: "Impossible d'envoyer le message.",

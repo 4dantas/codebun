@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::Escape;
 
 use super::*;
+use crate::screens::files::rename::RenameSymbol;
 use crate::screens::files::model::type_ahead;
 
 const TYPE_AHEAD_PAUSE: Duration = Duration::from_millis(600);
@@ -22,7 +23,7 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
-        if self.run_navigation_key(event, &rows, index, row.as_ref(), window, cx) {
+        if self.run_navigation_key(event, &rows, index, row.as_ref(), cx) {
             cx.stop_propagation();
         }
     }
@@ -43,7 +44,6 @@ impl Explorer {
         rows: &[Row],
         index: Option<usize>,
         row: Option<&Row>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
@@ -81,7 +81,7 @@ impl Explorer {
                 self.selection.clear();
                 cx.notify();
             }
-            _ if row.is_some_and(|row| self.run_row_shortcut(key, row, window, cx)) => {}
+            _ if row.is_some_and(|row| self.run_row_shortcut(key, row, cx)) => {}
             _ => {
                 let Some(typed) = event.keystroke.key_char.clone().filter(|typed| !control && typed.chars().count() == 1) else {
                     return false;
@@ -94,9 +94,9 @@ impl Explorer {
         true
     }
 
-    fn run_row_shortcut(&mut self, key: &str, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn run_row_shortcut(&mut self, key: &str, row: &Row, cx: &mut Context<Self>) -> bool {
         match key {
-            "enter" => self.activate(row, cx),
+            "enter" => self.activate(row, true, cx),
             "space" => self.select(row, false, true, cx),
             "delete" => {
                 let paths = self.selection_or_row(Some(row));
@@ -104,7 +104,6 @@ impl Explorer {
                     cx.emit(ExplorerEvent::Trash(paths));
                 }
             }
-            "f2" => self.start_rename(row, window, cx),
             _ => return false,
         }
         true
@@ -135,6 +134,14 @@ impl Explorer {
         };
         self.type_ahead_buffer = (prefix.clone(), now);
         type_ahead(rows, index, &prefix)
+    }
+
+    pub(super) fn rename_under_cursor(&mut self, _: &RenameSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        let under_cursor = self.cursor.as_ref().and_then(|cursor| self.row_list().into_iter().find(|row| row.path == *cursor));
+        match under_cursor {
+            Some(row) if self.focus.is_focused(window) && !self.busy => self.start_rename(&row, window, cx),
+            _ => cx.propagate(),
+        }
     }
 
     pub(super) fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {

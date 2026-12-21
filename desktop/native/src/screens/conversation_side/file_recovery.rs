@@ -14,15 +14,14 @@ impl ChatSide {
         let locale = self.model.read(cx).store.locale();
         let title = pick(locale, "Não foi possível abrir o link", "Could not open the file link");
         let label = pick(locale, "Localizar arquivo…", "Locate file…");
-        let conversation = self.conversation.clone();
+        let origin = self.scope_revision;
         let panel = cx.weak_entity();
         let notice = Notification::warning(link.path).title(title).id::<FileLink>().action(move |_, _, cx| {
             let panel = panel.clone();
-            let conversation = conversation.clone();
             Button::new("locate-chat-file").small().label(label).on_click(cx.listener(move |notice, _, window, cx| {
                 notice.dismiss(window, cx);
                 let _ = panel.update(cx, |panel, cx| {
-                    if panel.conversation == conversation {
+                    if panel.scope_revision == origin {
                         panel.pick_linked_file(link.line, window, cx);
                     }
                 });
@@ -33,11 +32,11 @@ impl ChatSide {
 
     fn pick_linked_file(&self, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.model.read(cx).call("filePick", Value::Null, cx);
-        let conversation = self.conversation.clone();
+        let origin = self.scope_revision;
         cx.spawn_in(window, async move |panel, cx| {
             let selection = selection.await;
             let _ = panel.update_in(cx, |panel, window, cx| {
-                if panel.conversation != conversation {
+                if panel.scope_revision != origin {
                     return;
                 }
                 match selection {

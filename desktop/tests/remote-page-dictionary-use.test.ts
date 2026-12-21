@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { locales } from "../../src/i18n";
+import { de } from "../src/remote-page/i18n/dictionary.de";
+import { es } from "../src/remote-page/i18n/dictionary.es";
+import { fr } from "../src/remote-page/i18n/dictionary.fr";
 import { en } from "../src/remote-page/i18n/dictionary.en";
 import { pt } from "../src/remote-page/i18n/dictionary.pt";
 
@@ -56,6 +60,9 @@ test("every key the live page asks for is in the dictionary", () => {
   expect(missingKeys).toEqual([]);
 });
 
-test("both languages hold exactly the same keys", () => {
-  expect(Object.keys(en).sort()).toEqual(Object.keys(pt).sort());
+test("every supported language has exactly the same remote keys", () => {
+  const dictionaries = { pt, en, es, fr, de };
+  const keys = Object.keys(pt).sort();
+  for (const locale of locales)
+    expect(Object.keys(dictionaries[locale]).sort(), locale).toEqual(keys);
 });

@@ -19,3 +19,6 @@ agentdb.rvf.lock
 /NOTES.md
 /.codebun/sessions/
 /.codebun/transcripts/
+
+/website/.astro/
+/website/.build-*/

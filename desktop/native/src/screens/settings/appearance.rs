@@ -6,11 +6,11 @@ use serde_json::json;
 
 use super::prefs::{CODE_SIZE_RANGE, Prefs, UI_SIZE_RANGE};
 use super::ui;
+use crate::conversation::chat::prefs as chat_prefs;
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::Model;
 use crate::host::store::Store;
-use crate::shell::text_at;
 use crate::design::theme::{Theme, ThemeDefinition};
 
 const SESSION_AUTO_ARCHIVE_DAY_CHOICES: [u64; 5] = [0, 7, 14, 30, 90];
@@ -21,8 +21,7 @@ struct ThemeSelection {
     scope: SharedString,
     selected_theme_id: String,
     global_theme_id: String,
-    workspace_theme_id: Option<String>,
-    workspace_name: SharedString,
+    space_theme_id: Option<String>,
     is_welcome: bool,
     has_more_themes: bool,
     cards: Vec<ThemeDefinition>,
@@ -42,6 +41,8 @@ impl PromptStatistics {
         let rate = 100 * accepted / evaluated;
         Some(if locale == "es" {
             format!("En este proyecto se conservaron {accepted} de las últimas {evaluated} sugerencias completas ({rate}%). Se ahorraron {saved} caracteres con Tab.")
+        } else if locale == "de" {
+            format!("In diesem Projekt hast du {accepted} der letzten {evaluated} Vorschläge vollständig übernommen ({rate} %). Mit Tab hast du {saved} Zeichen gespart.")
         } else if locale == "fr" {
             format!("Dans ce projet, {accepted} suggestions récentes sur {evaluated} ont été conservées intégralement ({rate} %). Tab a économisé {saved} caractères.")
         } else if locale == "pt" {
@@ -60,7 +61,7 @@ pub struct Appearance {
     chosen_scope: Option<SharedString>,
     ui_custom_input: Entity<InputState>,
     code_custom_input: Entity<InputState>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Appearance {
@@ -80,6 +81,7 @@ impl Appearance {
         let code_custom_input = field(&prefs.code_custom_font_family, "JetBrains Mono", cx);
         let _subscriptions = [
             ui::redraw(&model, cx),
+            cx.observe_global::<chat_prefs::Prefs>(|_, cx| cx.notify()),
             cx.observe_global::<Theme>(|this, cx| {
                 let stored = Prefs::load();
                 if stored.ui_size != this.prefs.ui_size || stored.code_size != this.prefs.code_size {
@@ -126,13 +128,13 @@ impl Appearance {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Prefs { show_reasoning, shows_prompt_suggestions, .. } = self.prefs;
-        self.edit_prefs(|prefs| *prefs = Prefs { show_reasoning, shows_prompt_suggestions, ..Prefs::default() }, cx);
+        let Prefs { shows_prompt_suggestions, .. } = self.prefs;
+        self.edit_prefs(|prefs| *prefs = Prefs { shows_prompt_suggestions, ..Prefs::default() }, cx);
         for input in [&self.ui_custom_input, &self.code_custom_input] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        if self.model.read(cx).store.snapshot.pointer("/themes/workspace").is_some() {
-            ui::run(&self.model, "setTheme", json!({"id": null, "scope": "workspace"}), window, cx);
+        if self.model.read(cx).store.snapshot.pointer("/themes/space").is_some() {
+            ui::run(&self.model, "setTheme", json!({"id": null, "scope": "space"}), window, cx);
         }
         ui::run(&self.model, "setTheme", json!({"id": DEFAULT_THEME, "scope": "global"}), window, cx);
     }
@@ -141,7 +143,7 @@ impl Appearance {
         let theme = Theme::global(cx).clone();
         let selection = self.theme_selection(cx);
         let toolbar = self.theme_toolbar(&selection.scope, selection.is_welcome, selection.has_more_themes, locale, cx);
-        let notice = self.workspace_theme_notice(&selection, locale, &theme, cx);
+        let notice = self.space_theme_notice(&selection, locale, &theme, cx);
         let grid = self.theme_grid(selection, locale, &theme, cx);
 
         div()
@@ -164,7 +166,7 @@ impl Appearance {
         let is_welcome = store.snapshot["welcome"].as_bool().unwrap_or(false);
         let active_theme_id = read_theme_id("/themes/active").unwrap_or_else(|| DEFAULT_THEME.into());
         let global_theme_id = read_theme_id("/themes/global").unwrap_or_else(|| active_theme_id.clone());
-        let workspace_theme_id = read_theme_id("/themes/workspace");
+        let space_theme_id = read_theme_id("/themes/space");
         let installed_theme_ids: Vec<&str> = store.snapshot.pointer("/themes/installed")
             .and_then(|field| field.as_array())
             .into_iter()
@@ -174,15 +176,15 @@ impl Appearance {
         let scope: SharedString = match &self.chosen_scope {
             _ if is_welcome => "global".into(),
             Some(scope) => scope.clone(),
-            None if workspace_theme_id.is_some() => "workspace".into(),
+            None if space_theme_id.is_some() => "space".into(),
             None => "global".into(),
         };
-        let selected_theme_id = workspace_theme_id.clone().filter(|_| scope == "workspace").unwrap_or_else(|| global_theme_id.clone());
+        let selected_theme_id = space_theme_id.clone().filter(|_| scope == "space").unwrap_or_else(|| global_theme_id.clone());
         let all_themes = model.themes();
         let is_installed = |card: &ThemeDefinition| installed_theme_ids.contains(&card.id());
         let cards = all_themes.iter().filter(|card| {
             card.builtin() || is_installed(card) || card.id() == active_theme_id || card.id() == global_theme_id
-                || workspace_theme_id.as_deref() == Some(card.id())
+                || space_theme_id.as_deref() == Some(card.id())
         }).filter(|card| {
             self.scheme_filter == "all" || (self.scheme_filter == "dark") == card.is_dark()
         }).cloned().collect();
@@ -190,15 +192,14 @@ impl Appearance {
             scope,
             selected_theme_id,
             global_theme_id,
-            workspace_theme_id,
-            workspace_name: text_at(store, "/conversation/workspace/name"),
+            space_theme_id,
             is_welcome,
             has_more_themes: all_themes.iter().any(|card| !card.builtin() && !is_installed(card)),
             cards,
         }
     }
 
-    fn workspace_theme_notice(
+    fn space_theme_notice(
         &self,
         selection: &ThemeSelection,
         locale: &str,
@@ -208,24 +209,24 @@ impl Appearance {
         if selection.is_welcome {
             return None;
         }
-        let (template, theme_id, can_clear_workspace_theme) = match (selection.scope.as_ref(), &selection.workspace_theme_id) {
-            ("workspace", Some(theme_id)) => (pick(locale, "Tema exclusivo de {workspace}: {name}.", "Project theme for {workspace}: {name}."), theme_id, true),
-            ("workspace", None) => (pick(locale, "Usando o tema global ({name}). Escolha um tema abaixo para fixar só em {workspace}.", "Inheriting global theme ({name}). Pick a theme below to pin it only to {workspace}."), &selection.global_theme_id, false),
-            (_, Some(theme_id)) => (pick(locale, "{workspace} está usando o tema exclusivo {name}.", "{workspace} is using its own theme ({name})."), theme_id, true),
+        let (template, theme_id, can_clear_space_theme) = match (selection.scope.as_ref(), &selection.space_theme_id) {
+            ("space", Some(theme_id)) => (pick(locale, "Tema exclusivo deste espaço: {name}.", "Theme for this space: {name}."), theme_id, true),
+            ("space", None) => (pick(locale, "Usando o tema global ({name}). Escolha um tema abaixo para fixar só neste espaço.", "Inheriting global theme ({name}). Pick a theme below to pin it only to this space."), &selection.global_theme_id, false),
+            (_, Some(theme_id)) => (pick(locale, "Este espaço está usando o tema exclusivo {name}.", "This space is using its own theme ({name})."), theme_id, true),
             _ => return None,
         };
         let theme_name = self.model.read(cx).themes().iter().find(|candidate| candidate.id() == theme_id)
             .map_or_else(|| theme_id.clone(), |definition| definition.name().to_owned());
-        let text = template.replace("{workspace}", &selection.workspace_name).replace("{name}", &theme_name);
+        let text = template.replace("{name}", &theme_name);
         Some(
             div().flex().flex_wrap().items_center().gap(px(8.)).px(px(12.)).py(px(8.)).rounded(theme.radius)
                 .border_1().border_color(theme.line_subtle).bg(theme.raised)
                 .text_size(theme.text_xs.size).text_color(theme.muted)
                 .child(div().flex_1().min_w_0().child(text))
-                .when(can_clear_workspace_theme, |notice| notice.child(
+                .when(can_clear_space_theme, |notice| notice.child(
                     ui::button("theme-use-global", pick(locale, "Usar tema global", "Use global theme"))
                         .on_click(cx.listener(|view, _, window, cx| {
-                            ui::run(&view.model, "setTheme", json!({"id": null, "scope": "workspace"}), window, cx)
+                            ui::run(&view.model, "setTheme", json!({"id": null, "scope": "space"}), window, cx)
                         })),
                 )),
         )
@@ -256,7 +257,7 @@ impl Appearance {
         let mut bar = div().flex().flex_wrap().items_center().gap(px(8.))
             .child(div().flex_1().min_w(px(80.)).font_weight(FontWeight::MEDIUM).child(pick(locale, "Tema", "Theme")));
         if !welcome {
-            bar = bar.child(ui::segmented("theme-scope", vec![option("global", "Global", "Global"), option("workspace", "Este projeto", "This project")], scope,
+            bar = bar.child(ui::segmented("theme-scope", vec![option("global", "Global", "Global"), option("space", "Este espaço", "This space")], scope,
                 ui::pick_handler(|this: &mut Self, value, _, cx| { this.chosen_scope = Some(value); cx.notify(); }), cx));
         }
         if has_more_themes {
@@ -303,7 +304,7 @@ impl Appearance {
 
 fn theme_card(card: &ThemeDefinition, selected: bool, label: &'static str, current: &Theme) -> Div {
     let paint = card.preview(current);
-    let bar = |width: f32, color: Hsla| div().h(px(4.)).w(px(width)).rounded_full().bg(color);
+    let bar = |width: f32, color: Hsla| div().h(px(4.)).w(px(width)).rounded(current.radius_pill).bg(color);
     let top = div().h(px(10.)).flex_shrink_0().flex().items_center().gap(px(4.)).px(px(6.)).bg(paint.surface).border_b_1().border_color(paint.line_subtle)
         .child(bar(4., paint.muted)).child(bar(4., paint.subtle)).child(div().flex_1()).child(bar(12., paint.accent));
     let side = div().w(px(16.)).flex().flex_col().gap(px(4.)).p(px(4.)).bg(paint.raised)
@@ -335,11 +336,6 @@ fn theme_card(card: &ThemeDefinition, selected: bool, label: &'static str, curre
 }
 
 impl Appearance {
-    fn interface_language_picker(&self, locale_code: &str, cx: &mut Context<Self>) -> Div {
-        ui::segmented("language", crate::design::i18n::LANGUAGES.into_iter().map(|(code, name)| (code.into(), name.into())).collect(), locale_code,
-            ui::pick_handler(|this: &mut Self, value: SharedString, window, cx| ui::run(&this.model, "setLocale", json!({"locale": value.as_ref()}), window, cx)), cx)
-    }
-
     fn session_auto_archive_picker(&self, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
         let days = self.model.read(cx).store.snapshot["sessionAutoArchiveDays"].as_u64()
@@ -403,14 +399,14 @@ impl Render for Appearance {
         let ui_size = self.size_stepper(false, locale_code, cx);
         let code_font = self.font_picker(true, locale_code, cx);
         let code_size = self.size_stepper(true, locale_code, cx);
-        let language = self.interface_language_picker(locale_code, cx);
+        let language = ui::language_picker(&self.model, locale_code, cx);
         let notifications = self.notifications_switch(cx);
         let style = self.style_picker(locale_code, cx);
         let reasoning = Switch::new("reasoning")
-            .checked(self.prefs.show_reasoning)
-            .on_click(cx.listener(|this, on: &bool, _, cx| {
+            .checked(chat_prefs::reasoning(cx))
+            .on_click(cx.listener(|_, on: &bool, _, cx| {
                 let on = *on;
-                this.edit_prefs(|prefs| prefs.show_reasoning = on, cx);
+                chat_prefs::change(cx, |prefs| prefs.reasoning = on);
             }));
         let prompt_summary = self.prompt_statistics.as_ref().and_then(|stats| stats.description(locale_code));
         let prompt_suggestions = Switch::new("prompt-suggestions")

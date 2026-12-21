@@ -10,7 +10,9 @@ Sources:
 | `claude.svg`      | [Claude icon](https://claude.com/icon.svg)                                                                                                                     | Original SVG, including its native orange fill.                                                                                                                                                          |
 | `antigravity.svg` | [Antigravity press assets](https://antigravity.google/press), [full-color SVG](https://antigravity.google/assets/image/brand/antigravity-icon__full-color.svg) | Original full-color icon, including gradients.                                                                                                                                                           |
 | `acp.svg` | CodeBun | Generic mark for agents installed from the ACP registry. Drawn for CodeBun; not a third-party mark. |
+| `opencode.svg` | [OpenCode brand](https://opencode.ai/brand), [official SVG](https://opencode.ai/brand/files/opencode-logo-light.svg) | Official light logo centered in a square `320 × 320` canvas (`viewBox="-40 -10 320 320"`) so it rasterizes at the same scale as the other marks. |
 | `cursor.svg` | [Cursor brand guidelines](https://cursor.com/brand), [official asset archive](https://ptht05hbb1ssoooe.public.blob.vercel-storage.com/assets/brand/cursor-brand-assets.zip) | Original `CUBE_2D_DARK.svg`. |
+| `github.svg` | [GitHub Octicons](https://github.com/primer/octicons) | `mark-github-16`, MIT-licensed drawing of the GitHub mark, used in the GitHub account dialog. [GitHub logo guidance](https://github.com/logos). |
 
 The desktop app draws these SVGs itself.
 

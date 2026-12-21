@@ -9,28 +9,39 @@ mod voice;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::json;
 use std::rc::Rc;
 
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::host::model::{Model, ModelEvent};
 use crate::host::store::Store;
+use serde_json::Value;
+
 use crate::design::theme::Theme;
 
 pub use prefs::restore as restore_appearance;
 pub(crate) use prefs::{ZoomStep, zoom};
 pub(crate) use remote::open as open_remote;
 
+pub(crate) use crate::shell::open_settings;
+
 const SECTIONS: [(&str, &str, &str, &str); 7] = [
     ("appearance", "Aparência", "Appearance", "TextCursorInput"),
     ("editor", "Editor", "Editor", "FileCode"),
     ("voice", "Voz e ligação", "Voice and calls", "Mic"),
-    ("remote", "Conexão remota", "Remote connection", "Network"),
+    ("remote", "Celular", "Phone", "Smartphone"),
     ("memory", "Memória", "Memory", "Brain"),
     ("storage", "Armazenamento", "Storage", "Settings"),
     ("about", "Sobre", "About", "Info"),
 ];
+
+fn provider_plugins(plugins: &Value) -> impl Iterator<Item = &Value> {
+    plugins
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|plugin| !plugin["id"].as_str().is_some_and(|id| id.contains('@')))
+}
 
 struct About(Entity<Model>);
 
@@ -40,7 +51,7 @@ impl Render for About {
         let store = &self.0.read(cx).store;
         let locale_code = store.locale().to_owned();
         let version = store.snapshot["version"].as_str().unwrap_or_default().to_owned();
-        let agents: Vec<(String, String, String)> = store.snapshot["plugins"].as_array().into_iter().flatten()
+        let agents: Vec<(String, String, String)> = provider_plugins(&store.snapshot["plugins"])
             .map(|plugin| {
                 let text = |key: &str| plugin[key].as_str().unwrap_or_default().to_owned();
                 (text("id"), text("name"), text("homepage"))
@@ -48,11 +59,11 @@ impl Render for About {
             .collect();
         let links = div().flex().flex_wrap().gap(px(4.)).children(agents.into_iter().enumerate().map(|(index, (id, name, url))| {
             let hover = theme.hover;
-            div().id(("about-agent", index)).tab_index(0).size(theme.control.xs).flex().items_center().justify_center().rounded_full()
+            div().id(("about-agent", index)).tab_index(0).size(theme.control.xs).flex().items_center().justify_center().rounded(theme.radius_pill)
                 .hover(move |style| style.bg(hover))
                 .tooltip(crate::design::key_badge::tooltip(name))
                 .child(ui::engine(&id, theme.icon.sm.into(), &theme))
-                .on_click(cx.listener(move |this, _, window, cx| ui::run(&this.0, "openExternal", json!({"url": url}), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| crate::shell::open_external(&this.0, &url, window, cx).detach()))
         }));
         let brand = div().p(px(16.)).flex().items_center().gap(px(24.)).border_b_1().border_color(theme.line_subtle)
             .child(div().text_size(theme.text_xl.size).font_weight(FontWeight::BOLD).child("CodeBun"))
@@ -118,16 +129,16 @@ impl SettingsView {
                 .aria_selected(selected)
                 .tab_index(0)
                 .focus_visible(|style| style.bg(if selected { theme.chrome } else { theme.raised }).shadow(kit::focus_ring(theme)))
+                .relative()
                 .h(theme.control.md)
-                .px(px(8.))
+                .pl(px(10.))
+                .pr(px(8.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .rounded(theme.radius_md)
-                .border_l_2()
-                .border_color(if selected { theme.accent } else { transparent_black() })
                 .map(|tab| match selected {
-                    true => tab.bg(theme.chrome).text_color(theme.fg),
+                    true => tab.bg(theme.chrome).text_color(theme.fg).child(kit::selection_marker(theme)),
                     false => tab.text_color(theme.muted).hover(move |style| style.bg(hover)),
                 })
                 .child(kit::icon(glyph, theme.icon.md, if selected { theme.accent } else { theme.muted }))
@@ -178,9 +189,14 @@ impl Render for SettingsView {
     }
 }
 
-pub fn view(model: Entity<Model>, _window: &mut Window, cx: &mut App) -> AnyView {
+pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView {
     if let Ok(section) = std::env::var("CODEBUN_UI_SETTINGS") {
-        model.update(cx, |model, cx| model.set_ui(cx, |state| state.settings_section = Some(section)));
+        if section == "execution" {
+            let redirect_model = model.clone();
+            window.defer(cx, move |_, cx| crate::screens::orchestrator::show_execution(&redirect_model, cx));
+        } else {
+            model.update(cx, |model, cx| model.set_ui(cx, |state| state.settings_section = Some(section)));
+        }
     }
     cx.new(|cx| {
         let _changes = cx.subscribe(&model, |view: &mut SettingsView, model, event: &ModelEvent, cx| {
@@ -199,4 +215,17 @@ pub fn view(model: Entity<Model>, _window: &mut Window, cx: &mut App) -> AnyView
         SettingsView { model, built: Default::default(), feature_sections, shown_feature_catalog_revision, _changes }
     })
     .into()
+}
+
+#[cfg(test)]
+mod about_tests {
+    use super::provider_plugins;
+    use serde_json::json;
+
+    #[test]
+    fn about_lists_one_entry_per_agent_even_with_extra_accounts() {
+        let plugins = json!([{"id": "claude"}, {"id": "claude@extra"}, {"id": "codex"}]);
+        let ids: Vec<_> = provider_plugins(&plugins).map(|plugin| plugin["id"].clone()).collect();
+        assert_eq!(ids, [json!("claude"), json!("codex")]);
+    }
 }

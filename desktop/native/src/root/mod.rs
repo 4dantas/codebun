@@ -94,6 +94,9 @@ impl Root {
                 this.file_menu = Some(crate::conversation::media::LinkMenu::open(&model, file, |root: &mut Self| &mut root.file_menu, window, cx));
             }
             ScreenRequest::OpenDocument(document) => crate::screens::files::open_document(document.clone(), &model, cx),
+            ScreenRequest::ManageSkills => crate::screens::extensions::show_skills(&model, cx),
+            ScreenRequest::ManageServers => crate::screens::extensions::show_mcp_servers(&model, cx),
+            ScreenRequest::ConfigureSpaceOrchestrator => crate::screens::orchestrator::show_space_availability(&model, cx),
             ScreenRequest::OpenWhiteboard => crate::screens::whiteboard::open_dock(&model, cx),
         });
         let _layout_subscriptions = [
@@ -223,6 +226,7 @@ impl Root {
         self.refresh_title_bar(model, cx);
         if ui_changed {
             self.follow_ui(window, cx);
+            cx.notify();
         }
         if self.failure.take().is_some() {
             let bare = self.welcome.is_some();
@@ -348,7 +352,8 @@ impl Root {
         if !model.ready {
             return;
         }
-        let should_show_onboarding = *self.should_show_onboarding.get_or_insert(welcome);
+        let starts_in_sessions = crate::host::store::is_machine_session(&model.store.snapshot);
+        let should_show_onboarding = *self.should_show_onboarding.get_or_insert(welcome || (starts_in_sessions && !connected));
         let step = should_show_onboarding.then(|| crate::screens::welcome::step(welcome, connected)).flatten();
         match step {
             None => self.leave_welcome(cx),
@@ -400,6 +405,7 @@ impl Root {
             workbench: self.is_workbench_visible(cx),
             dialog: window.has_active_dialog(cx),
             whiteboard: has_context("Whiteboard"),
+            files: has_context("Files"),
             chat: self.ui.view == "agent",
             session_row_focused: self.ui.view == "agent" && self.sessions.read(cx).has_focused_session_row(window),
         };
@@ -430,6 +436,7 @@ impl Root {
             Shortcut::View(view) => shell::navigate(model, view, cx),
             Shortcut::Agent => shell::open_agent(model, None, cx),
             Shortcut::Inspector => shell::toggle_inspector(model, cx),
+            Shortcut::Space(number) => self.sessions.update(cx, |sessions, cx| sessions.select_space(*number, window, cx)),
             Shortcut::WorkspaceMenu if self.welcome.is_some() || self.failure.is_some() => {}
             Shortcut::WorkspaceMenu => {
                 if self.ui.view != "agent" || !self.ui.sidebar {
@@ -622,8 +629,16 @@ impl Root {
     }
 }
 
+fn show_focus_ring_for_keyboard_only(window: &Window, cx: &mut App) {
+    let uses_keyboard = window.last_input_was_keyboard();
+    if gpui_kit::component::Theme::global(cx).focus_ring != uses_keyboard {
+        gpui_kit::component::Theme::global_mut(cx).focus_ring = uses_keyboard;
+    }
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        show_focus_ring_for_keyboard_only(window, cx);
         let theme = Theme::global(cx);
         let cached_style = StyleRefinement::default;
         let is_wide_layout = BtwPanel::wide(window, theme);
@@ -763,6 +778,18 @@ mod tests {
     }
 
     #[test]
+    fn the_files_forward_keys_are_not_taken_by_zoom() {
+        use crate::screens::settings::ZoomStep;
+        let files = ShortcutContext { workbench: true, files: true, ..ShortcutContext::default() };
+        assert_eq!(press("ctrl-shift--", files), None);
+        assert_eq!(press("ctrl-_", files), None);
+        assert_eq!(press("ctrl--", files), Some(Shortcut::Zoom(ZoomStep::Out)));
+        assert_eq!(press("ctrl-=", files), Some(Shortcut::Zoom(ZoomStep::In)));
+        let elsewhere = ShortcutContext { workbench: true, ..ShortcutContext::default() };
+        assert_eq!(press("ctrl-shift--", elsewhere), Some(Shortcut::Zoom(ZoomStep::Out)));
+    }
+
+    #[test]
     fn session_keys_work_only_with_the_chat_visible_and_keep_zoom_and_the_editor_free() {
         use crate::conversation::sessions::SessionStep;
         let chat = ShortcutContext { workbench: true, chat: true, ..ShortcutContext::default() };
@@ -785,6 +812,15 @@ mod tests {
         assert_eq!(press("ctrl-1", ShortcutContext { chat: false, ..chat }), None);
         assert_eq!(press("ctrl-1", ShortcutContext { terminal: true, ..chat }), None);
         assert_eq!(press("ctrl-1", ShortcutContext { dialog: true, ..chat }), None);
+    }
+
+    #[test]
+    fn space_shortcuts_leave_terminals_and_dialogs_alone() {
+        let workbench = ShortcutContext { workbench: true, ..Default::default() };
+        assert_eq!(press("ctrl-alt-1", workbench), Some(Shortcut::Space(1)));
+        assert_eq!(press("ctrl-alt-0", workbench), Some(Shortcut::Space(0)));
+        assert_eq!(press("ctrl-alt-1", ShortcutContext { terminal: true, ..workbench }), None);
+        assert_eq!(press("ctrl-alt-1", ShortcutContext { dialog: true, ..workbench }), None);
     }
 
     #[test]
@@ -811,6 +847,56 @@ mod tests {
             }).unwrap();
             handle.update(cx, |_, window, cx| test(&root, window, cx)).unwrap();
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn switching_projects_keeps_existing_login_terminals_in_the_background() {
+        check_panel_after_project_switch(None, "login");
+    }
+
+    #[test]
+    fn toggling_the_panel_after_switching_projects_opens_the_terminal() {
+        check_panel_after_project_switch(Some("commands"), "shell");
+    }
+
+    fn check_panel_after_project_switch(initial_tab: Option<&'static str>, terminal_kind: &'static str) {
+        use crate::host::model::ModelEvent;
+
+        with_root(move |root, window, cx| {
+            let model = root.read(cx).model.clone();
+            model.update(cx, |model, cx| {
+                model.store.ready(json!({"snapshot":{
+                    "conversation":{"id":"first","workspace":{"id":"project-a"}},
+                    "terminals":[{"id":"shell","kind":"shell"}]
+                }})).unwrap();
+                model.ready = true;
+                model.set_ui(cx, |ui| {
+                    ui.panel = true;
+                    ui.panel_tab = initial_tab.map(str::to_owned);
+                });
+            });
+            let root = root.clone();
+            window.defer(cx, move |window, cx| {
+                assert!(root.read(cx).ui.panel);
+                assert_eq!(root.read(cx).ui.panel_tab.as_deref(), initial_tab);
+                model.update(cx, |model, cx| {
+                    let changed = model.store.event("snapshot", json!({
+                        "conversation":{"id":"second","workspace":{"id":"project-b"}},
+                        "terminals":[{"id":"terminal-b","kind":terminal_kind}]
+                    })).unwrap();
+                    cx.emit(ModelEvent::Changed(changed));
+                });
+                window.defer(cx, move |window, cx| {
+                    assert!(!model.read(cx).store.ui.panel);
+                    assert!(!root.read(cx).ui.panel);
+                    crate::shell::toggle_panel(&model, cx);
+                    window.defer(cx, move |_, cx| {
+                        assert!(root.read(cx).ui.panel);
+                        assert_eq!(root.read(cx).ui.panel_tab, None);
+                    });
+                });
+            });
         });
     }
 

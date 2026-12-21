@@ -73,6 +73,7 @@ export function createEditorAccess(
       return toEditorDiagnostics(diagnosis);
     },
     snapshot: () => context.editorSnapshot,
+    isConversationOpen: isCurrentSession,
     canDrawOnWhiteboard: () => isCurrentSession() && context.features.map().excalidraw !== false,
   };
 }

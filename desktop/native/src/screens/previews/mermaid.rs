@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::pdf::{Zoom, wanted};
-use crate::design::mermaid::{MIN_DIAGRAM_RESOLUTION, picture, to_svg};
+use crate::design::mermaid::{Drawn, MIN_DIAGRAM_RESOLUTION, Palette, picture, to_svg};
 use crate::design::raster::tree;
 use super::{Status, bar, measure, tool};
 use crate::design::i18n::pick;
@@ -31,11 +31,11 @@ pub struct MermaidPreview {
     origin: DiagramSource,
     locale: String,
     source: Option<String>,
-    svg: Option<Arc<String>>,
+    svg: Option<Arc<Drawn>>,
     error: Option<String>,
     is_showing_source: bool,
     zoom: Zoom,
-    is_dark: bool,
+    palette: Palette,
     diagram_dimensions: (f32, f32),
     viewport: Size<gpui_kit::Pixels>,
     device_scale_factor: f32,
@@ -65,7 +65,7 @@ impl MermaidPreview {
             error: None,
             is_showing_source: false,
             zoom: Zoom::Width,
-            is_dark: Theme::global(cx).mode.is_dark(),
+            palette: Palette::of(Theme::global(cx)),
             diagram_dimensions: (0., 0.),
             viewport: size(px(600.), px(400.)),
             device_scale_factor: 1.,
@@ -80,17 +80,17 @@ impl MermaidPreview {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let origin = self.origin.clone();
-        let is_dark = self.is_dark;
+        let palette = self.palette.clone();
         self.svg = None;
         let background_task = cx.background_spawn(async move {
             let source = match origin {
                 DiagramSource::File(path) => std::fs::read_to_string(path).map_err(|error| (String::new(), error.to_string()))?,
                 DiagramSource::Chat(source) => source.to_string(),
             };
-            match to_svg(&source, is_dark) {
-                Ok(svg) => {
-                    let diagram_dimensions = tree(&svg).map(|tree| (tree.size().width(), tree.size().height())).map_err(|error| (source.clone(), error))?;
-                    Ok((source, svg, diagram_dimensions))
+            match to_svg(&source, &palette) {
+                Ok(drawn) => {
+                    let diagram_dimensions = tree(&drawn.svg).map(|tree| (tree.size().width(), tree.size().height())).map_err(|error| (source.clone(), error))?;
+                    Ok((source, drawn, diagram_dimensions))
                 }
                 Err(error) => Err((source, error)),
             }
@@ -99,8 +99,8 @@ impl MermaidPreview {
             let result = background_task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((source, svg, diagram_dimensions)) => {
-                        (this.source, this.svg, this.diagram_dimensions, this.error) = (Some(source), Some(Arc::new(svg)), diagram_dimensions, None);
+                    Ok((source, drawn, diagram_dimensions)) => {
+                        (this.source, this.svg, this.diagram_dimensions, this.error) = (Some(source), Some(Arc::new(drawn)), diagram_dimensions, None);
                         this.render_diagram(cx);
                     }
                     Err((source, error)) => (this.source, this.error) = (Some(source), Some(error)),
@@ -253,9 +253,9 @@ impl MermaidPreview {
 
 impl Render for MermaidPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_dark = Theme::global(cx).mode.is_dark();
-        if self.is_dark != is_dark {
-            self.is_dark = is_dark;
+        let palette = Palette::of(Theme::global(cx));
+        if self.palette != palette {
+            self.palette = palette;
             self.device_scale_factor = window.scale_factor();
             self.load(cx);
         } else if window.scale_factor() != self.device_scale_factor {

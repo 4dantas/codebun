@@ -1,0 +1,75 @@
+{
+  "revision": "1939ad2a8e416c0acfeecc08a694d14ef25f2231",
+  "model": {
+    "path": "onnx/model_quantized.onnx",
+    "bytes": 92361116,
+    "sha256": "fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478"
+  },
+  "voices": [
+    {
+      "language": "pt",
+      "speaker": 0,
+      "name": "Dora",
+      "path": "voices/pf_dora.bin",
+      "bytes": 522240,
+      "sha256": "3da7b5b2d91847ebf5646f57631af6ececae3c29a89cd300f06edf9aa6cfe9ee"
+    },
+    {
+      "language": "pt",
+      "speaker": 5,
+      "name": "Santa",
+      "path": "voices/pm_santa.bin",
+      "bytes": 522240,
+      "sha256": "8b012db3185778afe2e45a62cbad69db73021774fe68dda634bcc748a982eede"
+    },
+    {
+      "language": "pt",
+      "speaker": 6,
+      "name": "Alex",
+      "path": "voices/pm_alex.bin",
+      "bytes": 522240,
+      "sha256": "0175c753f59c54e7fd5a995bedef0c5ff2fb67e0043dd3dcb2ae74ec2acbeb2a"
+    },
+    {
+      "language": "en",
+      "speaker": 0,
+      "name": "Heart",
+      "path": "voices/af_heart.bin",
+      "bytes": 522240,
+      "sha256": "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b"
+    },
+    {
+      "language": "en",
+      "speaker": 5,
+      "name": "Michael",
+      "path": "voices/am_michael.bin",
+      "bytes": 522240,
+      "sha256": "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1"
+    },
+    {
+      "language": "es",
+      "speaker": 0,
+      "name": "Dora",
+      "path": "voices/ef_dora.bin",
+      "bytes": 522240,
+      "sha256": "f66ec66bd295acb18372e37008533a9a3228483ccd294e7538d5d9294ac9a532"
+    },
+    {
+      "language": "es",
+      "speaker": 5,
+      "name": "Alex",
+      "path": "voices/em_alex.bin",
+      "bytes": 522240,
+      "sha256": "27809e9eafdcbcfff90a3016c697568676531de2a2c39cee29c96c7bd6b83e95"
+    },
+    {
+      "language": "fr",
+      "speaker": 0,
+      "name": "Siwis",
+      "path": "voices/ff_siwis.bin",
+      "bytes": 522240,
+      "sha256": "a35f5675ad08948e326ae75fd0ea16ba5d0042e4f76b5f3d1df77d0a48c54861"
+    }
+  ],
+  "tokens": "; 1\n: 2\n, 3\n. 4\n! 5\n? 6\n— 9\n… 10\n\" 11\n( 12\n) 13\n“ 14\n” 15\n  16\ñ 17\nʣ 18\nʥ 19\nʦ 20\nʨ 21\nᵝ 22\nꭧ 23\nA 24\nI 25\nO 31\nQ 33\nS 35\nT 36\nW 39\nY 41\nᵊ 42\na 43\nb 44\nc 45\nd 46\ne 47\nf 48\nh 50\ni 51\nj 52\nk 53\nl 54\nm 55\nn 56\no 57\np 58\nq 59\nr 60\ns 61\nt 62\nu 63\nv 64\nw 65\nx 66\ny 67\nz 68\nɑ 69\nɐ 70\nɒ 71\næ 72\nβ 75\nɔ 76\nɕ 77\nç 78\nɖ 80\nð 81\nʤ 82\nə 83\nɚ 85\nɛ 86\nɜ 87\nɟ 90\nɡ 92\nɥ 99\nɨ 101\nɪ 102\nʝ 103\nɯ 110\nɰ 111\nŋ 112\nɳ 113\nɲ 114\nɴ 115\nø 116\nɸ 118\nθ 119\nœ 120\nɹ 123\nɾ 125\nɻ 126\nʁ 128\nɽ 129\nʂ 130\nʃ 131\nʈ 132\nʧ 133\nʊ 135\nʋ 136\nʌ 138\nɣ 139\nɤ 140\nχ 142\nʎ 143\nʒ 147\nʔ 148\nˈ 156\nˌ 157\nː 158\nʰ 162\nʲ 164\n↓ 169\n→ 171\n↗ 172\n↘ 173\nᵻ 177\n"
+}

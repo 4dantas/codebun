@@ -26,6 +26,7 @@ export function goalTurnsContext(
   owner: Coordinator,
 ): goalTurns.GoalTurnsContext {
   return {
+    remotePrincipal: () => owner.executionMode?.("principal") === "isolated",
     get writes() {
       return owner.writes;
     },
@@ -38,6 +39,12 @@ export function goalTurnsContext(
     requireActor: (...args) => owner.requireActor(...args),
     get main() {
       return owner.main;
+    },
+    get lastRecordedPromptId() {
+      return owner.lastRecordedPromptId;
+    },
+    set lastRecordedPromptId(value) {
+      owner.lastRecordedPromptId = value;
     },
     get turnHadSignal() {
       return owner.turnHadSignal;
@@ -270,6 +277,10 @@ export function delegationContext(
     get changes() {
       return owner.changes;
     },
+    canStartTask: (task) => owner.canStartTask?.(task) ?? true,
+    supportsRemote: (engine, machineId) => owner.supportsRemote?.(engine, machineId) ?? !machineId,
+    delegateTarget: (task) => owner.delegateTarget?.(task),
+    executionMode: () => owner.executionMode?.("delegate") ?? "standard",
     delegationDefault: (...args) => owner.delegationDefault(...args),
     availableEngines: (...args) => owner.availableEngines(...args),
     refusal: (...args) => owner.refusal(...args),
@@ -454,6 +465,12 @@ export function workspaceIntegrationContext(
     get reviews() {
       return owner.reviews;
     },
+    get reviewDeliveries() {
+      return owner.reviewDeliveries;
+    },
+    integrationSignal: owner.integrationCancellation.signal,
+    reviewsStarting: owner.reviewsStarting,
+    remotePrincipal: () => owner.executionMode?.("principal") === "isolated",
     latestReview: (...args) => owner.latestReview(...args),
     get restoring() {
       return owner.restoring;
@@ -544,6 +561,7 @@ export function actorEventsContext(
     },
     identity: (...args) => owner.identity(...args),
     notify: (...args) => owner.notify(...args),
+    nativeAgentConversations: owner.nativeAgentConversations,
     get nativeAgents() {
       return owner.nativeAgents;
     },
@@ -619,6 +637,10 @@ export function sessionOpeningContext(
     cachedModels: (...args) => owner.cachedModels(...args),
     allowedModels: (...args) => owner.allowedModels(...args),
     orchestration: (...args) => owner.orchestration(...args),
+    executionMode: (role) => owner.executionMode?.(role) ?? "standard",
+    get hasTaskBrowser() {
+      return !!owner.taskBrowsers;
+    },
     get bridgeFor() {
       return owner.bridgeFor;
     },

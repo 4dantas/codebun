@@ -100,6 +100,7 @@ export async function readClaudeMetadata<T>(
   cwd: string,
   read: (stream: Query, init: SDKControlInitializeResponse) => Promise<T>,
   model?: string,
+  environment?: NodeJS.ProcessEnv,
 ) {
   const prompts = new ClaudePromptStream();
   const { query } = await claudeSdk();
@@ -108,6 +109,7 @@ export async function readClaudeMetadata<T>(
     options: {
       cwd,
       model,
+      ...(environment ? { env: environment } : {}),
       pathToClaudeCodeExecutable: executable,
       ...scopedClaudeSpawn(),
       settingSources: ["user", "project", "local"],

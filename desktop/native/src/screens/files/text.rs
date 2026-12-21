@@ -121,7 +121,6 @@ text! {
     error_title: "Não foi possível abrir o arquivo", "Could not open the file";
     retry: "Tentar de novo", "Try again";
     outside: "O arquivo fica fora deste projeto.", "The file is outside this project.";
-    outside_save: "{name} fica fora do projeto e não foi salvo. Abra-o por Arquivo › Abrir… e salve de novo.", "{name} is outside the project and was not saved. Open it through File › Open… and save again.";
     goto_line: "Ir para a linha", "Go to line";
     goto_placeholder: "linha[:coluna]", "line[:column]";
     position: "Ln {line}, Col {column}", "Ln {line}, Col {column}";
@@ -139,6 +138,7 @@ text! {
     draft_discard: "Descartar rascunho", "Discard draft";
     draft_storage: "Não foi possível guardar o rascunho local. Mantenha esta aba aberta e salve o arquivo para preservar as alterações.", "Could not store the local draft. Keep this tab open and save the file to preserve your changes.";
     draft_missing: "O arquivo original não está disponível. Seu texto está preservado; salve uma cópia em outro caminho.", "The original file is unavailable. Your text is preserved; save a copy at another path.";
+    outside_access_lost: "{name} fica fora do projeto e o acesso a ele se perdeu. Abra-o por Arquivo › Abrir… e salve de novo; o texto continua guardado.", "{name} is outside the project and access to it was lost. Open it through File › Open… and save again; your text is kept.";
     save_as: "Salvar como…", "Save as…";
     saved_as: "Cópia salva em {path}.", "Copy saved at {path}.";
     draft_pending: "Recupere ou descarte o rascunho antes de salvar.", "Restore or discard the draft before saving.";
@@ -163,7 +163,13 @@ text! {
     replace_toggle: "Buscar e substituir nos arquivos", "Find and replace in files";
     search_find: "Buscar", "Find";
     replace_with: "Substituir por", "Replace with";
-    replace_done: "{count} ocorrências em {files} arquivos", "{count} occurrences in {files} files";
+    counted_in_files: "{counted} em {files}", "{counted} in {files}";
+    occurrence_one: "1 ocorrência", "1 occurrence";
+    occurrence_many: "{count} ocorrências", "{count} occurrences";
+    file_one: "1 arquivo", "1 file";
+    file_many: "{count} arquivos", "{count} files";
+    hunk_one: "1 trecho", "1 hunk";
+    hunk_many: "{count} trechos", "{count} hunks";
     replace_empty: "Nada encontrado.", "Nothing found.";
     replace_dismiss: "Deixar {name} de fora", "Leave {name} out";
     search_review: "Revisar substituições", "Review replacements";
@@ -172,8 +178,6 @@ text! {
     search_scope_one: "Todas as ocorrências no arquivo listado. Arquivos fora da lista não serão alterados.", "All occurrences in the listed file. Files outside this list will not change.";
     search_counts: "Substituições: {count} · Arquivos: {files}", "Replacements: {count} · Files: {files}";
     search_apply: "Confirmar substituições", "Confirm replacements";
-    search_before: "Antes", "Before";
-    search_after: "Depois", "After";
     search_nothing: "Nenhuma alteração nesta prévia.", "No changes in this preview.";
     search_hint: "Digite pelo menos 2 caracteres para buscar no código.", "Type at least 2 characters to search code.";
     search_dirty: "Salve ou descarte as edições dos arquivos envolvidos antes de continuar.", "Save or discard edits in the affected files before continuing.";
@@ -183,6 +187,23 @@ text! {
     project_loading: "Buscando no projeto…", "Searching the project…";
     project_error: "Não foi possível buscar no projeto.", "Could not search the project.";
     search_changed: "A busca mudou. Gere outra prévia.", "The search changed. Generate another preview.";
+}
+
+fn counted(count: u64, one: &str, many: &str) -> String {
+    if count == 1 { one.to_owned() } else { many.replace("{count}", &count.to_string()) }
+}
+
+fn in_files(counted: String, files: u64, ui_locale: &'static str) -> String {
+    let files = self::counted(files, file_one(ui_locale), file_many(ui_locale));
+    counted_in_files(ui_locale).replace("{counted}", &counted).replace("{files}", &files)
+}
+
+pub fn occurrences_in_files(occurrences: u64, files: u64, ui_locale: &'static str) -> String {
+    in_files(counted(occurrences, occurrence_one(ui_locale), occurrence_many(ui_locale)), files, ui_locale)
+}
+
+pub fn hunks_in_files(hunks: u64, files: u64, ui_locale: &'static str) -> String {
+    in_files(counted(hunks, hunk_one(ui_locale), hunk_many(ui_locale)), files, ui_locale)
 }
 
 pub fn copy_path(ui_locale: &'static str, was_copied: bool) -> &'static str {

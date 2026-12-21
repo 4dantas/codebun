@@ -1,6 +1,94 @@
-# Architecture
+# CodeBun architecture
 
-The desktop app's Bun host (`desktop/src/host`) owns workflow state, and its native GPUI interface in Rust (`desktop/native`) renders snapshots. Native engine subprocesses run model/tool loops. The MCP stdio bridge connects to its coordinator over a Unix socket on Linux and macOS or a named pipe on Windows. Each agent authenticates with its own token.
+This guide is for contributors tracing a request or adding an integration. For instructions on running the app, start with the [operational reference](reference.md) and [desktop interface](interface.md).
+
+The Rust window renders a conversation. The Bun host owns its state and coordinates work. Each coding agent runs its own model and tool loop. Two paths connect them. CodeBun sends a prompt through the agent's native protocol and receives progress events. An agent calls back into CodeBun through the Model Context Protocol (MCP) to delegate work, ask a question or inspect a result.
+
+Open the [process diagram](codebun-architecture.mmd) in the desktop preview to see the window, optional phone client, control server, Git and SQLite boundaries.
+
+The [voice diagram](voice.mmd) and [dictation and call sequences](voice.md) trace audio capture, live previews and when a transcript reaches the draft or the call attendant.
+
+## From a message to an agent reply
+
+```mermaid
+sequenceDiagram
+    participant UI as Rust window
+    participant Host as Bun host
+    participant Core as Coordinator
+    participant Agent as Native session
+    participant Bridge as CodeBun MCP bridge
+    UI->>Host: submit with draft and attachments
+    Host->>Core: Submit a user message
+    opt Session needs opening or resuming
+        Core->>Agent: EngineAdapter.open(options, sink)
+        Agent-->>Core: NativeSession and capabilities
+    end
+    Core->>Agent: turn(prompt)
+    loop While the native turn runs
+        Agent-->>Core: EngineEvent via EventSink
+        Core-->>Host: State change
+        Host-->>UI: Snapshot or transcript delta
+    end
+    opt Agent requests a delegated task
+        Agent->>Bridge: spawn_agent over stdio
+        Bridge->>Core: Authenticated control request via ControlServer
+        Core-->>Bridge: Task identity and initial state
+        Bridge-->>Agent: MCP result
+    end
+    Agent-->>Core: TurnResult
+    Core-->>Host: Settled turn and queue state
+    Host-->>UI: Updated conversation
+```
+
+1. **Accept the command.** The [native link](../desktop/src/host/windows/native-link.ts) carries line-delimited JSON over stdio. The [chat handlers](../desktop/src/host/commands/host-chat-commands.ts) compose the draft and attachments, route slash commands and submit regular messages. A command acknowledgement can arrive before the answer.
+2. **Choose a working directory.** [Session opening](../src/application/session-opening.ts) resolves the available workspace root. An editing delegate uses its worktree as `cwd` while `originCwd` identifies the original folder. A stored native session can resume only when its working directory matches. The coordinator adds instructions, memory, tools and the actor's bridge configuration.
+3. **Open the native connection.** [AgentConnections](../src/application/agent-connections.ts) gates the adapter. Its `open(options, sink)` method returns a `NativeSession` with an ID and capabilities. The [domain contracts](../src/domain/types.ts) define `EngineAdapter`, `SessionOptions`, `NativeSession`, `EngineEvent` and `TurnResult`. Protocol-specific messages stay in the adapters.
+4. **Run the turn.** [Principal turns](../src/application/principal-turns.ts) calls `turn(prompt)`. The adapter streams events through the actor's sink. [Actor events](../src/application/actor-events.ts) update messages, activity, tool steps, file writes and usage. The host projects visible state to the window. A tool result can arrive while more text is still streaming.
+5. **Settle the turn.** A completed or cancelled turn returns a status and text. The coordinator handles queued messages and Goal continuation at turn boundaries. When the outcome is uncertain, [reconcile](reference.md#state-and-recovery) before issuing new work.
+
+| Agent | Adapter and transport | Session and turn |
+| --- | --- | --- |
+| Codex | [App Server](../src/adapters/engines/codex.ts) over stdio | `thread/start` or `thread/resume`, then [turn/start](../src/adapters/engines/codex-turns.ts) |
+| Claude Code | [Agent SDK](../src/adapters/engines/claude.ts) driving the installed CLI | `query` accepts a prompt stream and returns messages to the adapter |
+| Antigravity, Cursor and installed registry agents | [Agent Client Protocol (ACP)](../src/adapters/engines/acp.ts) over stdio | `session/new` or supported `session/load`, then `session/prompt` and session updates |
+
+### How an agent talks back
+
+[ControlServer](../src/adapters/mcp/control.ts) issues an actor-specific token and supplies the bridge invocation and environment. An agent starts the [stdio MCP bridge](../src/adapters/mcp/bridge.ts) as a tool server. The bridge filters tools by role, validates arguments and [forwards requests](../src/adapters/mcp/control-client.ts) to the local Unix socket on Linux and macOS or named pipe on Windows. The server resolves the caller from the token and dispatches [control operations](../src/adapters/mcp/control-operations.ts). A tool's visibility and the caller's authority are separate checks.
+
+For example, `spawn_agent` returns a managed task. [Delegation](../src/application/delegation.ts) applies limits and routing and prepares a worktree for an editing task. The delegate opens its own native session. The principal can send guidance with `send_message` and collect the outcome with `wait_agent`. A nonempty patch can trigger [independent review](reference.md#independent-review). The current principal must inspect the exact revision with `review_changes` before `apply_changes`. An agent's own native subagents have a separate lifecycle.
+
+The bridge carries CodeBun operations. A third-party MCP server supplies its own tools to the native agent. Configuring one does not register a CodeBun control operation or a desktop view.
+
+## How extensions reach a session or a screen
+
+A **port** describes an operation the application needs. An **adapter** supplies it using a concrete protocol, program or store. The **composition root** chooses the implementations. For example, [SessionFactories](../desktop/src/host/composition/session-factories.ts) constructs the store, connected adapters, managed tools and control server. [createCoordinator](../src/composition/local-coordinator.ts) injects those dependencies alongside Git change integration and context readers. Tests can supply substitutes at the same boundaries.
+
+| What you want to extend | Contract | Where it is wired | When it runs |
+| --- | --- | --- | --- |
+| A coding agent | `EngineAdapter` and `NativeSession` | [Built-in adapters](../src/adapters/engines/index.ts) and [registry adapters](../src/adapters/engines/registry/registry-agents.ts) | Opening a session and running turns |
+| A tool that prepares sessions | [ManagedTool](../src/ports/managed-tool.ts) extends [SessionPreparer](../src/ports/session-tools.ts) | [Host managed tools](../desktop/src/host/composition/managed-tools.ts) | Status and installation on request, preparation before opening |
+| A skill or external MCP server | [SessionContextReaders](../src/ports/session-context.ts) | [Registry](../src/adapters/mcp/registry.ts) and [workspace MCP sources](../src/adapters/workspace/mcp.ts) | Resolving a session's instructions and tools |
+| A desktop feature | [FeatureManifest](../desktop/src/features/api/manifest.ts), [FeatureService and HostContext](../desktop/src/features/api/host.ts) | [Host registry](../desktop/src/features/registry.host.ts) and [native constructors](../desktop/native/src/screens/mod.rs) | Catalog at startup, ordinary services on first request |
+| A CodeBun MCP tool | [Tool schema](../src/adapters/mcp/bridge-tools.ts) and control operation | [Bridge](../src/adapters/mcp/bridge.ts) and control server | When an authorized actor calls the tool |
+
+### Example 1 · Adding CodeGraph to an agent
+
+1. The Extensions screen asks the host for installation, enablement and folder index status. The host shares the [CodeGraph adapter](../src/adapters/codegraph/) across conversations. Installation, indexing and activation are separate actions.
+2. At session open, the coordinator loads project-visible skills and managed MCP servers. Explicitly imported workspace MCP sources overlay same-name registry entries. It then awaits each preparer in order, RTK, Lightpanda and CodeGraph. Side questions only run preparers that opt in via `preparesSideQuestions`.
+3. The adapter checks its preference, executable, existing agent configuration and index at the exact `cwd`. If ready, it adds the stdio server and instructions to `SessionOptions`. An unindexed worktree gets no managed CodeGraph server. The adapter leaves the user's configuration alone.
+4. The engine adapter translates the prepared options to its native format. The new session can now query the index. Changing the preference leaves open sessions intact. See [CodeGraph recovery](codegraph.md#indexing-and-mcp-by-root) and [MCP configuration](agent-extensions.md).
+
+### Example 2 · Refreshing Git status in the desktop app
+
+The [Git sequence diagram](git-extension.mmd) follows the request, event and reply. This path works without asking a model to run Git.
+
+1. The [Git manifest](../desktop/src/features/git/manifest.ts) describes a built-in view. The host sends `Snapshot.featureManifests` and `Snapshot.features`. The Rust screen sends the `plugin` command with feature ID `git`, request name `status` and the selected folder.
+2. The [host command](../desktop/src/host/commands/host-extension-commands.ts) checks workspace file requests first and routes the remaining calls to [FeatureServices](../desktop/src/features/kernel/services.ts). The kernel checks registration and the `feature:git` preference, creates the service lazily, rechecks enablement and dispatches a known handler.
+3. The [Git service](../desktop/src/features/git/host.ts) validates the selected root and binds the call to that folder. The [status handler](../desktop/src/features/git/overview-handlers.ts) reads the repository, branch, HEAD and changes and checks GitHub CLI availability. Its [command adapter](../desktop/src/features/git/commands.ts) runs processes through the injected `HostContext.exec`.
+4. The service emits a `branch` event for subscribers and separately returns status to the caller. Disabling Git through `featureEnable` drops the service and prevents further calls. The kernel also reclaims idle services without active resources. The [feature guide](../desktop/src/features/README.md) covers resource ownership and the whiteboard's dedicated commands.
+
+Use [Extending CodeBun](extending.md) for registration steps. Run `bun test tests/architecture-guards.test.ts tests/registry-agents.test.ts desktop/tests/agent-extensions-host.test.ts desktop/tests/plugin-lifecycle.test.ts desktop/src/features/git/host.test.ts` to exercise these boundaries.
 
 ## Layers
 
@@ -37,17 +125,23 @@ Roots, repositories and worktrees are distinct. Multiple roots can reference one
 
 ## Execution boundaries
 
+In **Hybrid**, the principal runs locally. The scheduler in `desktop/src/host/execution/placement.ts` distributes delegates between this computer and enabled remote machines. It prefers fewer active tasks in the conversation and breaks ties by the total number of assignments. With no remote selected the session stays local, and a review stays local unless a rule requires remote work. An SSH machine is a candidate only with Internet and Credentials allowed and the task's agent signed in there. A remote-only delegate rule requires a matching executor. In **Dedicated**, the principal and delegates require a remote executor. The desktop still manages the local project, prepares filtered snapshots and verifies returned patches. Missing executors and failed remote requests never cause a local retry.
+
+Configure the machine list under **Orchestrator → Execution and environments**. An explicit list replaces the inherited list for that scope. An empty list disables remote assignments there. Connecting a machine or choosing a browser destination alone grants no task access. The stored mode keys are `auto` and `isolated`. Legacy `standard` settings open as Hybrid with local execution.
+
+**Direct task** on an enabled SSH machine runs a single instruction in an existing absolute directory on the server. A person sends it from the machine card, or the principal sends it with `spawn_agent`, `machine_id` and `directory` when asked for work on that machine. The remote Bun worker starts the principal's CLI with the SSH user's credentials. This requires Internet and Credentials permission in CodeBun. Use a trusted server and a restricted account. The SSH account determines access beyond the working directory. Container resource limits and network filters do not apply. The task sends no local project copy, creates no worktree and returns no patch. Changes take effect on the server. Each new direct task requires a fresh directory choice, so a retry or escalation of one is refused instead of becoming a project-copy task.
+
 A principal switch first settles the current turn, then prepares the target native session. Only a successful transition advances principal generation. CodeBun delegates retain their engines and IDs. A generation fence protects CodeBun commands; native tool activity also has to reach its cancellation/completion boundary.
 
 A process crash leaves uncertain work uncertain. Restoring a UI does not prove that every native external action was undone. No interrupted tool call is automatically replayed. Pending approval decisions are not transferred to another engine.
 
-On Linux with a systemd user manager, every agent process starts in its own transient scope (`codebun-agent-<owner pid>-<n>-<suffix>.scope`) under `app-codebun.slice` (`src/adapters/process/agent-scope.ts`). The slice gets `CPUWeight=10`, so agents yield CPU to the interface and other apps, and memory limits that leave about 6 GB before throttling and 4 GB before an OOM kill, so a runaway agent is killed inside the slice and not the desktop. Each scope gets its own `TMPDIR` in `~/.cache/codebun/agent-tmp/`. When the agent exits, its scope is stopped, which ends whatever it left behind, even processes detached with `setsid` or `nohup`, and the `TMPDIR` is removed. CodeBun stops its live scopes on exit, and at startup it stops scopes and removes `TMPDIR`s whose owner process is gone. Without systemd, or with `CODEBUN_AGENT_SCOPE=0`, agents run as before, contained only by their process group.
+On Linux with a systemd user manager, every agent process starts in its own transient scope (`codebun-agent-<owner pid>-<n>-<suffix>.scope`) under `app-codebun.slice` (`src/adapters/process/agent-scope.ts`). The slice gets `CPUWeight=10`, so agents yield CPU to the interface and other apps, and memory limits that leave about 6 GB before throttling and 4 GB before an OOM kill, so a runaway agent is killed inside the slice and not the desktop. Each scope gets its own short, private `TMPDIR` under the CodeBun cache. Long cache paths use a private directory under `/tmp` to leave room for Unix socket names. When the agent exits, its scope is stopped, which ends whatever it left behind, even processes detached with `setsid` or `nohup`, and the `TMPDIR` is removed. CodeBun stops its live scopes on exit, and at startup it stops scopes and removes `TMPDIR`s whose owner process is gone. Without systemd, or with `CODEBUN_AGENT_SCOPE=0`, agents run as before, contained only by their process group.
 
-Fresh tasks have no inherited parent conversation. Context and search are scoped to the task actor, and delegated control applies to descendants. Native project instructions and filesystem access remain governed by their providers and project conventions.
+Fresh tasks have no inherited parent conversation. History search is scoped to the task actor, and delegated control applies to descendants. [Task reports](../src/application/task-reports.ts) let a parent share selected results with a local delegate by ID. The coordinator checks access and project scope, builds bounded previews and reads pages from the persisted task result. No additional copy of the report is stored for the receiving task. Native project instructions and filesystem access remain governed by their providers and project conventions.
 
 ## Goal lifecycle and principal configuration
 
-`domain/goal.ts` contains pure transitions and objective instructions. The coordinator persists the first Goal task as the objective, increments its native turn count and continues only across confirmed completed turns while the objective remains active. A text reply never serves as the completion signal. `get_goal` and `update_goal` pass through the same authenticated control socket as delegation, and require the current principal. Completion or blocking requires nonempty evidence; completion also rejects nonterminal CodeBun delegates, including unknown outcomes. The coordinator does not independently verify the principal's evidence or infer acceptance from prose.
+[Goal rules](../src/domain/goal.ts) define pure transitions and objective instructions. The coordinator persists the first Goal task as the objective, increments its native turn count and continues only across confirmed completed turns while the objective remains active. A text reply never serves as the completion signal. `get_goal`, `update_goal_steps` and `update_goal` pass through the same authenticated control socket as delegation, and require the current principal. Completion or blocking requires nonempty evidence; completion also rejects nonterminal CodeBun delegates, including unknown outcomes. The coordinator does not independently verify the principal's evidence or infer acceptance from prose.
 
 Pause is persisted before requesting native cancellation. Cancellation, execution/authentication failure, principal handoff and process restart stop continuation without deleting the objective. An explicit resume inspects the current state through a new native instruction; uncertain execution must first be reconciled. Fresh reviewers receive only assigned task context and never inherit the principal Goal instructions. Historical changesets keep their existing review/incorporation lifecycle; they are not silently applied by a Goal status transition.
 
@@ -55,7 +149,7 @@ Plan supplies an analysis-only instruction and blocks editing delegation/incorpo
 
 Successful principal switches record the global `engine` and `mode` preferences and a per-engine `settings:<engine>` preference (model, effort, Ultracode). New conversations validate and use them, falling back to Codex and Auto; resumed conversations keep their saved values. Saved settings count as unconfirmed until a native session in the current process accepts them: if that first open is rejected for a reason other than authentication, the principal reconnects with native defaults, records the actual configuration and logs the fallback. Explicit choices made after that confirmation are never replaced; their failures surface as errors.
 
-The coordinator persists pending user messages in a conversation-scoped queue and consumes them only at settled native turn boundaries, before Goal continuation. Cancellation, errors and recovery pause the queue. Each dispatched message enters the ordinary user history and native turn path, so there are no concurrent principal turns or synthetic provider steering APIs.
+The coordinator persists pending user messages in a conversation-scoped queue and consumes them at settled native turn boundaries before Goal continuation. Cancellation, errors and recovery pause the queue. An explicit `steer` can instead reach the active turn when the native session supports it and the workspace roots are unchanged. A definite delivery failure puts the message back at the front of the queue. An unknown outcome produces a notice and avoids a duplicate send.
 
 Composer attachments are persisted with the draft. Pasted text keeps its exact content; local file references keep canonical paths. They are combined into the native text prompt at submission, without executing shell-quoted paths or uploading file bytes. Long user content is only visually collapsed; the stored message and prompt retain the full text.
 
@@ -65,7 +159,7 @@ Usage refresh fans out to each adapter independently, coalesces concurrent refre
 
 ## Native authentication
 
-Adapters report known account status without reading provider credential stores. Codex checks its native login status and App Server account response; Claude Code checks `claude auth status --json`; Cursor checks `cursor-agent status`; Antigravity negotiates its native ACP session and reports authentication errors. Version availability and authentication are separate capabilities.
+Adapters use native probes to report account status. Cursor account usage is a separate operation that reads its access token. Codex checks its native login status and App Server account response; Claude Code checks `claude auth status --json`; Cursor checks `cursor-agent status`; Antigravity negotiates its native ACP session and reports authentication errors. Version availability and authentication are separate capabilities.
 
 The coordinator records authentication requests with the exact requested engine, model, mode and workspace root. The unchanged official login executable gets a terminal of its own: inherited streams under `cb login`, a pseudo-terminal in the desktop app. CodeBun does not parse or persist login input. The UI preserves the composer when the prompt is dismissed. Login failure or cancellation preserves the requested connection for another login attempt; dismissing the prompt clears that pending request.
 
@@ -91,7 +185,7 @@ Primary integration sources: [Codex App Server](https://learn.chatgpt.com/docs/a
 - **TranscriptDelta**: only the rows that are new or whose text changed since the last push, so a streaming reply costs one row per update, not the conversation.
 - **Commands**: one request per user intention. They resolve when the request is accepted; progress arrives as snapshots. Slash commands run through one executor (`src/presentation/commands/commands.ts`) and their menus travel as `modal` events.
 
-The interface keeps no agent state. The only web page is the one a phone opens (`desktop/src/remote-page`), served by an opt-in LAN server in the host. It draws from the same snapshot as the native interface, reads agents from the same manifests, and may call only the commands in `remoteCommands` (`desktop/src/contracts/remote.ts`).
+The interface keeps no agent state. The phone page (`desktop/src/remote-page`) is served by an opt-in LAN server in the host. It draws from the same snapshot as the native interface, reads agents from the same manifests, and may call only the commands in `remoteCommands` (`desktop/src/contracts/remote.ts`).
 
 The bundle ships an MCP bridge (`desktop/src/host/bridge.ts`): native agents start it with the app's own Bun, and it connects back to the coordinator's control socket like `cb mcp-bridge` does. Official login commands run in a pseudo-terminal shown in the interface, because a window has no TTY to lend them; CodeBun still never reads what is typed there.
 
@@ -99,7 +193,7 @@ Conversations are stored in `codebun.db` in the state directory. A per-conversat
 
 ### Agent connections and features
 
-An agent engine has an `AgentManifest` in `src/adapters/engines/manifest.ts` and an adapter collected by `nativeAdapters` in `src/adapters/engines/index.ts`. `AgentConnections` (`src/application/agent-connections.ts`) wraps every adapter in a gate that refuses to open a session, run a turn or read usage unless the user connected that engine; a disconnected engine is only queried for its version and sign-in status, and is never started or given work. The coordinator leaves disconnected engines out of the delegation instructions and rejects tasks for them. The set of engines is closed at compile time.
+An agent engine has an `AgentManifest` in `src/adapters/engines/manifest.ts` and an adapter collected by `nativeAdapters` in `src/adapters/engines/index.ts`. `AgentConnections` (`src/application/agent-connections.ts`) wraps every adapter in a gate that refuses to open a session, run a turn or read usage unless the user connected that engine; a disconnected engine is only queried for its version and sign-in status, and is never started or given work. The coordinator leaves disconnected engines out of the delegation instructions and rejects tasks for them. The built-in set is compiled in. Installed [ACP Registry agents](extending.md#agents-from-the-acp-registry) join it at runtime through `syncRegistryAdapters()` and use the same connection gate.
 
 Desktop features are registered in `hostFeatures` in `desktop/src/features/registry.host.ts`. See `desktop/src/features/README.md` for their service and native screen contracts.
 
@@ -109,4 +203,4 @@ Desktop features are registered in `hostFeatures` in `desktop/src/features/regis
 
 ### Languages
 
-`src/i18n` holds a typed translator and the Portuguese and English dictionaries used by the host and the CLI; the native interface keeps its strings beside each view. The desktop host sets the locale from the saved preference or the system language. Text sent to models stays in English.
+`src/i18n` holds the locale registry and typed dictionaries for the host and CLI. The native interface pairs Portuguese and English labels in views and looks up Spanish, French and German in `desktop/native/src/design/i18n/`. The remote page loads a dictionary from `desktop/src/remote-page/i18n/` on demand. The desktop host uses the saved preference or the system language and falls back to English for unsupported languages.

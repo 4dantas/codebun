@@ -1,0 +1,33 @@
+flowchart TB
+    Mic(["Microphone<br/>16 kHz mono"])
+    Capture["Bun recorder<br/>20 ms frames"]
+    Local["Sherpa-ONNX<br/>Parakeet"]
+    Preview["Live preview<br/>onPreview"]
+    Confirmed["Final text<br/>per segment"]
+    Host["Bun voice host<br/>Merge text"]
+    Mic --> Capture --> Local
+    Local -. "Speaking" .-> Preview
+    Local -->|"Pause or stop"| Confirmed
+    Preview -.-> Host
+    Confirmed --> Host
+    Host -->|"dictationPreview<br/>dictationTextChunk"| Field["Chat message field<br/>Dictation preview"]
+    Host -->|"callHearing"| Panel["Call<br/>Live captions"]
+    Field -->|"Ctrl+M or Finish"| Draft(["Editable draft"])
+    Capture -. "Brief pause" .-> Hum["Listening hum"]
+    Panel -->|"Silence or mute after speech"| Turn["Complete<br/>utterance"]
+    Turn -->|"Explicit hang-up command"| EndCall(["Close call"])
+    Turn -->|"Standalone goodbye"| Farewell["Local spoken goodbye"]
+    Farewell -->|"After playback"| EndCall
+    Turn -->|"Long request"| Cue["Optional local acknowledgment"]
+    Cue -. "Until reply is ready" .-> Panel
+    Turn -->|"Request or ambiguous goodbye"| Agent["callTurn<br/>Call attendant"]
+    Agent -->|"Assistant text"| Phrase["Prepare next phrase"]
+    Phrase --> Response(["Spoken reply<br/>and captions"])
+    Response -->|"end_call after playback"| EndCall
+    Response -. "Listen again" .-> Capture
+    classDef audio fill:#e7f0fb,stroke:#4375a8,color:#112e50
+    classDef live fill:#ddf5ef,stroke:#247d6b,color:#123d36
+    classDef finalText fill:#fff0d8,stroke:#a87830,color:#492f0e
+    class Mic,Capture,Local,Host audio
+    class Preview,Field,Panel live
+    class Confirmed,Draft,Turn,Agent,Response finalText

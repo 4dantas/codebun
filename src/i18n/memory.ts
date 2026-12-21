@@ -63,5 +63,19 @@ const fr: Record<keyof typeof portuguese, string> = {
   timeout: "Le temps de consolidation est écoulé. Il sera rejugé le lendemain.",
   cancelled: "La consolidation s'est arrêtée. Les notes ont été conservées.",
 };
+const de: Record<keyof typeof portuguese, string> = {
+  invalid: "Die Notiz ist ungültig. Prüfe den Text und versuche es erneut.",
+  secret: "Das Gedächtnis darf keine Schlüssel oder Tokens enthalten. Entferne die vertraulichen Daten und versuche es erneut.",
+  unsafe: "Der Pfad für das Gedächtnis ist unsicher. Verwende einen Ordner ohne symbolische Links.",
+  full: "Das Gedächtnis ist voll. Lösche vor dem Speichern eine Notiz.",
+  missing: "Notiz nicht gefunden. Aktualisiere die Liste.",
+  changed: "Das Gedächtnis hat sich geändert. Aktualisiere die Ansicht und versuche es erneut.",
+  proposal: "Der Vorschlag zur Zusammenführung ist ungültig. Die Notizen wurden beibehalten.",
+  recent: "Der Vorschlag entfernt eine neue oder noch verwendete Notiz. Die Notizen wurden beibehalten.",
+  readOnly: "Das Gedächtnis ist schreibgeschützt.",
+  unavailable: "Das Gedächtnis dieses Projekts ist nicht verfügbar. Öffne den Projektordner.",
+  timeout: "Zeitüberschreitung bei der Zusammenführung. Sie wird am nächsten Tag erneut versucht.",
+  cancelled: "Zusammenführung abgebrochen. Die Notizen wurden beibehalten.",
+};
 export const memoryT = (key: keyof typeof portuguese) =>
-  ({ pt: portuguese, en: english, es, fr })[coreLocale()][key];
+  ({ pt: portuguese, en: english, es, fr, de })[coreLocale()][key];

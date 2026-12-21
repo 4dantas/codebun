@@ -1,3 +1,4 @@
+import { localDay } from "../api/local-day";
 import type { Metrics, RtkSavingsReport } from "../api/host";
 
 export const periodChoices = [7, 30, 90] as const;
@@ -39,14 +40,17 @@ export function parseScope(value: unknown): Scope | undefined {
   return value === "project" || value === "all" ? value : undefined;
 }
 
+function todayIn(now: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(now)) return now;
+  const moment = new Date(now);
+  return localDay(Number.isNaN(moment.getTime()) ? new Date() : moment);
+}
+
 export function windowRange(
   days: PeriodDays,
   now: string = new Date().toISOString(),
 ): { since: string; until: string; dates: string[] } {
-  const dayPart =
-    /^\d{4}-\d{2}-\d{2}/.exec(now)?.[0] ??
-    new Date().toISOString().slice(0, 10);
-  const [year = 1970, month = 1, day = 1] = dayPart.split("-").map(Number);
+  const [year = 1970, month = 1, day = 1] = todayIn(now).split("-").map(Number);
   const isoDay = (offset: number) =>
     new Date(Date.UTC(year, month - 1, day + offset))
       .toISOString()

@@ -195,9 +195,10 @@ impl TaskDetail {
                 }
             }
             None => muted_text(
-                match self.is_loaded {
-                    true => pick(locale, "Aguardando o resultado.", "Waiting for the result."),
-                    false => "…",
+                match (self.is_loaded, model::is_active(&self.task)) {
+                    (true, true) => pick(locale, "Aguardando o resultado.", "Waiting for the result."),
+                    (true, false) => pick(locale, "Nenhuma alteração.", "No changes."),
+                    (false, _) => "…",
                 },
                 theme,
             ),

@@ -2,6 +2,7 @@ import type { Handlers, HostContext } from "../api/host";
 import { branchContent, changesContent } from "./mention";
 import { readAiSession } from "./ai";
 import type { Repository, Requests } from "./shared";
+import { readOperation, readTracking } from "./repository-state";
 import type { GitSession } from "./session";
 
 export function createOverviewHandlers({
@@ -11,7 +12,7 @@ export function createOverviewHandlers({
   queries,
 }: GitSession) {
   const { cwd, runInFolder, root, git, gh } = commands;
-  const { head, changes, branchName } = queries;
+  const { head, changes, branchName, symbolicBranch } = queries;
 
   const describeRepository = async (
     folder: ReturnType<HostContext["workspace"]>["folders"][number],
@@ -51,12 +52,16 @@ export function createOverviewHandlers({
     repositories: () =>
       Promise.all(context.workspace().folders.map(describeRepository)),
     status: async () => {
-      const [top, branch, commit, files, hasGitHubCli] = await Promise.all([
-        root(),
+      const top = await commands.discoverRoot();
+      if (!top) return null;
+      const [branch, commit, files, hasGitHubCli, operation, tracking, symbolic] = await Promise.all([
         branchName(),
         head(),
         changes(),
         probeGitHubCli(),
+        readOperation(commands),
+        readTracking(commands),
+        symbolicBranch(),
       ]);
       context.emit("branch", { root: cwd(), branch });
       return {
@@ -64,6 +69,9 @@ export function createOverviewHandlers({
         branch,
         head: commit,
         changes: files,
+        operation,
+        tracking,
+        canPublish: !tracking && Boolean(symbolic),
         hasGitHubCli,
         aiSession: readAiSession(context.preference(aiSessionKey(top)), top),
       };

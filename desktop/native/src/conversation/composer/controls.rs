@@ -8,6 +8,13 @@ use super::steer;
 
 const MODEL_NAME_MAX_WIDTH: Pixels = px(208.);
 
+fn account_label(name: &str, tag: Option<&str>, theme: &Theme) -> Div {
+    let label = tag.and_then(|tag| name.strip_suffix(&format!(" · {tag}"))).unwrap_or(name);
+    div().flex().min_w_0().items_center().gap(px(5.))
+        .child(truncated(label.to_owned()))
+        .children(tag.map(|tag| kit::badge(tag.to_owned(), theme.info, theme)))
+}
+
 impl Composer {
     fn option(&self, item: PopupMenuItem, checked: bool, input: Value, cx: &mut Context<Self>) -> PopupMenuItem {
         let this = cx.entity().downgrade();
@@ -39,6 +46,7 @@ impl Composer {
                             String::new()
                         };
                         let (id, label) = (item.id.clone(), item.name.clone());
+                        let tag = item.account_tag.clone();
                         let entry = PopupMenuItem::element(move |_, cx| {
                             let theme = Theme::global(cx);
                             div()
@@ -46,7 +54,7 @@ impl Composer {
                                 .items_center()
                                 .gap(px(8.))
                                 .child(crate::design::art::engine_mark(&id, theme.icon.sm.into(), theme))
-                                .child(label.clone())
+                                .child(account_label(&label, tag.as_deref(), theme))
                                 .when(!suffix.is_empty(), |row| {
                                     row.child(div().text_color(theme.subtle).child(suffix.clone()))
                                 })
@@ -97,7 +105,7 @@ impl Composer {
         let view = &self.view;
         let agent = view.agents.iter().find(|agent| agent.id == view.engine);
         let is_offline = !agent.is_some_and(|agent| agent.connected);
-        let name = agent.map_or_else(|| view.engine.clone(), |agent| agent.name.clone());
+        let name = agent.map_or_else(|| theme.agents.name(&view.engine).to_owned(), |agent| agent.name.clone());
         let row = div()
             .flex()
             .min_w_0()
@@ -126,7 +134,8 @@ impl Composer {
         };
         Chip::new("composer-agent", theme, if offline { theme.warning } else { theme.muted })
             .child(crate::design::art::engine_mark(&view.engine, theme.icon.xs.into(), theme))
-            .child(truncated(name))
+            .child(account_label(&name, view.agents.iter().find(|agent| agent.id == view.engine)
+                .and_then(|agent| agent.account_tag.as_deref()), theme))
             .when(offline, |chip| chip.child(icon("Unplug", theme.icon.xs)))
             .child(chevrons(theme))
             .toolbar_focus(tooltip, theme)
@@ -232,7 +241,7 @@ impl Composer {
         } else {
             pick(locale, "Interromper execução (Esc)", "Stop work (Esc)")
         };
-        pill("composer-stop", theme.control.sm)
+        pill("composer-stop", theme.control.sm, theme)
             .role(Role::Button)
             .aria_label(label)
             .rounded(theme.radius)
@@ -354,7 +363,7 @@ impl Composer {
             pick(locale, "Enviar (Enter)", "Send (Enter)")
         };
         bar.children(self.send_options(&draft, &theme, cx)).child(
-            pill("composer-send", theme.control.sm)
+            pill("composer-send", theme.control.sm, &theme)
                 .role(Role::Button)
                 .aria_label(label)
                 .bg(background)

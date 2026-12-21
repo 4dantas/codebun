@@ -40,8 +40,9 @@ export async function withInitializedAppServer<T>(
   cwd: string,
   clientName: string,
   use: (rpc: RpcProcess) => Promise<T>,
+  environment?: NodeJS.ProcessEnv,
 ): Promise<T> {
-  const rpc = new RpcProcess(executable, codexAppServerArgs, cwd);
+  const rpc = new RpcProcess(executable, codexAppServerArgs, cwd, environment);
   try {
     await rpc.request(
       "initialize",

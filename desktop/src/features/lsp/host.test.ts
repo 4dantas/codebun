@@ -23,7 +23,7 @@ class FakeChild implements Child {
   onData(listener: (chunk: Uint8Array) => void) { this.data = listener; }
   onExit(listener: (code: number | null, stderr: string) => void) { this.exit = listener; }
   kill() { this.killed++; this.exit(null, ""); }
-  initialized(error?: string, capabilities: { callHierarchyProvider?: boolean | object } = {}) {
+  initialized(error?: string, capabilities: Record<string, unknown> = {}) {
     const id = this.sent.find((message) => message.method === "initialize")!.id;
     const body = JSON.stringify({
       jsonrpc: "2.0", id,
@@ -724,4 +724,135 @@ test("call hierarchy treats null as an empty result on a supporting server", asy
     child.reply("textDocument/prepareCallHierarchy", null);
     expect(await preparing).toEqual({ supported: true, items: [] });
   } finally { await fixture.done(); }
+});
+
+test("incremental sync replaces whole surrogate pairs and keeps CRLF intact", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "a\r\nx😀;\n" });
+    const child = fixture.children[0]!;
+    child.initialized(undefined, { textDocumentSync: { change: 2 } });
+    await opening;
+    fixture.handlers.change({ path, text: "a\r\nx😁;\n" });
+    fixture.handlers.change({ path, text: "a\nx😁;\n" });
+    const changes = child.messages("textDocument/didChange").map(message => message.params.contentChanges[0]);
+    expect(changes).toEqual([
+      { range: { start: { line: 1, character: 1 }, end: { line: 1, character: 3 } }, text: "😁" },
+      { range: { start: { line: 0, character: 1 }, end: { line: 1, character: 0 } }, text: "\n" },
+    ]);
+  } finally { await fixture.done(); }
+});
+
+test("superseding a hover cancels just that query and ignores late replies", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "abc" });
+    const child = fixture.children[0]!;
+    child.initialized();
+    await opening;
+    const position = { path, line: 0, character: 1 };
+    const first = fixture.handlers.hover(position);
+    const pending = child.messages("textDocument/hover")[0]!.id!;
+    const completion = fixture.handlers.completion(position);
+    const next = fixture.handlers.hover({ ...position, character: 2 });
+    expect(child.messages("$/cancelRequest").map(message => message.params.id)).toEqual([pending]);
+    child.reply(pending, { contents: "stale" });
+    child.reply("textDocument/hover", { contents: "new" });
+    expect(await first).toBeUndefined();
+    expect((await next)?.contents).toBe("new");
+    fixture.handlers.change({ path, text: "abc!" });
+    expect(await completion).toEqual([]);
+    expect(child.messages("$/cancelRequest")).toHaveLength(2);
+    expect(child.messages("textDocument/didChange")[0]!.params.contentChanges).toEqual([{ text: "abc!" }]);
+    expect(await fixture.handlers.documentSymbols({ path })).toBeUndefined();
+  } finally { await fixture.done(); }
+});
+
+test("resolves imports, hierarchical symbols and save-only actions", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "Fo" });
+    const child = fixture.children[0]!;
+    child.initialized(undefined, { documentSymbolProvider: true, completionProvider: { resolveProvider: true } });
+    await opening;
+    const completion = fixture.handlers.completion({ path, line: 0, character: 2 });
+    const suggestion = { label: "Foo", sortText: "001", filterText: "Foo", data: 42 };
+    child.reply("textDocument/completion", [suggestion]);
+    await flush();
+    const range = sampleDiagnostic.range;
+    const additionalTextEdits = [{ range, newText: "import { Foo }" }];
+    child.reply("completionItem/resolve", { additionalTextEdits, documentation: "Foo type" });
+    expect(await completion).toMatchObject([{ label: "Foo", sortText: "001", additionalTextEdits, documentation: "Foo type" }]);
+    const symbols = fixture.handlers.documentSymbols({ path });
+    const hierarchy = [{ name: "Foo", kind: 5, range, children: [] }];
+    child.reply("textDocument/documentSymbol", hierarchy);
+    expect(await symbols).toEqual(hierarchy);
+    const actions = fixture.handlers.codeAction({ path, range, only: "source.fixAll" });
+    expect(child.messages("textDocument/codeAction")[0]!.params.context.only).toEqual(["source.fixAll"]);
+    child.reply("textDocument/codeAction", []);
+    expect(await actions).toEqual([]);
+  } finally { await fixture.done(); }
+});
+
+test("workspace edits with stale versions or file operations never apply partially", async () => {
+  const fixture = await setup();
+  try {
+    const opening = fixture.handlers.open({ path, text: "x" });
+    fixture.children[0]!.initialized();
+    await opening;
+    fixture.handlers.change({ path, text: "xy" });
+    const uri = `file://${path}`;
+    const edits = [{ range: sampleDiagnostic.range, newText: "z" }];
+    for (const change of [{ textDocument: { uri, version: 1 }, edits }, { kind: "delete", uri }]) {
+      const edit = { changes: { [uri]: edits }, documentChanges: [change] };
+      await expect(fixture.handlers.codeActionApply({ path, action: { title: "Fix", edit } })).rejects.toThrow();
+    }
+  } finally { await fixture.done(); }
+});
+
+const crash = (child: FakeChild) => (child as unknown as { exit: (code: number, stderr: string) => void }).exit(137, "");
+
+test("a crashed server restarts and reopens the documents with their latest text", async () => {
+  const f = await setup();
+  try {
+    const opening = f.handlers.open({ path, text: "old" });
+    f.children[0]!.initialized();
+    await opening;
+    f.handlers.change({ path, text: "edited" });
+    crash(f.children[0]!);
+    f.handlers.change({ path, text: "edited while restarting" });
+    const restarted = f.children[1]!;
+    restarted.initialized();
+    await flush();
+    expect(restarted.messages("textDocument/didOpen").map((message) => message.params.textDocument.text))
+      .toEqual(["edited while restarting"]);
+  } finally { await f.done(); }
+});
+
+test("an open interrupted by a crash during startup is answered by the replacement server", async () => {
+  const f = await setup();
+  try {
+    const opening = f.handlers.open({ path, text: "old" });
+    crash(f.children[0]!);
+    await flush();
+    f.children[1]!.initialized();
+    expect(await opening).toMatchObject({ server: expect.any(String) });
+    expect(f.children[1]!.messages("textDocument/didOpen")).toHaveLength(1);
+  } finally { await f.done(); }
+});
+
+test("a server that keeps crashing stops being restarted", async () => {
+  const f = await setup();
+  try {
+    const opening = f.handlers.open({ path, text: "old" });
+    f.children[0]!.initialized();
+    await opening;
+    for (let index = 0; index < 4; index++) {
+      crash(f.children[index]!);
+      f.children[index + 1]?.initialized();
+      await flush();
+    }
+    expect(f.children).toHaveLength(4);
+    expect(() => f.handlers.change({ path, text: "late" })).toThrow("not open");
+  } finally { await f.done(); }
 });

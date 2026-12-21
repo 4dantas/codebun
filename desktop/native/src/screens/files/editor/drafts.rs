@@ -30,7 +30,8 @@ impl FileTab {
 
     pub(super) fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.recovery.take() else { return };
-        self.base = draft.base.clone();
+        let format = draft.base.format.or(self.base.format);
+        self.base = Base { format, ..draft.base.clone() };
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| {
                 editor.set_readonly(false, cx);

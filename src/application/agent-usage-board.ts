@@ -2,7 +2,7 @@ import { t } from "../i18n/core";
 import type { Actor } from "./actor";
 import { requiresAuthentication } from "./authentication";
 import type { AgentUsage, EngineAdapter, EngineId } from "../domain/types";
-import { engines, errorMessage } from "../domain/types";
+import { engines, errorMessage, isAccountEngine } from "../domain/types";
 
 const builtinEngineOrder = (engine: EngineId) =>
   (engines as readonly EngineId[]).indexOf(engine);
@@ -46,7 +46,7 @@ export class AgentUsageBoard {
     if (!quiet) this.reports = [];
     this.host.notify();
     const request = Promise.all(
-      engines.map(async (engine) => {
+      [...engines, ...Object.keys(this.adapters).filter(isAccountEngine)].map(async (engine) => {
         const report = await this.readReport(engine, cwd);
         this.publish(report);
         return report;

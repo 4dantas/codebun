@@ -1,30 +1,6 @@
 import type { ChangedRange, RepositoryMark } from "../api/repository-reader";
 import type { Change, LineBlame } from "./shared";
 
-export function parseStatus(text: string): Change[] {
-  const fields = text.split("\0");
-  const changes: Change[] = [];
-  for (let index = 0; index < fields.length; index++) {
-    const entry = fields[index]!;
-    if (entry.length < 4) continue;
-    const indexStatus = entry[0]!;
-    const worktreeStatus = entry[1]!;
-    const statusCode = indexStatus + worktreeStatus;
-    changes.push({
-      path: entry.slice(3),
-      oldPath: /[RC]/.test(statusCode) ? fields[++index] : undefined,
-      index: indexStatus,
-      worktree: worktreeStatus,
-      conflict:
-        indexStatus === "U" ||
-        worktreeStatus === "U" ||
-        statusCode === "AA" ||
-        statusCode === "DD",
-    });
-  }
-  return changes;
-}
-
 export function repositoryMarkOf(change: Change): RepositoryMark {
   const statusCode = change.index + change.worktree;
   if (statusCode === "??") return "U";
@@ -86,3 +62,36 @@ export function splitHunks(patch: string): string[] {
 
 export const nonEmptyLines = (output: string) =>
   output.trim().split("\n").filter(Boolean);
+
+export function parseWorkingTreeStatus(output: string): Change[] {
+  const fields = output.split("\0");
+  const changes: Change[] = [];
+  for (let index = 0; index < fields.length; index++) {
+    const entry = fields[index]!;
+    if (entry.startsWith("? ") || entry.startsWith("! ")) {
+      const path = entry.slice(2);
+      const mark = entry[0]!;
+      changes.push({
+        path, index: mark, worktree: mark, conflict: false,
+        kind: mark === "?" && path.endsWith("/") ? "nestedRepository" : undefined,
+      });
+      continue;
+    }
+    const headerSize = entry.startsWith("2 ") ? 9 : entry.startsWith("u ") ? 10 : 8;
+    const header = entry.split(" ", headerSize);
+    if (header.length !== headerSize) continue;
+    const [record, status, submodule] = header;
+    const path = entry.slice(header.join(" ").length + 1);
+    const isSubmodule = submodule!.startsWith("S") || header.slice(3, 6).includes("160000");
+    changes.push({
+      path,
+      oldPath: record === "2" ? fields[++index] : undefined,
+      index: status![0]!.replace(".", " "),
+      worktree: status![1]!.replace(".", " "),
+      conflict: record === "u",
+      kind: isSubmodule ? "submodule" : undefined,
+      hasSubmoduleCommitChange: isSubmodule && (submodule![1] === "C" || status![1] === "D"),
+    });
+  }
+  return changes;
+}

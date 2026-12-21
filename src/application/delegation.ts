@@ -1,17 +1,38 @@
+import { reserveEditScope } from "./edit-scope";
+import { appliedDependencyError, dependencyStatus } from "./task-dependencies";
+import { orderedQueue } from "./delegation-capacity";
+import { queueTaskReport, reportPreview, sharedReportContext, sharedReportIds } from "./task-reports";
 import { randomUUID } from "node:crypto";
 import { t } from "../i18n/core";
-import { nextTier, outcomeStats as summarizeOutcomes } from "../domain/models/outcomes";
+import { exhaustedLimit, limitReachedNotice } from "./goal-verification";
+import {
+  nextTier,
+  outcomeStats as summarizeOutcomes,
+} from "../domain/models/outcomes";
 import { tierRank, type RouteCandidate } from "../domain/models/select";
-import { taskKinds, tiers, type TaskKind, type Tier } from "../domain/models/types";
+import {
+  taskKinds,
+  tiers,
+  type TaskKind,
+} from "../domain/models/types";
 import type { Actor } from "./actor";
-import { agentLabel, agentName, normalizeAgentName } from "../domain/agent-identity";
+import {
+  agentLabel,
+  agentName,
+  normalizeAgentName,
+} from "../domain/agent-identity";
 import { authenticationError } from "./authentication";
 import type { LoginConnection, LoginRequest } from "../domain/authentication";
 import { normalizeGroup } from "./best-of-n";
 import type { ChangeIntegration } from "../ports/change-integration";
 import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { ReadReviewGuide } from "../ports/review-guide";
-import { evaluateTaskOutcome, hasReplacementTask, selectTaskRoute } from "./delegation-routing";
+import {
+  type DelegationRequest,
+  evaluateTaskOutcome,
+  hasReplacementTask,
+  selectTaskRoute,
+} from "./delegation-routing";
 import type { CoordinatorStore } from "../ports/persistence";
 import {
   decideIndependentReviewFinding,
@@ -34,14 +55,27 @@ import type {
   TurnResult,
   Workspace,
 } from "../domain/types";
-import { errorMessage, OutcomeUnknownError, terminalStates } from "../domain/types";
+import {
+  errorMessage,
+  OutcomeUnknownError,
+  terminalStates,
+} from "../domain/types";
 
 export { latestReview } from "./delegation-review";
-export { outcomeSummary } from "./delegation-routing";
+export { outcomeSummary, reevaluateReviewedTasks } from "./delegation-routing";
 
 const strongTasks: TaskKind[] = ["debug", "architecture", "image"];
 
+export type TaskDelivery = Pick<
+  Task,
+  "review" | "escalatedFrom" | "executionTarget" | "sshDirectory"
+>;
+
 export interface DelegationContext {
+  canStartTask?: (task: Task) => boolean;
+  supportsRemote?: (engine: EngineId, machineId?: string) => boolean;
+  delegateTarget?: (task: Task) => string | undefined;
+  executionMode?: () => "standard" | "isolated" | "auto";
   readonly engineProfile: EngineProfileLookup;
   readonly readReviewGuide: ReadReviewGuide;
   readonly actors: Map<string, Actor>;
@@ -124,11 +158,19 @@ export interface DelegationContext {
   ) => string;
   readonly routingLearning: "off" | "shadow" | "on";
   routeCandidates: (preferred: EngineId) => RouteCandidate[];
-  verified: { at: number; byKind: Map<TaskKind, ReturnType<typeof summarizeOutcomes>> } | undefined;
+  verified:
+    | {
+        at: number;
+        byKind: Map<TaskKind, ReturnType<typeof summarizeOutcomes>>;
+      }
+    | undefined;
   autoEscalate: boolean;
 }
 
-export function requireActor(coordinator: DelegationContext, actorId: string): Actor {
+export function requireActor(
+  coordinator: DelegationContext,
+  actorId: string,
+): Actor {
   const actor = coordinator.actors.get(actorId);
   if (!actor)
     throw new Error(
@@ -136,7 +178,11 @@ export function requireActor(coordinator: DelegationContext, actorId: string): A
         ? t("core.principalNoAuthority")
         : t("core.unknownAgent"),
     );
-  if (actor.depth === 0 && actor !== coordinator.main && actor !== coordinator.attendant)
+  if (
+    actor.depth === 0 &&
+    actor !== coordinator.main &&
+    actor !== coordinator.attendant
+  )
     throw new Error(t("core.principalNoAuthority"));
   if (actor === coordinator.attendant && actor.state === "cancelling")
     throw new Error(t("call.ended"));
@@ -150,30 +196,11 @@ export function requireActor(coordinator: DelegationContext, actorId: string): A
   return actor;
 }
 
-interface DelegationRequest {
-  name?: string;
-  engine?: EngineId;
-  prompt: string;
-  rootId?: string;
-  editing?: boolean;
-  fresh?: boolean;
-  model?: string;
-  effort?: string;
-  timeoutMs?: number;
-  task?: TaskKind;
-  tier?: Tier;
-  reason?: string;
-  avoid?: EngineId[];
-  avoidFamilies?: string[];
-  retryOf?: string;
-  group?: string;
-}
-
 export async function spawn(
   coordinator: DelegationContext,
   actorId: string,
   request: DelegationRequest,
-  delivery: Pick<Task, "review" | "escalatedFrom"> = {},
+  delivery: TaskDelivery = {},
 ): Promise<Task> {
   const parent = requireActor(coordinator, actorId);
   if (parent.sideQuestion) throw new Error(t("btw.readOnly"));
@@ -182,17 +209,77 @@ export async function spawn(
     (request.tier !== undefined && !tiers.includes(request.tier))
   )
     throw new Error(t("models.routeInvalid"));
-  const prepared = prepareDelegationRequest(coordinator, actorId, request, delivery);
+  const prepared = prepareDelegationRequest(
+    coordinator,
+    actorId,
+    request,
+    delivery,
+  );
+  const repeated =
+    prepared.retriedTask ??
+    coordinator.tasks.find((task) => task.id === delivery.escalatedFrom);
+  if (repeated?.sshDirectory && !delivery.sshDirectory)
+    throw new Error(t("execution.sshRepeat"));
+  const mode = coordinator.executionMode?.() ?? "standard";
+  const machineId = request.machineId ?? repeated?.requestedMachineId;
+  if (machineId !== undefined && (!machineId || mode === "standard"))
+    throw new Error(t("execution.remoteRequired"));
+  const isolated =
+    !!machineId ||
+    mode === "isolated" ||
+    parent.task?.isolated ||
+    prepared.retriedTask?.isolated ||
+    coordinator.tasks.find(
+      (task) =>
+        task.id === (delivery.review?.reviewTarget ?? delivery.escalatedFrom),
+    )?.isolated;
+  if (request.isolated && mode === "standard" && !isolated)
+    throw new Error(t("core.isolationDisabled"));
+  prepared.request = {
+    ...prepared.request,
+    machineId,
+    isolated: isolated || request.isolated,
+    requirements: request.requirements ?? repeated?.requirements,
+  };
   const root = requireDelegationRoot(coordinator, parent, prepared.request);
-  if (prepared.request.editing && !root.repository)
+  prepared.request.contextTaskIds = sharedReportIds(
+    request.contextTaskIds, root.id, coordinator.tasks,
+    taskId => !delivery.review && request.task !== "review" && !delivery.sshDirectory &&
+      !prepared.request.isolated && manages(coordinator, actorId, taskId),
+  );
+  if (prepared.request.contextTaskIds)
+    prepared.request.requirements = { ...prepared.request.requirements, mcp: true };
+  if (prepared.request.editing && !delivery.sshDirectory && !root.repository)
     root.repository = await coordinator.changes.repositoryOf(root.path);
-  if (prepared.request.editing && !root.repository)
+  if (prepared.request.editing && !delivery.sshDirectory && !root.repository)
     throw new Error(t("core.editingNeedsGit"));
-  const routing = resolveDelegationEngine(coordinator, parent, prepared.request);
-  const task = createQueuedTask(coordinator, parent, root.id, prepared, routing, delivery);
+  const dependencyError = appliedDependencyError(
+    coordinator.tasks,
+    { rootId: root.id, requiresApplied: request.requiresApplied, sshDirectory: delivery.sshDirectory },
+    (taskId) => manages(coordinator, actorId, taskId),
+  );
+  if (dependencyError) throw new Error(dependencyError);
+  const routing = resolveDelegationEngine(
+    coordinator,
+    parent,
+    prepared.request,
+  );
+  const task = createQueuedTask(
+    coordinator,
+    parent,
+    root.id,
+    prepared,
+    routing,
+    delivery,
+  );
+  task.writePaths = reserveEditScope(coordinator.tasks, {
+    ...task, writePaths: request.writePaths ?? (task.editing ? repeated?.writePaths : undefined),
+  });
   coordinator.saveTask(task);
   if (prepared.retriedTask) {
-    const previousAttempt = coordinator.tasks.find((task) => task.id === prepared.retriedTask!.id);
+    const previousAttempt = coordinator.tasks.find(
+      (task) => task.id === prepared.retriedTask!.id,
+    );
     if (previousAttempt) evaluateTaskOutcome(coordinator, previousAttempt);
   }
   if (parent === coordinator.attendant)
@@ -208,8 +295,21 @@ function prepareDelegationRequest(
   coordinator: DelegationContext,
   actorId: string,
   request: DelegationRequest,
-  delivery: Pick<Task, "review" | "escalatedFrom">,
+  delivery: TaskDelivery,
 ) {
+  if (
+    request.dependsOn &&
+    (!Array.isArray(request.dependsOn) ||
+      request.dependsOn.length > 32 ||
+      request.dependsOn.some(
+        (id) =>
+          !coordinator.tasks.some((task) => task.id === id) ||
+          !manages(coordinator, actorId, id),
+      ))
+  )
+    throw new Error(t("core.taskNotFound"));
+  if (request.priority && !["normal", "low", "high"].includes(request.priority))
+    throw new Error(t("models.routeInvalid"));
   const reason = request.reason?.trim() || undefined;
   const shouldUseDefaultTier =
     request.tier === "strong" &&
@@ -222,8 +322,12 @@ function prepareDelegationRequest(
   const retriedTask = request.retryOf
     ? coordinator.tasks.find((task) => task.id === request.retryOf)
     : undefined;
-  if (request.retryOf && (!retriedTask || !manages(coordinator, actorId, retriedTask.id)))
+  if (
+    request.retryOf &&
+    (!retriedTask || !manages(coordinator, actorId, retriedTask.id))
+  )
     throw new Error(t("core.retryNotFound"));
+  if(retriedTask?.state==="unknown" && retriedTask.recoveryId) throw new Error(t("execution.lostReply"));
   const name = normalizeAgentName(request.name);
   if (request.name !== undefined && !name)
     throw new Error(t("core.agentNameInvalid"));
@@ -236,7 +340,8 @@ function requireDelegationRoot(
   parent: Actor,
   request: DelegationRequest,
 ): Workspace["folders"][number] {
-  if (coordinator.maxActors < 2) throw new Error(t("core.delegationNeedsAgents"));
+  if (coordinator.maxActors < 2)
+    throw new Error(t("core.delegationNeedsAgents"));
   if (parent.depth >= coordinator.maxDepth)
     throw new Error(t("core.depthLimit", { max: coordinator.maxDepth }));
   if (!request.prompt.trim()) throw new Error(t("core.describeTask"));
@@ -269,25 +374,49 @@ function resolveDelegationEngine(
   request: DelegationRequest,
 ) {
   const delegationDefault = coordinator.delegationDefault();
-  const availableEngines = coordinator.availableEngines();
-  const fallback = delegationDefault === "auto" ? parent.engine : delegationDefault;
+  const availableEngines = coordinator
+    .availableEngines()
+    .filter(
+      (engine) =>
+        !request.isolated || coordinator.supportsRemote?.(engine, request.machineId) !== false,
+    );
+  const fallback =
+    delegationDefault === "auto" ? parent.engine : delegationDefault;
   const route =
     request.task && !request.model
-      ? selectTaskRoute(coordinator, { ...request, task: request.task }, fallback)
+      ? selectTaskRoute(
+          coordinator,
+          { ...request, task: request.task },
+          fallback,
+        )
       : undefined;
-  const eligibleEngines = availableEngines.filter((engine) => !request.avoid?.includes(engine));
+  const eligibleEngines = availableEngines.filter(
+    (engine) => !request.avoid?.includes(engine),
+  );
   const engine =
     request.engine ||
     route?.engine ||
     (eligibleEngines.includes(fallback) ? fallback : eligibleEngines[0]) ||
-    (availableEngines.includes(fallback) ? fallback : (availableEngines[0] ?? fallback));
+    (availableEngines.includes(fallback)
+      ? fallback
+      : (availableEngines[0] ?? fallback));
+  if (request.machineId && !availableEngines.includes(engine))
+    throw new Error(t("execution.remoteRequired"));
   const refusal = coordinator.refusal(engine);
   if (refusal) throw new Error(refusal);
   const usesRequestedModel = engine === (request.engine || parent.engine);
   const allowedModels = coordinator.allowedModels(engine);
   if (usesRequestedModel && request.model)
-    request = { ...request, model: coordinator.familyModel(engine, request.model) };
-  if (usesRequestedModel && request.model && allowedModels && !allowedModels.includes(request.model))
+    request = {
+      ...request,
+      model: coordinator.familyModel(engine, request.model),
+    };
+  if (
+    usesRequestedModel &&
+    request.model &&
+    allowedModels &&
+    !allowedModels.includes(request.model)
+  )
     throw new Error(
       t("core.modelUnavailable", {
         model: request.model,
@@ -297,7 +426,9 @@ function resolveDelegationEngine(
   return {
     engine,
     route,
-    requestedModelSettings: usesRequestedModel ? { model: request.model, effort: request.effort } : {},
+    requestedModelSettings: usesRequestedModel
+      ? { model: request.model, effort: request.effort }
+      : {},
   };
 }
 
@@ -307,9 +438,10 @@ function createQueuedTask(
   rootId: string,
   prepared: ReturnType<typeof prepareDelegationRequest>,
   routing: ReturnType<typeof resolveDelegationEngine>,
-  delivery: Pick<Task, "review" | "escalatedFrom">,
+  delivery: TaskDelivery,
 ): Task {
-  const { request, reason, shouldUseDefaultTier, retriedTask, name, group } = prepared;
+  const { request, reason, shouldUseDefaultTier, retriedTask, name, group } =
+    prepared;
   const { engine, route, requestedModelSettings } = routing;
   const id = randomUUID();
   const createdAt = new Date(
@@ -318,6 +450,17 @@ function createQueuedTask(
   return {
     id,
     name: agentName({ id, name }),
+    ...(request.isolated && { isolated: true }),
+    ...(request.machineId && { requestedMachineId: request.machineId, executionTarget: request.machineId }),
+    ...(request.requirements && { requirements: request.requirements }),
+    ...(request.contextTaskIds && { contextTaskIds: request.contextTaskIds }),
+    ...(request.dependsOn?.length && {
+      dependsOn: [...new Set(request.dependsOn)],
+    }),
+    ...(request.requiresApplied?.length && {
+      requiresApplied: [...new Set(request.requiresApplied)],
+    }),
+    ...(request.priority && { priority: request.priority }),
     conversationId: coordinator.conversation.id,
     parentId: parent.id,
     engine,
@@ -363,7 +506,16 @@ function createQueuedTask(
   };
 }
 
-export async function startQueuedTasks(coordinator: DelegationContext): Promise<void> {
+function exhaustedGoalLimit(coordinator: DelegationContext) {
+  const { mode, goal } = coordinator.conversation;
+  return mode === "goal" && goal?.status === "active"
+    ? exhaustedLimit(goal)
+    : undefined;
+}
+
+export async function startQueuedTasks(
+  coordinator: DelegationContext,
+): Promise<void> {
   if (coordinator.pumping || coordinator.closing) return;
   coordinator.pumping = true;
   try {
@@ -383,8 +535,28 @@ export async function startQueuedTasks(coordinator: DelegationContext): Promise<
           !terminalStates.includes(delegate.task.state),
       ).length;
       if (runningDelegates >= coordinator.maxActors - 1) break;
-      const task = coordinator.tasks.find((queuedTask) => queuedTask.state === "queued");
+      const now = Date.now();
+      const task = orderedQueue(coordinator.tasks, now)
+        .find(
+          (candidate) =>
+            dependencyStatus(coordinator, candidate) !== "waiting" &&
+            coordinator.canStartTask?.(candidate) !== false,
+        );
       if (!task) break;
+      const limit = exhaustedGoalLimit(coordinator);
+      const dependencyError = appliedDependencyError(coordinator.tasks, task);
+      if (
+        limit || dependencyError || dependencyStatus(coordinator, task) === "failed"
+      ) {
+        task.state = "cancelled";
+        task.error = limit
+          ? limitReachedNotice(limit)
+          : dependencyError ?? t("execution.dependencyFailed");
+        coordinator.saveTask(task);
+        evaluateTaskOutcome(coordinator, task);
+        report(coordinator, task);
+        continue;
+      }
       task.state = "starting";
       coordinator.saveTask(task);
       const actor: Actor = {
@@ -406,14 +578,23 @@ export async function startQueuedTasks(coordinator: DelegationContext): Promise<
   }
 }
 
-async function runTask(coordinator: DelegationContext, actor: Actor): Promise<void> {
+async function runTask(
+  coordinator: DelegationContext,
+  actor: Actor,
+): Promise<void> {
   const task = actor.task!;
   try {
     const root = coordinator.conversation.workspace.folders.find(
       (folder) => folder.id === task.rootId,
     )!;
-    if (task.editing && !task.changeSet) {
-      task.changeSet = await coordinator.changes.prepare(root);
+    if (coordinator.executionMode?.() === "isolated") task.isolated = true;
+    task.executionTarget ??= coordinator.delegateTarget?.(task);
+    if (task.executionTarget) task.isolated = true;
+    if (task.isolated || task.placementReason) coordinator.saveTask(task);
+    if (task.editing && !task.changeSet && !task.sshDirectory) {
+      task.changeSet = await coordinator.changes.prepare(root, {
+        runActions: !task.isolated,
+      });
       coordinator.saveTask(task);
     }
     await coordinator.open(
@@ -426,6 +607,12 @@ async function runTask(coordinator: DelegationContext, actor: Actor): Promise<vo
       task.state = actor.state = "cancelled";
       return;
     }
+    const limit = exhaustedGoalLimit(coordinator);
+    if (limit) {
+      task.state = actor.state = "cancelled";
+      task.error = limitReachedNotice(limit);
+      return;
+    }
     task.nativeId = actor.session!.id;
     task.model = actor.metrics?.model;
     task.effort = actor.metrics?.effort;
@@ -433,7 +620,7 @@ async function runTask(coordinator: DelegationContext, actor: Actor): Promise<vo
     actor.state = "running";
     coordinator.saveTask(task);
     if (coordinator.closing) throw new Error(t("core.sessionClosing"));
-    const prompt = delegationPrompt(task, root);
+    const prompt = delegationPrompt(task, root) + sharedReportContext(task, coordinator.tasks);
     await runDelegateTurns(coordinator, actor, task, prompt);
   } catch (error) {
     recordDelegateFailure(coordinator, actor, task, error);
@@ -442,7 +629,15 @@ async function runTask(coordinator: DelegationContext, actor: Actor): Promise<vo
   }
 }
 
-function delegationPrompt(task: Task, root: Workspace["folders"][number]): string {
+function delegationPrompt(
+  task: Task,
+  root: Workspace["folders"][number],
+): string {
+  if (task.sshDirectory) return task.prompt;
+  if (task.isolated)
+    return [task.prompt, "This is an isolated copy of one project without desktop MCP or Git history. Report any unavailable commands.",
+      task.timeoutMs && ("Time limit in seconds: " + Math.ceil(task.timeoutMs / 1000)),
+      "Return your findings and actual test commands/results."].filter(Boolean).join("\n");
   return `TASK ${agentLabel(task)}\nRoot: ${root.name}\nExecution directory: ${task.changeSet?.executionRoot || root.path}\n${task.changeSet?.setupLog?.startsWith("$ ") ? "The repository's worktree setup already ran here, so dependencies should be in place.\n" : ""}${task.timeoutMs ? `Time limit: ${Math.round(task.timeoutMs / 1000)} s; report partial progress before it runs out.\n` : ""}${task.prompt}\nReturn your findings and actual test commands/results. Coordinate using CodeBun tools.`;
 }
 
@@ -472,20 +667,42 @@ async function runDelegateTurns(
       if (!actor.text && turnResult.text)
         coordinator.log(actor, turnResult.text, "assistant");
       for (const questionId of questionIds.splice(0))
-        coordinator.settleAsk(questionId, turnResult.status, turnResult.text, agentName(task));
+        coordinator.settleAsk(
+          questionId,
+          turnResult.status,
+          turnResult.text,
+          agentName(task),
+        );
       questionIds = actor.pendingCallQuestionIds?.splice(0) ?? [];
-      for (const questionId of questionIds) coordinator.handoff(questionId, "running");
+      for (const questionId of questionIds)
+        coordinator.handoff(questionId, "running");
       prompt = actor.inbox.splice(0).join("\n");
-    } while (prompt && turnResult.status !== "cancelled" && !coordinator.closing);
+    } while (
+      prompt &&
+      turnResult.status !== "cancelled" &&
+      !coordinator.closing
+    );
   } finally {
     clearTimeout(deadline);
-    for (const questionId of [...questionIds, ...(actor.pendingCallQuestionIds?.splice(0) ?? [])])
-      coordinator.settleAsk(questionId, "failed", t("core.taskClosed"), agentName(task));
+    for (const questionId of [
+      ...questionIds,
+      ...(actor.pendingCallQuestionIds?.splice(0) ?? []),
+    ])
+      coordinator.settleAsk(
+        questionId,
+        "failed",
+        t("core.taskClosed"),
+        agentName(task),
+      );
   }
   recordDelegateResult(coordinator, actor, task, turnResult, timedOut);
   if (task.changeSet)
     task.changeSet = await coordinator.changes.finish(task.changeSet, {
-      runActions: turnResult.status === "completed" && !coordinator.closing,
+      runActions:
+        !task.isolated &&
+        coordinator.executionMode?.() !== "isolated" &&
+        turnResult.status === "completed" &&
+        !coordinator.closing,
     });
 }
 
@@ -571,11 +788,18 @@ async function finalizeDelegateTask(
   await actor.session?.close().catch(() => {});
   coordinator.activity.delete(actor.id);
   coordinator.endNativeAgents(actor, true);
-  await escalate(coordinator, task, evaluateTaskOutcome(coordinator, task, false));
+  await escalate(
+    coordinator,
+    task,
+    evaluateTaskOutcome(coordinator, task, false),
+  );
   actor.busy = undefined;
   coordinator.saveTask(task);
   const reviewed =
-    task.review && coordinator.tasks.find((candidate) => candidate.id === task.review!.reviewTarget);
+    task.review &&
+    coordinator.tasks.find(
+      (candidate) => candidate.id === task.review!.reviewTarget,
+    );
   if (reviewed) evaluateTaskOutcome(coordinator, reviewed);
   report(coordinator, task);
   if (
@@ -613,10 +837,15 @@ export function decideReviewFinding(
   );
 }
 
-export function callOf(coordinator: DelegationContext, task: Task): string | undefined {
+export function callOf(
+  coordinator: DelegationContext,
+  task: Task,
+): string | undefined {
   let parent = task.parentId;
   while (!parent.startsWith("call:")) {
-    const ancestor = coordinator.tasks.find((candidate) => candidate.id === parent);
+    const ancestor = coordinator.tasks.find(
+      (candidate) => candidate.id === parent,
+    );
     if (!ancestor) return;
     parent = ancestor.parentId;
   }
@@ -624,8 +853,8 @@ export function callOf(coordinator: DelegationContext, task: Task): string | und
 }
 
 function report(coordinator: DelegationContext, task: Task): void {
-  const outcome = taskOutcome(coordinator, task);
   const call = callOf(coordinator, task);
+  const outcome = taskOutcome(coordinator, task, !call);
   if (call) {
     if (call !== coordinator.attendant?.id) return;
     if (task.parentId === call) {
@@ -656,11 +885,13 @@ function report(coordinator: DelegationContext, task: Task): void {
     coordinator.tellCall(
       `${agentName(task)} ended its task and takes no more requests.\n${outcome}`,
     );
-  coordinator.main.inbox.push(outcome);
+  queueTaskReport(coordinator.main, task, outcome);
   coordinator.closeSegment(coordinator.main);
   coordinator.log(
     coordinator.main,
-    task.error ? describeTaskOutcome(task) : task.result || t(`state.${task.state}`),
+    task.error
+      ? describeTaskOutcome(task)
+      : task.result || t(`state.${task.state}`),
     "assistant",
     task.engine,
     coordinator.taskIdentity(task),
@@ -672,7 +903,9 @@ export async function interruptTask(
   id: string,
 ): Promise<void> {
   let task = id
-    ? coordinator.tasks.find((candidate) => candidate.id === id || candidate.id.startsWith(id))
+    ? coordinator.tasks.find(
+        (candidate) => candidate.id === id || candidate.id.startsWith(id),
+      )
     : undefined;
   if (!task) throw new Error(t("core.taskNotFound"));
   if (task.awaitingAuthentication) {
@@ -689,9 +922,12 @@ export async function interruptTask(
     if (callOf(coordinator, task)) report(coordinator, task);
     if (
       !coordinator.tasks.some(
-        (candidate) => candidate.engine === task!.engine && candidate.awaitingAuthentication,
+        (candidate) =>
+          candidate.engine === task!.engine && candidate.awaitingAuthentication,
       ) &&
-      !coordinator.loginRequests.some((request) => request.engine === task!.engine && request.connection)
+      !coordinator.loginRequests.some(
+        (request) => request.engine === task!.engine && request.connection,
+      )
     )
       coordinator.dismissLogin(task.engine);
     return;
@@ -744,7 +980,9 @@ export function manages(
   let task = coordinator.tasks.find((candidate) => candidate.id === taskId);
   while (task) {
     if (task.parentId === actorId) return true;
-    task = coordinator.tasks.find((candidate) => candidate.id === task!.parentId);
+    task = coordinator.tasks.find(
+      (candidate) => candidate.id === task!.parentId,
+    );
   }
   return false;
 }
@@ -756,15 +994,19 @@ export async function waitTask(
   timeoutMs = 10000,
 ): Promise<Task> {
   requireActor(coordinator, actorId);
-  if (!manages(coordinator, actorId, id)) throw new Error(t("core.waitOwnOnly"));
+  if (!manages(coordinator, actorId, id))
+    throw new Error(t("core.waitOwnOnly"));
   const end = Date.now() + Math.min(Math.max(timeoutMs, 0), 10000);
   while (true) {
     let task = coordinator.tasks.find((candidate) => candidate.id === id);
     while (task?.escalatedTo && terminalStates.includes(task.state))
-      task = coordinator.tasks.find((candidate) => candidate.id === task!.escalatedTo);
+      task = coordinator.tasks.find(
+        (candidate) => candidate.id === task!.escalatedTo,
+      );
     if (!task) throw new Error(t("core.taskNotFound"));
     const ended =
-      terminalStates.includes(task.state) && !coordinator.actors.get(task.id)?.busy;
+      terminalStates.includes(task.state) &&
+      !coordinator.actors.get(task.id)?.busy;
     if (ended && coordinator.attendant?.id === actorId) {
       const notice = coordinator.callTaskNotices.get(task.id);
       const index =
@@ -800,10 +1042,19 @@ export function message(
   if (sender.sideQuestion) throw new Error(t("btw.readOnly"));
   if (origin === "user" && sender !== coordinator.main)
     throw new Error(t("core.userMessageOnlyPrincipal"));
-  const target = targetId === "principal" ? coordinator.main : coordinator.actors.get(targetId);
-  if (!target && coordinator.tasks.some((task) => task.id === targetId && task.state === "queued"))
+  const target =
+    targetId === "principal"
+      ? coordinator.main
+      : coordinator.actors.get(targetId);
+  if (
+    !target &&
+    coordinator.tasks.some(
+      (task) => task.id === targetId && task.state === "queued",
+    )
+  )
     throw new Error(`${t("state.queued")}. ${t("core.waitTaskStart")}`);
   if (!target) throw new Error(t("core.agentNotFound"));
+  if (target.task?.sshDirectory) throw new Error(t("core.taskClosed"));
   if (target.task?.state === "cancelling")
     throw new Error(t("state.cancelling"));
   if (target.task && terminalStates.includes(target.task.state))
@@ -811,7 +1062,12 @@ export function message(
   if (origin === "user") {
     target.inbox.push(`[${t("core.userName")}]\n${JSON.stringify(text)}`);
     coordinator.closeSegment(target);
-    coordinator.store.addMessage(coordinator.conversation.id, target.id, "user", text);
+    coordinator.store.addMessage(
+      coordinator.conversation.id,
+      target.id,
+      "user",
+      text,
+    );
     coordinator.notify();
     return { queued: true };
   }
@@ -822,16 +1078,20 @@ export function message(
   return { queued: true };
 }
 
-function describeTaskOutcome(task: Task): string {
-  return [t(`state.${task.state}`), task.error, task.result].filter(Boolean).join("\n");
+function describeTaskOutcome(task: Task, preview = false): string {
+  const report = preview && task.result ? reportPreview(task.result) : task.result;
+  return [t(`state.${task.state}`), task.error, report]
+    .filter(Boolean)
+    .join("\n");
 }
 
-function taskOutcome(coordinator: DelegationContext, task: Task): string {
+function taskOutcome(coordinator: DelegationContext, task: Task, preview: boolean): string {
   const next =
-    task.escalatedTo && coordinator.tasks.find((candidate) => candidate.id === task.escalatedTo);
+    task.escalatedTo &&
+    coordinator.tasks.find((candidate) => candidate.id === task.escalatedTo);
   return coordinator.inboxMessage(
     coordinator.taskIdentity(task),
-    `${describeTaskOutcome(task)}${next ? `\n${t("core.escalated", { name: agentLabel(next), id: next.id, tier: next.tier ?? "" })}` : ""}`.trim(),
+    `${describeTaskOutcome(task, preview)}${next ? `\n${t("core.escalated", { name: agentLabel(next), id: next.id, tier: next.tier ?? "" })}` : ""}`.trim(),
   );
 }
 
@@ -840,14 +1100,27 @@ async function escalate(
   task: Task,
   outcome?: TaskOutcome,
 ): Promise<void> {
-  if (!coordinator.autoEscalate || !outcome || coordinator.closing || hasReplacementTask(coordinator, task))
+  if (
+    task.sshDirectory ||
+    task.state === "unknown" ||
+    task.infrastructureFailure
+  )
+    return;
+  if (
+    !coordinator.autoEscalate ||
+    !outcome ||
+    coordinator.closing ||
+    hasReplacementTask(coordinator, task)
+  )
     return;
   if (coordinator.actors.get(task.id)?.stopRequested) return;
   let depth = 0;
   for (
     let attempt: Task | undefined = task;
     attempt?.escalatedFrom;
-    attempt = coordinator.tasks.find((earlier) => earlier.id === attempt!.escalatedFrom)
+    attempt = coordinator.tasks.find(
+      (earlier) => earlier.id === attempt!.escalatedFrom,
+    )
   )
     depth++;
   const tier = nextTier(task, outcome, depth);
@@ -859,7 +1132,7 @@ async function escalate(
   };
   const previewRoute = selectTaskRoute(
     coordinator,
-    { ...pinned, task: task.task, tier },
+    { ...pinned, task: task.task, tier, isolated: task.isolated, machineId: task.requestedMachineId },
     task.engine,
   );
   if (
@@ -870,7 +1143,10 @@ async function escalate(
     return;
   const live = coordinator.actors.get(task.parentId);
   const parent =
-    live && (live.depth > 0 || live === coordinator.main || live === coordinator.attendant)
+    live &&
+    (live.depth > 0 ||
+      live === coordinator.main ||
+      live === coordinator.attendant)
       ? live.id
       : task.depth === 1
         ? coordinator.main.id
@@ -887,6 +1163,9 @@ async function escalate(
         editing: task.editing,
         rootId: task.rootId,
         timeoutMs: task.timeoutMs,
+        contextTaskIds: task.contextTaskIds,
+        requiresApplied: task.requiresApplied,
+        writePaths: task.writePaths,
         group: task.group,
         prompt: `${task.prompt}\n\nA cheaper attempt (${agentLabel(task)}) failed: ${outcome.reason}. Start again from the current files.`,
       },
@@ -894,6 +1173,5 @@ async function escalate(
     );
     task.escalatedTo = next.id;
     coordinator.saveTask(task);
-  } catch {
-  }
+  } catch {}
 }

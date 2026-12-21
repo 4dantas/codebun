@@ -72,6 +72,14 @@ impl SessionMenuTarget {
         }
     }
 
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub(super) fn rename(&self, title: String, window: &mut Window, cx: &mut App) {
+        self.execute(SessionCommand::new("sessionRename", json!({ "title": title })), window, cx);
+    }
+
     pub(crate) fn snooze_tooltip(&self, locale: &str) -> Option<String> {
         snooze_tooltip(self.is_snoozed, self.snoozed_until.as_deref(), locale)
     }
@@ -83,6 +91,9 @@ impl SessionMenuTarget {
 }
 
 pub(crate) fn background_project_path<'a>(session: &'a BackgroundSession, snapshot: &'a Value) -> Option<&'a str> {
+    if session.workspace_id == Model::INDEPENDENT_WORKSPACE_ID {
+        return Some(Model::INDEPENDENT_SESSIONS_PATH);
+    }
     snapshot["projects"].as_array().into_iter().flatten()
         .find(|project| project["workspaceId"] == session.workspace_id)
         .and_then(|project| project["path"].as_str())

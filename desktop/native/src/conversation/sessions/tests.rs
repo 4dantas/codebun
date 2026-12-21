@@ -95,6 +95,43 @@ fn project_folders_split_current_listed_archived_and_unlisted_running() {
 }
 
 #[test]
+fn archived_projects_return_to_the_archive_when_background_work_finishes() {
+    let projects = [project("api", true)];
+    let mut finished = behind("done", false);
+    finished.state = Some("finished".to_owned());
+    let background = [finished, behind("active", false)];
+    let folders = super::projects::project_folders(&projects, &background, "other");
+    assert_eq!(folders.listed.len(), 1);
+    let folders = super::projects::project_folders(&projects, &background[..1], "other");
+    assert_eq!(folders.archived.len(), 1);
+    assert!(folders.listed.is_empty());
+}
+
+#[test]
+fn project_removal_warns_about_agent_changes_and_only_suggests_archiving_when_available() {
+    let active = super::dialogs::project_removal_text(&project("api", false), "pt");
+    let archived = super::dialogs::project_removal_text(&project("api", true), "pt");
+    assert!(active.contains("Arquivar projeto"));
+    assert!(!archived.contains("Arquivar projeto"));
+    assert!(archived.contains("api") && archived.contains("alterações de agentes"));
+}
+
+#[test]
+fn independent_sessions_stay_out_of_the_project_folders() {
+    let projects = [project("web", false)];
+    let mut loose = behind("loose", true);
+    loose.workspace_id = "machine".to_owned();
+    let background = [loose, behind("a", false)];
+    let folders = super::projects::project_folders(&projects, &background, "id-web");
+    assert_eq!(folders.independent_running.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["loose"]);
+    assert_eq!(folders.unlisted_running.len(), 1);
+    assert_eq!(folders.unlisted_running[0][0].id, "a");
+    let inside = super::projects::project_folders(&projects, &background, "machine");
+    assert!(inside.independent_running.is_empty() && inside.current.is_none());
+    assert_eq!(super::background_project_path(&background[0], &json!({ "projects": [] })), Some("codebun:machine"));
+}
+
+#[test]
 fn collapsed_folder_summarizes_hidden_sessions_without_counting_live_copies_twice() {
     let waiting = behind("review", true);
     let working = behind("build", false);
@@ -249,8 +286,57 @@ fn sidebar_sections_partition_starred_and_keep_waiting_first() {
     );
     assert_eq!(
         recents.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
-        vec!["2", "3", "1"]
+        vec!["2"]
     );
+}
+
+fn filed(id: &str, folder: Option<&str>) -> ResolvedSession {
+    let mut session = summary(id);
+    session.folder = folder.map(str::to_owned);
+    merge_background_sessions(&[Arc::new(session)], &[], None, None).here.remove(0)
+}
+
+fn row_names(rows: &[super::VirtualRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row {
+            super::VirtualRow::GroupHeader { name, count, .. } => format!("{name} ({count})"),
+            super::VirtualRow::SessionRow { session, .. } => session.id.clone(),
+            _ => panic!("unexpected row"),
+        })
+        .collect()
+}
+
+#[test]
+fn sidebar_groups_come_in_folder_order_and_leave_the_rest_in_the_flat_list() {
+    let folders = [
+        SessionFolder { id: "b".to_owned(), name: "Beta".to_owned() },
+        SessionFolder { id: "a".to_owned(), name: "Alfa".to_owned() },
+    ];
+    let sessions = vec![filed("1", Some("a")), filed("2", None), filed("3", Some("a"))];
+    let mut rows = Vec::new();
+    let collapsed = std::collections::HashSet::new();
+    let ungrouped = super::push_group_rows(&mut rows, sessions.clone(), &folders, &collapsed, false, 0);
+    assert_eq!(row_names(&rows), vec!["Beta (0)", "Alfa (2)", "1", "3"]);
+    assert_eq!(ungrouped.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), vec!["2"]);
+
+    let mut rows = Vec::new();
+    let collapsed = std::collections::HashSet::from(["a".to_owned()]);
+    super::push_group_rows(&mut rows, sessions, &folders, &collapsed, true, 0);
+    assert_eq!(row_names(&rows), vec!["Alfa (2)"]);
+}
+
+#[test]
+fn a_space_without_the_current_project_is_listed_on_its_own() {
+    let snapshot = |selected: &str, archived: bool| SidebarSnapshot {
+        projects: vec![project("web", archived)],
+        project_spaces: serde_json::from_value(json!({ "selectedId": selected, "currentId": "default", "spaces": [] })).unwrap(),
+        ..SidebarSnapshot::default()
+    };
+    assert!(snapshot("old", false).shows_another_space());
+    assert!(!snapshot("default", false).shows_another_space());
+    assert!(!snapshot("all", true).shows_another_space());
+    assert!(snapshot("old", true).lists_only_archived_projects());
+    assert!(!snapshot("old", false).lists_only_archived_projects());
 }
 
 #[test]
@@ -624,4 +710,53 @@ fn status_filters_limit_content_search_and_use_sentence_case() {
     }
     assert_eq!(SessionFilter::Waiting.label("pt"), "Aguardando você");
     assert_eq!(SessionFilter::Waiting.label("en"), "Waiting for you");
+}
+
+#[test]
+fn switching_projects_keeps_the_order_and_visible_count_with_background_work() {
+    use super::projects::{ListedProject, listed_session_page};
+    use super::{SessionHome, VirtualRow, RECENTS_SHOWN_BEFORE_SHOW_MORE};
+
+    let home = SessionHome::of_project(&project("api", false));
+    let mut history = vec![summary("new"), summary("working"), summary("finished")];
+    history.extend((0..RECENTS_SHOWN_BEFORE_SHOW_MORE).map(|index| summary(&format!("older-{index}"))));
+    let working = behind("working", false);
+    let finished = BackgroundSession { state: Some("finished".to_owned()), ..behind("finished", false) };
+    let background = [&finished, &working];
+    let listed = ListedProject { home: &home, history: &history, background: &background };
+    let page = listed_session_page(listed, RECENTS_SHOWN_BEFORE_SHOW_MORE, |_| true);
+    let ids: Vec<_> = page.rows.iter().map(|row| match row {
+        VirtualRow::ListedSession { session, .. } => session.id.as_str(),
+        VirtualRow::ElsewhereSession(session) => session.id.as_str(),
+        _ => panic!("unexpected row"),
+    }).collect();
+    let active_history: Vec<_> = history.into_iter().map(Arc::new).collect();
+    let active = merge_background_sessions(&active_history, &[working], None, Some("new"));
+    let (shown, hidden) = collapse_recents(active.here, RECENTS_SHOWN_BEFORE_SHOW_MORE);
+    assert_eq!(ids, shown.iter().map(|session| session.id.as_str()).collect::<Vec<_>>());
+    assert_eq!(page.hidden, hidden);
+    assert_eq!(page.shown_recents, RECENTS_SHOWN_BEFORE_SHOW_MORE);
+    assert!(matches!(&page.rows[1], VirtualRow::ElsewhereSession(session) if session.id == "working"));
+}
+
+#[test]
+fn listed_projects_keep_stars_waiting_and_uncached_work_visible() {
+    use super::projects::{ListedProject, listed_session_page};
+    use super::{SessionHome, VirtualRow};
+
+    let home = SessionHome::of_project(&project("api", false));
+    let starred = SessionSummary { starred: Some(true), ..summary("starred") };
+    let history = [summary("idle"), summary("busy"), summary("waiting"), starred];
+    let waiting = behind("waiting", true);
+    let busy = behind("busy", false);
+    let missing = behind("uncached", false);
+    let background = [&busy, &missing, &waiting];
+    let listed = ListedProject { home: &home, history: &history, background: &background };
+    let page = listed_session_page(listed, 1, |_| true);
+    assert_eq!(page.hidden, 1);
+    assert_eq!(page.rows.len(), 4);
+    assert!(matches!(&page.rows[0], VirtualRow::ElsewhereSession(session) if session.id == "uncached"));
+    assert!(matches!(&page.rows[1], VirtualRow::ListedSession { session, .. } if session.id == "starred"));
+    assert!(matches!(&page.rows[2], VirtualRow::ElsewhereSession(session) if session.id == "waiting"));
+    assert!(matches!(&page.rows[3], VirtualRow::ElsewhereSession(session) if session.id == "busy"));
 }

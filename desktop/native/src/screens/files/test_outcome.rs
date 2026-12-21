@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::*;
+use serde_json::Value;
 
 use crate::design::i18n::pick;
 use crate::design::theme::Theme;
@@ -14,6 +15,7 @@ pub enum Outcome {
     Running,
     Passed { elapsed: Duration },
     Failed { elapsed: Duration, excerpt: String },
+    NotRun { reason: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +45,7 @@ impl Tone {
 
 pub fn look_of(outcome: Option<&Outcome>) -> Look {
     match outcome {
-        None => Look { icon: "Play", tone: Tone::Idle },
+        None | Some(Outcome::NotRun { .. }) => Look { icon: "Play", tone: Tone::Idle },
         Some(Outcome::Running) => Look { icon: "Play", tone: Tone::Running },
         Some(Outcome::Passed { .. }) => Look { icon: "Check", tone: Tone::Passed },
         Some(Outcome::Failed { .. }) => Look { icon: "X", tone: Tone::Failed },
@@ -55,6 +57,16 @@ pub fn outcome_of_run(exit_code: i64, output: &str, elapsed: Duration) -> Outcom
         Outcome::Passed { elapsed }
     } else {
         Outcome::Failed { elapsed, excerpt: failure_excerpt(output) }
+    }
+}
+
+pub fn outcome_of_reply(reply: Result<Value, String>, elapsed: Duration) -> Outcome {
+    match reply {
+        Ok(state) => {
+            let result = &state["result"];
+            outcome_of_run(result["code"].as_i64().unwrap_or(1), result["output"].as_str().unwrap_or_default(), elapsed)
+        }
+        Err(reason) => Outcome::NotRun { reason },
     }
 }
 
@@ -81,6 +93,7 @@ pub fn tooltip_text(outcome: Option<&Outcome>, is_suite: bool, locale: &str) -> 
         Some(Outcome::Failed { elapsed, excerpt }) => {
             format!("{} {}: {excerpt}", pick(locale, "Falhou em", "Failed in"), format_elapsed(*elapsed))
         }
+        Some(Outcome::NotRun { reason }) => format!("{}: {reason}", pick(locale, "Não executado", "Not run")),
     }
 }
 
@@ -129,7 +142,7 @@ impl TestRuns {
 mod tests {
     use std::time::Duration;
 
-    use super::{MAX_EXCERPT_CHARS, Look, Outcome, Tone, failure_excerpt, look_of, outcome_of_run, tooltip_text};
+    use super::{MAX_EXCERPT_CHARS, Look, Outcome, Tone, failure_excerpt, look_of, outcome_of_reply, outcome_of_run, tooltip_text};
 
     #[test]
     fn an_edit_invalidates_the_file_and_late_results_cannot_replace_a_new_run() {
@@ -185,5 +198,12 @@ mod tests {
         assert_eq!(tooltip_text(Some(&failed), false, "pt"), "Falhou em 12 ms: expected 1");
         assert_eq!(tooltip_text(None, true, "en"), "Run this test block");
         assert_eq!(tooltip_text(None, false, "pt"), "Executar este teste");
+    }
+
+    #[test]
+    fn a_request_that_never_ran_the_tests_is_not_a_failure() {
+        let outcome = outcome_of_reply(Err("Nenhum comando de testes encontrado.".into()), Duration::from_millis(3));
+        assert_eq!(look_of(Some(&outcome)), Look { icon: "Play", tone: Tone::Idle });
+        assert_eq!(tooltip_text(Some(&outcome), false, "pt"), "Não executado: Nenhum comando de testes encontrado.");
     }
 }

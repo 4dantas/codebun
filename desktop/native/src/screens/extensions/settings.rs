@@ -1,3 +1,4 @@
+use crate::screens::settings::open_settings;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -194,8 +195,9 @@ impl ExtensionsScreen {
         let is_available = probe["available"] == true;
         let is_signed_out = is_available && probe["authenticated"] == false;
         let is_authenticated = probe["authenticated"] == true;
+        let supports_accounts = matches!(engine, "claude" | "codex");
         let login_request = self.pending_login_message(engine);
-        let can_sign_in = is_available && !is_authenticated && (login_request.is_some() || is_signed_out);
+        let can_sign_in = !supports_accounts && is_available && !is_authenticated && (login_request.is_some() || is_signed_out);
         let refresh = ui::icon_button(
             "agent-refresh", "RefreshCw", pick(locale, "Atualizar", "Refresh"), self.agent_busy, theme,
             agent_button(engine, "pluginsRefresh", cx),
@@ -208,7 +210,7 @@ impl ExtensionsScreen {
             if let Some(login_row) = self.agent_login_row(engine, name, can_sign_in, theme, cx) {
                 body = body.child(login_row);
             }
-            let facts = agent_facts(probe, binary, is_signed_out, locale, theme);
+            let facts = agent_facts(probe, binary, !supports_accounts && !is_signed_out, locale, theme);
             body = body.child(div().flex().items_start().gap(px(12.)).child(facts).child(refresh));
         } else {
             let message = unavailable_agent_message(binary, name, plugin["connected"] == true, locale);
@@ -216,6 +218,9 @@ impl ExtensionsScreen {
         }
         if let Some(error) = probe["error"].as_str().filter(|_| is_available && !is_signed_out) {
             body = body.child(ui::line(error.to_owned(), theme.error, theme));
+        }
+        if supports_accounts {
+            body = body.child(self.account_settings(engine, theme, cx));
         }
         body.when(!self.agent_error.is_empty(), |body| {
             body.child(ui::line(self.agent_error.clone(), theme.error, theme))
@@ -249,6 +254,7 @@ impl ExtensionsScreen {
             "pt" => format!("Entre em {name} pelo terminal."),
             "es" => format!("Inicia sesión en {name} desde la terminal."),
             "fr" => format!("Connectez-vous à {name} dans le terminal."),
+            "de" => format!("Melde dich im Terminal bei {name} an."),
             _ => format!("Sign in to {name} in the terminal."),
         };
         let sign_in = ui::button(
@@ -282,7 +288,7 @@ impl ExtensionsScreen {
         ))
     }
 
-    fn agent_act(&mut self, command: &'static str, input: Value, cx: &mut Context<Self>) {
+    pub(super) fn agent_act(&mut self, command: &'static str, input: Value, cx: &mut Context<Self>) {
         if self.agent_busy {
             return;
         }
@@ -651,7 +657,7 @@ fn rtk_engine_row(
             theme.subtle
         }))
         .child(div().flex_1().min_w_0().child(ui::line(catalog::rtk_agent_status_text(rtk, &id, locale), theme.muted, theme)))
-        .when(!configured && rtk["source"] != "managed", |this| {
+        .when(!configured && id != "opencode" && !id.starts_with("acp:") && rtk["source"] != "managed", |this| {
             this.child(ui::button(
                 ("rtk-configure", position),
                 pick(locale, "Configurar", "Configure"),
@@ -678,10 +684,12 @@ fn unavailable_agent_message(binary: &str, name: &str, is_connected: bool, local
         (true, "pt") => format!("{binary} não encontrado no PATH. Reinstale o agente e atualize."),
         (true, "es") => format!("No se encontró {binary} en PATH. Reinstala el agente y actualiza."),
         (true, "fr") => format!("{binary} est introuvable dans PATH. Réinstallez l’agent et actualisez."),
+        (true, "de") => format!("{binary} wurde im PATH nicht gefunden. Installiere den Agenten neu und aktualisiere die Ansicht."),
         (true, _) => format!("{binary} not found on PATH. Reinstall the agent and refresh."),
         (false, "pt") => format!("{binary} não encontrado no PATH. Instale {name} e atualize."),
         (false, "es") => format!("No se encontró {binary} en PATH. Instala {name} y actualiza."),
         (false, "fr") => format!("{binary} est introuvable dans PATH. Installez {name} et actualisez."),
+        (false, "de") => format!("{binary} wurde im PATH nicht gefunden. Installiere {name} und aktualisiere die Ansicht."),
         (false, _) => format!("{binary} not found on PATH. Install {name} and refresh."),
     }
 }
@@ -695,7 +703,7 @@ fn agent_message_row(message: String, action: impl IntoElement, theme: &Theme) -
         .child(action)
 }
 
-fn agent_facts(probe: &Value, binary: &str, signed_out: bool, locale: &str, theme: &Theme) -> Div {
+fn agent_facts(probe: &Value, binary: &str, shows_account: bool, locale: &str, theme: &Theme) -> Div {
     let value = |key: &str| probe[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
     div()
         .flex_1()
@@ -703,7 +711,7 @@ fn agent_facts(probe: &Value, binary: &str, signed_out: bool, locale: &str, them
         .flex()
         .flex_col()
         .gap(px(8.))
-        .children(value("auth").filter(|_| !signed_out).map(|account| labeled_value(pick(locale, "Conta", "Account"), account, theme)))
+        .children(value("auth").filter(|_| shows_account).map(|account| labeled_value(pick(locale, "Conta", "Account"), account, theme)))
         .child(labeled_value(pick(locale, "Comando", "Command"), binary.to_owned(), theme))
         .children(value("executable").map(|v| labeled_value(pick(locale, "Executável", "Executable"), abbreviate_home_dir(&v), theme)))
         .children(value("version").map(|v| labeled_value(pick(locale, "Versão", "Version"), v, theme)))
@@ -762,13 +770,4 @@ pub(super) fn show_terminal(model: &Entity<crate::host::model::Model>, id: Optio
     if let Some(id) = id {
         crate::screens::terminal::select_terminal(model, id.to_owned(), cx);
     }
-}
-
-fn open_settings(model: &Entity<crate::host::model::Model>, section: &str, cx: &mut App) {
-    model.update(cx, |model, cx| {
-        model.set_ui(cx, |ui| {
-            ui.settings_section = Some(section.to_owned());
-            ui.view = "settings".into();
-        })
-    });
 }

@@ -1,6 +1,8 @@
 type Handler = (params: any) => unknown | Promise<unknown>;
 
 interface Pending {
+  path?: string;
+  method: string;
   resolve: (value: any) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -20,7 +22,22 @@ export class Rpc {
     private timeoutMs = 15_000,
   ) {}
 
-  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  cancelQueries(path: string, method?: string) {
+    for (const [requestId, pending] of this.pending) {
+      if (pending.path !== path || (method && pending.method !== method)) continue;
+      this.pending.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.resolve(null);
+      this.notify("$/cancelRequest", { id: requestId });
+    }
+  }
+
+  latest<T>(method: string, params: unknown, path: string) {
+    this.cancelQueries(path, method);
+    return this.request<T | null>(method, params, path);
+  }
+
+  request<T = unknown>(method: string, params?: unknown, path?: string): Promise<T> {
     const id = this.nextRequestId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(
@@ -30,7 +47,7 @@ export class Rpc {
         },
         this.timeoutMs || 2 ** 31 - 1,
       );
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, path, method });
       this.send({ jsonrpc: "2.0", id, method, params });
     });
   }

@@ -15,7 +15,7 @@ test("conversation resources survive transcript eviction and provider changes an
     native: fakeAdapters(), plugins: [],
     rtk: { executable: null, home: harness.directory },
     pickFolder: async () => undefined, pickFiles: async () => [],
-    window() {}, openExternal() {}, newWindow() {}, zoom() {}, emit() {},
+    window() {}, openExternal() {}, newWindow() {}, emit() {},
   });
   try {
     await host.start();

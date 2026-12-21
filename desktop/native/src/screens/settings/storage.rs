@@ -25,7 +25,7 @@ const CATEGORIES: [(&str, &str, &str, &str, &str); 7] = [
     ("voice", "Modelos de voz", "Voice models", "Preservados", "Kept"),
     ("codegraph", "CodeGraph", "CodeGraph", "Versões antigas em desuso após 7 dias", "Old unused versions after 7 days"),
     ("lightpanda", "Lightpanda", "Lightpanda", "Versões antigas em desuso após 7 dias", "Old unused versions after 7 days"),
-    ("clipboard", "Área de transferência", "Clipboard", "7 dias", "7 days"),
+    ("clipboard", "Área de transferência", "Clipboard", "Anexos sem uso após 7 dias", "Unused attachments after 7 days"),
     ("processes", "Atalhos de processos", "Process shortcuts", "7 dias", "7 days"),
 ];
 

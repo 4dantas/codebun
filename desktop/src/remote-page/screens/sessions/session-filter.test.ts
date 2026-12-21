@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { maxRemoteSessionTitleLength } from "../../../contracts/remote";
 import { validSessionTitle } from "./rename-session-modal";
-import { listSessionsInFilter } from "./session-filter";
+import { listSessionsInFilter, searchSessions } from "./session-filter";
 
 const sessions = [
   { id: "plain" },
@@ -36,4 +36,12 @@ test("a new session name is trimmed, not empty and as long as the host accepts",
   expect(validSessionTitle("   ")).toBeUndefined();
   expect(validSessionTitle("x".repeat(maxRemoteSessionTitleLength))).toHaveLength(maxRemoteSessionTitleLength);
   expect(validSessionTitle("x".repeat(maxRemoteSessionTitleLength + 1))).toBeUndefined();
+});
+
+test("search combines the title, project, folder and displayed agent name within the active filter", () => {
+  const session = { archived: false, engine: "codex", project: "Loja", folder: "API", title: "Validação do cupom" } as const;
+  const matches = [session, { ...session, archived: true }, { ...session, title: "Outro pedido" }];
+  const active = listSessionsInFilter(matches, "all");
+  expect(searchSessions(active, "api LOJA validacao conta", () => "Codex · Conta")).toEqual([session]);
+  expect(searchSessions(active, " ", () => "Codex")).toBe(active);
 });

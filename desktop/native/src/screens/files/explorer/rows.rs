@@ -244,7 +244,7 @@ impl Explorer {
     fn with_pointer_actions(&self, element: Stateful<Div>, row: &Row, view: &WeakEntity<Self>, highlight: Hsla) -> Stateful<Div> {
         let (click_row, click_view) = (row.clone(), view.clone());
         let element = element.on_click(move |event, window, cx| {
-            click_view.update(cx, |this, cx| this.click_row(&click_row, event.modifiers(), window, cx)).ok();
+            click_view.update(cx, |this, cx| this.click_row(&click_row, event, window, cx)).ok();
         });
         let element = if row.kind != Kind::Root && !self.busy {
             let dragged = Dragged { path: row.path.clone(), name: row.name.clone() };
@@ -266,13 +266,14 @@ impl Explorer {
             })
     }
 
-    fn click_row(&mut self, row: &Row, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+    fn click_row(&mut self, row: &Row, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = click.modifiers();
         self.focus.focus(window, cx);
         if modifiers.shift || modifiers.control || modifiers.platform {
             self.select(row, modifiers.shift, !modifiers.shift, cx);
         } else {
             self.select(row, false, false, cx);
-            self.activate(row, cx);
+            self.activate(row, click.click_count() >= 2, cx);
         }
     }
 

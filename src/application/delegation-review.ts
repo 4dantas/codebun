@@ -9,6 +9,7 @@ import {
 import { t } from "../i18n/core";
 import type { DelegationContext, message, spawn } from "./delegation";
 import { evaluateTaskOutcome } from "./delegation-routing";
+import { parseFindings } from "../domain/review-findings";
 import {
   decideFinding,
   fixRequest,
@@ -17,6 +18,7 @@ import {
   reviewSummary,
   type Finding,
   type Review,
+  type ReviewedDelta,
 } from "./review";
 
 export type ReviewTarget = { taskId: string } | { rootId: string };
@@ -39,6 +41,7 @@ export function recordReviewResult(task: Task, turnResult: TurnResult) {
   if (!task.review || turnResult.status !== "completed") return;
   task.review = {
     ...task.review,
+    isConclusive: parseFindings(turnResult.text) !== undefined,
     findings: mergeFindings(task.review.findings, turnResult.text),
   };
   task.result = reviewSummary(task.review.findings);
@@ -104,19 +107,43 @@ async function startReview(
   if (reviewed) {
     const change = reviewed.changeSet!;
     directory = change.worktree;
-    diff = await coordinator.changes
-      .workingDiff(change.worktree, change.baseline)
-      .catch(() => change.patch ?? "");
   } else {
     root.repository ??= await coordinator.changes.repositoryOf(root.path);
     if (!root.repository) throw new Error(t("core.editingNeedsGit"));
     directory = root.repository;
-    diff = await coordinator.changes.workingDiff(root.repository);
   }
+  const completed = coordinator.tasks
+    .filter(
+      (task) =>
+        task.state === "completed" &&
+        task.rootId === rootId &&
+        task.review?.reviewTarget === reviewTarget,
+    )
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+  const baseline = reviewed?.changeSet?.baseline;
+  const round = await coordinator.changes
+    .reviewChanges?.(directory, baseline, completed?.review?.revision)
+    .catch((error) => {
+      if (!reviewed) throw error;
+      return undefined;
+    });
+  diff =
+    round?.diff ??
+    (await coordinator.changes
+      .workingDiff(directory, baseline)
+      .catch((error) => {
+        if (!reviewed) throw error;
+        return reviewed.changeSet?.patch ?? "";
+      }));
   if (!diff.trim()) throw new Error(t("review.noChanges"));
   const findings = previous?.review?.findings ?? [];
   const review: Review = {
     reviewTarget,
+    baseline,
+    deliveryRevision: reviewed?.changeSet?.resultCommit,
+    revision: round?.revision,
+    delta: round?.delta?.slice(0, 80_000),
+    previousReview: completed?.id,
     findings,
     ...(findings.length
       ? { carriedFindingIds: findings.map((finding) => finding.id) }
@@ -136,7 +163,14 @@ async function startReview(
       rootId,
       prompt: reviewPrompt({
         diff,
-        directory,
+        since: !reviewed?.isolated && (coordinator.executionMode?.() ?? "standard") === "standard"
+          ? reviewedDelta(completed?.review, baseline, round)
+          : undefined,
+        checks: reviewed?.outcome?.checks,
+        directory:
+          reviewed?.isolated || coordinator.executionMode?.() === "isolated"
+            ? "."
+            : directory,
         subject: reviewed
           ? t("review.subjectTask", { name: agentLabel(reviewed) })
           : t("review.subjectLocal", { name: root.name }),
@@ -151,6 +185,16 @@ async function startReview(
     },
     { review },
   );
+}
+
+function reviewedDelta(
+  completed: Review | undefined,
+  baseline: string | undefined,
+  round: { delta?: string; revision: string } | undefined,
+): ReviewedDelta | undefined {
+  if (!baseline || !completed?.isConclusive || completed.baseline !== baseline) return;
+  if (round?.delta === undefined) return;
+  return { text: round.delta, baseline, revision: round.revision };
 }
 
 export async function decideIndependentReviewFinding(

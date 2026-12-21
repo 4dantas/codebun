@@ -53,6 +53,7 @@ export function lanAddresses(): RemoteAddress[] {
 
 const maxRequestBytes = 64 * 1024;
 const maxStoredReceipts = 512;
+const qrImageWidth = 392;
 
 const headers = {
   "Cache-Control": "no-store",
@@ -132,6 +133,7 @@ export class RemoteConnection {
         type: "svg",
         errorCorrectionLevel: "M",
         margin: 4,
+        width: qrImageWidth,
       });
       if (generation === this.generation)
         this.qr = `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;

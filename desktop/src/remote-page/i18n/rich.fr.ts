@@ -1,12 +1,12 @@
 import type { pt } from "./rich.pt";
 
 export const fr: Record<keyof typeof pt, string> = {
-  "rich.searchJson": "Recherche de clés et de valeurs",
+  "rich.searchJson": "Rechercher des clés et des valeurs",
   "rich.noMatches": "Aucun résultat",
   "rich.firstMatches": "Affichage des {count} premiers résultats",
-  "rich.diagram": "Schéma de Mermaid",
+  "rich.diagram": "Diagramme Mermaid",
   "rich.task": "Tâche",
-  "rich.newTab": "ouvre dans un nouvel onglet",
+  "rich.newTab": "s’ouvre dans un nouvel onglet",
   "rich.code": "Code",
   "rich.copyCode": "Copier le code",
   "rich.copied": "Code copié",
@@ -19,7 +19,7 @@ export const fr: Record<keyof typeof pt, string> = {
   "rich.tableEmpty": "Aucune ligne trouvée",
   "rich.sortColumn": "Trier par {column}",
   "rich.tableChart": "Afficher le graphique à barres",
-  "rich.exploreJson": "Explorez JSON",
+  "rich.exploreJson": "Explorer le JSON",
   "rich.jsonEntry": "{count} élément",
   "rich.jsonEntries": "{count} éléments",
   "rich.showMoreJson": "Afficher plus d’éléments",

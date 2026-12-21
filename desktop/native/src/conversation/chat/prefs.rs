@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use gpui_kit::{App, BorrowAppContext as _, Global};
 use serde::{Deserialize, Serialize};
@@ -36,16 +37,20 @@ impl Prefs {
         if cfg!(test) {
             return;
         }
-        let Some(path) = native_preferences_path(CHAT_PREFERENCES) else { return };
+        let Some(path) = path() else { return };
         if let Err(error) = write_native_preferences(&path, self) {
             eprintln!("codebun-ui: chat preferences not kept: {error}");
         }
     }
 }
 
+pub fn path() -> Option<PathBuf> {
+    native_preferences_path(CHAT_PREFERENCES)
+}
+
 pub fn init(cx: &mut App) {
     if !cx.has_global::<Prefs>() {
-        let stored = native_preferences_path(CHAT_PREFERENCES).filter(|_| !cfg!(test)).and_then(|path| load_native_preferences(&path));
+        let stored = path().filter(|_| !cfg!(test)).and_then(|path| load_native_preferences(&path));
         cx.set_global::<Prefs>(stored.unwrap_or_default());
     }
 }

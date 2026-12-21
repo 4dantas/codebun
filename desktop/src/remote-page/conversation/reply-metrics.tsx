@@ -16,6 +16,7 @@ export interface ReplyMetrics {
   costUsd?: number;
   estimated: boolean;
   interrupted?: boolean;
+  failed?: boolean;
 }
 
 const metricKeys = [
@@ -38,8 +39,9 @@ export function readReplyMetrics(sender: unknown): ReplyMetrics | undefined {
   const fields = reply as Record<string, unknown>;
   const metrics: ReplyMetrics = { estimated: fields.estimated === true };
   if (fields.interrupted === true) metrics.interrupted = true;
+  if (fields.failed === true) metrics.failed = true;
   for (const key of metricKeys) metrics[key] = readMetric(fields[key]);
-  return metrics.interrupted || metricKeys.some((key) => metrics[key] !== undefined)
+  return metrics.interrupted || metrics.failed || metricKeys.some((key) => metrics[key] !== undefined)
     ? metrics
     : undefined;
 }
@@ -66,16 +68,19 @@ function useMetricDetails(metrics: ReplyMetrics, model?: string) {
   return details;
 }
 
+function useTimingLabel({ durationMs, interrupted, failed }: ReplyMetrics) {
+  const t = useT();
+  if (durationMs === undefined)
+    return failed ? t("remote.reply.failed") : interrupted && t("remote.reply.stopped");
+  const key = failed ? "remote.reply.failedAfter" : interrupted ? "remote.reply.interrupted" : "remote.reply.duration";
+  return t(key, { duration: formatStepDuration(durationMs) });
+}
+
 export function ReplyMetricsFooter({ metrics, model }: { metrics: ReplyMetrics; model?: string }) {
   const t = useT();
   const footer = useRef<HTMLElement>(null);
   const details = useMetricDetails(metrics, model);
-  const { durationMs, interrupted } = metrics;
-  const timing = durationMs === undefined
-    ? interrupted && t("remote.reply.stopped")
-    : t(interrupted ? "remote.reply.interrupted" : "remote.reply.duration", {
-        duration: formatStepDuration(durationMs),
-      });
+  const timing = useTimingLabel(metrics);
   if (!details.length && !timing) return null;
   const label = t("remote.reply.metrics");
   const revealDetails = (isExpanded: boolean) => {

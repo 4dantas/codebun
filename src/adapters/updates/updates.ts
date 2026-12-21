@@ -29,7 +29,7 @@ export function isNewerVersion(candidate: string, current: string) {
   return false;
 }
 
-async function npmTag(packageName: string, tag = "latest") {
+export async function npmTag(packageName: string, tag = "latest") {
   const response = await fetch(
     `https://registry.npmjs.org/-/package/${packageName}/dist-tags`,
     { signal: AbortSignal.timeout(10_000) },
@@ -58,6 +58,7 @@ const updateChecks: Record<
   codex: {},
   antigravity: { found: /Found new version v?(\d+(?:\.\d+)+)/ },
   cursor: {},
+  opencode: {},
 };
 
 export const updateSources: UpdateSource[] = (

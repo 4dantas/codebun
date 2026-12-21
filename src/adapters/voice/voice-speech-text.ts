@@ -47,6 +47,7 @@ export function speechPieces(text: string) {
 }
 
 const minimumClauseCharacters = 32;
+const shortExchangeCharacters = 30;
 const firstPhraseCharacters = 72;
 const maximumCallPhraseCharacters = 140;
 
@@ -82,6 +83,7 @@ export function readyToSpeak(text: string) {
 }
 
 export function callSpeechPieces(script: string) {
+  if (script.length <= shortExchangeCharacters && /\p{L}/u.test(script)) return [script.trim()];
   const phrases: string[] = [];
   let offset = 0;
   for (const end of [...callPhraseEnds(script), script.length]) {

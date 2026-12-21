@@ -1,3 +1,4 @@
+pub(crate) mod github;
 pub(crate) mod preview_controls;
 pub(crate) mod screen_requests;
 mod commands;

@@ -30,5 +30,13 @@ const fr: Record<keyof typeof pt, string> = {
   noTestCommand: "Aucune commande de test trouvée.",
   chooseTestFile: "Choisissez un fichier de test dans le projet.",
 };
+const de: Record<keyof typeof pt, string> = {
+  projectUnavailable: "Das Testprojekt ist nicht verfügbar.",
+  unknownManager: "Unbekannter Paketmanager.",
+  chooseTests: "Wähle die auszuführenden Tests aus.",
+  alreadyRunning: "Die Tests laufen bereits.",
+  noTestCommand: "Kein Testbefehl gefunden.",
+  chooseTestFile: "Wähle eine Testdatei im Projekt aus.",
+};
 
-export const hostMessages = { pt, en, es, fr };
+export const hostMessages = { pt, en, es, fr, de };

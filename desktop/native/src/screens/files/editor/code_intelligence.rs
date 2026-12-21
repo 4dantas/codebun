@@ -28,6 +28,7 @@ impl FileTab {
                 client.attach(&editor, has_semantic_tokens, cx);
                 client.sync(&editor.read(cx).value(), cx);
                 this.lsp = Some(client);
+                this.refresh_outline_later(Duration::ZERO, cx);
                 this.refresh_lsp_later(Duration::ZERO, cx);
                 this.show_diagnostics(cx);
             })
@@ -50,7 +51,7 @@ impl FileTab {
             return Task::ready(Ok(()));
         }
         let format = client.format(&text, self.indent.width, !self.indent.tabs, cx);
-        let revision = self.revision;
+        let snapshot = (self.load_generation, self.revision);
         cx.spawn_in(window, async move |this, cx| {
             let answer = format.await;
             this.update_in(cx, |this, window, cx| {
@@ -61,8 +62,8 @@ impl FileTab {
                         return Err(error);
                     }
                 };
-                if this.revision == revision && !edits.is_empty() {
-                    let formatted = lsp::apply_edits(&text, &edits);
+                if (this.load_generation, this.revision) == snapshot && this.takes_edits() && !edits.is_empty() {
+                    let Some(formatted) = lsp::checked_text(&text, &edits) else { return Ok(()) };
                     if formatted != text {
                         replace_keeping_view(&editor, formatted, window, cx);
                     }
@@ -74,13 +75,33 @@ impl FileTab {
     }
 
     pub(super) fn refresh_outline_later(&mut self, after: Duration, cx: &mut Context<Self>) {
-        let Some(language) = language(&self.name) else { return };
+        let language = language(&self.name).unwrap_or_default();
         let is_syntax_checked = has_checkable_syntax(&self.name);
         self.symbols_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
-            let Ok(Some(text)) = this.update(cx, |this, cx| this.text(cx)) else { return };
+            let Ok(Some((text, snapshot, request))) = this.read_with(cx, |tab, cx| {
+                let text = tab.text(cx)?;
+                let request = tab.lsp.as_ref().map(|client| {
+                    client.sync(&text, cx);
+                    client.request("documentSymbols", json!({"path": tab.path}), cx)
+                });
+                Some((text, (tab.load_generation, tab.revision), request))
+            }) else { return };
+            let rope = Rope::from(text.as_str());
             let analysis = cx.background_executor().spawn(async move { analyze_code(language, &text, is_syntax_checked) }).await;
-            this.update(cx, |this, cx| this.show_analysis(analysis, cx)).ok();
+            this.update(cx, |tab, cx| {
+                if (tab.load_generation, tab.revision) == snapshot {
+                    tab.show_analysis(analysis, cx);
+                }
+            }).ok();
+            let Some(request) = request else { return };
+            let Ok(outline) = request.await else { return };
+            let symbols = lsp::document_symbols(&rope, &outline);
+            this.update(cx, |tab, cx| {
+                if (tab.load_generation, tab.revision) == snapshot && !symbols.is_empty() {
+                    tab.show_symbols(symbols, cx);
+                }
+            }).ok();
         }));
     }
 
@@ -92,8 +113,12 @@ impl FileTab {
         if self.lsp.is_none() {
             self.show_diagnostics(cx);
         }
-        if self.symbols != analysis.symbols {
-            self.symbols = analysis.symbols;
+        self.show_symbols(analysis.symbols, cx);
+    }
+
+    fn show_symbols(&mut self, symbols: Vec<Symbol>, cx: &mut Context<Self>) {
+        if self.symbols != symbols {
+            self.symbols = symbols;
             cx.emit(TabEvent::Symbols);
             cx.notify();
         }

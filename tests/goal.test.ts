@@ -1,4 +1,7 @@
-import { createCoordinator, type LocalCoordinator } from "../src/composition/local-coordinator";
+import {
+  createCoordinator,
+  type LocalCoordinator,
+} from "../src/composition/local-coordinator";
 import { expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -14,6 +17,7 @@ import { finishGoal, setGoalSteps, startGoal } from "../src/domain/goal";
 import { Store } from "../src/adapters/storage/store";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { fixture, fakeAdapters, until } from "./helpers";
+import { t } from "../src/i18n/core";
 
 type Turn = { engine: EngineId; prompt: string; options: SessionOptions };
 async function setup() {
@@ -97,9 +101,13 @@ test("Goal continues after a normal answer and completes only through explicit p
           "Implemented the requested output and verified the fixture check.",
         );
     };
-    expect(await harness.core.send("Implement the complete feature")).toBe(true);
+    expect(await harness.core.send("Implement the complete feature")).toBe(
+      true,
+    );
     expect(harness.turns).toHaveLength(2);
-    expect(harness.turns[0]!.prompt).toContain("Implement the complete feature");
+    expect(harness.turns[0]!.prompt).toContain(
+      "Implement the complete feature",
+    );
     expect(harness.turns[1]!.prompt).toContain("CodeBun Goal mode is active");
     expect(harness.turns[1]!.prompt).not.toContain("CODEBUN GOAL\n");
     expect(harness.turns[1]!.prompt).toContain("Continue the CodeBun goal");
@@ -110,9 +118,9 @@ test("Goal continues after a normal answer and completes only through explicit p
       evidence:
         "Implemented the requested output and verified the fixture check.",
     });
-    expect(harness.core.store.conversation(harness.core.conversation.id)?.goal).toEqual(
-      harness.core.goalStatus(),
-    );
+    expect(
+      harness.core.store.conversation(harness.core.conversation.id)?.goal,
+    ).toEqual(harness.core.goalStatus());
     await Bun.sleep(30);
     expect(harness.turns).toHaveLength(2);
     await expect(harness.core.resumeGoal()).rejects.toThrow(/concluído/i);
@@ -145,15 +153,22 @@ test("Goal follows the automatic delegation setting and agent limits", async () 
     expect(auto.options.instructions).toContain("Delegate automatically");
 
     await harness.core.configure({ mode: "goal" });
-    const manualPolicy = "only if the user explicitly asks you to delegate for this objective";
+    const manualPolicy =
+      "only if the user explicitly asks you to delegate for this objective";
     harness.handlers.codex = () => {
-      harness.core.updateGoal(harness.core.main.id, "complete", "Verified the objective.");
+      harness.core.updateGoal(
+        harness.core.main.id,
+        "complete",
+        "Verified the objective.",
+      );
     };
     await harness.core.send("Continue in Goal");
     const goal = harness.adapters.codex.sessions.at(-1)!;
     expect(goal.options.resume).toBe(auto.session.id);
     expect(goal.options.instructions).toContain("Delegate automatically");
-    expect(goal.options.instructions).toContain("then wait_agent and integrate their results");
+    expect(goal.options.instructions).toContain(
+      "then wait_agent and integrate their results",
+    );
     expect(goal.options.instructions).not.toContain(manualPolicy);
 
     harness.core.setAutoDelegate(false);
@@ -169,7 +184,9 @@ test("Goal follows the automatic delegation setting and agent limits", async () 
     const maxActors = harness.core.maxActors;
     harness.core.setLimits({ maxActors: 1 });
     await harness.core.send("Start another objective");
-    expect(goal.prompts.at(-1)).toContain("The current agent limits disable CodeBun delegation");
+    expect(goal.prompts.at(-1)).toContain(
+      "The current agent limits disable CodeBun delegation",
+    );
     expect(goal.prompts.at(-1)).not.toContain("Delegate automatically");
     harness.core.setLimits({ maxActors });
 
@@ -214,8 +231,12 @@ test("interrupting Goal pauses the persistent objective and an explicit resume c
     );
     expect(harness.core.goalStatus()?.status).toBe("complete");
     expect(harness.turns).toHaveLength(2);
-    expect(harness.turns[1]!.prompt).toContain("Deliver the original objective");
-    expect(harness.turns[1]!.prompt).toContain("Resume the preserved CodeBun goal");
+    expect(harness.turns[1]!.prompt).toContain(
+      "Deliver the original objective",
+    );
+    expect(harness.turns[1]!.prompt).toContain(
+      "Resume the preserved CodeBun goal",
+    );
   } finally {
     await harness.core.shutdown();
     await harness.cleanup();
@@ -234,7 +255,9 @@ for (const error of [
       harness.handlers.codex = () => {
         throw error;
       };
-      expect(await harness.core.send("Do not repeat external effects")).toBe(false);
+      expect(await harness.core.send("Do not repeat external effects")).toBe(
+        false,
+      );
       expect(harness.core.goalStatus()?.objective).toBe(
         "Do not repeat external effects",
       );
@@ -260,7 +283,9 @@ test("a principal switch preserves and pauses Goal while the target waits for ex
   try {
     await harness.core.configure({ mode: "goal" });
     harness.adapters.codex.hold = true;
-    const running = harness.core.send("Keep this objective across native engines");
+    const running = harness.core.send(
+      "Keep this objective across native engines",
+    );
     await until(() => !!harness.adapters.codex.sessions.at(-1)?.wait);
     const oldPrincipal = harness.core.main.id;
     await harness.core.switch("claude");
@@ -287,7 +312,10 @@ test("a principal switch preserves and pauses Goal while the target waits for ex
     };
     await harness.core.resumeGoal();
     expect(harness.core.goalStatus()?.status).toBe("complete");
-    expect(harness.turns.map((turn) => turn.engine)).toEqual(["codex", "claude"]);
+    expect(harness.turns.map((turn) => turn.engine)).toEqual([
+      "codex",
+      "claude",
+    ]);
     expect(harness.turns[1]!.prompt).toContain(
       "Keep this objective across native engines",
     );
@@ -310,7 +338,9 @@ test("restart retains the Goal and pauses an active persisted record without aut
       );
     };
     await harness.core.send("An objective that survives process restart");
-    const saved = harness.core.store.conversation(harness.core.conversation.id)!;
+    const saved = harness.core.store.conversation(
+      harness.core.conversation.id,
+    )!;
     harness.core.store.saveConversation({
       ...saved,
       goal: { ...saved.goal!, status: "active" },
@@ -322,7 +352,12 @@ test("restart retains the Goal and pauses an active persisted record without aut
       ...saved,
       goal: { ...saved.goal!, status: "active" },
     });
-    restored = createCoordinator(store, harness.workspace, harness.adapters, conversation);
+    restored = createCoordinator(
+      store,
+      harness.workspace,
+      harness.adapters,
+      conversation,
+    );
     expect(restored.goalStatus()?.objective).toBe(
       "An objective that survives process restart",
     );
@@ -397,8 +432,8 @@ test("Goal MCP requires the current principal, explicit evidence and settled del
     });
     await until(
       () =>
-        harness.core.tasks.find((candidate) => candidate.id === task.id)?.state ===
-        "completed",
+        harness.core.tasks.find((candidate) => candidate.id === task.id)
+          ?.state === "completed",
     );
     await invoke(principal, "update_goal", {
       status: "blocked",
@@ -428,7 +463,10 @@ test("Plan requests planning sessions and rejects editing delegation and incorpo
     await harness.core.configure({ mode: "plan" });
     expect(harness.adapters.codex.sessions).toHaveLength(0);
     await expect(
-      harness.core.spawn(harness.core.main.id, { prompt: "Try to edit", editing: true }),
+      harness.core.spawn(harness.core.main.id, {
+        prompt: "Try to edit",
+        editing: true,
+      }),
     ).rejects.toThrow(/plan/i);
     await expect(
       harness.core.apply(harness.core.main.id, "unknown-task", "revision"),
@@ -446,7 +484,9 @@ test("Plan requests planning sessions and rejects editing delegation and incorpo
     expect(harness.adapters.codex.sessions.at(-1)!.options.mode).toBe("plan");
     expect(harness.core.goalStatus()).toBeUndefined();
     expect(
-      harness.turns.filter((turn) => turn.options.actorId === harness.core.main.id),
+      harness.turns.filter(
+        (turn) => turn.options.actorId === harness.core.main.id,
+      ),
     ).toHaveLength(1);
   } finally {
     await harness.core.shutdown();
@@ -455,26 +495,46 @@ test("Plan requests planning sessions and rejects editing delegation and incorpo
 });
 
 test("setGoalSteps validates titles and statuses while preserving Goal identity", () => {
-  const goal = startGoal("Implement multi-step feature", new Date("2026-01-01T00:00:00.000Z"));
+  const goal = startGoal(
+    "Implement multi-step feature",
+    new Date("2026-01-01T00:00:00.000Z"),
+  );
   expect(() => setGoalSteps(goal, [])).toThrow();
-  expect(() => setGoalSteps(goal, [{ title: "  ", status: "pending" }])).toThrow();
+  expect(() =>
+    setGoalSteps(goal, [{ title: "  ", status: "pending" }]),
+  ).toThrow();
   const updated = setGoalSteps(goal, [
     { title: "Clarify scope", status: "done" },
-    { id: "impl", title: "Write implementation", status: "in_progress", note: "Working on API" },
+    {
+      id: "impl",
+      title: "Write implementation",
+      status: "in_progress",
+      note: "Working on API",
+    },
     { title: "Run tests", status: "pending" },
   ]);
   expect(updated.readinessChecked).toBe(true);
   expect(updated.steps).toEqual([
     { id: "step-1", title: "Clarify scope", status: "done" },
-    { id: "impl", title: "Write implementation", status: "in_progress", note: "Working on API" },
+    {
+      id: "impl",
+      title: "Write implementation",
+      status: "in_progress",
+      note: "Working on API",
+    },
     { id: "step-3", title: "Run tests", status: "pending" },
   ]);
-  expect(finishGoal(updated, "complete", "bun test -> pass").status).toBe("complete");
+  expect(finishGoal(updated, "complete", "bun test -> pass").status).toBe(
+    "complete",
+  );
 });
 
 test("Goal updates steps via MCP, pauses on loop without work/question, and starts new objective in Goal mode", async () => {
   const harness = await setup();
-  const server = new ControlServer(harness.core, { command: process.execPath, args: [] });
+  const server = new ControlServer(harness.core, {
+    command: process.execPath,
+    args: [],
+  });
   try {
     await server.start();
     await harness.core.configure({ mode: "goal" });
@@ -514,7 +574,10 @@ test("Goal updates steps via MCP, pauses on loop without work/question, and star
     expect(await harness.core.send("Structured objective")).toBe(true);
     expect(harness.turns).toHaveLength(4);
     expect(harness.core.goalStatus()?.status).toBe("complete");
-    expect(harness.core.goalStatus()?.steps?.map((s) => s.status)).toEqual(["done", "done"]);
+    expect(harness.core.goalStatus()?.steps?.map((s) => s.status)).toEqual([
+      "done",
+      "done",
+    ]);
     expect((await invoke(principal, "get_goal"))?.status).toBe("complete");
     await harness.core.switch("claude");
     await expect(invoke(principal, "get_goal")).rejects.toThrow(/anterior/i);
@@ -527,7 +590,10 @@ test("Goal updates steps via MCP, pauses on loop without work/question, and star
 
 test("ask_user pauses actor in waiting state until answered and returns structured answers", async () => {
   const harness = await setup();
-  const server = new ControlServer(harness.core, { command: process.execPath, args: [] });
+  const server = new ControlServer(harness.core, {
+    command: process.execPath,
+    args: [],
+  });
   try {
     await server.start();
     harness.adapters.codex.hold = true;
@@ -548,7 +614,10 @@ test("ask_user pauses actor in waiting state until answered and returns structur
     await until(() => harness.core.permissions.length === 1);
     expect(harness.core.main.state).toBe("waiting");
     const pending = harness.core.permissions[0]!;
-    expect(pending.questions?.[0]?.descriptions).toEqual(["Embedded local database", "External server"]);
+    expect(pending.questions?.[0]?.descriptions).toEqual([
+      "Embedded local database",
+      "External server",
+    ]);
     harness.core.answer(pending.id, {
       allow: true,
       answers: { "Which storage layer?": "SQLite" },
@@ -558,7 +627,9 @@ test("ask_user pauses actor in waiting state until answered and returns structur
       answered: true,
       answers: { "Which storage layer?": "SQLite" },
     });
-    harness.adapters.codex.sessions.at(-1)!.wait!.resolve({ text: "Proceeding with SQLite", status: "completed" });
+    harness.adapters.codex.sessions
+      .at(-1)!
+      .wait!.resolve({ text: "Proceeding with SQLite", status: "completed" });
     await sending;
   } finally {
     await harness.core.shutdown();
@@ -567,9 +638,78 @@ test("ask_user pauses actor in waiting state until answered and returns structur
   }
 });
 
+test("a plan proposal is consumed before the running turn stops, so the phone cannot decide it again", async () => {
+  const harness = await setup();
+  const running = Promise.withResolvers<void>();
+  try {
+    await harness.core.configure({ mode: "plan" });
+    harness.handlers.codex = () => running.promise;
+    const turn = harness.core.send("Plan the refactor");
+    await until(() => harness.turns.length === 1);
+    harness.core.proposePlanExit(harness.core.main.id, {
+      summary: "Refactor storage.",
+      recommendedMode: "auto",
+    });
+    const deciding = harness.core.applyPlanDecision({
+      proposalId: harness.core.planProposal!.id,
+      mode: "auto",
+      execute: false,
+    });
+    expect(harness.core.planProposal).toBeUndefined();
+    running.resolve();
+    await Promise.all([turn, deciding]);
+  } finally {
+    running.resolve();
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("a plan proposal refuses a stale decision, another folder, and survives a failed stop", async () => {
+  const harness = await setup();
+  try {
+    await harness.core.configure({ mode: "plan" });
+    const propose = (summary: string) =>
+      harness.core.proposePlanExit(harness.core.main.id, {
+        summary,
+        recommendedMode: "auto",
+      });
+    const stale = propose("First plan.");
+    const proposal = propose("Second plan.");
+    await expect(
+      harness.core.applyPlanDecision({ proposalId: stale.id, mode: "auto" }),
+    ).rejects.toThrow(t("goal.planDecided"));
+    expect(harness.core.planProposal).toEqual(proposal);
+
+    harness.core.planProposal = { ...proposal, rootId: "another-folder" };
+    await expect(
+      harness.core.applyPlanDecision({ proposalId: proposal.id, mode: "auto" }),
+    ).rejects.toThrow(t("goal.planFromAnotherFolder"));
+    expect(harness.core.conversation.mode).toBe("plan");
+
+    harness.core.planProposal = proposal;
+    const configure = harness.core.configure;
+    harness.core.configure = async () => {
+      throw new Error("cannot switch");
+    };
+    await expect(
+      harness.core.applyPlanDecision({ proposalId: proposal.id, mode: "auto" }),
+    ).rejects.toThrow("cannot switch");
+    harness.core.configure = configure;
+    expect(harness.core.planProposal).toEqual(proposal);
+    expect(harness.turns).toHaveLength(0);
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
 test("Plan mode exit_plan_mode proposes transition and applyPlanDecision launches Auto or Goal", async () => {
   const harness = await setup();
-  const server = new ControlServer(harness.core, { command: process.execPath, args: [] });
+  const server = new ControlServer(harness.core, {
+    command: process.execPath,
+    args: [],
+  });
   try {
     await server.start();
     await harness.core.configure({ mode: "plan" });
@@ -583,7 +723,11 @@ test("Plan mode exit_plan_mode proposes transition and applyPlanDecision launche
           steps: [{ title: "Migrate schema", status: "pending" }],
         });
       } else if (harness.turns.length >= 2) {
-        harness.core.updateGoal(harness.core.main.id, "complete", "Approved plan executed.");
+        harness.core.updateGoal(
+          harness.core.main.id,
+          "complete",
+          "Approved plan executed.",
+        );
       }
     };
     await harness.core.send("Plan the refactor");
@@ -592,7 +736,11 @@ test("Plan mode exit_plan_mode proposes transition and applyPlanDecision launche
       recommendedMode: "goal",
       goalObjective: "Ship storage refactor",
     });
-    await harness.core.applyPlanDecision({ mode: "goal", execute: true });
+    await harness.core.applyPlanDecision({
+      proposalId: harness.core.planProposal!.id,
+      mode: "goal",
+      execute: true,
+    });
     expect(harness.core.conversation.mode).toBe("goal");
     expect(harness.core.planProposal).toBeUndefined();
     expect(harness.core.goalStatus()).toMatchObject({

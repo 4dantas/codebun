@@ -17,6 +17,7 @@ export function hasCodegraph(servers: unknown) {
     return (
       /^codegraph$/i.test(name) ||
       isCodegraphBinary(entry?.command) ||
+      (Array.isArray(entry?.command) && entry.command.some(isCodegraphBinary)) ||
       (Array.isArray(entry?.args) && entry.args.some(isCodegraphBinary))
     );
   });
@@ -45,7 +46,7 @@ async function hasCodegraphInConfigFile(
   const errors: ParseError[] = [];
   const config = jsonc(source, errors, { allowTrailingComma: true });
   if (errors.length) throw new Error("Cannot inspect agent MCP configuration");
-  if (hasCodegraph(config?.mcpServers || config?.servers)) return true;
+  if (hasCodegraph(config?.mcpServers || config?.servers || config?.mcp?.servers)) return true;
   return roots.some((root) =>
     hasCodegraph(config?.projects?.[root]?.mcpServers),
   );

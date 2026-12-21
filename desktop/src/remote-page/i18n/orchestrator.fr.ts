@@ -1,7 +1,7 @@
 import type { pt } from "./orchestrator.pt";
 
 export const fr: Record<keyof typeof pt, string> = {
-  "orchestrator.state.idle": "Prêt",
+  "orchestrator.state.idle": "prêt",
   "orchestrator.state.queued": "en attente",
   "orchestrator.state.starting": "démarrage",
   "orchestrator.state.running": "en cours",

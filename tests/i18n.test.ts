@@ -6,9 +6,10 @@ test("translator follows the active locale and fills placeholders", () => {
     pt: { hello: "Olá, {name}", count: "{n} agentes" },
     es: { hello: "Hola, {name}", count: "{n} agentes" },
     fr: { hello: "Bonjour, {name}", count: "{n} agents" },
+    de: { hello: "Hallo, {name}", count: "{n} Agenten" },
     en: { hello: "Hello, {name}", count: "{n} agents" },
   });
-  expect(translations.t("hello", { name: "Alex" })).toBe("Olá, Alex");
+  expect(translations.t("hello", { name: "Bruno" })).toBe("Olá, Bruno");
   translations.setLocale("en");
   expect(translations.t("count", { n: 4 })).toBe("4 agents");
   expect(translations.t("hello")).toBe("Hello, {name}");
@@ -22,7 +23,12 @@ test("regional tags resolve to supported languages and preferences require exact
   expect(detectLocale("FR_CA.UTF-8")).toBe("fr");
   expect(detectLocale("esoteric")).toBe("en");
   expect(detectLocale("france")).toBe("en");
-  expect(detectLocale("de-DE")).toBe("en");
+  expect(detectLocale("de-DE")).toBe("de");
+  expect(detectLocale("DE_at.UTF-8")).toBe("de");
+  expect(detectLocale("it-IT")).toBe("en");
+  expect(isLocale("de")).toBe(true);
+  expect(isLocale("de-DE")).toBe(false);
+  expect(systemLocale({ LANG: "de_CH.UTF-8" })).toBe("de");
   expect(isLocale("es")).toBe(true);
   expect(isLocale("fr")).toBe(true);
   expect(isLocale("fr-CA")).toBe(false);

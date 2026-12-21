@@ -2,6 +2,7 @@ import { CODEBUN_VERSION } from "../../domain/version";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { registerMachineTools } from "./machines";
 import { attendantTools, controlRequest, taskCallTools } from "./control";
 import { btwTools } from "../../application/btw";
 import {
@@ -27,7 +28,7 @@ function isToolShownTo(role: string | undefined, name: string) {
   if (role === "btw") return btwTools.includes(name);
   if (role === "call") return attendantTools.includes(name);
   if (role === "call-task") return taskCallTools.includes(name);
-  return name !== "ask_principal" && name !== "ask_delegate";
+  return name !== "ask_principal" && name !== "ask_delegate" && name !== "end_call";
 }
 
 async function forwardToControl(
@@ -36,14 +37,10 @@ async function forwardToControl(
   timeoutMs: number | undefined,
 ) {
   try {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: JSON.stringify(await controlRequest(name, args, timeoutMs)),
-        },
-      ],
-    };
+    const response = await controlRequest(name, args, timeoutMs);
+    if (name === "live_browser" && typeof response?.jpeg === "string")
+      return { content: [{ type: "image" as const, mimeType: "image/jpeg", data: response.jpeg }] };
+    return { content: [{ type: "text" as const, text: JSON.stringify(response) }] };
   } catch (error) {
     return {
       isError: true,
@@ -65,6 +62,7 @@ function collectToolsShownTo(role: string | undefined) {
   registerMemoryAndCallTools(collect);
   registerGoalTools(collect);
   registerDelegationTools(collect);
+  registerMachineTools(collect);
   registerConversationTools(collect);
   registerMcpManagementTools(collect);
   return tools;

@@ -1,6 +1,7 @@
 mod availability;
 pub mod compare;
 mod delegation;
+mod execution;
 pub mod model;
 pub mod parts;
 
@@ -20,9 +21,70 @@ pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView 
     cx.new(|cx| Configuration::new(model, window, cx)).into()
 }
 
+struct SpaceScopeRequest;
+
+impl Global for SpaceScopeRequest {}
+
+#[derive(Clone, Copy, PartialEq)]
+enum OrchestratorTab {
+    Agents,
+    Execution,
+}
+
+impl OrchestratorTab {
+    fn from_key(key: Option<&str>) -> Self {
+        match key {
+            Some("execution") => Self::Execution,
+            _ => Self::Agents,
+        }
+    }
+
+    fn as_key(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+            Self::Execution => "execution",
+        }
+    }
+}
+
+pub fn show_execution(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            ui.orchestrator_tab = Some(OrchestratorTab::Execution.as_key().into());
+            ui.view = "orchestrator".into();
+        })
+    });
+}
+
+pub fn show_space_availability(model: &Entity<Model>, cx: &mut App) {
+    cx.set_global(SpaceScopeRequest);
+    model.update(cx, |model, cx| {
+        model.set_ui(cx, |ui| {
+            ui.orchestrator_tab = Some(OrchestratorTab::Agents.as_key().into());
+            ui.view = "orchestrator".into();
+        })
+    });
+}
+
+fn take_space_scope_request(cx: &mut App) -> bool {
+    let is_requested = cx.has_global::<SpaceScopeRequest>();
+    if is_requested {
+        cx.remove_global::<SpaceScopeRequest>();
+    }
+    is_requested
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AvailabilityScope {
+    Space,
+    Workspace,
+    Session,
+}
+
 struct Configuration {
     model: Entity<Model>,
-    session: bool,
+    execution: Entity<execution::Execution>,
+    scope: AvailabilityScope,
     catalogues: HashMap<SharedString, Vec<(String, String)>>,
     catalogue_engines: Vec<SharedString>,
     engines_with_models_cleared: HashSet<SharedString>,
@@ -31,6 +93,7 @@ struct Configuration {
     cleaning: bool,
     scroll: ScrollHandle,
     shown: bool,
+    execution_visible: bool,
     _events: Subscription,
 }
 
@@ -51,12 +114,17 @@ impl Configuration {
             if !(changed.snapshot || changed.ui) {
                 return;
             }
+            this.report_execution_visibility(cx);
             let store = &model.read(cx).store;
             let visible = store.ui.view == "orchestrator";
-            let entered = visible && !std::mem::replace(&mut this.shown, visible);
+            let was_visible = std::mem::replace(&mut this.shown, visible);
+            let entered = visible && !was_visible;
             if visible {
                 if entered || opened_key(&store.snapshot) != this.opened || store.agents.ids() != this.catalogue_engines {
                     this.read_catalogues(cx);
+                }
+                if take_space_scope_request(cx) {
+                    this.scope = AvailabilityScope::Space;
                 }
                 if entered {
                     this.worktree_command("worktreeUsage", window, cx);
@@ -64,9 +132,14 @@ impl Configuration {
                 cx.notify();
             }
         });
+        let execution = cx.new(|cx| execution::Execution::new(model.clone(), cx));
         let mut this = Self {
             model,
-            session: false,
+            execution,
+            scope: match take_space_scope_request(cx) {
+                true => AvailabilityScope::Space,
+                false => AvailabilityScope::Workspace,
+            },
             catalogues: HashMap::new(),
             catalogue_engines: Vec::new(),
             engines_with_models_cleared: HashSet::new(),
@@ -75,11 +148,23 @@ impl Configuration {
             cleaning: false,
             scroll: ScrollHandle::new(),
             shown: true,
+            execution_visible: false,
             _events,
         };
+        this.report_execution_visibility(cx);
         this.read_catalogues(cx);
         this.worktree_command("worktreeUsage", window, cx);
         this
+    }
+
+    fn report_execution_visibility(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let ui = &model.store.ui;
+        let open = ui.view == "orchestrator" && OrchestratorTab::from_key(ui.orchestrator_tab.as_deref()) == OrchestratorTab::Execution;
+        if self.execution_visible != open {
+            self.execution_visible = open;
+            model.call("executionPanelVisibility", json!({"open": open}), cx).detach();
+        }
     }
 
     fn read_catalogues(&mut self, cx: &mut Context<Self>) {
@@ -235,20 +320,109 @@ fn maintenance_layout(capacity: Div, worktrees: Div, is_wide: bool) -> Div {
         })
 }
 
+struct TabOption {
+    tab: OrchestratorTab,
+    glyph: &'static str,
+    label: &'static str,
+    is_selected: bool,
+}
+
+fn build_tab_button(
+    index: usize,
+    option: TabOption,
+    theme: &Theme,
+    cx: &mut Context<Configuration>,
+) -> Stateful<Div> {
+    let hover = theme.hover;
+    let fg = theme.fg;
+    let icon_color = if option.is_selected { theme.accent } else { theme.muted };
+    let ring = kit::focus_ring(theme);
+    let raised = theme.raised;
+    let surface = theme.surface;
+    let tab = option.tab;
+    div()
+        .id(("orchestrator-tab", index))
+        .role(Role::Tab)
+        .aria_label(option.label.to_owned())
+        .aria_selected(option.is_selected)
+        .tab_index(0)
+        .focus_visible(move |style| style.bg(if option.is_selected { surface } else { raised }).shadow(ring.clone()))
+        .h(theme.control.sm)
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(theme.radius)
+        .border_1()
+        .cursor_pointer()
+        .text_size(theme.text_sm.size)
+        .map(|button| match option.is_selected {
+            true => button.bg(surface).border_color(theme.line).text_color(fg).font_weight(FontWeight::MEDIUM),
+            false => button
+                .border_color(transparent_black())
+                .text_color(theme.muted)
+                .hover(move |style| style.bg(hover).text_color(fg)),
+        })
+        .child(kit::icon(option.glyph, theme.icon.sm, icon_color))
+        .child(option.label.to_owned())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.model.update(cx, |model, cx| {
+                model.set_ui(cx, |ui| ui.orchestrator_tab = Some(tab.as_key().into()));
+            });
+            cx.notify();
+        }))
+}
+
+fn build_tab_bar(
+    active: OrchestratorTab,
+    locale: &str,
+    theme: &Theme,
+    cx: &mut Context<Configuration>,
+) -> Div {
+    let tabs = [
+        (OrchestratorTab::Agents, "Orchestrator", pick(locale, "Agentes e delegação", "Agents and delegation")),
+        (OrchestratorTab::Execution, "ShieldCheck", pick(locale, "Execução e ambientes", "Execution and environments")),
+    ];
+    let strip = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .p(px(4.))
+        .rounded(theme.radius_xl)
+        .bg(theme.raised)
+        .border_1()
+        .border_color(theme.line_subtle)
+        .children(tabs.into_iter().enumerate().map(|(index, (tab, glyph, label))| {
+            let option = TabOption { tab, glyph, label, is_selected: tab == active };
+            build_tab_button(index, option, theme, cx)
+        }));
+    div().flex().items_center().mb(px(16.)).child(strip)
+}
+
 impl Render for Configuration {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let locale = self.model.read(cx).store.locale().to_owned();
-        let width = window.viewport_size().width;
-        let wide = width.min(kit::WIDE_PAGE_WIDTH) - px(48.) >= px(800.);
-        let delegation = self.delegation_settings(&locale, &theme, cx);
-        let availability = self.agent_availability(wide, &locale, &theme, cx);
-        let capacity = self.capacity(&locale, &theme, cx);
-        let worktrees = self.worktrees(&locale, &theme, cx);
-        let graph = delegation_layout(delegation, availability, wide, &theme);
-        let below = maintenance_layout(capacity, worktrees, width >= px(760.));
+        let store = &self.model.read(cx).store;
+        let locale = store.locale().to_owned();
+        let active_tab = OrchestratorTab::from_key(store.ui.orchestrator_tab.as_deref());
         let title = pick(&locale, "Configuração do orquestrador", "Orchestrator configuration");
-        let content = div().child(kit::page_header(title, &theme)).child(col().gap(px(16.)).child(graph).child(below));
+        let tabs = build_tab_bar(active_tab, &locale, &theme, cx);
+        let body: AnyElement = match active_tab {
+            OrchestratorTab::Agents => {
+                let width = window.viewport_size().width;
+                let wide = width.min(kit::WIDE_PAGE_WIDTH) - px(48.) >= px(800.);
+                let delegation = self.delegation_settings(&locale, &theme, cx);
+                let availability = self.agent_availability(wide, &locale, &theme, cx);
+                let capacity = self.capacity(&locale, &theme, cx);
+                let worktrees = self.worktrees(&locale, &theme, cx);
+                let graph = delegation_layout(delegation, availability, wide, &theme);
+                let below = maintenance_layout(capacity, worktrees, width >= px(760.));
+                col().gap(px(16.)).child(graph).child(below).into_any_element()
+            }
+            OrchestratorTab::Execution => self.execution.clone().into_any_element(),
+        };
+        let content = div().child(kit::page_header(title, &theme)).child(tabs).child(body);
         kit::page("orchestrator-config", kit::WIDE_PAGE_WIDTH, content)
             .text_size(theme.text_base.size)
             .line_height(theme.text_base.line)

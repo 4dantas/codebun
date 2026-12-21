@@ -1,16 +1,18 @@
+mod execution;
 mod editor;
 mod screens;
 mod workspace;
 
-fn lookup(english: &str) -> Option<(&'static str, &'static str)> {
-    workspace::lookup(english).or_else(|| screens::lookup(english)).or_else(|| editor::lookup(english))
+fn lookup(english: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    execution::lookup(english).or_else(|| workspace::lookup(english)).or_else(|| screens::lookup(english)).or_else(|| editor::lookup(english))
 }
 
-pub const LANGUAGES: [(&str, &str); 4] = [
+pub const LANGUAGES: [(&str, &str); 5] = [
     ("pt", "Português"),
     ("en", "English"),
     ("es", "Español"),
     ("fr", "Français"),
+    ("de", "Deutsch"),
 ];
 
 pub fn detect_locale(tag: &str) -> &'static str {
@@ -24,6 +26,7 @@ pub fn pick(locale: &str, portuguese: &'static str, english: &'static str) -> &'
         "pt" => portuguese,
         "es" => lookup(english).map_or(english, |words| words.0),
         "fr" => lookup(english).map_or(english, |words| words.1),
+        "de" => lookup(english).map_or(english, |words| words.2),
         _ => english,
     }
 }
@@ -49,8 +52,9 @@ mod effort_tests {
     fn localized_labels_use_english_when_an_entry_is_unknown() {
         assert_eq!(pick("es", "Idioma da interface", "Interface language"), "Idioma de la interfaz");
         assert_eq!(pick("fr", "Idioma da interface", "Interface language"), "Langue de l’interface");
+        assert_eq!(pick("de", "Idioma da interface", "Interface language"), "Sprache der Oberfläche");
         assert_eq!(pick("fr", "Teste", "Missing translation"), "Missing translation");
-        assert_eq!(pick("de", "Teste", "Test"), "Test");
+        assert_eq!(pick("it", "Teste", "Test"), "Test");
         assert_eq!(effort_label("high", "es"), "Alto");
         assert_eq!(effort_label("high", "fr"), "Élevé");
     }

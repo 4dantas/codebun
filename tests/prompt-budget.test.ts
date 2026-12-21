@@ -131,7 +131,7 @@ test("an engine that could not resume gets the whole handoff, also after a nativ
   }
 });
 
-test("handoff tasks are cut at the end of a result and dropped whole, oldest first", () => {
+test("handoff keeps both ends and a recovery hint for each retained report, dropping oldest first", () => {
   const tasks = Array.from({ length: 8 }, (_, i) => ({
     id: `task-${i}`,
     name: `Agent${i}`,
@@ -151,8 +151,8 @@ test("handoff tasks are cut at the end of a result and dropped whole, oldest fir
   );
   const kept = [...text.matchAll(/START-(\d)/g)].map((match) => match[1]);
   expect(kept).toEqual(["5", "6", "7"]);
-  expect(text).not.toContain("END-");
-  expect(text.match(/x…/g)).toHaveLength(3);
+  expect([...text.matchAll(/END-(\d)/g)].map(match => match[1])).toEqual(kept);
+  expect(text.match(/get_context with task_id/g)).toHaveLength(3);
 });
 
 test("after the engine compacts its history, the next turn carries the handoff and goal again", async () => {

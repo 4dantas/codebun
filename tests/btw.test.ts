@@ -86,7 +86,7 @@ test("side questions reuse the attendant, enforce read-only and leave a busy pri
     expect(f.core.context(f.core.main)).not.toContain("SIDE_QUESTION");
     expect(f.core.store.userMessages()).toEqual(["MAIN_TASK"]);
     side.wait!.resolve({ text: "Streaming side answer", status: "completed" });
-    expect(await answer).toBe("Streaming side answer");
+    expect(await answer).toEqual({ answer: "Streaming side answer", shouldEndCall: false });
     f.core.store.addMessage(
       f.core.conversation.id,
       f.core.main.id,
@@ -100,6 +100,7 @@ test("side questions reuse the attendant, enforce read-only and leave a busy pri
     await expect(
       f.core.spawn(actor.id, { prompt: "Delegate", editing: false }),
     ).rejects.toThrow();
+    expect(() => f.core.requestCallEnd(actor.id)).toThrow();
     expect(() => f.core.askPrincipal(actor.id, "Change files")).toThrow();
     expect(() => f.core.message(actor.id, "principal", "Send this")).toThrow();
     expect(

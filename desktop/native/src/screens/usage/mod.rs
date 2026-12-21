@@ -225,7 +225,7 @@ impl UsageView {
                 (None, _) => "–".to_owned(),
                 (Some(value), is_partial) => format!("{}{}", if is_partial { "≥ " } else { "" }, format(value)),
             };
-            table = table.child(usage_line(rows.len(), div().font_weight(FontWeight::MEDIUM).child("Total").into_any_element(), [
+            table = table.child(usage_line(rows.len(), div().font_weight(FontWeight::MEDIUM).child(pick(locale, "Total", "Total")).into_any_element(), [
                 total("inputTokens", &tokens),
                 total("outputTokens", &tokens),
                 total("costUsd", &cost),

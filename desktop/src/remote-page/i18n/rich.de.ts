@@ -1,0 +1,26 @@
+import type { pt } from "./rich.pt";
+
+export const de: Record<keyof typeof pt, string> = {
+  "rich.searchJson": "Schlüssel und Werte suchen",
+  "rich.noMatches": "Keine Treffer",
+  "rich.firstMatches": "Die ersten {count} Treffer",
+  "rich.diagram": "Mermaid-Diagramm",
+  "rich.task": "Aufgabe",
+  "rich.newTab": "öffnet sich in einem neuen Tab",
+  "rich.code": "Code",
+  "rich.copyCode": "Code kopieren",
+  "rich.copied": "Code kopiert",
+  "rich.copyFailed": "Der Code konnte nicht kopiert werden",
+  "rich.filterTable": "Tabelle filtern",
+  "rich.table": "Tabelle in der Nachricht",
+  "rich.column": "Spalte {column}",
+  "rich.tableRow": "{visible} von {total} Zeile",
+  "rich.tableRows": "{visible} von {total} Zeilen",
+  "rich.tableEmpty": "Keine Zeilen gefunden",
+  "rich.sortColumn": "Nach {column} sortieren",
+  "rich.tableChart": "Balkendiagramm anzeigen",
+  "rich.exploreJson": "JSON erkunden",
+  "rich.jsonEntry": "{count} Eintrag",
+  "rich.jsonEntries": "{count} Einträge",
+  "rich.showMoreJson": "Weitere Einträge anzeigen",
+};

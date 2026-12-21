@@ -64,13 +64,17 @@ export class CodexTurns {
   private turnId = "";
   private text = "";
   private active?: ReturnType<typeof deferred<TurnResult>>;
+  private readonly subagentTurns = new Map<string, string>();
   private readonly subagents: ReturnType<typeof codexSubagents>;
 
   constructor(
     private readonly rpc: RpcProcess,
     private readonly sink: EventSink,
   ) {
-    this.subagents = codexSubagents((event) => sink.emit(event));
+    this.subagents = codexSubagents((event) => {
+      if (event.state !== "running") this.subagentTurns.delete(event.id);
+      sink.emit(event);
+    });
     rpc.on("closed", (error: Error) => this.active?.reject(error));
     rpc.on("notification", (method: string, params: any) =>
       this.receive(method, params),
@@ -108,12 +112,22 @@ export class CodexTurns {
 
   async steer(prompt: string) {
     if (!this.active || !this.turnId) throw new Error(t("codex.noTurn"));
+    await this.steerTurn(this.threadId, this.turnId, prompt);
+  }
+
+  subagentMessenger(threadId: string) {
+    const turnId = this.subagentTurns.get(threadId);
+    if (!turnId || threadId === this.threadId) return undefined;
+    return (text: string) => this.steerTurn(threadId, turnId, text);
+  }
+
+  private async steerTurn(threadId: string, expectedTurnId: string, prompt: string) {
     await this.rpc.request(
       "turn/steer",
       {
-        threadId: this.threadId,
+        threadId,
         input: [{ type: "text", text: prompt }],
-        expectedTurnId: this.turnId,
+        expectedTurnId,
       },
       30000,
     );
@@ -137,8 +151,11 @@ export class CodexTurns {
   }
 
   private receive(method: string, params: any) {
-    if (this.threadId && params?.threadId && params.threadId !== this.threadId)
+    if (this.threadId && params?.threadId && params.threadId !== this.threadId) {
+      if (method === "turn/started") this.subagentTurns.set(params.threadId, params.turn.id);
+      if (method === "turn/completed") this.subagentTurns.delete(params.threadId);
       return this.subagents.thread(params.threadId, method, params);
+    }
     if (method === "turn/started") this.turnId = params.turn.id;
     this.receiveOutput(method, params);
     if (method === "item/started" || method === "item/completed")

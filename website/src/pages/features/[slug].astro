@@ -1,0 +1,43 @@
+---
+import Site from "../../layouts/Site.astro";
+import Walkthrough from "../../components/Walkthrough.astro";
+import { features } from "../../locales/en/features";
+import { site } from "../../locales/en/site";
+import "../../feature.css";
+import "../../scenes.css";
+
+export function getStaticPaths() {
+  return features.map((feature, index) => ({
+    params: { slug: feature.slug },
+    props: { feature, nextFeature: features[(index + 1) % features.length] },
+  }));
+}
+
+const { feature, nextFeature } = Astro.props;
+const catalog = site.home + "features/";
+const guide = feature.guide ? "https://github.com/4dantas/codebun/blob/main/" + feature.guide : catalog + feature.slug + ".md";
+---
+<Site title={feature.name + " · CodeBun"} description={feature.description} feature={feature.name}>
+  <article class="wrap feature">
+    <div class="presentation">
+      <header>
+        <a class="back-link" href={catalog + "#group-" + feature.group}>← {site.groups[feature.group]}</a>
+        <h1>{feature.name}</h1>
+        <p>{feature.description}</p>
+        <div class="actions">
+          <a href={site.home + "#install"} class="button primary">{site.install}</a>
+          <a class="guide" href={guide}>{feature.guide ? site.details : site.markdown} ↗</a>
+        </div>
+      </header>
+      <Walkthrough feature={feature} />
+    </div>
+    <div class="takeaway">
+      <h2>{feature.headline}</h2>
+      <p>{feature.tip}</p>
+    </div>
+    <nav class="browse">
+      <a href={catalog}>← {site.explore}</a>
+      <a href={catalog + nextFeature.slug + "/"}><small>{site.next}</small>{nextFeature.name} →</a>
+    </nav>
+  </article>
+</Site>

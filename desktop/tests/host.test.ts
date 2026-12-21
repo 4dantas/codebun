@@ -1,3 +1,6 @@
+import { saveAgentAccount } from "../../src/application/agent-accounts";
+import { spacesKey } from "../../src/application/project-spaces";
+import { MACHINE_WORKSPACE_SOURCE } from "../../src/domain/workspace-scope";
 import { createTerminals } from "../src/host/workspace/terminals";
 import { test, expect, mock, setSystemTime, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -19,6 +22,7 @@ import {
   loadWorkspace,
 } from "../../src/adapters/workspace/load";
 import { trashByHand } from "../../src/adapters/workspace/files";
+import { startFakeProvider } from "../../tests/fixtures/mcp-oauth-provider";
 import { fixture, fakeAdapters, run, until } from "../../tests/helpers";
 import { CatalogueRefresh } from "../../src/application/models";
 import { principalTranscriptRowLimit } from "../../src/application/coordinator";
@@ -27,7 +31,7 @@ import { prefixCommandsInstruction as rtkInstruction } from "../../src/adapters/
 import { Host, isExternalUrl } from "../src/host/host";
 import { maxBackground } from "../src/host/sessions/session-supervision";
 import { sessionAutoArchiveDaysKey, sweepInactiveSessions } from "../src/host/sessions/session-maintenance";
-import { OutcomeUnknownError, type Conversation, type Task } from "../../src/domain/types";
+import { engines, OutcomeUnknownError, type Conversation, type Task } from "../../src/domain/types";
 import {
   sendNotification,
   type SystemNotification,
@@ -55,6 +59,7 @@ const realAgentExecutables = new Set([
   "claude",
   "agy",
   "cursor-agent",
+  "opencode",
 ]);
 
 const repositoryStatus = (host: Host, root: string) =>
@@ -76,6 +81,8 @@ let picked: string[] = [];
 function fakeVoice() {
   const voice = {
     installed: true,
+    kokoro: undefined as boolean | undefined,
+    selectedEngine: undefined as string | undefined,
     other: false,
     broken: undefined as string | undefined,
     opening: undefined as ReturnType<typeof deferred<void>> | undefined,
@@ -109,9 +116,13 @@ function fakeVoice() {
   const engine: VoiceEngine = {
     voiceSupported: () => true,
     voiceInstalled: () => voice.installed,
+    kokoroState: (language) => voice.kokoro !== undefined && language === "pt"
+      ? { installed: voice.kokoro, downloadBytes: voice.kokoro ? 0 : 109e6, speakers: ["Dora", "", "", "", "", "Santa", "Alex", "", "", ""] }
+      : undefined,
     voiceDownloadSize: () => (voice.installed ? 0 : 644e6),
     otherRecognition: () => voice.other,
-    installVoice: (progress) => {
+    installVoice: (progress, engine) => {
+      voice.selectedEngine = engine;
       voice.download = { progress: progress!, done: deferred<void>() };
       return voice.download.done.promise;
     },
@@ -177,6 +188,7 @@ async function setup(
     seed?: (store: Store) => void;
     statePath?: string;
     login?: string;
+    openExternal?: (url: string) => void;
     rtk?: boolean;
     quiet?: boolean;
     workspace?: (
@@ -219,9 +231,8 @@ async function setup(
     pickFolder: async () => picked[0],
     pickFiles: async () => picked,
     window: () => {},
-    openExternal: () => {},
+    openExternal: options.openExternal ?? (() => {}),
     newWindow: () => {},
-    zoom: () => {},
     notifications: {
       publish: (notification) => void notifications.push(notification),
     },
@@ -384,27 +395,27 @@ test("principal snapshot clears unknown effective configuration without borrowin
 const antigravity = (store: Store) =>
   store.setPreference("engine", "antigravity");
 
-test("Cursor starts disconnected and becomes available after an explicit connection", async () => {
+test.each(["cursor", "opencode"] as const)("%s starts disconnected and becomes available after an explicit connection", async (engine) => {
   const { native, host, view, done } = await setup();
   try {
     await host.handlers.ready(undefined);
-    expect(host.core.store.preference("engine-connected:cursor")).toBeUndefined();
+    expect(host.core.store.preference(`engine-connected:${engine}`)).toBeUndefined();
     expect(
-      view().plugins.find((plugin) => plugin.id === "cursor"),
+      view().plugins.find((plugin) => plugin.id === engine),
     ).toMatchObject({ connected: false });
-    expect(native.cursor.sessions).toHaveLength(0);
-    await host.handlers.pluginConnect({ id: "cursor" });
+    expect(native[engine].sessions).toHaveLength(0);
+    await host.handlers.pluginConnect({ id: engine });
     await until(
       () =>
-        host.core.main.engine === "cursor" &&
+        host.core.main.engine === engine &&
         !host.core.switching &&
-        view().plugins.find((plugin) => plugin.id === "cursor")?.connected ===
+        view().plugins.find((plugin) => plugin.id === engine)?.connected ===
           true,
     );
     expect(
-      view().plugins.find((plugin) => plugin.id === "cursor")?.connected,
+      view().plugins.find((plugin) => plugin.id === engine)?.connected,
     ).toBe(true);
-    expect(host.core.store.preference("engine-connected:cursor")).toBe("1");
+    expect(host.core.store.preference(`engine-connected:${engine}`)).toBe("1");
   } finally {
     await done();
   }
@@ -420,12 +431,8 @@ test("The host blocks submissions with no connected agent and streams transcript
   try {
     const first = await host.handlers.ready(undefined);
     expect(first.snapshot.welcome).toBe(false);
-    expect(first.snapshot.plugins.map((p) => p.connected)).toEqual([
-      false,
-      false,
-      false,
-      false,
-    ]);
+    expect(first.snapshot.plugins.map(plugin => plugin.id)).toEqual([...engines]);
+    expect(first.snapshot.plugins.every(plugin => plugin.connected === false)).toBe(true);
     expect(first.transcript).toMatchObject({ reset: true, rows: [] });
 
     await host.handlers.submit({ text: "hello" });
@@ -470,6 +477,177 @@ test("The host blocks submissions with no connected agent and streams transcript
     setCoreLocale("pt");
     await host.shutdown();
     await harness.cleanup();
+  }
+});
+
+async function selectMcpServer(context: Awaited<ReturnType<typeof setup>>, name: string) {
+  const { host, last } = context;
+  await host.handlers.submit({ text: "/mcp" });
+  await until(() => !!last("modal")?.choices?.some((choice) => choice.name === name));
+  const menu = last("modal")!;
+  const server = menu.choices!.find((choice) => choice.name === name)!;
+  await host.handlers.modalChoose({ id: menu.id, choiceValue: server.value });
+  await until(() => last("modal")?.title === name);
+  return last("modal")!;
+}
+
+async function setupMcpLogin() {
+  let browserUrl = "";
+  const context = await connected(await setup({ openExternal: (url) => { browserUrl = url; } }));
+  const provider = startFakeProvider();
+  const registry = process.env.CODEBUN_REGISTRY_DIR;
+  const backend = process.env.CODEBUN_SECRET_STORE;
+  process.env.CODEBUN_REGISTRY_DIR = join(context.f.directory, "registry");
+  process.env.CODEBUN_SECRET_STORE = "file";
+  const close = async () => {
+    provider.stop();
+    if (registry === undefined) delete process.env.CODEBUN_REGISTRY_DIR;
+    else process.env.CODEBUN_REGISTRY_DIR = registry;
+    if (backend === undefined) delete process.env.CODEBUN_SECRET_STORE;
+    else process.env.CODEBUN_SECRET_STORE = backend;
+    await context.done();
+  };
+  const authorize = async () => {
+    await until(() => !!browserUrl);
+    const authorization = new URL(browserUrl);
+    const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("code", provider.issueCode(browserUrl));
+    callback.searchParams.set("state", authorization.searchParams.get("state")!);
+    expect((await fetch(callback)).status).toBe(200);
+    await until(() => context.events.some((event) => event.name === "mcpRegistryChanged"));
+  };
+  return { ...context, provider, close, authorize };
+}
+
+test("the /mcp menu authenticates a needs-auth server and reloads the relay on the next turn", async () => {
+  const context = await setupMcpLogin();
+  const { host, native, events, provider } = context;
+  const name = "agent-space";
+  try {
+    const server = await host.handlers.mcpRegistrySave({
+      name, enabled: true, scope: "global", transport: "http", url: `${provider.origin}/mcp`, createOnly: true,
+    });
+    await expect(host.handlers.mcpRegistrySave({ ...server, createOnly: true, url: "https://other.test" }))
+      .rejects.toThrow(t("mcp.alreadyAdded", { name }));
+    await host.core.send("hello");
+    const initialSession = host.core.main.session!;
+    initialSession.inspect = async () => [{ kind: "mcp", name, origin: "Claude Code", status: "needs-auth" }];
+    const actions = await selectMcpServer(context, name);
+    expect(actions.choices?.map((choice) => choice.value)).toEqual(["login", "test"]);
+    expect(actions.text).toContain(host.core.conversation.workspace.name);
+    expect(actions.text).toContain("Claude Code · " + t("mcp.loginRequired"));
+    await host.handlers.modalChoose({ id: actions.id, choiceValue: "login" });
+    await context.authorize();
+    expect(host.core.main.session).toBe(initialSession);
+    expect((await host.handlers.mcpRegistryTest({ name })).tools.map((tool) => tool.name)).toEqual(["echo"]);
+    const signedIn = await selectMcpServer(context, name);
+    expect(signedIn.choices?.map((choice) => choice.value)).toEqual(["test", "logout"]);
+    expect(signedIn.text).toContain(t("mcp.reloadPending"));
+    expect((await host.handlers.mcpRegistryList(undefined)).access[name]?.sessions[0]?.state).toBe("reload");
+    await host.core.send("use echo");
+    expect(native.claude.sessions.at(-1)?.options.mcp?.[name]).toMatchObject({ type: "stdio", args: ["mcp-relay", name] });
+    host.core.main.session!.inspect = async () => [{ kind: "mcp", name, origin: "Claude Code", status: "failed" }];
+    const failed = await selectMcpServer(context, name);
+    expect(failed.text).toContain(t("mcp.connectionFailed"));
+    expect(failed.text).toContain(t("mcp.signedIn"));
+    expect(JSON.stringify(events)).not.toContain("access-1");
+    await host.handlers.mcpOAuthSignOut({ name });
+    await host.core.send("next");
+    expect(native.claude.sessions.at(-1)?.options.mcp?.[name]).toBeUndefined();
+  } finally {
+    await context.close();
+  }
+});
+
+test("/mcp reports session access separately from project eligibility and server tests", async () => {
+  const { host, provider, close } = await setupMcpLogin();
+  const name = "shared";
+  const access = async () => (await host.handlers.mcpRegistryList(undefined)).access[name]!;
+  try {
+    await host.handlers.mcpRegistrySave({
+      name, enabled: true, scope: "global", transport: "http", url: `${provider.origin}/mcp`,
+    });
+    const workspace = host.core.conversation.workspace;
+    host.core.store.setPreference(spacesKey, JSON.stringify({
+      spaces: ["default", "Trabalho"].map(name => ({ id: name, name, icon: "Layers", color: "accent" })),
+      membership: { [workspace.id]: "Trabalho" },
+    }));
+    saveAgentAccount(host.core.store, workspace.id, { engine: "claude", tag: "Equipe" });
+    host.core.setAvailability("space", { agents: ["claude"] });
+    const initial = await access();
+    expect(initial.workspace).toBe("Trabalho / " + workspace.name);
+    expect(initial.eligible).toEqual(["Claude Code · Equipe"]);
+    expect(initial.sessions[0]?.state).toBe("reload");
+    await host.core.send("hello");
+    const session = host.core.main.session!;
+    session.inspect = async () => [{ kind: "mcp", name, origin: "Claude Code", status: "connected" }];
+    expect((await access()).sessions).toEqual([
+      { agent: "Claude Code · Equipe", workspace: initial.workspace, state: "connected", label: t("mcp.connected") },
+    ]);
+    session.inspect = async () => [{ kind: "mcp", name, origin: "ACP", status: "https://secret.invalid" }];
+    const unknown = await access();
+    expect(unknown.sessions[0]?.state).toBe("unknown");
+    expect(JSON.stringify(unknown)).not.toContain("secret.invalid");
+    session.inspect = async () => [{ kind: "mcp", name, origin: "Codex", mcpToolCount: 5, status: "5 tools" }];
+    expect((await access()).sessions[0]?.state).toBe("tools");
+    session.inspect = () => new Promise(() => {});
+    expect((await access()).sessions[0]?.state).toBe("unknown");
+    session.inspect = async () => { throw new Error("no status"); };
+    expect((await access()).sessions[0]?.state).toBe("unknown");
+    await host.handlers.mcpRegistryToggle({ name, enabled: false, projectPath: activeRoot(workspace).path });
+    expect(await access()).toEqual({ workspace: initial.workspace, eligible: [], sessions: [] });
+    await host.core.send("next");
+    expect(host.core.main.managedMcpNames).not.toContain(name);
+  } finally {
+    await close();
+  }
+});
+
+test("/mcp shows a delegate by name and keeps its session separate from the principal", async () => {
+  const { host, native, provider, close } = await setupMcpLogin();
+  const name = "shared";
+  try {
+    await host.handlers.mcpRegistrySave({
+      name, enabled: true, scope: "global", transport: "http", url: `${provider.origin}/mcp`,
+    });
+    await host.core.send("hello");
+    host.core.main.session!.inspect = async () => [{ kind: "mcp", name, origin: "Claude Code", status: "pending" }];
+    native.claude.hold = true;
+    await host.core.spawn(host.core.main.id, { name: "Lia", engine: "claude", prompt: "Inspect the project" });
+    await until(() => !!native.claude.sessions.at(-1)?.wait);
+    const delegate = native.claude.sessions.at(-1)!;
+    delegate.session.inspect = async () => [{ kind: "mcp", name, origin: "Claude Code", status: "connected" }];
+    const registry = await host.handlers.mcpRegistryList(undefined);
+    expect(registry.access[name]?.sessions.map(({ agent, state }) => [agent, state])).toEqual([
+      ["Claude Code", "pending"],
+      ["Lia · Claude Code", "connected"],
+    ]);
+  } finally {
+    native.claude.sessions.at(-1)?.wait?.resolve({ text: "done", status: "completed" });
+    await close();
+  }
+});
+
+test("/mcp with a native server name offers a project import before browser sign-in", async () => {
+  const { host, f: harness, provider, last, close, authorize } = await setupMcpLogin();
+  const name = "importable-service";
+  try {
+    const declaration = { mcpServers: { [name]: { type: "http", url: `${provider.origin}/mcp` } } };
+    const source = join(harness.repo, ".mcp.json");
+    await writeFile(source, JSON.stringify(declaration));
+    await host.handlers.submit({ text: `/mcp ${name}` });
+    await until(() => last("modal")?.title === name);
+    const actions = last("modal")!;
+    expect(actions.choices?.map((choice) => choice.value)).toEqual(["import"]);
+    expect((await host.handlers.mcpRegistryList(undefined)).servers).toHaveLength(0);
+    await host.handlers.modalChoose({ id: actions.id, choiceValue: "import" });
+    await authorize();
+    expect((await host.handlers.mcpRegistryList(undefined)).servers[0]).toMatchObject({
+      name, scope: "project", projectPath: harness.repo, signIn: "signed-in",
+    });
+    expect(readFileSync(source, "utf8")).toBe(JSON.stringify(declaration));
+  } finally {
+    await close();
   }
 });
 
@@ -849,16 +1027,12 @@ test("a close from outside goes ahead unless the page reported unsaved files; th
       }),
     ).toBeArray();
 
-    await host.handlers.windowAction({ action: "close" });
-    expect(closes).toEqual(["close"]);
-    expect(asked()).toBe(2);
-
     await host.handlers.ready(undefined);
     expect(host.closeRequest()).toBe(true);
     await host.handlers.setUnsavedFileCount({ count: 1 });
     await host.handlers.setUnsavedFileCount({ count: 0 });
     await host.handlers.submit({ text: "/quit" });
-    await until(() => closes.length === 2);
+    await until(() => closes.length === 1);
     expect(asked()).toBe(2);
 
     await host.handlers.setUnsavedFileCount({ count: 3 });
@@ -2643,24 +2817,24 @@ test("workspace files open all named roots through direct, folder and file picke
   }
 });
 
-test("a failed file recovery copy protects just its workspace until the buffer is safe", async () => {
-  const { f: harness, host, done } = await setup({ quiet: true });
+test("a terminal without a project starts at the filesystem root and leaves the session directory unchanged", async () => {
+  const { host, done } = await setup();
+  const shell = process.env.SHELL;
   try {
-    const other = join(harness.directory, "other.code-workspace");
-    await writeFile(other, '{"folders":[{"path":"repo"}]}');
-    await host.handlers.workspaceOpen({ path: harness.repo });
-    const workspaceId = host.core.conversation.workspace.id;
-    const path = join(harness.repo, "notes.md");
-    host.handlers.fileDraftRisk({ workspaceId, path, atRisk: true });
-    await host.handlers.sessionNew(undefined);
-    expect(
-      await rejection(() => host.handlers.workspaceOpen({ path: other })),
-    ).toBe(t("host.saveBeforeSwitch", { path }));
-    expect(host.core.conversation.workspace.id).toBe(workspaceId);
-    host.handlers.fileDraftRisk({ workspaceId, path, atRisk: false });
-    await host.handlers.workspaceOpen({ path: other });
-    expect(host.core.conversation.workspace.id).not.toBe(workspaceId);
+    process.env.SHELL = "/bin/sh";
+    await host.handlers.ready(undefined);
+    await host.handlers.sessionNew({ path: MACHINE_WORKSPACE_SOURCE });
+    const sessionDirectory = activeRoot(host.core.conversation.workspace).path;
+    const terminal = await host.handlers.terminalOpen({ cols: 80, rows: 24 });
+    expect(terminal.cwd).toBe("/");
+    host.handlers.terminalWrite({ id: terminal.id, inputText: "pwd\r" });
+    await until(() =>
+      /^\/$/m.test(host.handlers.terminalAttach({ id: terminal.id }) as string),
+    );
+    expect(activeRoot(host.core.conversation.workspace).path).toBe(sessionDirectory);
   } finally {
+    if (shell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = shell;
     await done();
   }
 });
@@ -2804,6 +2978,7 @@ test("Unavailable RTK is reported and leaves the agent session settings alone", 
         claude: { configured: false },
         antigravity: { configured: false },
         cursor: { configured: false },
+        opencode: { configured: false },
       },
     });
     await host.handlers.pluginConnect({ id: "codex" });
@@ -2844,7 +3019,7 @@ test("agents started by the host use rtk by default, until the switch is turned 
       rtkInstruction,
     );
 
-    await host.handlers.setRtk({ enabled: false });
+    await host.handlers.extensionEnable({ id: "tool:rtk", enabled: false });
     await until(() => view().rtk?.enabled === false);
     expect(host.core.store.preference("rtk")).toBe("0");
     await host.handlers.pluginConnect({ id: "codex" });
@@ -2854,7 +3029,7 @@ test("agents started by the host use rtk by default, until the switch is turned 
     );
     await host.handlers.sessionNew(undefined);
     await until(() => view().rtk?.enabled === false);
-    await host.handlers.setRtk({ enabled: true });
+    await host.handlers.extensionEnable({ id: "tool:rtk", enabled: true });
     await until(() => view().rtk?.enabled === true);
   } finally {
     await done();
@@ -2968,6 +3143,27 @@ test("native subagents reach the webview under their owner, and one left running
       kind: "info",
       text: t("host.backgroundDone", { title: first.conversation.title }),
     });
+  } finally {
+    await done();
+  }
+});
+
+test("a first message refused after the person switched conversations stays in the one it was meant for", async () => {
+  const { f: harness, host, last, done } = await setup();
+  try {
+    await host.handlers.ready(undefined);
+    let destination!: typeof host.core;
+    (host as any).submitUserMessage = async () => {
+      destination = host.core;
+      destination.log(destination.main, "already talking", "user");
+      destination.store.setPreference(`draft:${destination.conversation.id}`, "typed meanwhile");
+      await host.handlers.sessionNew({ path: harness.repo });
+      return false;
+    };
+    await (host as any).startSession(harness.repo, "first words");
+    expect(host.core.conversation.id).not.toBe(destination.conversation.id);
+    expect(last("restoreDraft")).toBeUndefined();
+    expect(host.core.store.preference(`draft:${destination.conversation.id}`)).toBe("typed meanwhile\n\nfirst words");
   } finally {
     await done();
   }
@@ -3234,6 +3430,61 @@ test("dictation exposes opening and capture failures, and a cancelled ASR never 
     expect(voice.mics[3]!.cancelled).toBe(false);
   } finally {
     voice.opening?.resolve();
+    await done();
+  }
+});
+
+test("voice setup shows names before download and cannot override Kokoro with a saved or legacy engine choice", async () => {
+  const { host, view, voice, done } = await setup();
+  try {
+    await host.handlers.ready(undefined);
+    host.core.store.setPreference("voice:engine", "supertonic");
+    voice.kokoro = false;
+    await host.handlers.voiceSettings({ language: "pt" });
+    await until(() => view().voice.kokoro?.installed === false);
+    expect(view().voice.kokoro!.speakers.filter(Boolean)).toEqual(["Dora", "Santa", "Alex"]);
+    expect(view().voice).toMatchObject({ installed: false, canDictate: true, downloadBytes: 109e6 });
+    expect(await rejection(() => host.handlers.voiceSample({ speaker: 5 }))).toBe(t("voice.notInstalled"));
+    await host.handlers.voiceInstall({ engine: "supertonic" } as any);
+    expect(voice.selectedEngine).toBe("kokoro");
+    voice.kokoro = true;
+    voice.download!.done.resolve();
+    await until(() => view().voice.installed);
+    expect(view().voice.downloadBytes).toBe(0);
+    expect(view().voice.kokoro!.speakers[5]).toBe("Santa");
+    await host.handlers.voiceSettings({ language: "it" });
+    await until(() => view().voice.kokoro === undefined);
+    await host.handlers.voiceInstall(undefined);
+    expect(voice.selectedEngine).toBe("supertonic");
+    voice.download!.done.resolve();
+    await host.handlers.voiceSettings({ language: "pt" });
+    await until(() => view().voice.kokoro?.installed === true);
+    expect(view().voice.kokoro!.speakers[6]).toBe("Alex");
+  } finally {
+    await done();
+  }
+});
+
+test("voice setup ignores a saved Phonon selection without changing the speaker", async () => {
+  const { host, voice, view, done } = await setup();
+  try {
+    await host.handlers.ready(undefined);
+    host.core.store.setPreference("voice:engine", "phonon");
+    host.core.store.setPreference("voice:speaker", "6");
+    host.core.store.setPreference("voice:speed", "1.75");
+    voice.kokoro = true;
+    await host.handlers.voiceSettings({ language: "pt" });
+    await until(() => view().voice.kokoro?.installed === true);
+    await host.handlers.voiceInstall(undefined);
+    expect(voice.selectedEngine).toBe("kokoro");
+    voice.download!.done.resolve();
+    await until(() => view().voice.installing === undefined);
+    expect(host.core.store.preference("voice:engine")).toBe("phonon");
+    const settings = await host.handlers.voiceSettings(undefined);
+    expect(settings.speaker).toBe(6);
+    expect(settings).not.toHaveProperty("speed");
+    expect(host.core.store.preference("voice:speed")).toBe("1.75");
+  } finally {
     await done();
   }
 });
@@ -3702,7 +3953,173 @@ test("the call streams the person's words while they speak and hands the whole u
   }
 });
 
-test("a farewell from the person hangs up without another turn and leaves the chat as it was", async () => {
+const longCallRequest = "Quero revisar a qualidade do layout e a confiabilidade de todo o sistema.";
+
+test("a preview prepares silent audio, then the final request and spoken acknowledgment run together", async () => {
+  const context = await connected(await setup());
+  const { native, voice, last, view, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.codex.hold = true;
+    const microphone = voice.mics[1]!;
+    microphone.options.onPreview!(longCallRequest);
+    const cue = voice.speeches[1]!;
+    expect(cue.text).toContain("qualidade, layout e confiabilidade");
+    let released = false;
+    void cue.overrides!.playAfter!.then(() => { released = true; });
+    await Bun.sleep(callTimings.acknowledgeAfter + 10);
+    expect(released).toBe(false);
+    expect(attendant.prompts).toEqual([]);
+    heard(microphone, longCallRequest);
+    await until(() => !!attendant.wait && released);
+    expect(attendant.prompts).toEqual([longCallRequest]);
+    expect(voice.speeches).toHaveLength(2);
+    const finish = cue.overrides!.onPiece!({ text: cue.text, levels: [], durationMs: 0, frameMs: 50 });
+    await until(() => view().voice.call?.state === "speaking");
+    attendant.wait!.resolve({ text: "Já revisei.", status: "completed" });
+    await until(() => voice.speeches.length === 3);
+    const answer = voice.speeches[2]!;
+    expect(answer.text).toBe("Já revisei.");
+    let canPlay = false;
+    void answer.overrides!.playAfter!.then(() => { canPlay = true; });
+    await Bun.sleep(5);
+    expect(canPlay).toBe(false);
+    finish?.();
+    expect(last("callSpeech")).toMatchObject({ text: cue.text, rowId: null });
+    cue.done.resolve();
+    await until(() => canPlay);
+    answer.done.resolve();
+    await until(() => voice.mics.length === 3);
+  } finally {
+    await done();
+  }
+});
+
+test("a revised transcript, fast answer or interruption discards prepared acknowledgments", async () => {
+  const context = await connected(await setup());
+  const { host, native, voice, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.codex.hold = true;
+    for (const utterance of ["Como ficou?", longCallRequest]) {
+      const microphone = voice.mics.at(-1)!;
+      const microphoneCount = voice.mics.length;
+      microphone.options.onPreview!(longCallRequest);
+      const cue = voice.speeches.at(-1)!;
+      heard(microphone, utterance);
+      await until(() => !!attendant.wait);
+      if (utterance !== longCallRequest) expect(cue.stopped).toBe(true);
+      attendant.wait!.resolve({ text: "Foi bem.", status: "completed" });
+      await until(() => voice.speeches.at(-1)?.text === "Foi bem.");
+      expect(cue.stopped).toBe(true);
+      voice.speeches.at(-1)!.done.resolve();
+      await until(() => voice.mics.length > microphoneCount);
+    }
+    const microphone = voice.mics.at(-1)!;
+    microphone.options.onPreview!(longCallRequest);
+    const pending = voice.speeches.at(-1)!;
+    await host.handlers.callInterrupt(undefined);
+    expect(pending.stopped).toBe(true);
+    await until(() => voice.mics.at(-1) !== microphone);
+    heard(voice.mics.at(-1)!, "Tchau!");
+    await until(() => voice.speeches.at(-1)?.text === textIn("pt", "call.farewell"));
+    await host.handlers.callInterrupt(undefined);
+    await until(() => voice.mics.length === 6);
+    expect(voice.speeches.at(-1)!.stopped).toBe(true);
+    expect(attendant.prompts).toEqual(["Como ficou?", longCallRequest]);
+  } finally {
+    await done();
+  }
+});
+
+test("an active call lookup leaves the sign-off decision to the attendant", async () => {
+  const context = await connected(await setup());
+  const { native, host, voice, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.claude.hold = true;
+    await host.core.spawn(host.core.attendant!.id, {
+      name: "Lia", engine: "claude", prompt: "Check the test results",
+    });
+    await until(() => !!native.claude.sessions.at(-1)?.wait);
+    heard(voice.mics[1]!, "Tchau!");
+    await until(() => voice.speeches.length === 2);
+    expect(attendant.prompts.at(-1)).toContain("Tchau!");
+  } finally {
+    for (const session of native.claude.sessions)
+      session.wait?.resolve({ text: "", status: "cancelled" });
+    await done();
+  }
+});
+
+test("a local goodbye skips another turn while the principal finishes the handed-off work", async () => {
+  const context = await connected(await setup());
+  const { native, host, voice, view, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.claude.hold = true;
+    native.codex.hold = true;
+    const actorId = host.core.attendant!.id;
+    heard(voice.mics[1]!, "Rode os testes");
+    await until(() => !!attendant.wait);
+    host.core.askPrincipal(actorId, "Rode os testes");
+    await until(() => !!native.claude.sessions.at(-1)?.wait);
+    const principal = native.claude.sessions.at(-1)!;
+    attendant.wait!.resolve({ text: "Já pedi.", status: "completed" });
+    await until(() => voice.speeches.length === 2);
+    voice.speeches[1]!.done.resolve();
+    await until(() => voice.mics.length === 3);
+
+    await host.handlers.voiceSettings({ language: "pt" });
+    voice.mics[2]!.options.onPiece!("Ah, então.");
+    heard(voice.mics[2]!, "Pode terminar. Tchau.");
+    await until(() => voice.speeches.length === 3);
+    expect(attendant.prompts).toEqual(["Rode os testes"]);
+    expect(voice.speeches[2]!.text).toBe(textIn("pt", "call.farewell"));
+    await until(() => view().voice.call?.state === "speaking");
+    voice.speeches[2]!.done.resolve();
+    await until(() => !view().voice.call && !host.core.attendant);
+    expect(voice.mics).toHaveLength(3);
+    expect(voice.tones.filter((tone) => tone.name === "hangup")).toHaveLength(1);
+    expect(principal.wait).toBeDefined();
+    principal.sink.emit({ type: "text", text: "Testes concluídos." });
+    principal.wait!.resolve({ text: "", status: "completed" });
+    await until(() => !host.core.main.busy);
+    expect(host.core.messages().at(-1)?.text).toBe("Testes concluídos.");
+    expect(voice.speeches).toHaveLength(3);
+  } finally {
+    for (const session of [...native.claude.sessions, ...native.codex.sessions])
+      session.wait?.resolve({ text: "", status: "cancelled" });
+    await done();
+  }
+});
+
+test("interrupting a goodbye cancels hang-up and leaves the next reply on the line", async () => {
+  const context = await connected(await setup());
+  const { native, host, voice, view, done } = context;
+  try {
+    const attendant = await answered(context);
+    native.codex.hold = true;
+    heard(voice.mics[1]!, "Avise a equipe antes de desligar. Até mais.");
+    await until(() => !!attendant.wait);
+    host.core.requestCallEnd(host.core.attendant!.id);
+    attendant.wait!.resolve({ text: "Tchau!", status: "completed" });
+    await until(() => voice.speeches.length === 2);
+    await host.handlers.callInterrupt(undefined);
+    await until(() => voice.mics.length === 3);
+    expect(voice.speeches[1]!.stopped).toBe(true);
+    native.codex.hold = false;
+    heard(voice.mics[2]!, "Obrigado, mas como se diz tchau em inglês?");
+    await until(() => voice.speeches.length === 3);
+    voice.speeches[2]!.done.resolve();
+    await until(() => voice.mics.length === 4);
+    expect(view().voice.call?.state).toBe("listening");
+  } finally {
+    await done();
+  }
+});
+
+test("an explicit hang-up command ends the call without another turn and leaves the chat as it was", async () => {
   const context = await connected(await setup());
   const { native, view, voice, done } = context;
   try {
@@ -4812,8 +5229,7 @@ test("voice settings are preferences read through one function, the environment 
   delete process.env.CODEBUN_TTS_VOICE;
   try {
     expect(await host.handlers.voiceSettings(undefined)).toEqual({
-      speaker: 0,
-      speed: 1.05,
+      speaker: 5,
       tones: true,
       toneLevel: 0.12,
       sensitivity: 0.004,
@@ -4824,13 +5240,11 @@ test("voice settings are preferences read through one function, the environment 
     expect(
       await host.handlers.voiceSettings({
         speaker: 7,
-        speed: 1.2,
         tones: false,
         language: "es",
       }),
     ).toMatchObject({
       speaker: 7,
-      speed: 1.2,
       tones: false,
       language: "es",
     });
@@ -4845,28 +5259,28 @@ test("voice settings are preferences read through one function, the environment 
     ).toBe(t("voice.badSetting", { name: "bogus" }));
     expect(
       await rejection(() =>
-        host.handlers.voiceSettings({ speed: "fast" as any }),
+        host.handlers.voiceSettings({ speed: 1.5 } as any),
       ),
     ).toBe(t("voice.badSetting", { name: "speed" }));
     expect(
       await rejection(() => host.handlers.voiceSettings({ language: "../x" })),
     ).toBe(t("voice.badSetting", { name: "language" }));
-    expect((await host.handlers.voiceSettings({ speed: 9 })).speed).toBe(2);
+    host.core.store.setPreference("voice:speed", "1.9");
+    expect(await host.handlers.voiceSettings(undefined)).not.toHaveProperty("speed");
     process.env.CODEBUN_TTS_VOICE = "3";
     expect((await host.handlers.voiceSettings(undefined)).speaker).toBe(3);
     delete process.env.CODEBUN_TTS_VOICE;
-    await host.handlers.voiceSample({ speaker: 4, speed: 0.9 });
+    await host.handlers.voiceSample({ speaker: 4 });
     const first = voice.speeches.at(-1)!;
     expect(first).toMatchObject({
       text: t("voice.sample"),
       language: "es",
-      overrides: { speaker: 4, speed: 0.9 },
+      overrides: { speaker: 4 },
     });
     await host.handlers.voiceSample({ speaker: 99 });
     expect(first.stopped).toBe(true);
     expect(voice.speeches.at(-1)!.overrides).toEqual({
       speaker: 9,
-      speed: undefined,
     });
     voice.installed = false;
     expect(await rejection(() => host.handlers.voiceSample({}))).toBe(
@@ -4935,7 +5349,8 @@ test("@ mentions list terminals and conversations by name and read their text on
   const { host, done } = await setup();
   try {
     await host.handlers.ready(undefined);
-    expect(await host.handlers.mentionSources(undefined)).toEqual({
+    expect(await host.handlers.mentionSources(undefined)).toMatchObject({
+      machines: expect.any(Array),
       terminals: [],
       sessions: [],
     });
@@ -6025,5 +6440,201 @@ test("session state ignores corrupt drafts and recent workspace preferences", as
     expect(store.preference("desktop:recent-workspaces")).toBe("[]");
   } finally {
     await done();
+  }
+});
+
+test("switching spaces parks work behind the selected space and resumes the same agent", async () => {
+  const context = await setup();
+  const { native, host, f: harness, done } = context;
+  try {
+    await connected(context);
+    const personal = await host.handlers.spaceSave({ name: "Personal", icon: "Star", color: "green" });
+    const path = join(harness.directory, "personal");
+    await mkdir(path);
+    await host.handlers.workspaceOpen({ path });
+    await host.handlers.projectMoveToSpace({ path, spaceId: personal });
+    await host.handlers.spaceSelect({ id: "default" });
+    native.claude.hold = true;
+    const first = host.core;
+    await host.handlers.submit({ text: "long work" });
+    await until(() => !!native.claude.sessions.at(-1)?.wait);
+    const turn = native.claude.sessions.at(-1)!;
+    await host.handlers.spaceSelect({ id: personal });
+    expect(host.snapshot().background).toEqual([]);
+    expect(first.main.busy).toBeDefined();
+    await host.handlers.spaceSelect({ id: "all" });
+    expect(host.snapshot().background).toMatchObject([{ id: first.conversation.id }]);
+    await host.handlers.spaceSelect({ id: "default" });
+    expect(host.core).toBe(first);
+    turn.wait!.resolve({ text: "done", status: "completed" });
+    await until(() => !first.main.busy);
+  } finally {
+    await done();
+  }
+});
+
+test("two windows share project assignments while their space selection and session history stay independent", async () => {
+  const first = await setup();
+  const second = await setup({ statePath: first.statePath });
+  try {
+    const work = first.host.handlers;
+    const personal = second.host.handlers;
+    const personalId = await work.spaceSave({ name: "Personal", icon: "Star", color: "green" });
+    const personalSession = second.host.core.conversation.id;
+    await personal.projectMoveToSpace({ path: second.f.repo, spaceId: personalId });
+    expect(first.host.snapshot().projects.map((project) => project.path)).toEqual([first.f.repo]);
+    expect(second.host.snapshot().projects.map((project) => project.path)).toEqual([second.f.repo]);
+    await work.spaceSelect({ id: "all" });
+    expect(first.host.snapshot().projects).toHaveLength(2);
+    expect(second.host.snapshot().projectSpaces?.selectedId).toBe(personalId);
+    await work.spaceSelect({ id: personalId });
+    expect(first.host.core.conversation.id).not.toBe(personalSession);
+    expect(second.host.core.conversation.id).toBe(personalSession);
+    await work.spaceSelect({ id: "default" });
+    await work.spaceSelect({ id: personalId });
+    expect(second.host.core.conversation.id).toBe(personalSession);
+  } finally {
+    await second.done();
+    await first.done();
+  }
+});
+
+test("reopening a space after a restart restores the selected session even when a newer one exists", async () => {
+  const harness = await fixture();
+  const statePath = join(harness.directory, "state/db");
+  const workspace = async () => harness.repo;
+  try {
+    const first = await setup({ statePath, workspace });
+    const selected = first.host.core.conversation.id;
+    try {
+      const { handlers } = first.host;
+      const spaceId = await handlers.spaceSave({ name: "Personal", icon: "Star", color: "green" });
+      await handlers.projectMoveToSpace({ path: harness.repo, spaceId });
+      await handlers.saveDraft({ text: "keep", attachments: [] });
+      await handlers.sessionNew(undefined);
+      expect(first.host.core.conversation.id).not.toBe(selected);
+      await handlers.sessionOpen({ id: selected });
+    } finally {
+      await first.done();
+    }
+    const reopened = await setup({ statePath, workspace });
+    try {
+      expect(reopened.host.core.conversation.id).toBe(selected);
+      expect(reopened.host.snapshot().draft.text).toBe("keep");
+      expect(reopened.host.snapshot().projectSpaces?.spaces[1]?.name).toBe("Personal");
+    } finally {
+      await reopened.done();
+    }
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("extension account login, tag changes and space restrictions reach the live desktop snapshot", async () => {
+  const login = `test -n "$CLAUDE_CONFIG_DIR" || exit 1
+case "$1" in
+  --version) echo fixture ;;
+  auth) test -f "$CLAUDE_CONFIG_DIR/signed-in" && echo '{"loggedIn":true}' || echo '{"loggedIn":false}' ;;
+  "") touch "$CLAUDE_CONFIG_DIR/signed-in" ;;
+  *) exec "${process.execPath}" "${join(import.meta.dir, "../../tests/fixtures/settings-native.ts")}" claude "$CLAUDE_CONFIG_DIR/log" normal "$@" ;;
+esac`;
+  const { host, view, done, f } = await connected(await setup({ login }));
+  const oldState = process.env.CODEBUN_STATE_DIR;
+  try {
+    process.env.CODEBUN_STATE_DIR = f.directory;
+    const terminal = await host.handlers.saveAgentAccount({ engine: "claude", tag: "Trabalho", create: true });
+    const account = terminal?.engine;
+    if (!account) throw new Error("Expected login terminal");
+    expect(terminal.title).toContain("Trabalho");
+    await until(() => view().availability.agents.includes(account));
+    const entry = () => view().plugins.find(plugin => plugin.id === account);
+    await until(() => entry()?.probe?.authenticated === true);
+    expect(entry()).toMatchObject({ provider: "claude", accountTag: "Trabalho", name: "Claude Code · Trabalho" });
+    expect(view().plugins.find(plugin => plugin.id === "claude")?.name).toBe("Claude Code");
+    await host.handlers.saveAgentAccount({ engine: account, tag: "Empresa" });
+    await until(() => entry()?.accountTag === "Empresa");
+    const original = host.core.conversation.id;
+    host.core.store.addMessage(original, host.core.main.id, "user", "private-original-message");
+    await host.handlers.configure({ engine: account });
+    await until(() => host.core.main.engine === account && !host.core.switching);
+    expect(host.core.conversation.id).not.toBe(original);
+    expect(host.core.store.conversation(original)?.engine).toBe("claude");
+    expect(host.core.store.transcript(host.core.conversation.id).some(message => message.text === "private-original-message")).toBe(false);
+    await host.handlers.setAvailability({ scope: "space", availability: { agents: [account] } });
+    await until(() => view().availability.agents.join() === account);
+    expect(view().availability.space?.agents).toEqual([account]);
+    expect(host.plugins.connected("claude")).toBe(true);
+    await expect(host.core.spawn(host.core.main.id, { engine: "claude", prompt: "blocked" })).rejects.toThrow();
+  } finally {
+    await done();
+    if (oldState === undefined) delete process.env.CODEBUN_STATE_DIR;
+    else process.env.CODEBUN_STATE_DIR = oldState;
+  }
+});
+
+test("earlier messages arrive one page at a time and the flag says when nothing older is left", async () => {
+  const { host, done, events } = await setup();
+  try {
+    const { store, conversation, main } = host.core;
+    const total = principalTranscriptRowLimit + 3;
+    for (let index = 0; index < total; index++)
+      store.addMessage(conversation.id, main.id, "assistant", `row ${index}`);
+    const initial = await host.handlers.ready(undefined);
+    expect(initial.transcript.rows).toHaveLength(principalTranscriptRowLimit);
+    expect(initial.transcript.hasEarlier).toBe(true);
+    const latestTranscript = () => events.findLast((event) => event.name === "transcript")?.payload;
+    host.handlers.loadEarlierMessages(undefined);
+    await until(() => latestTranscript()?.sequence > initial.transcript.sequence!);
+    expect(latestTranscript()).toMatchObject({ reset: true, hasEarlier: false });
+    expect(latestTranscript().rows).toHaveLength(total);
+    expect(latestTranscript().rows[0].text).toBe("row 0");
+  } finally {
+    await done();
+  }
+});
+
+test("an account is kept only when its sign-in starts, and removing it deletes only its own directory", async () => {
+  const login = `test -n "$CLAUDE_CONFIG_DIR" || exit 1
+case "$1" in
+  auth) echo '{"loggedIn":false}' ;;
+  *) echo fixture ;;
+esac`;
+  const { host, view, done, f } = await connected(await setup({ login }));
+  const oldState = process.env.CODEBUN_STATE_DIR;
+  try {
+    process.env.CODEBUN_STATE_DIR = f.directory;
+    const accountsRoot = join(f.directory, "accounts", "claude");
+    const storedAccounts = () => JSON.parse(host.core.store.preference("agent-accounts") || "[]");
+    const loginCommand = (host as any).options.loginCommand;
+    (host as any).options.loginCommand = () => ({ command: join(f.directory, "missing-cli"), args: [] });
+    await expect(host.handlers.saveAgentAccount({ engine: "claude", tag: "Orfa", create: true })).rejects.toThrow();
+    expect(storedAccounts()).toEqual([]);
+    expect(await readdir(accountsRoot).catch(() => [])).toEqual([]);
+    (host as any).options.loginCommand = loginCommand;
+
+    const terminal = await host.handlers.saveAgentAccount({ engine: "claude", tag: "Orfa", create: true });
+    const account = terminal!.engine!;
+    await until(() => view().plugins.some(plugin => plugin.id === account));
+    expect(view().plugins.find(plugin => plugin.id === account)?.connected).toBe(false);
+    await mkdir(join(accountsRoot, "keep"), { recursive: true });
+    await expect(host.handlers.removeAgentAccount({ engine: "claude" })).rejects.toThrow();
+    await until(() => !(host as any).agentLogin.isLoggingIn(account));
+    const { store } = host.core;
+    const { id: _, ...conversation } = host.core.conversation;
+    store.saveConversation({ ...conversation, id: "elsewhere", engine: account });
+    store.setPreference("lease:elsewhere", String(process.ppid));
+    await expect(host.handlers.removeAgentAccount({ engine: account })).rejects.toThrow();
+    store.deletePreference("lease:elsewhere");
+    store.setPreference("desktop:callAgent", JSON.stringify({ engine: account }));
+    await host.handlers.removeAgentAccount({ engine: account });
+    expect(store.preference("desktop:callAgent")).toBeUndefined();
+    expect(store.conversation("elsewhere")?.engine).toBe("claude");
+    expect(storedAccounts()).toEqual([]);
+    expect(await readdir(accountsRoot)).toEqual(["keep"]);
+    await until(() => !view().plugins.some(plugin => plugin.id === account));
+  } finally {
+    await done();
+    if (oldState === undefined) delete process.env.CODEBUN_STATE_DIR;
+    else process.env.CODEBUN_STATE_DIR = oldState;
   }
 });

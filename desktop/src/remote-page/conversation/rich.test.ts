@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { i18n } from "../i18n";
+import { i18n, loadLocale } from "../i18n";
 import { Rich } from "./rich";
 import { parseTextBlocks, type CodeBlock, type TextBlock } from "./text-blocks";
 
@@ -356,4 +356,15 @@ test("bold links, tab-indented lists and indented fences remain interactive", ()
 test("a Portuguese numeric table offers a chart and ordinary currency stays readable", () => {
   expect(renderReply("| X | Y |\n|---|---|\n| A | 1.234,5 |\n| B | 7,2 |")).toContain("Ver gráfico de barras");
   expect(renderReply("R$ 5,00 a R$ 8,00")).toContain("R$ 5,00 a R$ 8,00");
+});
+
+test("German numeric tables chart periods as grouping and commas as decimals", async () => {
+  await loadLocale("de");
+  const markup = renderReply(
+    "| Name | Wert |\n|---|---|\n| A | 1.234,5 |\n| B | 617,25 |",
+    { locale: "de" },
+  );
+  expect(markup).toContain('aria-label="Tabelle filtern"');
+  expect(markup).toContain("Balkendiagramm anzeigen");
+  expect(markup).toContain('style="width:50%"');
 });

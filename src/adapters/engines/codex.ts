@@ -1,3 +1,5 @@
+import { accountEnvironment } from "./account-environment";
+import type { AccountEngineId } from "../../domain/types";
 import { CODEBUN_VERSION } from "../../domain/version";
 import { sessionEnvironment } from "./session-environment";
 import { t } from "../../i18n/core";
@@ -30,8 +32,7 @@ import type {
 } from "../../domain/types";
 
 export class CodexAdapter implements EngineAdapter {
-  readonly id = "codex" as const;
-  constructor(private executable?: string) {}
+  constructor(private executable?: string, readonly id: "codex" | AccountEngineId = "codex") {}
   async readUsage(cwd: string): Promise<AgentUsage> {
     const executable = this.executable || Bun.which("codex");
     const source = "Codex App Server · account/rateLimits/read";
@@ -51,10 +52,9 @@ export class CodexAdapter implements EngineAdapter {
           const account = await rpc.request("account/read", {}, 15000);
           if (account.requiresOpenaiAuth && !account.account)
             throw createNativeAuthenticationError(this.id);
-          return codexUsage(
-            await rpc.request("account/rateLimits/read", {}, 15000),
-          );
+          return { ...codexUsage(await rpc.request("account/rateLimits/read", {}, 15000)), engine: this.id };
         },
+        accountEnvironment(this.id),
       );
     } catch (error) {
       return usageFailure(this.id, error, source);
@@ -68,6 +68,7 @@ export class CodexAdapter implements EngineAdapter {
       cwd,
       "codebun-models",
       readModels,
+      accountEnvironment(this.id),
     );
   }
   async probe(): Promise<Probe> {
@@ -94,7 +95,7 @@ export class CodexAdapter implements EngineAdapter {
       executable,
       codexSessionArgs(options.bridge),
       options.cwd,
-      sessionEnvironment(options),
+      await sessionEnvironment(options, accountEnvironment(this.id)),
     );
     const turns = new CodexTurns(rpc, sink);
     rpc.handler = codexRequestHandler(options, sink);
@@ -173,6 +174,7 @@ export class CodexAdapter implements EngineAdapter {
       inspect: (kind) => inspectCodex(rpc, options, threadId, kind),
       turn: (prompt) => turns.start(prompt, turnParams),
       steer: (prompt) => turns.steer(prompt),
+      subagentMessenger: (agentId) => turns.subagentMessenger(agentId),
       interrupt: () => turns.interrupt(),
       async close() {
         await rpc.close();

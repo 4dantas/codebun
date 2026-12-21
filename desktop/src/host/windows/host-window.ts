@@ -1,9 +1,11 @@
+import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import { CatalogueRefresh } from "../../../../src/application/models";
 import {
   errorMessage,
+  isAccountEngine,
   terminalStates,
   type EngineId,
   type ModelOption,
@@ -18,15 +20,20 @@ import type { DesktopSession } from "../ports/session-port";
 import { runLocalCommand as command } from "../../../../src/composition/local-commands";
 import type { Modal } from "../../../../src/presentation/commands/commands";
 import type { TerminalInfo } from "../../contracts/protocol";
+import { mcpActions } from "../services/mcp-connections";
 import { Btw } from "../sessions/btw";
 import type { HostOptions } from "../ports/host-ports";
 import { recentsKey, workspaceKey } from "../ports/host-ports";
-import { addProject, recentPaths } from "../sessions/host-projects";
+import { allProjectsId, assignProject, defaultSpaceId, projectSpace, readSpaces, spacesKey } from "../sessions/project-spaces";
+import { addProject, recentPaths, projectIdsByPath } from "../sessions/host-projects";
 import type { Parked } from "../sessions/session-activity";
 
 const maxRecentWorkspaces = 12;
 
 export interface HostWindowContext<Session extends DesktopSession> {
+  readonly liveSessions: () => Iterable<DesktopSession>;
+  readonly isPageListening: boolean;
+  readonly spaces: import("../sessions/project-spaces").WindowSpaces;
   readonly plugins: AgentConnections;
   readonly options: HostOptions;
   agentUpdates: AgentUpdate[];
@@ -46,6 +53,7 @@ export interface HostWindowContext<Session extends DesktopSession> {
   isWelcomeScreen: boolean;
   readonly btw: Btw;
   closeRequest: () => boolean;
+  startSession: (projectPath: string, firstMessage: string) => Promise<void>;
   login: (engine: EngineId) => Promise<TerminalInfo>;
   open: (
     path: string,
@@ -60,7 +68,7 @@ export interface HostWindowContext<Session extends DesktopSession> {
 export function connectedEngines<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
 ): EngineId[] {
-  return context.plugins.ids().filter((id) => context.plugins.connected(id));
+  return context.plugins.ids().filter((id) => !isAccountEngine(id) && context.plugins.connected(id));
 }
 
 export async function checkUpdates<Session extends DesktopSession>(
@@ -213,8 +221,11 @@ export function runSlashCommand<Session extends DesktopSession>(
   }
   return command(context.core, line, {
     modal: (modal) => showModal(context, modal),
+    mcpActions: (server) => mcpActions(context, server),
     selectTask: (id) => context.options.emit("navigate", { view: "task", id }),
-    open: (path, resume) => openWorkspace(context, path, resume ?? "new"),
+    open: (path, resume, firstMessage) => firstMessage === undefined
+      ? openWorkspace(context, path, resume ?? "new")
+      : context.startSession(path, firstMessage),
     quit: async () => {
       if (context.closeRequest()) context.options.window("close");
     },
@@ -225,31 +236,74 @@ export function runSlashCommand<Session extends DesktopSession>(
   });
 }
 
+export interface WorkspaceTarget {
+  focus?: string;
+  spaceId?: string;
+}
+
 export async function openWorkspace<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
   path: string,
   resume: "last" | "new" | (string & {}),
-  focus?: string,
+  target: WorkspaceTarget = {},
 ): Promise<void> {
-  await context.open(path, resume, focus);
-  const store = context.core.store;
-  const source = currentWorkspaceSource(context);
-  store.setPreference(workspaceKey, source);
-  store.setPreference(
-    recentsKey,
-    JSON.stringify(
-      [source, ...recentWorkspaces(context).filter((recent) => recent !== source)].slice(0, maxRecentWorkspaces),
-    ),
-  );
-  addProject(store, source);
+  const current = context.core;
+  const selected = current && !context.isWelcomeScreen
+    ? context.spaces.selectedId(readSpaces(current.store), current.conversation.workspace.id)
+    : defaultSpaceId;
+  if (current && !context.isWelcomeScreen) context.spaces.remember(current);
+  await context.open(path, resume, target.focus);
+  const { store } = context.core;
+  store.writeSessionChanges(() => {
+    rememberProject(context, target.spaceId ?? selected);
+    if (target.spaceId) context.spaces.selectSpace(store, target.spaceId);
+  });
   context.isWelcomeScreen = false;
+  if (context.isPageListening) context.push();
   context.schedule();
+}
+
+function rememberProject<Session extends DesktopSession>(context: HostWindowContext<Session>, selected: string) {
+  const { store, conversation } = context.core;
+  const source = currentWorkspaceSource(context);
+  if (conversation.workspace.id === MACHINE_WORKSPACE_ID) {
+    store.setPreference(workspaceKey, source);
+    context.spaces.remember(context.core);
+    if (selected !== allProjectsId) context.spaces.browse(selected, conversation.workspace.id);
+    return;
+  }
+  const catalog = readSpaces(store);
+  const paths = projectIdsByPath(store);
+  if (!paths.has(source) && selected !== allProjectsId && selected !== defaultSpaceId &&
+      catalog.spaces.some((space) => space.id === selected)) {
+    assignProject(catalog, conversation.workspace.id, selected);
+    store.setPreference(spacesKey, JSON.stringify(catalog));
+  }
+  addProject(store, source);
+  store.setPreference(workspaceKey, source);
+  const recents = [source, ...recentPaths(store).filter((recent) => recent !== source)];
+  const counts = new Map<string, number>();
+  paths.set(source, conversation.workspace.id);
+  const retained = recents.filter((path) => {
+    const spaceId = projectSpace(catalog, paths.get(path) ?? "");
+    const count = (counts.get(spaceId) ?? 0) + 1;
+    counts.set(spaceId, count);
+    return count <= maxRecentWorkspaces;
+  });
+  store.setPreference(recentsKey, JSON.stringify(retained));
+  context.spaces.remember(context.core);
 }
 
 export function recentWorkspaces<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
 ): string[] {
-  return recentPaths(context.core.store);
+  const { store, conversation } = context.core;
+  const catalog = readSpaces(store);
+  const selected = context.spaces.selectedId(catalog, conversation.workspace.id);
+  const paths = projectIdsByPath(store);
+  return recentPaths(store)
+    .filter((path) => selected === allProjectsId || projectSpace(catalog, paths.get(path) ?? "") === selected)
+    .slice(0, maxRecentWorkspaces);
 }
 
 export function currentWorkspaceSource<Session extends DesktopSession>(

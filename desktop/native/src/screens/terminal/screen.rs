@@ -30,6 +30,7 @@ pub struct TerminalScreen {
     emulator: Emulator,
     pub focus: FocusHandle,
     is_output_replayed: bool,
+    is_clear_pending: bool,
     has_exited: bool,
     grid_geometry: Option<(Point<Pixels>, Size<Pixels>)>,
     selecting: bool,
@@ -66,6 +67,9 @@ impl TerminalScreen {
                     this.emulator.feed(b"\x1b[?25l");
                 }
                 this.is_output_replayed = true;
+                if std::mem::take(&mut this.is_clear_pending) {
+                    this.clear(cx);
+                }
                 this.send_size(cx);
             });
         })
@@ -76,6 +80,7 @@ impl TerminalScreen {
             emulator: Emulator::new(cells),
             focus,
             is_output_replayed: false,
+            is_clear_pending: false,
             has_exited: false,
             grid_geometry: None,
             selecting: false,
@@ -275,7 +280,7 @@ impl TerminalScreen {
         }
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(button) = self.last_mouse_report.0.take() {
             if let Some((col, row, _)) = self.cell_at(event.position) {
                 self.report(button, (col, row), false, event.modifiers, cx);
@@ -288,15 +293,15 @@ impl TerminalScreen {
         if !self.copy_selection(cx) {
             self.emulator.clear_selection();
             if let Some(url) = self.pressed_link.take() {
-                self.open_link(url, cx);
+                self.open_link(url, window, cx);
             }
         }
         cx.notify();
     }
 
-    fn open_link(&self, url: String, cx: &mut Context<Self>) {
+    fn open_link(&self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         if links::is_web_url(&url) {
-            self.model.read(cx).call("openExternal", json!({ "url": url }), cx).detach();
+            crate::shell::open_external(&self.model, &url, window, cx).detach();
             return;
         }
         let terminals = self.model.read(cx).store.snapshot["terminals"].as_array();
@@ -308,6 +313,10 @@ impl TerminalScreen {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if !self.is_output_replayed {
+            self.is_clear_pending = true;
+            return;
+        }
         self.emulator.clear_keeping_cursor_line();
         cx.notify();
     }

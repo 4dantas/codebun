@@ -188,6 +188,7 @@ fn chip_name_and_agent_text(l: &str, range: &DiffLineRange, code: &str, comment:
         "pt" => format!("Comentário de revisão em `{path}`, linhas {lines}{side}{origin_note}:"),
         "es" => format!("Comentario de revisión en `{path}`, líneas {lines}{side}{origin_note}:"),
         "fr" => format!("Commentaire de révision dans `{path}`, lignes {lines}{side}{origin_note} :"),
+        "de" => format!("Kommentar zur Prüfung von `{path}`, Zeilen {lines}{side}{origin_note}:"),
         _ => format!("Review comment on `{path}`, lines {lines}{side}{origin_note}:"),
     };
     let fence = if code.contains("```") { "````" } else { "```" };

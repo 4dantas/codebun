@@ -1,10 +1,11 @@
-import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
+import { isDeepStrictEqual } from "node:util";
+import { auth, extractWWWAuthenticateParams } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { ManagedMcp } from "../../../domain/mcp-registry";
 import { t } from "../../../i18n/core";
 import { mcpRegistryFile, readJsonArray, withRegistryFile, writeJson } from "../registry-files";
 import { CodebunOAuthProvider } from "./client-provider";
 import { assertCredentialDestination, credentialFetch } from "./credential-destination";
-import { readOAuthCredentials, removeOAuthSignIn } from "./credentials";
+import { readOAuthCredentials, removeOAuthSignIn, writeOAuthCredentials } from "./credentials";
 
 export const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 const CALLBACK_PATH = "/callback";
@@ -13,9 +14,10 @@ const LOOPBACK_HOST = "127.0.0.1";
 export interface McpSignIn {
   authorizationUrl: string;
   completion: Promise<void>;
+  cancel(): void;
 }
 
-const pendingSignIns = new Map<string, () => void>();
+const pendingSignIns = new Map<string, CallbackListener>();
 
 async function findOAuthServer(serverName: string) {
   const server = (await readJsonArray<ManagedMcp>(mcpRegistryFile())).find(
@@ -28,13 +30,18 @@ async function findOAuthServer(serverName: string) {
   return { ...server, url: server.url };
 }
 
-async function markServerAsOAuth(serverName: string) {
+async function commitSignIn(original: ManagedMcp, provider: CodebunOAuthProvider) {
   await withRegistryFile(mcpRegistryFile(), async () => {
     const servers = await readJsonArray<ManagedMcp>(mcpRegistryFile());
-    const server = servers.find((candidate) => candidate.name === serverName);
-    if (!server || server.oauth) return;
-    server.oauth = {};
-    await writeJson(mcpRegistryFile(), servers);
+    const server = servers.find((candidate) => candidate.name === original.name);
+    const isCurrent = pendingSignIns.get(original.name)?.redirectUrl === provider.redirectUrl;
+    if (!isCurrent || !server || !isDeepStrictEqual(server, original) || !provider.credentials.accessToken)
+      throw new Error(t("mcp.oauthCancelled", { name: original.name }));
+    await writeOAuthCredentials(server.name, provider.credentials);
+    if (!server.oauth) {
+      server.oauth = {};
+      await writeJson(mcpRegistryFile(), servers);
+    }
   });
 }
 
@@ -70,7 +77,7 @@ async function answerCallback(
   }
   try {
     await auth(provider, { serverUrl: server.url, authorizationCode: code, fetchFn: credentialFetch });
-    await markServerAsOAuth(server.name);
+    await commitSignIn(server, provider);
     return { response: callbackPage(t("mcp.oauthSignedIn", { name: server.name }), 200), finished: {} };
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -83,6 +90,7 @@ interface CallbackListener {
   completion: Promise<void>;
   serve(provider: CodebunOAuthProvider): void;
   finish(error?: Error): void;
+  cancel(): void;
 }
 
 function openCallbackListener(
@@ -111,6 +119,7 @@ function openCallbackListener(
   );
   const finish = (error?: Error) => {
     clearTimeout(timer);
+    if (pendingSignIns.get(server.name)?.finish === finish) pendingSignIns.delete(server.name);
     void listener.stop();
     settle(error);
   };
@@ -119,16 +128,32 @@ function openCallbackListener(
     completion,
     serve: (signInProvider) => (provider = signInProvider),
     finish,
+    cancel: () => finish(new Error(t("mcp.oauthCancelled", { name: server.name }))),
   };
+}
+
+const CHALLENGE_TIMEOUT_MS = 5000;
+
+async function readBearerChallenge(url: string) {
+  const response = await credentialFetch(url, {
+    headers: { Accept: "text/event-stream" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(CHALLENGE_TIMEOUT_MS),
+  }).catch(() => undefined);
+  if (!response) return {};
+  void response.body?.cancel().catch(() => {});
+  return response.status === 401 ? extractWWWAuthenticateParams(response) : {};
 }
 
 async function requestAuthorizationUrl(
   server: ManagedMcp & { url: string },
   provider: CodebunOAuthProvider,
 ) {
+  const challenge = await readBearerChallenge(server.url);
   await auth(provider, {
     serverUrl: server.url,
-    scope: server.oauth?.scopes?.join(" ") || undefined,
+    resourceMetadataUrl: challenge.resourceMetadataUrl,
+    scope: server.oauth?.scopes?.join(" ") || challenge.scope,
     fetchFn: credentialFetch,
   });
   if (!provider.authorizationUrl) throw new Error(t("mcp.oauthUnavailable", { name: server.name }));
@@ -140,14 +165,9 @@ export async function startMcpOAuthSignIn(
   timeoutMs = SIGN_IN_TIMEOUT_MS,
 ): Promise<McpSignIn> {
   const server = await findOAuthServer(serverName);
-  pendingSignIns.get(serverName)?.();
+  pendingSignIns.get(serverName)?.cancel();
   const listener = openCallbackListener(server, timeoutMs);
-  const cancel = () => listener.finish(new Error(t("mcp.oauthCancelled", { name: serverName })));
-  pendingSignIns.set(serverName, cancel);
-  const forgetSignIn = () => {
-    if (pendingSignIns.get(serverName) === cancel) pendingSignIns.delete(serverName);
-  };
-  listener.completion.then(forgetSignIn, forgetSignIn);
+  pendingSignIns.set(serverName, listener);
   try {
     const provider = new CodebunOAuthProvider({
       server,
@@ -156,7 +176,10 @@ export async function startMcpOAuthSignIn(
       isSigningIn: true,
     });
     listener.serve(provider);
-    return { authorizationUrl: await requestAuthorizationUrl(server, provider), completion: listener.completion };
+    const authorizationUrl = await requestAuthorizationUrl(server, provider);
+    assertCredentialDestination(authorizationUrl);
+    if (pendingSignIns.get(serverName) !== listener) await listener.completion;
+    return { authorizationUrl, completion: listener.completion, cancel: listener.cancel };
   } catch (error) {
     listener.finish(error instanceof Error ? error : new Error(String(error)));
     throw error;
@@ -164,10 +187,12 @@ export async function startMcpOAuthSignIn(
 }
 
 export async function signOutMcpOAuth(serverName: string) {
-  pendingSignIns.get(serverName)?.();
-  const server = (await readJsonArray<ManagedMcp>(mcpRegistryFile())).find(
-    (candidate) => candidate.name === serverName,
-  );
-  if (!server) throw new Error(t("registry.mcpNotFound", { name: serverName }));
-  await removeOAuthSignIn(server);
+  pendingSignIns.get(serverName)?.cancel();
+  await withRegistryFile(mcpRegistryFile(), async () => {
+    const server = (await readJsonArray<ManagedMcp>(mcpRegistryFile())).find(
+      (candidate) => candidate.name === serverName,
+    );
+    if (!server) throw new Error(t("registry.mcpNotFound", { name: serverName }));
+    await removeOAuthSignIn(server);
+  });
 }

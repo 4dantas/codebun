@@ -5,6 +5,9 @@ import { t } from "../../i18n/core";
 import { spokenLanguage, voiceSetting } from "./voice-settings";
 import type { VoiceSettings } from "../../domain/voice";
 import {
+  hasKokoro,
+  kokoroDirectory,
+  supertonicInstalled,
   voiceEnginePath,
   voiceInstalled,
   voiceModelArguments,
@@ -18,8 +21,13 @@ import {
   type ChildProcess,
 } from "./voice-process";
 import { callSpeechPieces, speechPieces, speakable } from "./voice-speech-text";
-import { supertonicModelFiles, synthesizeWarm } from "./voice-speech-worker";
+import {
+  supertonicModelFiles,
+  synthesizeKokoro,
+  synthesizeWarm,
+} from "./voice-speech-worker";
 import { wavLoudnessEnvelope } from "./voice-pcm";
+import { hasKokoroAudio, verifyInstalledKokoro } from "./kokoro";
 import { shapeCallIntonation } from "./voice-intonation";
 
 const supportedSpeechLanguages = new Set(
@@ -59,9 +67,7 @@ export interface SpeechPiece {
   frameMs: number;
 }
 
-export interface SpeechOptions extends Partial<
-  Pick<VoiceSettings, "speaker" | "speed">
-> {
+export interface SpeechOptions extends Partial<Pick<VoiceSettings, "speaker">> {
   onPiece?: (piece: SpeechPiece) => (() => void) | void;
   playAfter?: Promise<void>;
   useCallIntonation?: boolean;
@@ -86,7 +92,6 @@ export function speak(
   language: string = spokenLanguage(),
   {
     speaker = voiceSetting("speaker"),
-    speed = voiceSetting("speed"),
     onPiece,
     playAfter,
     useCallIntonation,
@@ -96,9 +101,10 @@ export function speak(
   const activeProcesses = new Set<ChildProcess>();
   const cancelled = Promise.withResolvers<void>();
   let isStopped = false;
-  const runTrackedCommand = (argumentsList: string[]) => {
+  const runTrackedCommand = (argumentsList: string[], timeoutMs?: number) => {
     let spawnedProcess: ChildProcess | undefined;
     return runVoiceCommand(argumentsList, {
+      timeoutMs,
       started: (child) => activeProcesses.add((spawnedProcess = child)),
     }).finally(() => activeProcesses.delete(spawnedProcess!));
   };
@@ -108,26 +114,32 @@ export function speak(
   };
   const done = (async () => {
     const script = speakable(text);
-    const pieces = useCallIntonation ? callSpeechPieces(script) : speechPieces(script);
+    const pieces = useCallIntonation
+      ? callSpeechPieces(script)
+      : speechPieces(script);
     if (!pieces.length) return;
-    if (!voiceInstalled()) throw new Error(t("voice.notInstalled"));
+    if (!voiceInstalled(language)) throw new Error(t("voice.notInstalled"));
     const directory = await mkdtemp(join(tmpdir(), "codebun-speech-"));
     const synthesisLanguage = supportedSpeechLanguages.has(language)
       ? language
       : "en";
     const synthesize = (index: number) => {
       const outputFile = join(directory, `${index}.wav`);
-      const pendingAudio = synthesizePiece(
-        pieces[index]!,
+      const request = {
+        text: pieces[index]!,
         outputFile,
-        synthesisLanguage,
+        language: synthesisLanguage,
         speaker,
-        speed,
+        speed: speechSpeed(pieces[index]!, useCallIntonation),
+      };
+      const pendingAudio = synthesizePiece(
+        request,
         workers,
         () => isStopped,
         runTrackedCommand,
-      ).then(async (file) => {
-        if (useCallIntonation && !isStopped) {
+      ).then(async (usedKokoro) => {
+        const file = outputFile;
+        if (!usedKokoro && useCallIntonation && !isStopped) {
           const wave = await readFile(file);
           const shaped = shapeCallIntonation(wave, pieces[index]!);
           if (shaped !== wave) await writeFile(file, shaped);
@@ -142,7 +154,8 @@ export function speak(
       nextAudio = synthesize(0);
       for (let index = 0; nextAudio && !isStopped; index++) {
         const file = await nextAudio;
-        if (index === 0 && playAfter) await Promise.race([playAfter, cancelled.promise]);
+        if (index === 0 && playAfter)
+          await Promise.race([playAfter, cancelled.promise]);
         if (isStopped) break;
         nextAudio =
           index + 1 < pieces.length ? synthesize(index + 1) : undefined;
@@ -172,18 +185,76 @@ export function speak(
   };
 }
 
+interface SpeechRequest {
+  text: string;
+  outputFile: string;
+  language: string;
+  speaker: number;
+  speed: number;
+}
+
+export function speechSpeed(text: string, isCall = false) {
+  const carefulPace = 0.96;
+  const questionPace = 1;
+  const conversationalPace = 1.05;
+  const shortReplyPace = 0.99;
+  const measuredPace = 1.02;
+  const shortReplyWords = 4;
+  if (/\d|\b[A-Z]{2,}\b/u.test(text)) return carefulPace;
+  if (/[?…]/u.test(text)) return questionPace;
+  if (isCall && text.trim().split(/\s+/).length <= shortReplyWords) return shortReplyPace;
+  if (isCall && /[,;:!]/u.test(text)) return measuredPace;
+  return conversationalPace;
+}
+
+type RunSpeechCommand = (
+  argumentsList: string[],
+  timeoutMs?: number,
+) => Promise<string>;
+
 async function synthesizePiece(
-  text: string,
-  outputFile: string,
-  language: string,
-  speaker: number,
-  speed: number,
+  request: SpeechRequest,
   workers: AudioWorkers,
   isStopped: () => boolean,
-  runTrackedCommand: (argumentsList: string[]) => Promise<string>,
+  runTrackedCommand: RunSpeechCommand,
+) {
+  if (isStopped()) return false;
+  if (hasKokoro(request.language)) {
+    try {
+      const file = await synthesizeKokoro(
+        kokoroDirectory(),
+        {
+          text: request.text,
+          lang: request.language,
+          sid: request.speaker,
+          speed: request.speed,
+          out: request.outputFile,
+        },
+        workers,
+      );
+      if (file && (await hasKokoroAudio(file))) return true;
+      if (isStopped()) return false;
+      const intact = await verifyInstalledKokoro(kokoroDirectory());
+      throw new Error(
+        t(intact ? "voice.synthesisFailed" : "voice.downloadCorrupt"),
+      );
+    } catch (error) {
+      if (isStopped() || !supertonicInstalled()) throw error;
+    }
+  }
+  if (!supertonicInstalled()) throw new Error(t("voice.notInstalled"));
+  await synthesizeSupertonic(request, workers, isStopped, runTrackedCommand);
+  return false;
+}
+
+async function synthesizeSupertonic(
+  { text, language, speed, speaker, outputFile }: SpeechRequest,
+  workers: AudioWorkers,
+  isStopped: () => boolean,
+  runTrackedCommand: RunSpeechCommand,
 ) {
   const steps = 8;
-  if (isStopped()) return outputFile;
+  if (isStopped()) return;
   const warmAudio = await synthesizeWarm(
     {
       text,
@@ -195,7 +266,7 @@ async function synthesizePiece(
     },
     workers,
   );
-  if (warmAudio || isStopped()) return outputFile;
+  if (warmAudio || isStopped()) return;
   await runTrackedCommand([
     voiceEnginePath("sherpa-onnx-offline-tts"),
     ...voiceModelArguments("tts", supertonicModelFiles),
@@ -208,5 +279,4 @@ async function synthesizePiece(
     "--",
     text,
   ]);
-  return outputFile;
 }

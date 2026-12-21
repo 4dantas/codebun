@@ -43,7 +43,7 @@ function groupState(summary: ActivitySummary): ActivityState {
 
 function StepDetail({ step }: { step: ActivityStep }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(step.state === "running" && !!step.detail);
   const isError = step.state === "failed";
   const detailId = useId();
   return (
@@ -60,7 +60,7 @@ function StepDetail({ step }: { step: ActivityStep }) {
           : t(open ? "remote.activity.detailHide" : "remote.activity.detailShow")}
       </Button>
       {open && (
-        <div id={detailId}>
+        <div id={detailId} className="remote-reveal">
           {step.location && <code className="remote-activity-location">{step.location}</code>}
           {step.detail && <pre className="remote-activity-detail">{step.detail}</pre>}
         </div>
@@ -80,7 +80,7 @@ function StepRow({ step }: { step: ActivityStep }) {
           pulse={step.state === "running"}
           label={stateLabel(step.state)}
         />
-        <span className="remote-activity-label">{step.label}</span>
+        <span key={step.state} className="remote-activity-label remote-reveal">{step.label}</span>
         {step.repeatCount > 1 && (
           <span
             className="remote-activity-meta"
@@ -94,7 +94,7 @@ function StepRow({ step }: { step: ActivityStep }) {
           <span className="remote-activity-meta">{formatStepDuration(step.durationMs)}</span>
         )}
       </div>
-      {(step.detail || step.location) && <StepDetail step={step} />}
+      {(step.detail || step.location) && <StepDetail key={step.state} step={step} />}
     </li>
   );
 }

@@ -163,7 +163,7 @@ impl UsageView {
                 if engine_id == "cursor" && status != "available" {
                     let dashboard = ui::button(("dashboard", index), pick(locale, "Ver uso no Cursor", "View usage in Cursor"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            ui::run(&this.model, "openExternal", json!({"url": "https://cursor.com/dashboard/usage"}), window, cx);
+                            crate::shell::open_external(&this.model, "https://cursor.com/dashboard/usage", window, cx).detach();
                         }));
                     body = body.child(div().flex().child(dashboard));
                 }

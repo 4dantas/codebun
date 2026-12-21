@@ -46,7 +46,7 @@ async function hasLightpandaInConfigFile(
     }
   }
   const config = await readJsonConfig(path);
-  if (hasLightpanda(config.mcpServers || config.servers)) return true;
+  if (hasLightpanda(config.mcpServers || config.servers || config.mcp?.servers)) return true;
   return roots.some((root) =>
     hasLightpanda(config.projects?.[root]?.mcpServers),
   );

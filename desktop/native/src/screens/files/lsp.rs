@@ -13,6 +13,8 @@ use super::{DocumentRef, open_document};
 use crate::host::model::Model;
 
 mod semantic_tokens;
+mod document_symbols;
+pub(super) use document_symbols::document_symbols;
 
 const COMPLETION_LIMIT: usize = 200;
 
@@ -40,24 +42,9 @@ fn position_byte_offset(text: &Rope, position: &Value) -> usize {
     offset_of_lsp_position(text, position["line"].as_u64().unwrap_or(0), position["character"].as_u64().unwrap_or(0))
 }
 
-fn byte_range(text: &Rope, range: &Value) -> std::ops::Range<usize> {
-    let start = position_byte_offset(text, &range["start"]);
-    start..position_byte_offset(text, &range["end"]).max(start)
-}
 
 pub fn apply_edits(text: &str, edits: &[Value]) -> String {
-    let rope = Rope::from(text);
-    let mut ranges: Vec<(std::ops::Range<usize>, &str)> =
-        edits.iter().map(|edit| (byte_range(&rope, &edit["range"]), edit["newText"].as_str().unwrap_or(""))).collect();
-    ranges.reverse();
-    ranges.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
-    let mut edited = text.to_owned();
-    for (range, replacement) in ranges {
-        if range.end <= edited.len() {
-            edited.replace_range(range, replacement);
-        }
-    }
-    edited
+    checked_text(text, edits).unwrap_or_else(|| text.to_owned())
 }
 
 fn word_start(text: &str, at: usize) -> usize {
@@ -73,37 +60,87 @@ pub fn completions(text: &Rope, at: usize, completions_json: &[Value]) -> Vec<Co
         let mut label = label.chars();
         typed.chars().all(|wanted| label.any(|c| c == wanted))
     };
-    let mut ranked: Vec<(bool, CompletionItem)> = completions_json
-        .iter()
-        .filter_map(|completion_json| {
-            let label = completion_json["label"].as_str()?;
-            let lowercase_label = label.to_lowercase();
-            if !subsequence(&lowercase_label) {
-                return None;
-            }
-            let (range, new_text) = match completion_json.get("textEdit").filter(|edit| edit.is_object()) {
-                Some(edit) => {
-                    let range = byte_range(text, &edit["range"]);
-                    (range.start..range.end.max(at), edit["newText"].as_str().unwrap_or(label).to_owned())
-                }
-                None => (start..at, completion_json["insertText"].as_str().unwrap_or(label).to_owned()),
-            };
-            let completion = CompletionItem {
-                label: label.to_owned(),
-                kind: completion_json["kind"].as_u64().and_then(|kind| serde_json::from_value::<CompletionItemKind>(json!(kind)).ok()),
-                detail: completion_json["detail"].as_str().map(str::to_owned),
-                documentation: completion_json["documentation"].as_str().map(|doc| Documentation::String(doc.to_owned())),
-                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                    range: Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end)),
-                    new_text,
-                })),
-                ..Default::default()
-            };
-            Some((!lowercase_label.starts_with(&typed), completion))
-        })
-        .collect();
-    ranked.sort_by_key(|(is_subsequence_only, _)| *is_subsequence_only);
-    ranked.into_iter().take(COMPLETION_LIMIT).map(|(_, completion)| completion).collect()
+    let mut candidates = completions_json.iter().filter_map(|suggestion| {
+        let label = suggestion["label"].as_str()?;
+        let filter = suggestion["filterText"].as_str().unwrap_or(label).to_lowercase();
+        if !subsequence(&filter) {
+            return None;
+        }
+        let order = suggestion["sortText"].as_str().unwrap_or_default();
+        Some(((filter != typed, !filter.starts_with(&typed), order), suggestion))
+    }).collect::<Vec<_>>();
+    candidates.sort_by_key(|(rank, _)| *rank);
+    candidates.into_iter().take(COMPLETION_LIMIT).filter_map(|(_, suggestion)| {
+        completion_item(text, start..at, suggestion)
+    }).collect()
+}
+
+fn completion_item(text: &Rope, typed: std::ops::Range<usize>, suggestion: &Value) -> Option<CompletionItem> {
+    let label = suggestion["label"].as_str()?;
+    let mut replacement = typed.clone();
+    let mut insertion = suggestion["insertText"].as_str().unwrap_or(label).to_owned();
+    if let Some(edit) = suggestion.get("textEdit").filter(|edit| edit.is_object()) {
+        replacement = checked_range(text, &edit["range"])?;
+        if replacement.start > typed.end {
+            return None;
+        }
+        replacement.end = replacement.end.max(typed.end);
+        insertion = edit["newText"].as_str()?.to_owned();
+    }
+    if let Some(imports) = suggestion["additionalTextEdits"].as_array().filter(|edits| !edits.is_empty()) {
+        let mut ordered = checked_edits(text, imports)?;
+        let first = ordered.first()?.0.start;
+        if ordered.last()?.0.end > replacement.start {
+            return None;
+        }
+        let mut prefix = text.slice(first..replacement.start).to_string();
+        for (range, import) in ordered.drain(..).rev() {
+            prefix.replace_range(range.start - first..range.end - first, import);
+        }
+        prefix.push_str(&insertion);
+        insertion = prefix;
+        replacement.start = first;
+    }
+    Some(CompletionItem {
+        label: label.to_owned(),
+        kind: suggestion["kind"].as_u64().and_then(|kind| serde_json::from_value::<CompletionItemKind>(json!(kind)).ok()),
+        detail: suggestion["detail"].as_str().map(str::to_owned),
+        documentation: suggestion["documentation"].as_str().map(|doc| Documentation::String(doc.to_owned())),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+            range: Range::new(text.offset_to_position(replacement.start), text.offset_to_position(replacement.end)),
+            new_text: insertion,
+        })),
+        ..Default::default()
+    })
+}
+
+pub(super) fn checked_range(text: &Rope, range: &Value) -> Option<std::ops::Range<usize>> {
+    let offset = |position: &Value| {
+        let line = position["line"].as_u64()?.try_into().ok()?;
+        let character = position["character"].as_u64()?.try_into().ok()?;
+        let at = offset_of_lsp_position(text, u64::from(line), u64::from(character));
+        (lsp_position(text, at) == (line, character)).then_some(at)
+    };
+    let start = offset(&range["start"])?;
+    let end = offset(&range["end"])?;
+    (start <= end).then_some(start..end)
+}
+
+fn checked_edits<'edits>(text: &Rope, edits: &'edits [Value]) -> Option<Vec<(std::ops::Range<usize>, &'edits str)>> {
+    let mut ordered = edits.iter().map(|edit| {
+        Some((checked_range(text, &edit["range"])?, edit["newText"].as_str()?))
+    }).collect::<Option<Vec<_>>>()?;
+    ordered.sort_by_key(|(range, _)| (range.start, range.end));
+    ordered.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start).then_some(ordered)
+}
+
+pub(super) fn checked_text(text: &str, edits: &[Value]) -> Option<String> {
+    let rope = Rope::from(text);
+    let mut updated = text.to_owned();
+    for (range, replacement) in checked_edits(&rope, edits)?.into_iter().rev() {
+        updated.replace_range(range, replacement);
+    }
+    Some(updated)
 }
 
 pub fn file_uri(path: &str) -> String {
@@ -290,6 +327,23 @@ mod tests {
         assert_eq!(found[0].kind, Some(CompletionItemKind::PROPERTY));
         let Some(CompletionTextEdit::Edit(edit)) = &found[0].text_edit else { panic!("no edit") };
         assert_eq!((edit.range.start.character, edit.range.end.character, edit.new_text.as_str()), (2, 4, "length"));
+    }
+
+    #[test]
+    fn completions_rank_filtered_labels_and_include_imports_in_one_edit() {
+        let text = Rope::from("😀\nconst price = Fo");
+        let top = json!({"line":0,"character":0});
+        let suggestions = [
+            json!({"label":"Footer","sortText":"20"}),
+            json!({"label":"Foo (module)","filterText":"Foo","sortText":"10","insertText":"Foo","documentation":"type",
+                "additionalTextEdits":[{"range":{"start":top,"end":top},"newText":"import Foo;\n"}]}),
+        ];
+        let found = completions(&text, text.len(), &suggestions);
+        assert_eq!(found[0].label, "Foo (module)");
+        assert!(found[0].documentation.is_some());
+        let Some(CompletionTextEdit::Edit(edit)) = &found[0].text_edit else { panic!("no edit") };
+        assert_eq!(edit.new_text, "import Foo;\n😀\nconst price = Foo");
+        assert_eq!((edit.range.start.line, edit.range.end.line), (0, 1));
     }
 
     #[test]

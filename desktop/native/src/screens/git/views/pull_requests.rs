@@ -68,11 +68,11 @@ impl GitView {
                 cx.listener(move |this, _, window, cx| this.run_exclusive_request("checks", json!({"number": number}), FollowUp::ShowChecks(number), window, cx)),
             ),
             kit::icon_button(("git-open-pr", number as usize), "ExternalLink", self.translate_with_name("openPr", &number.to_string()), &theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_external(&url, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_external(&url, window, cx)))
                 .into_any_element(),
         ];
         let theme = Theme::global(cx);
-        let checks = self.repository.checks.as_ref().filter(|(checked, _)| *checked == number).map(|(_, answer)| self.check_list(answer, theme));
+        let checks = self.repository.checks.as_ref().filter(|(checked, _)| *checked == number).map(|(_, answer)| self.check_list(answer, theme, cx));
         list_row(theme)
             .flex_col()
             .items_stretch()
@@ -90,7 +90,7 @@ impl GitView {
             .children(checks)
     }
 
-    fn check_list(&self, answer: &Value, theme: &Theme) -> Div {
+    fn check_list(&self, answer: &Value, theme: &Theme, cx: &Context<Self>) -> Div {
         let checks: Vec<Check> = serde_json::from_value(answer.clone()).unwrap_or_default();
         let list = div().mt(px(8.)).pt(px(8.)).border_t_1().border_color(theme.line_subtle);
         if checks.is_empty() {
@@ -98,7 +98,15 @@ impl GitView {
         }
         list.children(checks.into_iter().enumerate().map(|(row, check)| {
             let (glyph, tone) = check_state_icon(&check.state, theme);
+            let link = check.link.clone();
+            let hover = theme.hover;
             div()
+                .id(("git-check-row", row))
+                .when(!link.is_empty(), |line| {
+                    line.cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_external(&link, window, cx)))
+                })
                 .flex()
                 .gap(px(8.))
                 .py(px(4.))

@@ -17,6 +17,10 @@ pub enum Art {
     Usage,
     Delegates,
     Whiteboard,
+    LocalExecution,
+    AutomaticExecution,
+    IsolatedExecution,
+    RemoteMachine,
 }
 
 impl Art {
@@ -29,6 +33,10 @@ impl Art {
             Art::Error => include_str!("../../assets/art/error.svg"),
             Art::Usage => include_str!("../../assets/art/usage.svg"),
             Art::Delegates => include_str!("../../assets/art/delegates.svg"),
+            Art::LocalExecution => include_str!("../../assets/art/execution-local.svg"),
+            Art::AutomaticExecution => include_str!("../../assets/art/execution-automatic.svg"),
+            Art::IsolatedExecution => include_str!("../../assets/art/execution-isolated.svg"),
+            Art::RemoteMachine => include_str!("../../assets/art/remote-machine.svg"),
             Art::Whiteboard => include_str!("../../assets/art/whiteboard.svg"),
         }
     }
@@ -53,17 +61,18 @@ fn paint_svg_tokens(svg_source: &str, theme: &Theme) -> String {
         ("var(--color-line-strong)", theme.line_strong),
         ("var(--color-raised)", theme.raised),
         ("var(--color-accent)", theme.accent),
+        ("var(--color-info)", theme.info),
     ]
     .into_iter()
     .fold(svg_source.to_owned(), |svg, (token, color)| svg.replace(token, &format_css_color(color)))
 }
 
 thread_local! {
-    static PAINTED_ART_CACHE: RefCell<HashMap<(Art, [u32; 5]), Arc<Image>>> = RefCell::new(HashMap::new());
+    static PAINTED_ART_CACHE: RefCell<HashMap<(Art, [u32; 6]), Arc<Image>>> = RefCell::new(HashMap::new());
 }
 
 fn painted_image(art: Art, theme: &Theme) -> Arc<Image> {
-    let theme_color_key = [theme.fg, theme.muted, theme.line_strong, theme.raised, theme.accent]
+    let theme_color_key = [theme.fg, theme.muted, theme.line_strong, theme.raised, theme.accent, theme.info]
         .map(|color| {
             let rgba = color.to_rgb();
             let channel_bytes = [rgba.r, rgba.g, rgba.b, rgba.a]
@@ -129,7 +138,7 @@ mod tests {
     #[test]
     fn every_drawing_is_painted_with_theme_colours_and_parses() {
         let theme = Theme::default();
-        for art in [Art::OpenFolder, Art::ConnectAgents, Art::Conversation, Art::Sessions, Art::Error, Art::Usage, Art::Delegates, Art::Whiteboard] {
+        for art in [Art::OpenFolder, Art::ConnectAgents, Art::Conversation, Art::Sessions, Art::Error, Art::Usage, Art::Delegates, Art::Whiteboard, Art::LocalExecution, Art::AutomaticExecution, Art::IsolatedExecution, Art::RemoteMachine] {
             let painted_svg = paint_svg_tokens(art.svg_source(), &theme);
             assert!(!painted_svg.contains("var("), "{art:?} kept a token");
             assert!(painted_svg.contains("rgba("), "{art:?} has no colour");

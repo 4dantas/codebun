@@ -79,6 +79,8 @@ pub fn edit_prompt(instruction: &str, name: &str, excerpt: &Excerpt, locale_code
     let (shown, lines) = (&excerpt.shown, lines(excerpt, locale_code));
     let rule = if locale_code == "es" {
         format!("Modifica solo el fragmento @{name} ({shown}, {lines}) y deja intacto el resto.")
+    } else if locale_code == "de" {
+        format!("Ändere nur den Ausschnitt @{name} ({shown}, {lines}) und lass den Rest unverändert.")
     } else if locale_code == "fr" {
         format!("Modifiez uniquement l’extrait @{name} ({shown}, {lines}) et laissez le reste intact.")
     } else if locale_code == "pt" {
@@ -199,7 +201,9 @@ impl FileTab {
 
     pub(super) fn ask_agent(&mut self, before: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let locale_code = self.locale(cx);
-        let excerpt_payloads: Vec<Value> = self.excerpts(cx).iter().map(|(excerpt, _)| excerpt_payload(excerpt, locale_code)).collect();
+        let excerpts = self.excerpts(cx);
+        let excerpt_payloads: Vec<Value> = excerpts.iter().map(|(excerpt, _)| excerpt_payload(excerpt, locale_code)).collect();
+        let file_in_side_panel = json!({ "path": self.path, "line": excerpts.first().map(|(excerpt, _)| excerpt.start) });
         let model = self.model.clone();
         let open_agent_with_excerpts = move |cx: &mut App| {
             model.update(cx, |model, cx| {
@@ -207,6 +211,7 @@ impl FileTab {
                     cx.emit(ModelEvent::Other("editor:mention".into(), json!({ "items": excerpt_payloads, "before": before })));
                 }
                 model.navigate("agent", cx);
+                cx.emit(ModelEvent::Other("editor:file".into(), file_in_side_panel));
             })
         };
         if self.model.read(cx).store.conversation_id().is_some() {
@@ -333,50 +338,12 @@ impl FileTab {
         match action.command.as_ref().map(|command| command.command.as_str()) {
             Some(FIX_WITH_AGENT_COMMAND) => self.fix_with_agent(window, cx),
             Some(EXPLAIN_WITH_AGENT_COMMAND) => self.ask_agent(explain_question(self.locale(cx)), window, cx),
-            _ => self.apply_server_action(action.data.and_then(|action_payload| action_payload.get("codebun").cloned()), window, cx),
+            _ => {
+                if let Some(action) = action.data.and_then(|payload| payload.get("codebun").cloned()) {
+                    cx.emit(super::TabEvent::CodeAction(action));
+                }
+            }
         }
-    }
-
-    fn apply_server_action(&mut self, raw: Option<Value>, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(raw), Some(client), Some(text)) = (raw, self.lsp.clone(), self.text(cx)) else { return };
-        if !self.editable() {
-            return;
-        }
-        client.sync(&text, cx);
-        let apply_request = client.request("codeActionApply", json!({ "path": self.path, "action": raw }), cx);
-        let (revision, locale_code) = (self.revision, self.locale(cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let apply_request = apply_request.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let edits = match apply_request {
-                    Ok(edits) => edits,
-                    Err(error) => return window.push_notification(Notification::error(error), cx),
-                };
-                let others = edits.as_object().map_or(0, |all| all.keys().filter(|path| **path != this.path).count());
-                if others > 0 {
-                    let note = pick(locale_code, "A correção também mexe em outros arquivos, que ficaram como estavam.", "The fix also touches other files, which were left as they were.");
-                    window.push_notification(Notification::info(note), cx);
-                }
-                let own = edits.get(&this.path).and_then(Value::as_array).cloned().unwrap_or_default();
-                if own.is_empty() {
-                    return;
-                }
-                if this.revision != revision {
-                    let note = pick(locale_code, "O texto mudou enquanto a correção era preparada. Tente de novo.", "The text changed while the fix was being prepared. Try again.");
-                    return window.push_notification(Notification::info(note), cx);
-                }
-                let fixed = lsp::apply_edits(&text, &own);
-                if let Some(editor) = this.editor.clone().filter(|_| fixed != text) {
-                    editor.update(cx, |editor, cx| {
-                        let (at, scroll) = (editor.cursor_position(), editor.scroll_offset());
-                        editor.replace_all(fixed, window, cx);
-                        editor.set_cursor_position(at, window, cx);
-                        editor.set_scroll_offset(scroll, cx);
-                    });
-                }
-            });
-        })
-        .detach();
     }
 
     pub(super) fn ask_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -453,7 +420,7 @@ impl FileTab {
                     .gap(px(4.))
                     .min_h(theme.text_xs.line + px(4.))
                     .px(px(8.))
-                    .rounded_full()
+                    .rounded(theme.radius_pill)
                     .bg(theme.raised)
                     .text_size(theme.text_xs.size)
                     .line_height(theme.text_xs.line)
@@ -480,7 +447,7 @@ impl FileTab {
             .h(theme.control.sm)
             .pl(px(8.))
             .pr(px(2.))
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .border_1()
             .border_color(theme.line)
             .bg(theme.overlay)
@@ -614,6 +581,16 @@ mod tests {
                 }
             })
             .detach();
+            let side_panel_files: Rc<RefCell<Vec<Value>>> = Rc::default();
+            let recorded_side_panel_files = side_panel_files.clone();
+            cx.subscribe(&model, move |_, event: &ModelEvent, _| {
+                if let ModelEvent::Other(name, payload) = event
+                    && name == "editor:file"
+                {
+                    recorded_side_panel_files.borrow_mut().push(payload.clone());
+                }
+            })
+            .detach();
             crate::screens::files::init(cx);
             let (window, files) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Files::new(model.clone(), window, cx))
@@ -653,6 +630,7 @@ mod tests {
                 cx.update(|cx| {
                     assert_eq!(*mention_events.borrow(), [json!({"before": "", "items": [{"label": "a.txt:2-3", "text": "src/a.txt, linhas 2-3:\n```txt\nb\nc\n```"}]})]);
                     assert_eq!(model.read(cx).store.ui.view, "agent");
+                    assert_eq!(*side_panel_files.borrow(), [json!({"path": path, "line": 2})]);
                     let editor = tab.read(cx).editor.clone().unwrap();
                     window.update(cx, |_, window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx))).unwrap();
                     key("ctrl-i", cx);

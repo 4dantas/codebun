@@ -8,7 +8,7 @@ use crate::design::{i18n::pick, theme::Theme};
 use crate::host::model::Model;
 
 use super::hub_components::{form_input, items, text};
-use super::{ExtensionsScreen, dialog, ui};
+use super::{ExtensionsScreen, dialog, skeletons, ui};
 
 #[derive(PartialEq)]
 enum InstallStatus {
@@ -134,6 +134,7 @@ impl AgentRegistry {
     }
 
     fn reload_agents(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
         let query = self.search.read(cx).value().to_string();
         let listing = self.model.read(cx).call("agentRegistryList", json!({ "query": query }), cx);
         self.load = Some(cx.spawn(async move |registry, cx| {
@@ -276,24 +277,22 @@ impl AgentRegistry {
 impl Render for AgentRegistry {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let empty = self.agents.is_empty() && self.error.is_none();
-        let empty_label = if self.load.is_some() {
-            pick(&self.locale, "Carregando…", "Loading…")
-        } else {
-            pick(&self.locale, "Nenhum agente encontrado.", "No agents found.")
-        };
+        let has_no_results = self.agents.is_empty() && self.error.is_none();
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .children(self.error.as_ref().map(|error| ui::line(error.clone(), theme.error, &theme)))
             .child(Input::new(&self.search))
-            .children(empty.then(|| ui::line(empty_label, theme.muted, &theme)))
             .child(
                 div()
                     .id("acp-registry-rows")
                     .max_h(px(420.))
                     .overflow_y_scroll()
+                    .children((has_no_results && self.load.is_some()).then(|| skeletons::agents(&self.locale, &theme)))
+                    .children((has_no_results && self.load.is_none()).then(|| {
+                        ui::line(pick(&self.locale, "Nenhum agente encontrado.", "No agents found."), theme.muted, &theme)
+                    }))
                     .children(self.agents.iter().map(|agent| self.agent_row(agent, &theme, cx))),
             )
     }

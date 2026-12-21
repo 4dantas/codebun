@@ -1,10 +1,16 @@
+import {
+  kokoroModelFiles,
+  kokoroSpeakerId,
+  phonemizerChecksum,
+} from "./kokoro";
+import { kokoroPhonemes } from "./kokoro-phonemes";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { nameProcess } from "../process/process-name";
 import {
   sherpaLibrary,
   voiceDirectory,
-  voiceInstalled,
+  supertonicInstalled,
 } from "./voice-installation";
 import {
   defaultWorkers,
@@ -30,7 +36,17 @@ export const speechEngineScript = `
 await (${nameProcess.toString()})("codebun-tts");
 const { dlopen, ptr, read } = require("bun:ffi");
 const { createInterface } = require("node:readline");
-const [libraryPath, threadCount, ...modelFiles] = process.argv.slice(-9);
+const [libraryPath, threadCount, kokoroRoot, ...modelFiles] = process.argv.slice(1);
+async function loadPhonemizer(directory) {
+  const { pathToFileURL } = require("node:url");
+  const { join } = require("node:path");
+  const modulePath = join(directory, "espeak-ng.js");
+  const checksum = new Bun.CryptoHasher("sha256").update(await Bun.file(modulePath).arrayBuffer());
+  if (checksum.digest("hex") !== "${phonemizerChecksum}") process.exit(1);
+  const createModule = (await import(pathToFileURL(modulePath).href)).default;
+  return (${kokoroPhonemes.toString()})(await createModule());
+}
+const phonemize = kokoroRoot ? await loadPhonemizer(kokoroRoot) : undefined;
 const library = dlopen(libraryPath, {
   SherpaOnnxCreateOfflineTts: { args: ["ptr"], returns: "ptr" },
   SherpaOnnxDestroyOfflineTts: { args: ["ptr"], returns: "void" },
@@ -45,9 +61,11 @@ const maxNumSentences = 1;
 function createSpeechSynthesizer() {
   const encodedPaths = modelFiles.map(encodeCString);
   const config = Buffer.concat([Buffer.alloc(456), ...encodedPaths]);
+  const modelOffset = kokoroRoot ? 128 : 368;
+  if (kokoroRoot) config.writeFloatLE(1, modelOffset + 32);
   let offset = 456;
   for (const [index, path] of encodedPaths.entries()) {
-    config.writeBigUInt64LE(BigInt(ptr(config, offset)), 368 + index * 8);
+    config.writeBigUInt64LE(BigInt(ptr(config, offset)), modelOffset + index * 8);
     offset += path.length;
   }
   config.writeInt32LE(Number(threadCount), 56);
@@ -57,12 +75,23 @@ function createSpeechSynthesizer() {
 }
 
 function synthesize(tts, { text, lang, sid: speakerId, speed, steps, out: outputFile }) {
-  const config = Buffer.concat([Buffer.alloc(104), encodeCString(JSON.stringify({ lang }))]);
+  const sentences = phonemize?.(text, lang);
+  if (sentences && !sentences.length) return "";
+  const generationBytes = 104;
+  const config = sentences
+    ? Buffer.concat([Buffer.alloc(generationBytes), Buffer.from(new Int32Array(sentences.map(sentence => sentence.length)).buffer), Buffer.from(new Int32Array(sentences.flat()).buffer)])
+    : Buffer.concat([Buffer.alloc(generationBytes), encodeCString(JSON.stringify({ lang }))]);
+  if (sentences) {
+    config.writeBigUInt64LE(BigInt(ptr(config, generationBytes + sentences.length * 4)), 56);
+    config.writeBigUInt64LE(BigInt(ptr(config, generationBytes)), 64);
+    config.writeInt32LE(sentences.length, 72);
+  } else {
+    config.writeBigUInt64LE(BigInt(ptr(config, generationBytes)), 48);
+  }
   config.writeFloatLE(silenceScale, 0);
   config.writeFloatLE(speed, 4);
   config.writeInt32LE(speakerId, 8);
   config.writeInt32LE(steps, 40);
-  config.writeBigUInt64LE(BigInt(ptr(config, 104)), 48);
   const audio = sherpa.SherpaOnnxOfflineTtsGenerateWithConfig(tts, encodeCString(text), config, null, null);
   if (!audio) return "";
   try {
@@ -106,10 +135,22 @@ function scheduleSpeechUnload(
   speechWorker.idleTimer.unref();
 }
 
-export function warmSpeech(hold = false, workers = defaultWorkers) {
+export function warmSpeech(
+  hold = false,
+  workers = defaultWorkers,
+  kokoroRoot?: string,
+) {
+  if (workers.speech && workers.speech.kokoroRoot !== kokoroRoot) {
+    hold ||= !!workers.speech.isHeld;
+    stopSpeechEngine(workers);
+  }
   if (!workers.speech) {
     const libraryPath = sherpaLibrary();
-    if (!libraryPath || !voiceInstalled()) return;
+    if (!libraryPath || (!kokoroRoot && !supertonicInstalled())) return;
+    const modelFiles = kokoroRoot
+      ? kokoroModelFiles
+      : Object.values(supertonicModelFiles);
+    const directory = kokoroRoot ?? join(voiceDirectory(), "tts");
     const child = spawnVoiceProcess(
       process.execPath,
       [
@@ -117,9 +158,8 @@ export function warmSpeech(hold = false, workers = defaultWorkers) {
         speechEngineScript,
         libraryPath,
         String(voiceWorkerThreads),
-        ...Object.values(supertonicModelFiles).map((file) =>
-          join(voiceDirectory(), "tts", file),
-        ),
+        kokoroRoot ?? "",
+        ...modelFiles.map((file) => join(directory, file)),
       ],
       {
         stdio: ["pipe", "pipe", "ignore"],
@@ -128,7 +168,7 @@ export function warmSpeech(hold = false, workers = defaultWorkers) {
       },
     );
     const speechWorker: NonNullable<AudioWorkers["speech"]> = (workers.speech =
-      { child, pendingReplies: [] });
+      { child, kokoroRoot, pendingReplies: [] });
     const finishPendingSpeechRequests = () => {
       if (workers.speech === speechWorker) workers.speech = undefined;
       clearTimeout(speechWorker.idleTimer);
@@ -172,16 +212,30 @@ interface SpeechRequest {
   sid: number;
   speed: number;
   steps: number;
+  timeoutMs?: number;
   out: string;
+}
+
+export function synthesizeKokoro(
+  directory: string,
+  request: Omit<SpeechRequest, "steps">,
+  workers: AudioWorkers,
+) {
+  const sid = kokoroSpeakerId(request.lang, request.sid);
+  if (sid === undefined || sid < 0) return;
+  warmSpeech(false, workers, directory);
+  return synthesizeWarm({ ...request, sid, steps: 0 }, workers, directory);
 }
 
 export async function synthesizeWarm(
   request: SpeechRequest,
   workers: AudioWorkers,
+  kokoroRoot?: string,
 ) {
   const speechWorker = workers.speech;
   if (
     !speechWorker ||
+    speechWorker.kokoroRoot !== kokoroRoot ||
     /[\r\n\0]/.test(request.text) ||
     /[\r\n]/.test(request.out) ||
     !Number.isInteger(request.sid) ||
@@ -198,7 +252,7 @@ export async function synthesizeWarm(
       if (workers.speech === speechWorker) workers.speech = undefined;
       speechWorker.child.kill();
     },
-    voiceNumberFromEnv("CODEBUN_TTS_TIMEOUT_MS", 15_000),
+    request.timeoutMs ?? voiceNumberFromEnv("CODEBUN_TTS_TIMEOUT_MS", 15_000),
   );
   const outputFile = await reply.promise.finally(() => clearTimeout(timer));
   return outputFile === request.out ? outputFile : undefined;

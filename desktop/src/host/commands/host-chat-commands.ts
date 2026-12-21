@@ -6,7 +6,9 @@ import type { Handlers } from "../ports/host-ports";
 import type { HostCommandsContext } from "../ports/host-command-context";
 import { ConversationResources } from "../sessions/conversation-resources";
 import { requireEngine } from "./host-command-validation";
+import { promptHistoryWorkspaces } from "../sessions/host-projects";
 import { promptCommands } from "./prompt-commands";
+import { returnDraftTo } from "./returned-draft";
 
 export function chatCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
@@ -23,10 +25,7 @@ export function chatCommands<Session extends DesktopSession>(
         core.store.setPreference(`draft:${id}`, "");
         core.store.setPreference(`attachments:${id}`, "[]");
       }
-      const restoreDraft = () => {
-        if (core === context.core)
-          context.options.emit("restoreDraft", { text: draft, attachments });
-      };
+      const restoreDraft = () => returnDraftTo(core, context, { text: draft, attachments });
       const sideQuestion = /^\/btw(?:\s+([\s\S]*))?$/.exec(draft);
       if (sideQuestion)
         return context.runCommand(async () => {
@@ -47,11 +46,12 @@ export function chatCommands<Session extends DesktopSession>(
             throw error;
           }),
         );
+      const recordedBefore = core.lastRecordedPromptId;
       context.guarded("message", () =>
         context
           .submitUserMessage(text, { draft, attachments })
           .then((accepted) => {
-            if (!accepted) restoreDraft();
+            if (!accepted && core.lastRecordedPromptId === recordedBefore) restoreDraft();
           }),
       );
     },
@@ -64,17 +64,15 @@ export function chatCommands<Session extends DesktopSession>(
         return core.store.preference(draftKey) === text &&
           (attachments === undefined || attachments === "[]");
       };
-      const restoreDraft = () => {
-        if (core === context.core)
-          context.options.emit("restoreDraft", { text, attachments: [] });
-      };
+      const restoreDraft = () => returnDraftTo(core, context, { text, attachments: [] });
       context.guarded("steer", async () => {
         const hadMatchingDraft = hasMatchingDraft();
         try {
           if (context.isWelcomeScreen) throw new Error(t("host.noFolder"));
           if (context.pendingSettings?.core === core)
             throw new Error(t("core.waitSwitch"));
-          if (!(await core.steer(text))) {
+          const recordedBefore = core.lastRecordedPromptId;
+          if (!(await core.steer(text)) && core.lastRecordedPromptId === recordedBefore) {
             restoreDraft();
             return;
           }
@@ -107,12 +105,16 @@ export function chatCommands<Session extends DesktopSession>(
         store.setPreference(`attachments:${draftConversationId}`, JSON.stringify(attachments));
       });
     },
-    ...promptCommands(() => context.core),
+    ...promptCommands(() => context.core, () => promptHistoryWorkspaces(context.core)),
     answerPermission: ({ id, answer }) => context.core.answer(id, answer),
     queueRemove: ({ id }) => !!context.core.removeQueuedMessage(id),
     queueSendNow: ({ id }) =>
       context.runCommand(() => context.core.sendNow(id)),
     queueResume: () => context.runCommand(() => context.core.resumeQueue()),
+    loadEarlierMessages: () => {
+      context.loadEarlierMessages();
+      context.schedule();
+    },
     goalAction: ({ action }) =>
       context.runCommand(() =>
         action === "pause"
@@ -148,6 +150,12 @@ export function taskCommands<Session extends DesktopSession>(
     },
     decideReviewFinding: ({ id, finding, action }) =>
       context.core.decideReviewFinding(String(id), String(finding), action),
+    agentLiveFrame: (request) =>
+      context.core.taskBrowsers?.frame(request) ?? { state: "closed" as const },
+    agentLiveControl: (request) => context.core.taskBrowsers?.control(request),
+    agentLiveInput: (request) => context.core.taskBrowsers?.input(request),
+    nativeAgentDetail: (address) => context.core.nativeAgentConversations.detail(context.core, address),
+    nativeAgentMessage: (input) => context.core.nativeAgentConversations.message(context.core, input),
     taskDetail: ({ id }) => {
       const task = context.core.tasks.find((candidate) => candidate.id === id);
       if (!task) throw new Error(t("core.taskNotFound"));
@@ -193,7 +201,7 @@ export function voiceCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
   return {
-    voiceInstall: () => context.voice.install(),
+    voiceInstall: (input) => input?.cancel ? context.voice.cancelInstall() : context.voice.install(),
     dictationStart: () => context.voice.dictationStart(),
     dictationStop: () => context.voice.dictationStop(),
     dictationCancel: () => context.voice.dictationCancel(),
@@ -219,11 +227,12 @@ export function voiceCommands<Session extends DesktopSession>(
     },
     callModels: async ({ engine, refresh }) => {
       requireEngine(engine);
-      if (refresh === true) await context.refreshModels(context.core, engine);
+      const { core } = context;
+      if (refresh === true) await context.refreshModels(core, engine, !core.cachedModels(engine).length);
       return context.voice.models(context.core, engine);
     },
     voiceSettings: (changes) => context.voice.settings(changes ?? undefined),
-    voiceSample: ({ speaker, speed }) =>
-      context.voice.sample({ speaker, speed }),
+    voiceSample: ({ speaker }) =>
+      context.voice.sample({ speaker }),
   } satisfies Partial<Handlers>;
 }

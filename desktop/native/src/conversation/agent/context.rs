@@ -44,6 +44,9 @@ pub fn split_references(text: &str) -> (&str, Vec<String>) {
     for header in [
         "Arquivos de referência (leia conforme necessário):",
         "Reference files (read as needed):",
+        "Archivos de referencia (leer según sea necesario):",
+        "Fichiers de référence (lecture au besoin) :",
+        "Referenzdateien (bei Bedarf lesen):",
         "Arquivos referenciados:",
         "Referenced files:",
     ] {
@@ -69,18 +72,18 @@ pub fn split_references(text: &str) -> (&str, Vec<String>) {
 
 pub use crate::design::format::{basename, dirname};
 
-pub fn message_draft(text: &str) -> Value {
+pub fn message_draft(text: &str, mentions: &[crate::host::store::SentMention]) -> Value {
     let (text, files) = split_references(text);
-    let files: Vec<Value> = files
-        .iter()
-        .map(|path| json!({ "id": uid(), "kind": "file", "name": basename(path), "path": path }))
-        .collect();
-    json!({ "text": text, "attachments": files })
+    let mut attachments: Vec<_> = mentions.iter().map(|mention| text_attachment(&mention.name, &mention.text)).collect();
+    attachments.extend(files.iter().map(|path| json!({ "id": uid(), "kind": "file", "name": basename(path), "path": path })));
+    json!({ "text": text, "attachments": attachments })
 }
 
 pub fn quote_draft(id: i64, text: &str, locale: &str) -> Value {
     let (name, source) = if locale == "es" {
         (format!("Cita · mensaje {id}"), format!("Fragmento del mensaje {id}:"))
+    } else if locale == "de" {
+        (format!("Zitat · Nachricht {id}"), format!("Auszug aus Nachricht {id}:"))
     } else if locale == "fr" {
         (format!("Citation · message {id}"), format!("Extrait du message {id} :"))
     } else if locale == "pt" {
@@ -154,9 +157,32 @@ fn shorten(text: &str) -> String {
     }
 }
 
-pub fn context_rows(query: &str, sources: &Value, locale: &str, repository: bool) -> Vec<ContextRow> {
-    let query = query.to_lowercase();
+fn machine_rows(query: &str, sources: &Value, locale: &str) -> Vec<ContextRow> {
+    use crate::design::fuzzy::fold;
+    let query = fold(query);
+    let category = pick(locale, "Máquina", "Machine");
+    let matches_category = fold(category).starts_with(&query);
     let mut rows = Vec::new();
+    for machine in sources["machines"].as_array().into_iter().flatten() {
+        let name = field(machine, "title");
+        if name.is_empty() || (!matches_category && !fold(name).contains(&query)) {
+            continue;
+        }
+        let detail = field(machine, "detail");
+        rows.push(ContextRow {
+            kind: "machine",
+            id: Some(field(machine, "id").to_owned()),
+            label: name.to_owned(),
+            title: format!("{category} · {detail}"),
+        });
+    }
+    rows.sort_by_key(|row| !fold(&row.label).starts_with(&query));
+    rows
+}
+
+pub fn context_rows(query: &str, sources: &Value, locale: &str, repository: bool) -> Vec<ContextRow> {
+    let mut rows = machine_rows(query, sources, locale);
+    let query = query.to_lowercase();
     for (kind, key, word) in [
         ("terminal", "terminals", "terminal"),
         ("session", "sessions", pick(locale, "conversa", "conversation")),
@@ -247,6 +273,22 @@ mod tests {
     }
 
     #[test]
+    fn machine_mentions_preserve_names_and_distinguish_destinations() {
+        let sources = json!({"machines": [
+            {"id":"ssh-1","title":"Andrômeda Sul","detail":"SSH · build"},
+            {"id":"ssh-2","title":"Andrômeda Sul","detail":"SSH · test"}
+        ]});
+        let rows = context_rows("ANDRO", &sources, "pt", false);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "Andrômeda Sul");
+        assert_eq!(rows[0].id.as_deref(), Some("ssh-1"));
+        assert_ne!(rows[0].title, rows[1].title);
+        assert_eq!(context_rows("maquina", &sources, "pt", false).len(), 2);
+        assert!(mentions("teste @Andrômeda Sul agora", &rows[0].label));
+        assert!(context_rows("outro", &sources, "pt", false).is_empty());
+    }
+
+    #[test]
     fn offers_terminals_and_conversations_and_labels_them_once() {
         let sources = json!({"terminals": [{"id": "t", "title": "loja · build"}],
             "sessions": [{"id": "s", "title": "uma conversa com um nome muito comprido"}]});
@@ -267,13 +309,28 @@ mod tests {
     }
 
     #[test]
+    fn editing_restores_context_without_pasting_it_into_the_prompt() {
+        let row: crate::host::store::Message = serde_json::from_value(json!({
+            "id": 1, "conversationId": "c", "actorId": "principal:c", "role": "user", "at": "",
+            "text": "Veja @Andromeda\n\nReferenzdateien (bei Bedarf lesen):\n- \"/tmp/photo.png\"",
+            "mentions": [{"name": "Andromeda", "text": "machine instructions", "machineKind": "ssh"}]
+        })).unwrap();
+        assert_eq!(row.mentions[0].machine_kind.as_deref(), Some("ssh"));
+        let draft = message_draft(&row.text, &row.mentions);
+        assert_eq!(draft["text"], "Veja @Andromeda");
+        assert_eq!(draft["attachments"][0]["name"], "Andromeda");
+        assert_eq!(draft["attachments"][0]["text"], "machine instructions");
+        assert_eq!(draft["attachments"][1]["path"], "/tmp/photo.png");
+    }
+
+    #[test]
     fn message_actions_make_drafts() {
         let sent = "olhe isto\n\nArquivos referenciados:\n- /p/a.ts\n- \"/p/b c.ts\"";
         assert_eq!(split_references(sent), ("olhe isto", vec!["/p/a.ts".into(), "/p/b c.ts".into()]));
         assert_eq!(split_references("Referenced files:\nnot a list").1.len(), 0);
         let now = "veja\n\nArquivos de referência (leia conforme necessário):\n- \"/tmp/a.png\"";
         assert_eq!(split_references(now), ("veja", vec!["/tmp/a.png".into()]));
-        let draft = message_draft(sent);
+        let draft = message_draft(sent, &[]);
         assert_eq!(draft["text"], "olhe isto");
         assert_eq!(draft["attachments"][1]["name"], "b c.ts");
         let quote = quote_draft(7, "a\nb", "pt");

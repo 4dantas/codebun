@@ -24,7 +24,7 @@ pub(crate) struct ProjectTarget {
 
 impl ProjectTarget {
     pub(crate) fn current(snapshot: &Value) -> Option<Self> {
-        if snapshot["welcome"] == true {
+        if snapshot["welcome"] == true || crate::host::store::is_machine_session(snapshot) {
             return None;
         }
         let path = project_path(snapshot)?;

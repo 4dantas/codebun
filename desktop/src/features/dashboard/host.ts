@@ -1,3 +1,4 @@
+import { localDayStart } from "../api/local-day";
 import type { FeatureService } from "../api/host";
 import {
   parseDays,
@@ -31,8 +32,8 @@ const service: FeatureService<Requests, Notices> = (context) => ({
       const [metrics, rtk] = await Promise.all([
         context.metrics({
           projectId: scope === "project" ? projectId : undefined,
-          since,
-          until,
+          since: localDayStart(since),
+          until: localDayStart(until),
         }),
         context.rtkSavings(),
       ]);

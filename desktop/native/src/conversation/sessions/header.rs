@@ -7,9 +7,7 @@ impl SessionsView {
         let theme = &Theme::global(cx).clone();
         let locale = &self.sidebar_snapshot.locale;
         let search_label = pick(locale, "Buscar sessões", "Search sessions");
-        let add_project_label = pick(locale, "Adicionar projeto…", "Add project…");
         let collapse_all_label = pick(locale, "Retrair tudo", "Collapse all");
-        let busy = self.is_busy();
         let search_active = self.search_open;
 
         div()
@@ -22,21 +20,12 @@ impl SessionsView {
             .pr(px(6.0))
             .border_b_1()
             .border_color(theme.line_subtle)
-            .child(self.workspace_button(theme, cx))
+            .child(self.render_space_selector(theme, cx))
             .child(
                 search_toggle_button(search_active, search_label, theme)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_search(window, cx);
                     })),
-            )
-            .child(
-                kit::disabled_icon_button(
-                    kit::IconButton::new("sessions-open-folder", "FolderPlus", add_project_label, theme),
-                    busy,
-                    cx.listener(|this, _, window, cx| {
-                        this.run_change("workspacePick", Value::Null, window, cx);
-                    }),
-                ),
             )
             .child(
                 kit::disabled_icon_button(
@@ -62,41 +51,16 @@ impl SessionsView {
         .detach();
     }
 
-    fn workspace_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (muted, fg) = crate::shell::icon_colors(false, theme);
-        let (hover, pressed) = (theme.hover, theme.active);
-        let label = pick(&self.sidebar_snapshot.locale, "Projeto e pastas (F2)", "Project and folders (F2)");
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .child(
-                div()
-                    .id(WORKSPACE_MENU_ID)
-                    .h(theme.control.sm)
-                    .min_w_0()
-                    .px(px(6.0))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .text_size(theme.text_xs.size)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted)
-                    .hover(move |style| style.bg(hover).text_color(fg))
-                    .active(move |style| style.bg(pressed))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            this.toggle_workspace_menu(window, cx);
-                        }),
-                    )
-                    .tooltip(crate::design::key_badge::tooltip(label))
-                    .child(div().truncate().child(pick(&self.sidebar_snapshot.locale, "Projetos", "Projects"))),
-            )
-            .children(crate::shell::menu_at(&self.workspace_menu, WORKSPACE_MENU_ID, Anchor::TopLeft))
+    fn render_space_selector(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let selector = div().relative().flex_1().min_w_0();
+        let selector = if self.sidebar_snapshot.project_spaces.spaces.is_empty() {
+            let label = pick(&self.sidebar_snapshot.locale, "Projeto e pastas (F2)", "Project and folders (F2)");
+            selector.child(kit::icon_button(WORKSPACE_MENU_ID, "FolderTree", label, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_workspace_menu(window, cx))))
+        } else {
+            selector.child(self.render_space_switcher(cx))
+        };
+        selector.children(crate::shell::menu_at(&self.workspace_menu, WORKSPACE_MENU_ID, Anchor::TopLeft))
     }
 
     pub(super) fn render_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

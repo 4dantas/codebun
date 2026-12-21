@@ -57,6 +57,7 @@ test("a plugin runs only after the user connects it, and delegation leaves the o
       false,
       false,
       false,
+      false,
     ]);
     expect(await core.send("hello")).toBe(true);
     expect(native.codex.sessions).toHaveLength(1);

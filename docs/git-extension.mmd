@@ -1,0 +1,25 @@
+sequenceDiagram
+    participant Screen as Native Git screen
+    participant Host as Bun host
+    participant Service as Git feature service
+    participant Git as Local Git
+    Host-->>Screen: Feature manifests and enabled flags
+    Note over Screen,Host: The Git manifest declares the view and commands
+    Screen->>Host: plugin (git, status, selected root)
+    Host->>Host: FeatureServices checks registration and enablement
+    opt First request
+        Host->>Service: Import the module and create the service
+    end
+    Host->>Service: Dispatch the status handler
+    Service->>Service: Resolve the workspace folder
+    Service->>Git: Read repository root, branch, HEAD and changes
+    Git-->>Service: Selected repository state
+    Service-->>Host: Emit branch event
+    Host-->>Screen: plugin event with branch payload
+    Service-->>Host: Return repository status
+    Host-->>Screen: Resolve the request and show changed files
+    opt User disables the feature
+        Screen->>Host: featureEnable (git, false)
+        Host->>Service: Abort and dispose of resources
+        Host-->>Screen: Updated feature flags
+    end

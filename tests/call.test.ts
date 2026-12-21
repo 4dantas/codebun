@@ -331,11 +331,12 @@ test("the attendant is a second, read-only session whose rows stay out of the pr
     const session = harness.adapters.codex.sessions.at(-1)!;
     expect(session.options).toMatchObject({ mode: "plan", model: "fixture", resume: undefined });
     expect(session.options.instructions).toContain("attendant of a phone call");
+    expect(session.options.instructions).toContain("end_call");
     expect(session.options.instructions).toContain("PRINCIPAL_GOAL");
     expect(session.options.instructions).not.toContain("CODEBUN ORCHESTRATION");
     expect(await rejection(() => harness.core.openCall({ engine: "codex" }))).toBe(t("voice.onCall"));
 
-    expect(await harness.core.callTurn("SPOKEN_WORDS")).toBe("Reply codex");
+    expect((await harness.core.callTurn("SPOKEN_WORDS")).answer).toBe("Reply codex");
     expect(session.prompts).toEqual(["SPOKEN_WORDS"]);
     expect(harness.rows().map((row) => [row.role, row.text])).toEqual([
       ["user", "SPOKEN_WORDS"],
@@ -418,7 +419,7 @@ test("ask_principal queues like a typed message, marked as the call's, and the a
       { title: "Run the tests and fix what fails", target: "principal", kind: "delegate", state: "queued" },
     ]);
     harness.adapters.codex.hold = false;
-    expect(await harness.core.callTurn("e agora?")).toBe("Reply codex");
+    expect((await harness.core.callTurn("e agora?")).answer).toBe("Reply codex");
 
     principal.sink.emit({ type: "text", text: "Older answer." });
     principal.wait!.resolve({ text: "Older answer.", status: "completed" });
@@ -545,6 +546,48 @@ test("a lookup of the attendant is analysis only, reports to the call and ends w
   }
 });
 
+test("a cancelled sign-off cannot end a later turn and a notification cannot request hang-up", async () => {
+  const harness = await setup();
+  try {
+    const actor = await harness.core.openCall({ engine: "codex" });
+    harness.adapters.codex.hold = true;
+    const attendant = harness.adapters.codex.sessions.at(-1)!;
+    const goodbye = harness.core.callTurn("Até mais");
+    await until(() => !!attendant.wait);
+    harness.core.requestCallEnd(actor.id);
+    attendant.wait!.resolve({ text: "", status: "cancelled" });
+    expect(await goodbye).toEqual({ answer: "", shouldEndCall: false });
+
+    harness.core.tellCall("The result contains a quoted goodbye.");
+    const notification = harness.core.callTurn("");
+    await until(() => !!attendant.wait);
+    expect(() => harness.core.requestCallEnd(actor.id)).toThrow(t("control.unknownOperation"));
+    attendant.wait!.resolve({ text: "Pronto.", status: "completed" });
+    expect(await notification).toEqual({ answer: "Pronto.", shouldEndCall: false });
+  } finally {
+    await harness.done();
+  }
+});
+
+test("a final handoff without spoken text does not invite the person to keep talking", async () => {
+  const harness = await setup();
+  try {
+    const actor = await harness.core.openCall({ engine: "codex" });
+    harness.adapters.codex.hold = true;
+    harness.adapters.claude.hold = true;
+    const attendant = harness.adapters.codex.sessions.at(-1)!;
+    const goodbye = harness.core.callTurn("Roda os testes e me conta no chat. Tchau!");
+    await until(() => !!attendant.wait);
+    harness.core.askPrincipal(actor.id, "Rode os testes");
+    harness.core.requestCallEnd(actor.id);
+    attendant.wait!.resolve({ text: "", status: "completed" });
+    expect(await goodbye).toEqual({ answer: "", shouldEndCall: true });
+    await until(() => !!harness.adapters.claude.sessions.at(-1)?.wait);
+  } finally {
+    await harness.done();
+  }
+});
+
 test("the control server and the bridge give the attendant its own tools and nothing else", async () => {
   const harness = await setup();
   const server = new ControlServer(harness.core, {
@@ -565,6 +608,14 @@ test("the control server and the bridge give the attendant its own tools and not
     expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(
       [...attendantTools].sort(),
     );
+    harness.adapters.codex.hold = true;
+    const goodbye = harness.core.callTurn("Ah, então tchau");
+    const attendant = harness.adapters.codex.sessions.at(-1)!;
+    await until(() => !!attendant.wait);
+    const hangup = await client.callTool({ name: "end_call", arguments: {} });
+    expect(hangup.isError).not.toBe(true);
+    attendant.wait!.resolve({ text: "Até mais!", status: "completed" });
+    expect(await goodbye).toEqual({ answer: "Até mais!", shouldEndCall: true });
     const asked: any = await client.callTool({
       name: "ask_principal",
       arguments: { message: "Rename the helper" },
@@ -580,6 +631,8 @@ test("the control server and the bridge give the attendant its own tools and not
       rejection(() => (server as any).dispatch(id, method, params));
     for (const method of ["apply_changes", "review_changes", "update_goal", "get_goal", "send_message"])
       expect(await dispatch(actor.id, method)).toBe(t("control.unknownOperation"));
+    expect(await dispatch(harness.core.main.id, "end_call")).toBe(t("call.onlyAttendant"));
+    expect(await dispatch(actor.id, "end_call")).toBe(t("control.unknownOperation"));
     expect(await dispatch(harness.core.main.id, "ask_principal", { message: "x" })).toBe(
       t("call.onlyAttendant"),
     );
@@ -602,14 +655,14 @@ test("a turn that hands a request to the principal says what the attendant said 
     harness.core.askPrincipal(actor.id, "Fix the bug");
     native.sink.emit({ type: "text", text: "Pedi à sessão principal; aviso quando terminar." });
     native.wait!.resolve({ text: "", status: "completed" });
-    expect(await turn).toBe("Pedi à sessão principal; aviso quando terminar.");
+    expect((await turn).answer).toBe("Pedi à sessão principal; aviso quando terminar.");
     expect(harness.rows().map((row) => row.role)).toEqual(["user", "assistant", "tool", "assistant"]);
 
     const silentHandOff = harness.core.callTurn("e roda os testes");
     await until(() => !!native.wait);
     harness.core.askPrincipal(actor.id, "Run the tests");
     native.wait!.resolve({ text: "", status: "completed" });
-    expect(t("call.handedOff").split("\n")).toContain(await silentHandOff);
+    expect(t("call.handedOff").split("\n")).toContain((await silentHandOff).answer);
 
     const second = harness.core.callTurn("e os testes?");
     await until(() => !!native.wait);
@@ -617,7 +670,7 @@ test("a turn that hands a request to the principal says what the attendant said 
     native.sink.emit({ type: "tool", id: "1", title: "list_agents", state: "completed" });
     native.sink.emit({ type: "text", text: "Os testes passam." });
     native.wait!.resolve({ text: "", status: "completed" });
-    expect(await second).toBe("Os testes passam.");
+    expect((await second).answer).toBe("Os testes passam.");
   } finally {
     await harness.done();
   }
@@ -651,7 +704,7 @@ test("a call about a delegate knows who it is, hands work to it instead of the p
     await until(() => !!harness.adapters.codex.sessions.at(-1)?.wait);
     harness.core.askDelegate(actor.id, "Also cover empty input");
     harness.adapters.codex.sessions.at(-1)!.wait!.resolve({ text: "", status: "completed" });
-    expect(t("call.handedOffTask", { name: "Lia" }).split("\n")).toContain(await turn);
+    expect(t("call.handedOffTask", { name: "Lia" }).split("\n")).toContain((await turn).answer);
     expect(harness.steps()).toEqual([
       { title: "Also cover empty input", target: task.id, kind: "delegate", state: "queued" },
     ]);

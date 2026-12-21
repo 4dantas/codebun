@@ -150,7 +150,7 @@ fn render_bar(
                 .h(BAR_HEIGHT)
                 .relative()
                 .w_full()
-                .rounded_full()
+                .rounded(theme.radius_pill)
                 .bg(theme.hover)
                 .when(bar.width > 0., |track| {
                     track.child(
@@ -159,7 +159,7 @@ fn render_bar(
                             .left(relative(bar.start))
                             .h_full()
                             .w(relative(bar.width))
-                            .rounded_full()
+                            .rounded(theme.radius_pill)
                             .bg(theme.accent),
                     )
                 })

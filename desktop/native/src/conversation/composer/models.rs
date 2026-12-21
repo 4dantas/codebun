@@ -259,8 +259,8 @@ impl ModelPanel {
             .relative()
             .h(track_height)
             .mx(thumb_size / 2.)
-            .child(div().absolute().top(track_top).w_full().h(EFFORT_TRACK_THICKNESS).rounded_full().bg(theme.raised))
-            .child(div().absolute().top(track_top).w(relative(fraction(index))).h(EFFORT_TRACK_THICKNESS).rounded_full().bg(theme.accent))
+            .child(div().absolute().top(track_top).w_full().h(EFFORT_TRACK_THICKNESS).rounded(theme.radius_pill).bg(theme.raised))
+            .child(div().absolute().top(track_top).w(relative(fraction(index))).h(EFFORT_TRACK_THICKNESS).rounded(theme.radius_pill).bg(theme.accent))
             .children(ticks)
             .child(thumb)
             .children(targets);
@@ -307,11 +307,11 @@ impl ModelPanel {
             .w(theme.control.sm)
             .h(switch_height)
             .p(TOGGLE_PADDING)
-            .rounded_full()
+            .rounded(theme.radius_pill)
             .border_1()
             .when(on, |switch| switch.justify_end().border_color(theme.accent).bg(theme.accent.opacity(0.2)))
             .when(!on, |switch| switch.border_color(theme.line_strong).bg(theme.raised))
-            .child(div().size(thumb_size).rounded_full().bg(if on { theme.accent } else { theme.subtle }));
+            .child(div().size(thumb_size).rounded(theme.radius_pill).bg(if on { theme.accent } else { theme.subtle }));
         div().border_t_1().border_color(theme.line_subtle).p(px(8.)).child(
             div()
                 .id("ultracode")

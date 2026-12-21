@@ -19,9 +19,11 @@ import { createRemoteHandlers } from "./pull-request-handlers";
 export {
   changedRanges,
   parseBlame,
-  parseStatus,
+  parseWorkingTreeStatus,
   splitHunks,
 } from "./status-parsing";
+
+import { createOperationHandlers } from "./operation-handlers";
 
 const requestsWithoutRepositoryFolder = [
   "repositoryStatus",
@@ -72,6 +74,7 @@ const service: FeatureService<Requests, Notices> = (context) => {
       ...createOverviewHandlers(session),
       ...createAgentHandlers(session),
       ...createChangeHandlers(session),
+      ...createOperationHandlers(session),
       ...createBranchHandlers(session),
       ...createHistoryHandlers(session),
       ...createRemoteHandlers(session),

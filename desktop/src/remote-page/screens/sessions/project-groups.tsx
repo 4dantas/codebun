@@ -1,3 +1,4 @@
+import { MACHINE_WORKSPACE_ID } from "../../../../../src/domain/workspace-scope";
 import { Disclosure, DisclosureGroup } from "@heroui/react";
 import type { ReactNode } from "react";
 import type { ProjectSummary } from "../../../contracts/protocol";
@@ -29,7 +30,7 @@ function ProjectGroup({
   activity,
   children,
 }: {
-  project: ProjectSummary;
+  project: Pick<ProjectSummary, "workspaceId" | "name" | "current" | "missing">;
   activity?: { count: number; isWaiting: boolean };
   children: ReactNode;
 }) {
@@ -138,6 +139,8 @@ export function ProjectGroups({
   const t = useT();
   const projects = useVisibleProjects();
   const currentId = projects[0]!.workspaceId;
+  const background = useSnapshot((snapshot) => snapshot.background);
+  const conversations = background.filter((session) => session.workspaceId === MACHINE_WORKSPACE_ID);
   return (
     <DisclosureGroup
       key={currentId}
@@ -146,6 +149,15 @@ export function ProjectGroups({
       defaultExpandedKeys={[currentId]}
       className="remote-projects"
     >
+      {currentId !== MACHINE_WORKSPACE_ID && conversations.length > 0 && (
+        <ProjectGroup
+          key={MACHINE_WORKSPACE_ID}
+          project={{ name: t("remote.sessions"), workspaceId: MACHINE_WORKSPACE_ID, current: false }}
+          activity={{ count: conversations.length, isWaiting: conversations.some((session) => session.waiting) }}
+        >
+          <SessionList label={t("remote.sessions")} sessions={conversations.map(rowFromBackground)} disabled={disabled} onSelect={onOpenSession} />
+        </ProjectGroup>
+      )}
       {projects.map((project) =>
         project.current ? (
           <ProjectGroup key={project.workspaceId} project={project}>

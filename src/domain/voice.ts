@@ -1,6 +1,5 @@
 export type VoiceSettings = {
   speaker: number;
-  speed: number;
   tones: boolean;
   toneLevel: number;
   sensitivity: number;

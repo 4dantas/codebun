@@ -51,6 +51,7 @@ export type LocalCommands = Pick<
 >;
 
 export interface HostCommandsContext<Session extends DesktopSession> {
+  readonly spaces: import("../sessions/project-spaces").WindowSpaces;
   readonly localCommands: LocalCommands;
   readonly handlers: Handlers;
   readonly plugins: AgentConnections;
@@ -72,7 +73,6 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   shouldResetTranscript: boolean;
   unsavedFileCount: number;
   setEditorSnapshot(snapshot: EditorSnapshot): void;
-  readonly unretainedDrafts: Set<string>;
   hasAskedForUpdates: boolean;
   readonly checkUpdates: (announce?: boolean) => Promise<void>;
   readonly appUpdate: AppUpdate | undefined;
@@ -81,6 +81,7 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly snapshot: () => Snapshot;
   readonly primeSnapshot: (snapshot: Snapshot) => void;
   readonly transcript: () => TranscriptDelta;
+  readonly loadEarlierMessages: () => void;
   readonly sessionsDelta: (reset: boolean) => SessionsDelta | undefined;
   readonly runCommand: (work: () => unknown) => void;
   readonly slash: (line: string) => Promise<void>;
@@ -113,6 +114,7 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly startPeriodicUpdateCheck: () => void;
   readonly isInstallationStateRequested: boolean;
   readonly login: (engine: EngineId) => Promise<TerminalInfo>;
+  readonly isLoggingIn: (engine: EngineId) => boolean;
   readonly project: (id?: string) => RootFolder;
   locale: Locale;
   setLocale(locale: Locale): void;
@@ -123,7 +125,7 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   readonly openWorkspace: (
     path: string,
     resume: "last" | "new" | (string & {}),
-    focus?: string,
+    target?: import("../windows/host-window").WorkspaceTarget,
   ) => Promise<void>;
   readonly currentWorkspaceSource: () => string;
   readonly deriveSession: (

@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { deferred } from "../../src/adapters/engines/rpc";
 import { Lightpanda } from "../../src/adapters/browser/lightpanda";
 import { Codegraph } from "../../src/adapters/codegraph";
-import { engines } from "../../src/domain/types";
+import { engines, type Probe } from "../../src/domain/types";
 import { agentManifests } from "../../src/adapters/engines/manifest";
 import { Store } from "../../src/adapters/storage/store";
 import { t } from "../../src/i18n/core";
@@ -34,7 +34,6 @@ async function setup(
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     statePath: join(harness.directory, "state/db"),
     workspace: harness.repo,
     native,
@@ -85,6 +84,33 @@ async function setup(
     },
   };
 }
+
+test("extension snapshots carry the account tag and probe identity together", async () => {
+  const testHost = await setup();
+  const accountStatus = {
+    engine: "claude",
+    available: true,
+    authenticated: true,
+    auth: "Claude Code · Team",
+    identity: "work@example.com",
+    plan: "Team",
+    version: "fake",
+  } satisfies Probe;
+  const probe = spyOn(testHost.native.claude, "probe").mockResolvedValue(accountStatus);
+  try {
+    await testHost.host.handlers.saveAgentAccount({ engine: "claude", tag: "Trabalho" });
+    const account = () => testHost.host.snapshot().plugins.find((plugin) => plugin.id === "claude");
+    await until(() => account()?.probe?.identity === "work@example.com");
+    expect(JSON.parse(JSON.stringify(account()))).toMatchObject({
+      provider: "claude",
+      accountTag: "Trabalho",
+      probe: { authenticated: true, identity: "work@example.com", plan: "Team" },
+    });
+  } finally {
+    probe.mockRestore();
+    await testHost.done();
+  }
+});
 
 test("extension agents reuse connect/disconnect and refuse disconnect while working", async () => {
   const testHost = await setup();
@@ -534,17 +560,17 @@ test("enabling a missing theme installs it; disabling or uninstalling an inactiv
   }
 });
 
-test("extension theme actions follow the active workspace scope", async () => {
+test("extension theme actions follow the active space scope", async () => {
   const testHost = await setup();
   try {
     const { handlers } = testHost.host;
     handlers.setTheme({ id: "one-dark", scope: "global" });
-    handlers.setTheme({ id: "tokyo-night", scope: "workspace" });
+    handlers.setTheme({ id: "tokyo-night", scope: "space" });
     await handlers.extensionInstall({ id: "theme:dracula" });
     expect(testHost.host.snapshot().themes).toEqual({
       active: "dracula",
       global: "one-dark",
-      workspace: "dracula",
+      space: "dracula",
       installed: ["dracula"],
     });
     await handlers.extensionEnable({ id: "theme:dracula", enabled: false });
@@ -555,12 +581,12 @@ test("extension theme actions follow the active workspace scope", async () => {
     });
 
     handlers.setTheme({ id: "dracula", scope: "global" });
-    handlers.setTheme({ id: "dracula", scope: "workspace" });
+    handlers.setTheme({ id: "dracula", scope: "space" });
     await handlers.extensionEnable({ id: "theme:dracula", enabled: false });
     expect(testHost.host.snapshot().themes).toEqual({
       active: "codebun",
       global: "dracula",
-      workspace: "codebun",
+      space: "codebun",
       installed: ["dracula"],
     });
     await handlers.extensionEnable({ id: "theme:dracula", enabled: true });
@@ -753,66 +779,65 @@ test("theme snapshots ignore unknown installations and fall back from invalid or
   }
 });
 
-test("setTheme supports per-workspace overrides that follow workspace switches and inherit global when cleared", async () => {
+test("setTheme supports per-space overrides shared by the space's projects that inherit global when cleared", async () => {
   const testHost = await setup();
   try {
+    const { handlers } = testHost.host;
     const otherWorkspace = join(testHost.directory, "other-workspace");
     mkdirSync(otherWorkspace, { recursive: true });
 
-    testHost.host.handlers.setTheme({ id: "one-dark", scope: "global" });
+    handlers.setTheme({ id: "one-dark", scope: "global" });
+    handlers.setTheme({ id: "tokyo-night", scope: "space" });
+    expect(testHost.host.snapshot().themes).toEqual({
+      active: "tokyo-night",
+      global: "one-dark",
+      space: "tokyo-night",
+      installed: [],
+    });
+
+    await handlers.workspaceOpen({ path: otherWorkspace });
+    expect(testHost.host.snapshot().themes?.space).toBe("tokyo-night");
+
+    const personal = await handlers.spaceSave({ name: "Pessoal", icon: "Star", color: "green" });
+    await handlers.projectMoveToSpace({ path: otherWorkspace, spaceId: personal });
     expect(testHost.host.snapshot().themes).toEqual({
       active: "one-dark",
       global: "one-dark",
       installed: [],
     });
 
-    testHost.host.handlers.setTheme({ id: "tokyo-night", scope: "workspace" });
-    expect(testHost.host.snapshot().themes).toEqual({
-      active: "tokyo-night",
-      global: "one-dark",
-      workspace: "tokyo-night",
-      installed: [],
-    });
+    handlers.setTheme({ id: "solarized-light", scope: "space" });
+    expect(testHost.host.snapshot().themes?.active).toBe("solarized-light");
 
-    await testHost.host.handlers.workspaceOpen({ path: otherWorkspace });
-    expect(testHost.host.snapshot().themes).toEqual({
-      active: "one-dark",
-      global: "one-dark",
-      installed: [],
-    });
-
-    testHost.host.handlers.setTheme({
-      id: "solarized-light",
-      scope: "workspace",
-    });
-    expect(testHost.host.snapshot().themes).toEqual({
-      active: "solarized-light",
-      global: "one-dark",
-      workspace: "solarized-light",
-      installed: [],
-    });
-
-    await testHost.host.handlers.workspaceOpen({ path: testHost.repo });
-    expect(testHost.host.snapshot().themes).toEqual({
-      active: "tokyo-night",
-      global: "one-dark",
-      workspace: "tokyo-night",
-      installed: [],
-    });
+    await handlers.workspaceOpen({ path: testHost.repo });
+    expect(testHost.host.snapshot().themes?.active).toBe("tokyo-night");
     await testHost.restart();
     expect(testHost.host.snapshot().themes).toEqual({
       active: "tokyo-night",
       global: "one-dark",
-      workspace: "tokyo-night",
+      space: "tokyo-night",
       installed: [],
     });
 
-    testHost.host.handlers.setTheme({ id: null, scope: "workspace" });
+    testHost.host.handlers.setTheme({ id: null, scope: "space" });
     expect(testHost.host.snapshot().themes).toEqual({
       active: "one-dark",
       global: "one-dark",
       installed: [],
     });
+  } finally {
+    await testHost.done();
+  }
+});
+
+test("a project theme saved before spaces stays active until its space gets a theme", async () => {
+  const testHost = await setup();
+  try {
+    const { handlers, core } = testHost.host;
+    core.store.setPreference(`theme:workspace:${core.conversation.workspace.id}`, "tokyo-night");
+    expect(testHost.host.snapshot().themes?.space).toBe("tokyo-night");
+    handlers.setTheme({ id: null, scope: "space" });
+    expect(testHost.host.snapshot().themes?.space).toBeUndefined();
   } finally {
     await testHost.done();
   }

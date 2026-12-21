@@ -97,7 +97,7 @@ test("schema v1 migrates without rewriting history and preserves authors/names a
     legacyDatabase.close();
 
     store = new Store(path);
-    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     expect(store.messages("c").map((message) => [message.id, message.text, message.sender, message.recordedAt])).toEqual([
       [7, "Existing user text", undefined, at], [8, "Mensagem de old-id: legacy text", undefined, at],
     ]);
@@ -329,7 +329,7 @@ test("a version 2 database opens without folders, and deleting a folder never de
     legacyDatabase.query("INSERT INTO conversations VALUES(?,?,?)").run("c1", "w", JSON.stringify({ id: "c1", workspace: { id: "w" }, title: "Old" }));
     legacyDatabase.close();
     store = new Store(path);
-    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     const queryPlan = store.db.query(`EXPLAIN QUERY PLAN SELECT task_json FROM tasks
       WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure')`).all();
     expect(JSON.stringify(queryPlan)).toContain("tasks_verified");
@@ -555,7 +555,7 @@ test("a version 3 database preserves indefinite snoozes when it adds wake deadli
   legacy.close();
   const store = new Store(path);
   try {
-    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     expect(store.db.query("SELECT * FROM session_snooze").get()).toEqual({
       conversation_id: "session", created_at: createdAt, wake_at: null,
     });

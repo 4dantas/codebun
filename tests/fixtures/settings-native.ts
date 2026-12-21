@@ -357,6 +357,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
     continue;
   }
+  if (message.id === "native-question" && !message.method) {
+    reply(pendingPrompt, { stopReason: message.result?.action === "accept" ? "end_turn" : "cancelled" });
+    continue;
+  }
   if (message.id === "native-permission" && !message.method) {
     if (engine === "codex")
       send({
@@ -582,7 +586,34 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       reply(id, { configOptions: config() });
     } else if (method === "session/prompt") {
-      if (scenario === "permission") {
+      if (scenario === "questions") {
+        if (pendingPrompt !== undefined) {
+          reply(id, { stopReason: "cancelled" });
+          continue;
+        }
+        pendingPrompt = id;
+        send({
+          jsonrpc: "2.0",
+          id: "native-question",
+          method: "elicitation/create",
+          params: {
+            sessionId: "fixture-acp",
+            mode: "form",
+            message: "Preferences",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q1: { type: "string", title: "Color?", oneOf: [{ const: "1", title: "Blue" }, { const: "2", title: "Green" }] },
+                q1_other: { type: "string", title: "Other color" },
+                q2: { type: "array", title: "Places?", items: { anyOf: [{ const: "1", title: "Paris, France" }, { const: "2", title: "Rome" }] } },
+                q2_other: { type: "string", title: "Other places" },
+                q3: { type: "string", title: "Time?", oneOf: [{ const: "1", title: "Morning" }] },
+                q3_other: { type: "string", title: "Other time" },
+              },
+            },
+          },
+        });
+      } else if (scenario === "permission") {
         pendingPrompt = id;
         send({
           jsonrpc: "2.0",

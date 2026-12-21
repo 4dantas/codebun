@@ -1,8 +1,10 @@
+import type { ReactNode } from "react";
 import { Alert, Tabs } from "@heroui/react";
+import type { useWorkspaceLayout } from "./workspace-layout";
 import { useSnapshot } from "../host/store";
 import { useRemoteConnection } from "../host/remote-bridge";
 import { useT } from "../i18n";
-import { CountBadge, IconButton, Spinner, StatusDot, Tile } from "../design";
+import { CountBadge, IconButton, Logo, Spinner, StatusDot, Tile } from "../design";
 import {
   ArrowLeft,
   FolderOpen,
@@ -10,6 +12,9 @@ import {
   History,
   MessageSquareText,
   SquarePen,
+  Search,
+  PanelLeft,
+  X,
   Orchestrator as OrchestratorIcon,
 } from "../design/icons";
 
@@ -23,40 +28,66 @@ export const views = {
 
 type Connection = ReturnType<typeof useRemoteConnection>;
 
+type ViewCounts = Partial<Record<View, number>>;
+type WorkspaceLayout = ReturnType<typeof useWorkspaceLayout>;
+
+function PanelControls({ layout, counts }: { layout: WorkspaceLayout; counts: ViewCounts }) {
+  const t = useT();
+  return (["orchestrator", "usage"] as const).map((panel) => {
+    const Icon = views[panel];
+    const label = t(panel === "usage" ? "remote.usage" : "remote.orchestrator");
+    return (
+      <IconButton key={panel} label={counts[panel] ? `${label}: ${counts[panel]}` : label}
+        active={layout.sidePanel === panel} tooltipSide="bottom" onClick={() => layout.togglePanel(panel)}>
+        <CountBadge count={counts[panel]}><Icon /></CountBadge>
+      </IconButton>
+    );
+  });
+}
+
+function HeaderStart({ layout, waiting }: { layout: WorkspaceLayout; waiting?: number }) {
+  const t = useT();
+  if (layout.isDesktop) return (
+    <div className="remote-sidebar-heading" data-expanded={layout.showSessions || undefined}>
+      <Logo size={16} />
+      {layout.showSessions && <span className="flex-1">{t("remote.sessions")}</span>}
+      <IconButton label={t("remote.sessions")} tooltipSide="bottom" active={layout.showSessions}
+        aria-keyshortcuts="Control+B Meta+B" onClick={layout.toggleSessions}>
+        <CountBadge count={waiting} tone="warning"><PanelLeft /></CountBadge>
+      </IconButton>
+    </div>
+  );
+  if (layout.view === "agent") return (
+    <IconButton label={t("remote.back")} tooltipSide="bottom" onClick={() => layout.setView("sessions")}>
+      <ArrowLeft />
+    </IconButton>
+  );
+  return <Tile><FolderOpen className="size-5 text-accent" /></Tile>;
+}
+
 export function TopBar({
-  connection,
-  disabled,
-  isChat,
-  sessionsFailed,
-  onBack,
-  onNewSession,
+  connection, disabled, layout, counts, sessionsFailed, onNewSession, onSearch, isSearching,
 }: {
   connection: Connection;
   disabled: boolean;
-  isChat: boolean;
+  layout: WorkspaceLayout;
+  counts: ViewCounts;
   sessionsFailed: boolean;
-  onBack: () => void;
   onNewSession: () => void;
+  onSearch: () => void;
+  isSearching: boolean;
 }) {
+  const isChat = layout.view === "agent";
   const t = useT();
   const snapshot = useSnapshot();
   const online = connection === "online";
   const failed = snapshot.sessionState === "failed";
+  const { workspace } = snapshot.conversation;
+  const activeFolder = workspace.folders.length > 1 && workspace.folders.find((folder) => folder.id === workspace.activeRootId);
+  const location = [workspace.name, activeFolder && activeFolder.name].filter(Boolean).join(" / ");
   return (
     <header className="remote-top">
-      {isChat ? (
-        <IconButton
-          label={t("remote.back")}
-          tooltipSide="bottom"
-          onClick={onBack}
-        >
-          <ArrowLeft />
-        </IconButton>
-      ) : (
-        <Tile>
-          <FolderOpen className="size-5 text-accent" />
-        </Tile>
-      )}
+      <HeaderStart layout={layout} waiting={counts.sessions} />
       <div className="min-w-0 flex-1">
         <h1 className="truncate">
           {isChat
@@ -84,6 +115,7 @@ export function TopBar({
               : online
               ? [
                   failed && t("remote.failed"),
+                  isChat && location,
                   snapshot.principal.busy ? t("remote.activity.running") : snapshot.notice,
                 ].filter(Boolean).join(" · ")
               : t(
@@ -91,11 +123,17 @@ export function TopBar({
                     ? "remote.connecting"
                     : "remote.statusOffline",
                 )}
-            {isChat && ` · ${snapshot.conversation.workspace.name}`}
           </span>
         </p>
       </div>
       {isChat && (
+        <IconButton label={t("remote.findMessage")} tooltipSide="bottom" active={isSearching}
+          aria-keyshortcuts="Control+F Meta+F" onClick={onSearch}>
+          <Search />
+        </IconButton>
+      )}
+      {layout.isDesktop && <PanelControls layout={layout} counts={counts} />}
+      {isChat && !layout.showSessions && (
         <IconButton
           label={t("remote.new")}
           disabled={disabled}
@@ -106,6 +144,23 @@ export function TopBar({
         </IconButton>
       )}
     </header>
+  );
+}
+
+export function SidePane({ title, children, onClose }: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  const t = useT();
+  return (
+    <aside className="remote-side" aria-label={title}>
+      <header className="remote-side-heading">
+        <h2>{title}</h2>
+        <IconButton size="sm" label={t("remote.close")} onClick={onClose}><X /></IconButton>
+      </header>
+      {children}
+    </aside>
   );
 }
 

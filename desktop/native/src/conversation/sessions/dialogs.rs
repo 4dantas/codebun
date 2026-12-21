@@ -22,19 +22,27 @@ pub fn confirm_delete(
     confirm_destructive(confirmation, window, cx, delete);
 }
 
+pub(super) fn project_removal_text(project: &ProjectSummary, locale: &str) -> String {
+    let mut text = pick(
+        locale,
+        "Ao remover “{name}”, você apaga de vez as sessões, os checkpoints e as alterações de agentes ainda não aplicadas. Os arquivos da pasta do projeto são preservados.",
+        "Removing “{name}” permanently deletes its sessions, checkpoints and unapplied agent changes. Files in the project folder are preserved.",
+    ).replace("{name}", &project.name);
+    if !project.archived {
+        text.push(' ');
+        text.push_str(pick(locale, "Para só ocultar o projeto, escolha Arquivar projeto.", "To hide it instead, choose Archive project."));
+    }
+    text
+}
+
 pub(super) fn confirm_remove_project(
-    name: &str,
+    project: &ProjectSummary,
     locale: &str,
     window: &mut Window,
     cx: &mut App,
     remove: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let text = pick(
-        locale,
-        "“{name}” sai da barra lateral e todas as sessões dele serão apagadas de vez. Os arquivos no disco não mudam. Para só esconder, use Arquivar.",
-        "“{name}” leaves the sidebar and all of its sessions will be deleted for good. Files on disk do not change. To just hide it, use Archive.",
-    )
-    .replace("{name}", name);
+    let text = project_removal_text(project, locale);
     let confirmation = DestructiveConfirmation {
         heading: pick(locale, "Remover projeto?", "Remove project?"),
         text,
@@ -90,4 +98,20 @@ fn confirm_destructive(
             });
         alert.width(px(400.)).title(confirmation.heading).description(confirmation.text.clone()).button_props(buttons)
     });
+}
+
+pub(super) fn confirm_space_removal(
+    text: String,
+    locale: &str,
+    window: &mut Window,
+    cx: &mut App,
+    remove: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let confirmation = DestructiveConfirmation {
+        heading: pick(locale, "Excluir espaço?", "Delete space?"),
+        text,
+        confirm_label: pick(locale, "Excluir", "Delete"),
+        cancel_label: pick(locale, "Cancelar", "Cancel"),
+    };
+    confirm_destructive(confirmation, window, cx, remove);
 }

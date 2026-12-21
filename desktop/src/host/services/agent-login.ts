@@ -1,10 +1,11 @@
+import { readAgentAccounts } from "../../../../src/application/agent-accounts";
 import { statSync } from "node:fs";
 import {
   loginCommand,
   nativeAuthStatus,
   runNativeLogin,
 } from "../../../../src/adapters/auth/native";
-import { errorMessage, type EngineId } from "../../../../src/domain/types";
+import { errorMessage, isAccountEngine, type EngineId } from "../../../../src/domain/types";
 import { t } from "../../../../src/i18n/core";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
 import { agentManifest } from "../../../../src/adapters/engines/manifest";
@@ -25,30 +26,38 @@ interface AgentLoginContext {
 }
 
 export class AgentLogin {
-  private isAuthenticating = false;
+  private static readonly openLogins = new Set<AgentLogin>();
+  private authenticatingEngine?: EngineId;
 
   constructor(private readonly context: AgentLoginContext) {}
 
+  isLoggingIn(engine: EngineId) {
+    return [...AgentLogin.openLogins].some((login) => login.authenticatingEngine === engine);
+  }
+
   async open(engine: EngineId) {
     requireEngine(engine);
-    if (this.isAuthenticating) throw new Error(t("host.loginBusy"));
+    if (!this.context.plugins.ids().includes(engine)) throw new Error(t("cmd.chooseEngine"));
+    if (this.authenticatingEngine) throw new Error(t("host.loginBusy"));
     const nativeLogin = (this.context.options.loginCommand ?? loginCommand)(
       engine,
     );
     if (!Bun.which(nativeLogin.command))
       throw new Error(t("auth.notInstalled", { name: agentManifest(engine).name }));
     const core = this.context.core;
+    const tag = readAgentAccounts(core.store).find(account => account.id === engine)?.tag;
     const directory = this.context.activeRootPath();
     if (!isLoginDirectoryAvailable(directory))
       throw new Error(t("workspace.activeUnavailable"));
     const { terminal, exited } = this.context.terminals.open({
       command: [nativeLogin.command, ...nativeLogin.args],
       cwd: directory,
-      title: `Login · ${agentManifest(engine).name}`,
+      title: `Login · ${agentManifest(engine).name}${tag ? ` · ${tag}` : ""}`,
       kind: "login",
       engine,
     });
-    this.isAuthenticating = true;
+    this.authenticatingEngine = engine;
+    AgentLogin.openLogins.add(this);
     this.context.guarded("login terminal exit", () =>
       exited.then(() => {
         this.context.clearProbe(engine);
@@ -70,8 +79,9 @@ export class AgentLogin {
       await this.waitForOrStopMainTurn(core, engine);
       await runNativeLogin(engine, { execute: () => exited });
       const status = await nativeAuthStatus(engine, command);
-      if (status.authenticated === false)
+      if (status.authenticated === false || (isAccountEngine(engine) && !status.authenticated))
         throw new Error(t("host.loginUnconfirmed"));
+      if (isAccountEngine(engine)) this.context.plugins.setConnected(engine, true);
       if (core !== this.context.core) return;
       await this.reconnectAfterLogin(core, engine);
       core.notice = t("host.loginDone", { name: agentManifest(engine).name });
@@ -80,7 +90,8 @@ export class AgentLogin {
     } catch (error) {
       this.context.toast("error", errorMessage(error));
     } finally {
-      this.isAuthenticating = false;
+      this.authenticatingEngine = undefined;
+      AgentLogin.openLogins.delete(this);
       this.context.guarded("refresh plugins", () =>
         this.context.refreshAgentConnections(),
       );

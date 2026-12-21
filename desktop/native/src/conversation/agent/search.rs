@@ -239,6 +239,7 @@ mod tests {
             role: role.into(),
             text: text.into(),
             engine: None,
+            mentions: Vec::new(),
             sender: None,
             recorded_at: String::new(),
         })

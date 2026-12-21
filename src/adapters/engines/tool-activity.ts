@@ -14,6 +14,14 @@ export interface ToolActivity {
   server?: string;
 }
 
+const questionToolName = /^(askuserquestion|ask_?question|request_?user_?input|question)$/i;
+
+const questionActivity = (input: any): ToolActivity => ({
+  kind: "other",
+  title: t("tool.question"),
+  target: firstLine(input?.questions?.[0]?.question ?? input?.question) || undefined,
+});
+
 const curatedMcpNames = CURATED_MCPS.map((server) => server.name);
 
 const firstLine = (value: unknown) =>
@@ -56,6 +64,7 @@ const delegateActivity = (prompt: unknown): ToolActivity => ({
 export function describeClaudeTool(name: string, input: any): ToolActivity {
   const mcpTool = parseMcpToolName(name, curatedMcpNames);
   if (mcpTool) return describeMcpTool(mcpTool, input);
+  if (questionToolName.test(name)) return questionActivity(input);
   const path = input?.file_path || input?.notebook_path || input?.path;
   switch (name) {
     case "Read":
@@ -154,7 +163,9 @@ export function describeCodexItem(item: any): ToolActivity | undefined {
     case "collabAgentToolCall":
       return delegateActivity(item.prompt);
     case "dynamicToolCall":
-      return { kind: "other", title: item.tool || t("tool.generic") };
+      return questionToolName.test(String(item.tool))
+        ? questionActivity(item.arguments)
+        : { kind: "other", title: item.tool || t("tool.generic") };
     case "contextCompaction":
       return { kind: "other", title: t("tool.compacted") };
     default:
@@ -194,6 +205,9 @@ export function describeAcpTool(
       ...(nativeLocation.path ? { target: nativeLocation.path, targetIsAgent: undefined } : {}),
     };
   }
+  if (questionToolName.test(String(update?.title ?? ""))) return questionActivity(update?.rawInput);
+  if (kind === "run" && update?.rawInput?.command)
+    return { kind, title: t("tool.command"), target: shellCommand(update.rawInput.command) };
   if (kind !== "other" && path)
     return {
       kind,

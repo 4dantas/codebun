@@ -1,17 +1,14 @@
-import { unlink } from "node:fs/promises";
-import { join } from "node:path";
 import type { Handlers } from "../api/host";
 import type { Change, Requests } from "./shared";
 import type { GitSession } from "./session";
+import { readOperation } from "./repository-state";
+import { discardFile, prepareDiscard } from "./discard-file";
+import { hasConflictMarkers } from "./conflict-markers";
 
-export function createChangeHandlers({
-  guards,
-  commands,
-  queries,
-  runMutation,
-}: GitSession) {
+export function createChangeHandlers(session: GitSession) {
+  const { guards, commands, queries, runMutation } = session;
   const { fail, requireConfirmation, requireBoolean } = guards;
-  const { root, git } = commands;
+  const { git } = commands;
   const { head, changes, requireSelectedChange, diff, requireDiff } = queries;
 
   const pathsOf = (change: Change) => [
@@ -25,29 +22,29 @@ export function createChangeHandlers({
     else await git(["rm", "--cached", "--", change.path]);
   };
 
-  const discard = async (
-    change: Change,
-    path: string,
-    expectedPatch?: string,
-  ) => {
-    if (change.conflict) fail("discardConflict");
-    if ((await diff(path, false)).patch !== expectedPatch) fail("refreshDiff");
-    if (change.index === "?") await unlink(join(await root(), change.path));
-    else await git(["restore", "--worktree", "--", change.path]);
-  };
-
   return {
-    diff: async ({ path, staged }) => requireDiff(path, staged),
-    change: ({ path, action, expected, confirmed }) =>
+    diff: ({ path, staged }) => requireDiff(path, staged),
+    prepareStage: async ({ path }) => hasConflictMarkers(commands, await requireSelectedChange(path)),
+    prepareDiscard: async ({ path }) => {
+      const { expected, isUntracked } = await prepareDiscard(session, await requireSelectedChange(path));
+      return { expected, isUntracked };
+    },
+    change: ({ path, action, expected, confirmed, permanent }) =>
       runMutation(action, async () => {
         const change = await requireSelectedChange(path);
-        if (action === "stage")
+        if (action === "stage") {
+          if (change.kind === "nestedRepository" ||
+              (change.kind === "submodule" && !change.hasSubmoduleCommitChange && !change.conflict))
+            return fail("unsupportedRepositoryChange");
+          if (await hasConflictMarkers(commands, change)) requireConfirmation(confirmed);
           await git(["add", "-A", "--", ...pathsOf(change)]);
-        else if (action === "unstage") await unstage(change);
-        else if (action === "discard") {
+        } else if (action === "unstage") {
+          if (change.kind === "nestedRepository") return fail("unsupportedRepositoryChange");
+          await unstage(change);
+        } else if (action === "discard") {
           requireConfirmation(confirmed);
-          await discard(change, path, expected);
-        } else fail("invalidAction");
+          return discardFile(session, change, expected, permanent);
+        } else return fail("invalidAction");
       }),
     hunk: ({ path, staged, index, expected }) =>
       runMutation(staged ? "unstage" : "stage", async () => {
@@ -67,16 +64,19 @@ export function createChangeHandlers({
         await git([...args, "--check", "-"], undefined, options);
         await git([...args, "-"], undefined, options);
       }),
-    commit: ({ message, amend, confirmed }) =>
+    commit: ({ message, amend, amendedHead, confirmed }) =>
       runMutation("commit", async () => {
         requireBoolean(amend);
         if (amend) requireConfirmation(confirmed);
+        if (amend && amendedHead !== (await head())) fail("amendedHeadChanged");
         if (
           typeof message !== "string" ||
           !message.trim() ||
           message.includes("\0")
         )
           fail("commitMessage");
+        const operation = await readOperation(commands);
+        if (operation && (operation !== "merge" || amend)) fail("continueOperation");
         if ((await changes()).some((change) => change.conflict))
           fail("commitConflict");
         await git(["commit", ...(amend ? ["--amend"] : []), "-m", message]);

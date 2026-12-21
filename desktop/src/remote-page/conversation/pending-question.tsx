@@ -119,6 +119,35 @@ function QuestionField({
   );
 }
 
+export function PermissionDetails({ operation }: Pick<Permission, "operation">) {
+  const t = useT();
+  if (!operation) return null;
+  const labels = {
+    command: t("remote.work.command"),
+    file: t("remote.work.file"),
+    directory: t("remote.work.directory"),
+    scope: t("remote.work.scope"),
+  };
+  const fields = (Object.keys(labels) as Array<keyof typeof labels>).filter((field) => operation[field]);
+  if (!fields.length) return null;
+  return (
+    <details className="remote-operation" open>
+      <summary>
+        <span className="when-open">{t("remote.activity.detailHide")}</span>
+        <span className="when-closed">{t("remote.activity.detailShow")}</span>
+      </summary>
+      <dl className="remote-reveal">
+        {fields.map((field) => (
+          <div key={field}>
+            <dt className="text-sm text-muted">{labels[field]}</dt>
+            <dd className="remote-pre font-mono">{operation[field]}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
 export function PendingQuestion({
   permission,
   disabled,
@@ -163,6 +192,7 @@ export function PendingQuestion({
           </Card.Description>
         )}
       </Card.Header>
+      <PermissionDetails operation={permission.operation} />
       {questions.length > 0 && (
         <Card.Content className="gap-4">
           {questions.map((question, index) => (
@@ -189,15 +219,13 @@ export function PendingQuestion({
         >
           {t(questions.length ? "remote.answer" : "remote.allow")}
         </Button>
-        {!questions.length && (
-          <Button
-            className="flex-1"
-            disabled={disabled || busy}
-            onClick={() => void deny()}
-          >
-            {t("remote.deny")}
-          </Button>
-        )}
+        <Button
+          className="flex-1"
+          disabled={disabled || busy}
+          onClick={() => void deny()}
+        >
+          {t("remote.deny")}
+        </Button>
       </Card.Footer>
     </Card>
   );

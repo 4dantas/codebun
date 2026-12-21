@@ -15,17 +15,21 @@ interface ReplyOutput {
   speak(text: string, options: SpeechOptions): Speech;
   caption(caption: Events["callSpeech"]): void;
   speaking(): void;
-  waiting(): void;
-  finished(error?: unknown): void;
+  waiting(afterAcknowledgment?: boolean): void;
+  finished(shouldEndCall: boolean, error?: unknown): void;
 }
 
 export class CallReply {
+  private acknowledgmentTimer?: ReturnType<typeof setTimeout>;
+  private acknowledgment?: { text: string; clip: Speech; release(): void };
+  private acknowledgmentPlayback?: CallSpeechPlayback;
   private playback?: CallSpeechPlayback;
   private rowId?: number | null;
   private script = "";
   private preparedLength = 0;
   private clips: Speech[] = [];
   private isFinal = false;
+  private shouldEndCall = false;
   private isStopped = false;
   private playbackError?: unknown;
   private stopObserving?: () => void;
@@ -35,6 +39,57 @@ export class CallReply {
     private readonly characterLimit: number,
     private readonly sentenceLimit?: number,
   ) {}
+
+  get preparedAcknowledgment() {
+    return this.acknowledgment?.text;
+  }
+
+  prepareAcknowledgment(text: string, onSpoken: () => void) {
+    const gate = Promise.withResolvers<void>();
+    try {
+      const clip = this.output.speak(text, {
+        useCallIntonation: true,
+        playAfter: gate.promise,
+        onPiece: (piece) => {
+          if (this.acknowledgment?.clip !== clip) return;
+          if (!this.acknowledgmentPlayback) {
+            onSpoken();
+            this.output.speaking();
+            this.acknowledgmentPlayback = new CallSpeechPlayback(null, text, this.output.caption);
+          }
+          return this.acknowledgmentPlayback.startPiece(piece);
+        },
+      });
+      this.acknowledgment = { text, clip, release: gate.resolve };
+      const finish = () => {
+        if (this.acknowledgment?.clip !== clip) return;
+        const wasPlaying = !!this.acknowledgmentPlayback;
+        this.clearAcknowledgment();
+        if (wasPlaying && !this.clips.length) this.output.waiting(true);
+      };
+      void clip.done.then(finish, finish);
+    } catch {
+      this.clearAcknowledgment();
+    }
+  }
+
+  scheduleAcknowledgment(text: string, delayMs: number, onSpoken: () => void) {
+    if (this.preparedAcknowledgment !== text) this.clearAcknowledgment();
+    this.acknowledgmentTimer = setTimeout(() => {
+      if (this.isStopped || this.isFinal || this.script) return;
+      if (!this.acknowledgment) this.prepareAcknowledgment(text, onSpoken);
+      this.acknowledgment?.release();
+    }, delayMs);
+  }
+
+  clearAcknowledgment() {
+    clearTimeout(this.acknowledgmentTimer);
+    this.acknowledgment?.clip.stop();
+    this.acknowledgment?.release();
+    this.acknowledgment = undefined;
+    this.acknowledgmentPlayback?.stop();
+    this.acknowledgmentPlayback = undefined;
+  }
 
   observe(core: Coordinator) {
     const attendant = core.attendant;
@@ -62,10 +117,11 @@ export class CallReply {
     };
   }
 
-  finish(text: string, rowId: number | null) {
+  finish(text: string, rowId: number | null, shouldEndCall = false) {
     if (this.isStopped) return;
     this.stopObserving?.();
     this.isFinal = true;
+    this.shouldEndCall = shouldEndCall;
     if (this.playbackError) return this.complete(this.playbackError);
     if (!text) return this.complete();
     this.extend(text, rowId);
@@ -74,6 +130,7 @@ export class CallReply {
 
   stop() {
     this.isStopped = true;
+    this.clearAcknowledgment();
     this.stopObserving?.();
     this.clearPlayback();
   }
@@ -89,11 +146,14 @@ export class CallReply {
   private extend(text: string, rowId: number | null) {
     const script = speakable(text, this.characterLimit, this.sentenceLimit);
     if (!script || this.isStopped) return;
+    if (!this.acknowledgmentPlayback) this.clearAcknowledgment();
     if (this.rowId !== rowId) this.clearPlayback();
     if (!script.startsWith(this.script) || script === this.script) return;
     this.rowId = rowId;
     this.script = script;
-    this.playback ??= new CallSpeechPlayback(rowId, script, this.output.caption);
+    this.playback ??= new CallSpeechPlayback(rowId, script, (caption) => {
+      if (!this.acknowledgmentPlayback) this.output.caption(caption);
+    });
     this.playback.updateScript(script);
     this.prepareNextClip();
   }
@@ -104,11 +164,11 @@ export class CallReply {
     if (!text) return;
     this.preparedLength = this.script.length;
     const playback = this.playback;
-    if (!this.clips.length) this.output.speaking();
+    if (!this.clips.length && !this.acknowledgmentPlayback) this.output.speaking();
     try {
       const clip = this.output.speak(text, {
         useCallIntonation: true,
-        playAfter: this.clips.at(-1)?.done,
+        playAfter: this.clips.at(-1)?.done ?? this.acknowledgment?.clip.done.catch(() => {}),
         onPiece: (piece) => {
           if (this.playback === playback) return playback.startPiece(piece);
         },
@@ -143,6 +203,6 @@ export class CallReply {
       return this.output.waiting();
     }
     this.stop();
-    this.output.finished(error);
+    this.output.finished(this.shouldEndCall, error);
   }
 }

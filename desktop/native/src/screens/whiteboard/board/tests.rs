@@ -195,3 +195,85 @@ fn reduced_motion_applies_the_whole_drawing_immediately() {
         cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
     });
 }
+
+#[test]
+fn shift_constrains_shapes_and_lines_without_changing_pen_strokes() {
+    use super::gestures::constrain_drawing;
+
+    let start = (50., 20.);
+    for tool in [Tool::Rectangle, Tool::Ellipse, Tool::Diamond] {
+        assert_eq!(constrain_drawing(tool, start, (20., 30.)), (20., 50.));
+        assert_eq!(constrain_drawing(tool, start, (51., -10.)), (80., -10.));
+    }
+    let (end_x, end_y) = constrain_drawing(Tool::Arrow, start, (75., 42.));
+    assert!(((end_x - start.0) - (end_y - start.1)).abs() < 1e-6);
+    assert_eq!(constrain_drawing(Tool::Line, start, (90., 23.)).1, start.1);
+    assert_eq!(constrain_drawing(Tool::Pen, start, (90., 23.)), (90., 23.));
+}
+
+#[test]
+fn repeating_shapes_and_switching_tools_keep_previous_drawings_intact() {
+    platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        gpui_kit::init(cx);
+        let board = cx.new(|cx| Board::new(Scene::empty(), None, "pt".into(), cx));
+        board.update(cx, |board, cx| {
+            board.choose_tool(Tool::Rectangle, cx);
+            board.toggle_repeated_drawing(cx);
+            for should_repeat in [true, false] {
+                board.remember();
+                let index = board.scene.add("rectangle", 0., 0., "#000");
+                board.scene.stretch_to_pointer(index, 60., 80.);
+                board.selection = vec![index];
+                board.drag = Some(Drag::Create(index));
+                board.up(cx);
+                assert_eq!(board.selection.is_empty(), should_repeat);
+                assert_eq!(board.tool, if should_repeat { Tool::Rectangle } else { Tool::Select });
+                if should_repeat {
+                    board.toggle_repeated_drawing(cx);
+                }
+            }
+            board.choose_tool(Tool::Pen, cx);
+            board.set_style("strokeColor", json!("#1971c2"), cx);
+            assert_eq!(board.scene.elements[1]["strokeColor"], "#000");
+            assert_eq!(board.style["strokeColor"], "#1971c2");
+            assert_eq!(board.history.len(), 2);
+        });
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn opacity_drag_is_one_history_entry_and_updates_bound_text() {
+    platform::headless().with_assets(gpui_kit::assets::Assets).run(|cx| {
+        gpui_kit::init(cx);
+        let board = cx.new(|cx| Board::new(Scene::empty(), None, "pt".into(), cx));
+        board.update(cx, |board, cx| {
+            let shape = board.scene.add("rectangle", 0., 0., "#000");
+            board.scene.stretch_to_pointer(shape, 120., 80.);
+            let label = board.scene.add_bound_text(shape, "Teste", &board.style);
+            board.selection = vec![shape];
+            board.adjust_opacity(65., cx);
+            board.adjust_opacity(39., cx);
+            assert_eq!(board.history.len(), 1);
+            assert_eq!(board.scene.elements[label]["opacity"], 39);
+            board.undo(cx);
+            assert_eq!(board.scene.elements[shape]["opacity"], 100);
+            assert_eq!(board.scene.elements[label]["opacity"], 100);
+            board.redo(cx);
+            assert_eq!(board.scene.elements[shape]["opacity"], 39);
+        });
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn pen_taps_create_selectable_dots_and_short_strokes_keep_their_points() {
+    let mut scene = Scene::empty();
+    let dot = scene.add("freedraw", 20., 30., "#000");
+    assert!(scene.finish_drawing(dot));
+    assert_eq!(scene.hit(20., 30., 1.), Some(dot));
+    let stroke = scene.add("freedraw", 0., 0., "#000");
+    scene.stretch_to_pointer(stroke, 0.5, 1.);
+    assert!(scene.finish_drawing(stroke));
+    assert_eq!(scene.elements[stroke]["points"], json!([[0, 0], [0.5, 1.]]));
+}

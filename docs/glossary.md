@@ -1,4 +1,6 @@
-# Glossary (pt / en)
+# Interface glossary
+
+This localization reference pairs English terms with the matching Portuguese interface labels. The examples in both languages are intentional.
 
 One term per concept across the desktop interface, features and shared core messages. Follow Apple-style interface writing:
 
@@ -10,7 +12,7 @@ One term per concept across the desktop interface, features and shared core mess
 
 ## Core concepts
 
-| Concept | Português (`pt`) | English (`en`) | Avoid |
+| Concept | Portuguese (`pt`) | English (`en`) | Avoid |
 |---|---|---|---|
 | Native CLI integration | **Agente** | **Agent** | motor, engine, adaptador, provedor |
 | Lead agent of the session | **Principal** (or **Agente principal**) | **Principal** (or **Principal agent**) | ator principal, main agent, coordenador |
@@ -38,9 +40,27 @@ One term per concept across the desktop interface, features and shared core mess
 | Independent check of a diff | **Revisão** (`Revisar`) | **Review** (`Review`) | auditoria, code review (in pt) |
 | One problem a review reports | **Achado** | **Finding** | issue, apontamento, comentário |
 
+## Execution and remote machines
+
+| Concept | Portuguese (`pt`) | English (`en`) | Avoid |
+|---|---|---|---|
+| Mode that shares work with remote machines | **Híbrido** | **Hybrid** | misto, padrão |
+| Mode that runs everything on remote machines | **Dedicado** | **Dedicated** | remoto, exclusivo, isolado |
+| The computer running the app | **Este computador** | **This computer** | local, host |
+| Computer reached by SSH or certificates | **Máquina** (**máquina remota** in contrast) | **Machine** (**remote machine**) | servidor, VPS, host, worker |
+| Switch that lets a machine take work | **Recebe tarefas** | **Receives tasks** | habilitado, ligado |
+| Machine the principal sends subagents to | **Automático** | **Automatic** | livre, distribuir |
+| Machine that works only when asked or mentioned | **Sob demanda** | **On request** | manual, gatilho, trigger, dirigida |
+| One task in a folder of an SSH machine | **Tarefa direta** | **Direct task** | tarefa SSH, tarefa dirigida |
+| Machine connected by certificates | **Máquina pareada** | **Paired machine** | worker, executor |
+| Agents running in a container | **Isolamento** / **Agente isolado** | **Isolation** / **Isolated agent** | ambiente, sandbox |
+| Settings levels | **Global** / **Espaço** / **Projeto** | **Global** / **Space** / **Project** | geral |
+| Remote permissions | **Internet**, **Rede local**, **Credenciais** | **Internet**, **Local network**, **Credentials** | LAN |
+| Summary of where the next turn runs | **Próxima mensagem** | **Next message** | prévia da política |
+
 ## Extension terminology
 
-| Concept | Português (`pt`) | English (`en`) | Avoid |
+| Concept | Portuguese (`pt`) | English (`en`) | Avoid |
 |---|---|---|---|
 | Compiled desktop functionality | **Funcionalidade** | **Feature** | add-on |
 | Coding agent integration | **Agente** | **Agent engine** | provider in interface copy |
@@ -52,7 +72,7 @@ One term per concept across the desktop interface, features and shared core mess
 
 ## Common actions & states
 
-| Meaning | Português (`pt`) | English (`en`) | Avoid |
+| Meaning | Portuguese (`pt`) | English (`en`) | Avoid |
 |---|---|---|---|
 | Retry a failed action | **Tentar de novo** | **Try again** | Tentar novamente, Repetir |
 | Stop a running turn or task | **Interromper** / **Parar** | **Stop** | Cancelar execução, Abortar |

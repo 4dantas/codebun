@@ -18,6 +18,8 @@ use crate::design::kit;
 use crate::host::model::Model;
 use crate::screens::files::CurrentModel;
 use crate::screens::files::editor::FileTab;
+use crate::screens::files::storage::TextFormat;
+use crate::screens::files::text;
 use crate::design::theme::Theme;
 
 struct ReviewedFile {
@@ -27,6 +29,7 @@ struct ReviewedFile {
     base: Option<(Arc<str>, u64)>,
     text: Option<String>,
     mtime: Option<f64>,
+    disk_format: Option<TextFormat>,
     hunks: Vec<Hunk>,
 }
 
@@ -111,6 +114,7 @@ impl RoundView {
                     base: file.base.clone().map(|base| (base, file.version)),
                     text: None,
                     mtime: None,
+                    disk_format: None,
                     hunks: Vec::new(),
                 })
                 .collect();
@@ -147,7 +151,7 @@ impl RoundView {
         if let Some(tab) = tab_of(&path, cx)
             && let Some(text) = tab.read(cx).text(cx)
         {
-            self.receive_text(&path, text, None, cx);
+            self.receive_text(&path, text, None, None, cx);
             return;
         }
         let read = self.model.read(cx).call("fileRead", json!({ "path": path }), cx);
@@ -156,20 +160,22 @@ impl RoundView {
             let _ = this.update(cx, |view, cx| match disk {
                 Ok(disk) if disk["binary"] != true && disk["truncated"] != true => {
                     let text = disk["text"].as_str().unwrap_or_default().to_owned();
-                    view.receive_text(&path, text, disk["mtimeMs"].as_f64(), cx);
+                    let disk_format = serde_json::from_value(disk["format"].clone()).ok();
+                    view.receive_text(&path, text, disk["mtimeMs"].as_f64(), disk_format, cx);
                 }
-                _ => view.receive_text(&path, String::new(), None, cx),
+                _ => view.receive_text(&path, String::new(), None, None, cx),
             });
         })
         .detach();
     }
 
-    fn receive_text(&mut self, path: &str, text: String, mtime: Option<f64>, cx: &mut Context<Self>) {
+    fn receive_text(&mut self, path: &str, text: String, mtime: Option<f64>, disk_format: Option<TextFormat>, cx: &mut Context<Self>) {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == path) else { return };
         let Some((base, _)) = &entry.base else { return };
         entry.hunks = hunks(base, &text);
         entry.text = Some(text);
         entry.mtime = mtime;
+        entry.disk_format = disk_format;
         if self.selected.is_none() && !entry.hunks.is_empty() {
             self.selected = Some(path.to_owned());
         }
@@ -208,6 +214,7 @@ impl RoundView {
                     "pt" => format!("rodada {} do {agent}", round.number),
                     "es" => format!("ronda {} de {agent}", round.number),
                     "fr" => format!("tour {} de {agent}", round.number),
+                    "de" => format!("Runde {} von {agent}", round.number),
                     _ => format!("round {} by {agent}", round.number),
                 };
                 let target = Target::Composer { origin: Some(origin) };
@@ -252,7 +259,8 @@ impl RoundView {
         }
         let Some(mtime) = entry.mtime else { return };
         let undone_text = entry.hunks[range].iter().rev().fold(text, |text, hunk| text_with_hunk_undone(&text, hunk));
-        let save = self.model.read(cx).call("fileSave", json!({ "path": path, "text": undone_text, "expectedMtimeMs": mtime }), cx);
+        let format = TextFormat::after_undo(entry.disk_format, cx.global::<Round>().is_latin1_origin(path), &undone_text);
+        let save = self.model.read(cx).call("fileSave", json!({ "path": path, "text": undone_text, "expectedMtimeMs": mtime, "format": format }), cx);
         self.working = true;
         let path = path.to_owned();
         cx.spawn(async move |this, cx| {
@@ -321,12 +329,9 @@ impl RoundView {
         let summary = if round.key.is_empty() {
             pick(locale_code, "Nenhuma rodada para revisar ainda.", "No round to review yet.").to_owned()
         } else {
-            match locale_code {
-                "pt" => format!("{}: {total} trechos em {} arquivos", round.title(locale_code, theme), self.entries.len()),
-                "es" => format!("{}: {total} fragmentos en {} archivos", round.title(locale_code, theme), self.entries.len()),
-                "fr" => format!("{} : {total} blocs dans {} fichiers", round.title(locale_code, theme), self.entries.len()),
-                _ => format!("{}: {total} hunks in {} files", round.title(locale_code, theme), self.entries.len()),
-            }
+            let separator = if locale_code == "fr" { " :" } else { ":" };
+            let counts = text::hunks_in_files(total as u64, self.entries.len() as u64, locale_code);
+            format!("{}{separator} {counts}", round.title(locale_code, theme))
         };
                 let choices = self.checkpoints.clone();
         let mut heading = div().flex().items_center().gap(px(8.)).child(div().flex_1().text_size(theme.text_sm.size).line_height(theme.text_sm.line).child(summary));
@@ -535,4 +540,62 @@ fn hunk_annotations(entry: &ReviewedFile) -> Vec<DiffAnnotation> {
 
 fn note(theme: &Theme, text: String) -> Div {
     div().mt(px(8.)).text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::bridge::Bridge;
+    use core::prelude::rust_2024::test;
+    use gpui_kit::platform;
+
+    #[test]
+    fn undoing_without_a_tab_saves_in_the_encoding_the_file_had_before_the_round() {
+        let (done, finished) = std::sync::mpsc::channel();
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let path = "/nowhere/latin1.txt";
+            let base: Arc<str> = "café\n".into();
+            let mut round = Round::default();
+            round.files.push(RoundFile {
+                path: path.into(),
+                relative_path: "latin1.txt".into(),
+                kind: Kind::Changed,
+                base: Some(base.clone()),
+                version: 1,
+                is_latin1_origin: true,
+            });
+            cx.set_global(round);
+            let (bridge, requests) = Bridge::record_requests();
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge.clone(), inbound, cx));
+            let (window, _) = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| gpui_kit::Empty)).unwrap();
+            let view = cx.new(|_| RoundView {
+                model,
+                key: String::new(),
+                entries: vec![ReviewedFile {
+                    path: path.into(),
+                    relative_path: "latin1.txt".into(),
+                    kind: Kind::Changed,
+                    base: Some((base.clone(), 1)),
+                    text: Some("cafe\n".into()),
+                    mtime: Some(1.),
+                    disk_format: serde_json::from_value(json!({"encoding": "utf8", "bom": false})).ok(),
+                    hunks: hunks(&base, "cafe\n"),
+                }],
+                selected: None,
+                shown: None,
+                checkpoints: Vec::new(),
+                working: false,
+                error: None,
+                _subscriptions: Vec::new(),
+            });
+            window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.undo_in_file(path, None, window, cx))).unwrap();
+            let sent = bridge.reply_to_test_request(&requests, "fileSave", json!({"result": 2}));
+            done.send((sent["text"].clone(), sent["format"].clone())).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+        assert_eq!(finished.try_recv().unwrap(), (json!("café\n"), json!({"encoding": "latin1", "bom": false})));
+    }
 }

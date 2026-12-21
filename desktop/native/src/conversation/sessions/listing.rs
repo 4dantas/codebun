@@ -314,21 +314,39 @@ fn inactive_state(has_failed: bool, is_finished: bool) -> SessionState {
     }
 }
 
+impl SidebarSnapshot {
+    pub(super) fn shows_another_space(&self) -> bool {
+        let spaces = &self.project_spaces;
+        spaces.selected_id != ALL_PROJECTS && !spaces.current_id.is_empty() && spaces.selected_id != spaces.current_id
+    }
+
+    pub(super) fn lists_only_archived_projects(&self) -> bool {
+        self.shows_another_space() && self.projects.iter().all(|project| project.archived)
+    }
+}
+
 pub fn partition_sidebar_sections(
     matches: &[ResolvedSession],
 ) -> (Vec<ResolvedSession>, Vec<ResolvedSession>) {
-    let starred_raw: Vec<ResolvedSession> = matches.iter().filter(|session| session.starred).cloned().collect();
-    let starred = sort_waiting_first(&starred_raw, is_session_waiting);
-    let recents = sort_waiting_first(matches, is_session_waiting);
-    (starred, recents)
+    let (starred, others): (Vec<ResolvedSession>, Vec<ResolvedSession>) =
+        matches.iter().cloned().partition(|session| session.starred);
+    (sort_waiting_first(&starred, is_session_waiting), sort_waiting_first(&others, is_session_waiting))
 }
 
 pub fn collapse_recents(recents: Vec<ResolvedSession>, limit: usize) -> (Vec<ResolvedSession>, usize) {
+    visible_recents(recents, limit, |_| false)
+}
+
+pub(super) fn visible_recents(
+    recents: Vec<ResolvedSession>,
+    limit: usize,
+    keep_visible: impl Fn(&ResolvedSession) -> bool,
+) -> (Vec<ResolvedSession>, usize) {
     let total = recents.len();
     let shown: Vec<ResolvedSession> = recents
         .into_iter()
         .enumerate()
-        .filter(|(i, session)| *i < limit || session.current || session.running || session.waiting)
+        .filter(|(index, session)| *index < limit || session.current || session.running || session.waiting || keep_visible(session))
         .map(|(_, session)| session)
         .collect();
     let hidden = total - shown.len();

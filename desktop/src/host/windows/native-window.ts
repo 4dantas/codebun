@@ -76,6 +76,7 @@ class NativeWindow {
       ...ports,
       welcome: intent.welcome,
       workspace: intent.workspace,
+      resume: intent.resume,
       launchDirectory: intent.launchDirectory,
       reportError: this.report,
       emit: (event, payload) => this.emit(event, payload),
@@ -86,7 +87,6 @@ class NativeWindow {
         this.emit("$window", action);
       },
       openExternal: openExternalUrl,
-      zoom: () => {},
       notifications: {
         publish: (notification) =>
           void sendNotification(notification, {

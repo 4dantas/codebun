@@ -195,6 +195,7 @@ test("RTK manages installs and preserves legacy status compatibility", () => {
     claude: { configured: false },
     antigravity: { configured: false },
     cursor: { configured: false },
+    opencode: { configured: false },
   };
   expect(
     findExtension(

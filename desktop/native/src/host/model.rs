@@ -40,6 +40,7 @@ pub struct SlashCommandText {
     en: String,
     es: Option<String>,
     fr: Option<String>,
+    de: Option<String>,
 }
 
 impl SlashCommandText {
@@ -48,12 +49,20 @@ impl SlashCommandText {
             "pt" => &self.pt,
             "es" => self.es.as_deref().unwrap_or(&self.en),
             "fr" => self.fr.as_deref().unwrap_or(&self.en),
+            "de" => self.de.as_deref().unwrap_or(&self.en),
             _ => &self.en,
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum DeliveryTab {
+    Changes,
+    Review,
+}
+
 pub struct Model {
+    pub pending_delivery: Option<(String, DeliveryTab)>,
     pub store: Store,
     bridge: Bridge,
     themes: ThemeCatalog,
@@ -85,6 +94,7 @@ impl Model {
         .detach();
         Self {
             store: Store::default(),
+            pending_delivery: None,
             bridge,
             themes: ThemeCatalog::new(cx.try_global::<Theme>().cloned().unwrap_or_default()),
             catalog: Value::Null,
@@ -133,6 +143,9 @@ impl Model {
     }
 
     pub fn apply(&mut self, event_name: &str, payload: Value, changed: &mut Changed, cx: &mut Context<Self>) {
+        if event_name == "snapshot" {
+            self.session_lists.remember_departing_project(&self.store, &payload);
+        }
         match event_name {
             "themes" => match serde_json::from_value(payload.clone()) {
                 Ok(definitions) => {
@@ -206,6 +219,11 @@ impl Model {
             cx.refresh_windows();
         }
         self.themes.select(self.store.active_theme(), cx);
+    }
+
+    pub fn call_with_error_code(&self, command: &str, input: Value, cx: &App) -> Task<Result<Value, super::bridge::RequestError>> {
+        let reply = self.bridge.call_with_error_code(command, input);
+        cx.spawn(async move |_| reply.await)
     }
 
     pub fn call(&self, command: &str, input: Value, cx: &App) -> Task<Result<Value, String>> {

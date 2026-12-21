@@ -6,7 +6,6 @@ import { discoverAgentMcps } from "../src/adapters/mcp/agent-mcp-discovery";
 import {
   activeManagedMcps,
   activeManagedSkills,
-  installManagedSkill,
   listManagedMcps,
   readManagedSkill,
   removeManagedMcp,
@@ -20,7 +19,7 @@ import type { McpWarning } from "../src/domain/mcp-registry";
 import { Store } from "../src/adapters/storage/store";
 import { loadWorkspace } from "../src/adapters/workspace/load";
 import { createCoordinator } from "../src/composition/local-coordinator";
-import { fakeAdapters } from "./helpers";
+import { fakeAdapters, writeSkill } from "./helpers";
 
 const previousRegistryDirectory = process.env.CODEBUN_REGISTRY_DIR;
 const previousSecretStore = process.env.CODEBUN_SECRET_STORE;
@@ -154,7 +153,7 @@ test("project overrides use the project root while references use the worktree",
   const otherPath = join(home, "other");
   await upsertManagedMcp({ ...stdioServer, name: "global", args: ["${workspaceFolder}"] });
   await upsertManagedMcp({ ...stdioServer, name: "local", scope: "project", projectPath });
-  await installManagedSkill({ name: "review", content: "Review the change." });
+  await writeSkill("review", "Review the change.\n");
   await toggleManagedMcp("global", false, `${projectPath}/nested/..`);
   await toggleManagedSkill("review", false, `${projectPath}/nested/..`);
   expect(Object.keys(await activeManagedMcps(worktree, undefined, projectPath))).toEqual(["local"]);
@@ -235,7 +234,9 @@ test("OAuth registry status reads the access token from the configured secret st
   });
   expect((await describeMcpRegistry(home)).servers[0]?.signIn).toBe("needs-sign-in");
   expect(await testManagedMcp("login", home)).toMatchObject({ ok: false, needsSignIn: true, tools: [] });
+  expect((await describeMcpRegistry(home)).servers[0]?.secretsInFile).toEqual([]);
   await secretStore().write(mcpSecretAccount("login", "oauth", "accessToken"), "fixture-token");
+  expect((await describeMcpRegistry(home)).servers[0]?.secretsInFile).toEqual(["oauth/accessToken"]);
   expect((await describeMcpRegistry(home)).servers[0]?.signIn).toBe("signed-in");
 });
 
@@ -297,4 +298,51 @@ test("saving env and headers removes omitted keys and clears all secrets for emp
     expect(cleared.secrets).toBeUndefined();
     expect(await store.read(keptAccount)).toBeUndefined();
   }
+});
+
+test("OpenCode MCP discovery reads command arrays and masks environment values", async () => {
+  const servers = {
+    docs: { type: "local", command: ["node", "docs.js"], environment: { TOKEN: "private-value" } },
+    remote: { type: "remote", url: "https://example.test/mcp", headers: { Authorization: "private-header" } },
+  };
+  await writeFile(join(home, "opencode.jsonc"), JSON.stringify({ mcp: { servers } }));
+  const entries = await discoverAgentMcps({ home, projectPaths: [home] });
+  expect(entries.find(server => server.name === "docs")).toMatchObject({
+    command: "node", args: ["docs.js"], agents: ["OpenCode"], env: { TOKEN: "" }, blankedKeys: ["TOKEN"],
+  });
+  expect(entries.find(server => server.name === "remote")).toMatchObject({
+    transport: "http", agents: ["OpenCode"], headers: { Authorization: "" },
+  });
+  expect(JSON.stringify(entries)).not.toContain("private-");
+});
+
+test("changing the URL ends the sign-in but keeps a client secret the person typed or kept", async () => {
+  const server = { name: "moved", scope: "global", enabled: true, transport: "http" } as const;
+  const store = secretStore();
+  const account = (key: string) => mcpSecretAccount(server.name, "oauth", key);
+  const save = (url: string, clientSecret?: string) =>
+    upsertManagedMcp({ ...server, url, oauth: { clientSecret } });
+
+  await save("http://localhost/one", "typed-secret");
+  await store.write(account("accessToken"), "fixture");
+  expect((await save("http://localhost/two")).oauth?.hasClientSecret).toBe(true);
+  expect(await store.read(account("clientSecret"))).toBe("typed-secret");
+  expect(await store.read(account("accessToken"))).toBeUndefined();
+
+  expect((await save("http://localhost/three", "new-secret")).oauth?.hasClientSecret).toBe(true);
+  expect(await store.read(account("clientSecret"))).toBe("new-secret");
+
+  await store.remove(account("clientSecret"));
+  expect((await save("http://localhost/three")).oauth?.hasClientSecret).toBe(false);
+
+  await store.write(account("clientId"), "registered");
+  await store.write(account("clientSecret"), "registered-secret");
+  expect((await save("http://localhost/four")).oauth?.hasClientSecret).toBe(false);
+  expect(await store.read(account("clientSecret"))).toBeUndefined();
+
+  await save("http://localhost/four", "marked-as-typed");
+  await store.write(account("clientId"), "registered");
+  await store.write(account("clientSecret"), "registered-secret");
+  expect((await save("http://localhost/five")).oauth?.hasClientSecret).toBe(false);
+  expect(await store.read(account("clientSecret"))).toBeUndefined();
 });

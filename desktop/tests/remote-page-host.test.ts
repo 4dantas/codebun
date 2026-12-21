@@ -15,6 +15,7 @@ import { remoteBridge } from "../src/remote-page/host/remote-bridge";
 import { t } from "../src/remote-page/i18n/registry";
 import * as store from "../src/remote-page/host/store";
 import { Rich } from "../src/remote-page/conversation/rich";
+import { PendingQuestion } from "../src/remote-page/conversation/pending-question";
 import { RemoteApp } from "../src/remote-page/root/RemoteApp";
 import { SessionList, rowFromSummary } from "../src/remote-page/screens/sessions/session-list";
 import { Orchestrator } from "../src/remote-page/screens/orchestrator/orchestrator-view";
@@ -27,6 +28,7 @@ const globalsBeforeTheTest = Object.fromEntries(PAGE_GLOBALS.map((name) => [name
 const cleanup: (() => Promise<unknown> | unknown)[] = [];
 const pageLinkSteps: string[] = [];
 const visibilityEvents = new EventTarget();
+const networkEvents = new EventTarget();
 const ASKED = "asked ";
 const ANSWERED = "answered ";
 const requestedCommands = () =>
@@ -52,6 +54,7 @@ function installPageGlobals(pageUrl: URL) {
     setItem: (key: string, value: string) => void stored.set(key, value),
   };
   page.document = {
+    defaultView: networkEvents,
     hidden: false,
     addEventListener: visibilityEvents.addEventListener.bind(visibilityEvents),
     removeEventListener: visibilityEvents.removeEventListener.bind(visibilityEvents),
@@ -107,7 +110,6 @@ beforeAll(async () => {
     window() {},
     openExternal() {},
     newWindow() {},
-    zoom() {},
     emit() {},
   });
   await host.start();
@@ -479,11 +481,68 @@ test("returning to the foreground refreshes immediately with the current cursor"
   }
 });
 
+test("returning online refreshes the conversation before re-enabling actions, without repeating a command", async () => {
+  await refreshPage();
+  networkEvents.dispatchEvent(new Event("offline"));
+  expect(renderPage()).toContain(t("remote.offline"));
+  const before = requestedCommands().length;
+  networkEvents.dispatchEvent(new Event("online"));
+  expect(requestedCommands().slice(before)).toEqual(["ready"]);
+  await refreshPage();
+  expect(renderPage()).not.toContain(t("remote.offline"));
+});
+
+test("a proposed plan is shown on the phone and each proposal is decided only once", async () => {
+  host.core.conversation.mode = "plan";
+  host.core.planProposal = {
+    id: "proposal-new",
+    rootId: "another-folder",
+    summary: "## Migrar o banco",
+    recommendedMode: "goal",
+    steps: [{ id: "step-1", title: "Copiar tabelas", status: "done", note: "Sem apagar a antiga" }],
+    createdAt: new Date().toISOString(),
+  };
+  host.core.notify();
+  await refreshPage();
+  const markup = renderPage();
+  expect(markup).toContain("<h4>Migrar o banco</h4>");
+  expect(markup).toContain(t("remote.plan.recommendedGoal"));
+  expect(markup).toContain("Sem apagar a antiga");
+  expect(markup).toContain(t("remote.stepDone"));
+  for (const decision of ["remote.plan.approveAuto", "remote.plan.approveGoal", "remote.plan.keepPlanning"] as const)
+    expect(markup).toContain(t(decision));
+
+  await expect(store.call("planDecision", { proposalId: "proposal-old", mode: "stay" })).rejects.toThrow();
+  await expect(store.call("planDecision", { proposalId: "proposal-new", mode: "auto" })).rejects.toThrow();
+  expect(host.core.planProposal?.id).toBe("proposal-new");
+  await store.call("planDecision", { proposalId: "proposal-new", mode: "stay" });
+  await until(() => !host.core.planProposal);
+  await expect(store.call("planDecision", { proposalId: "proposal-new", mode: "auto" })).rejects.toThrow();
+  expect(host.core.conversation.mode).toBe("plan");
+  await refreshPage();
+  expect(renderPage()).not.toContain(t("remote.plan.keepPlanning"));
+  host.core.conversation.mode = "auto";
+});
+
+test("an agent question can be declined from the phone", () => {
+  const markup = renderToStaticMarkup(
+    createElement(PendingQuestion, {
+      permission: { id: "ask", actorId: "main", title: "Pergunta", detail: "", questions: [{ question: "Qual banco?" }] },
+      disabled: false,
+    }),
+  );
+  expect(markup).toContain(t("remote.answer"));
+  expect(markup).toContain(t("remote.deny"));
+});
+
 test("once the computer revokes the access the page says so and stops asking", async () => {
   answerPageRequest = async () => Response.json({ error: "revoked" }, { status: 401 });
   await expect(refreshPage()).rejects.toThrow("revoked");
   expect(renderPage()).toContain(t("remote.revoked"));
   const requestsWhenRevoked = requestedCommands().length;
+  networkEvents.dispatchEvent(new Event("offline"));
+  networkEvents.dispatchEvent(new Event("online"));
+  expect(renderPage()).toContain(t("remote.revoked"));
   visibilityEvents.dispatchEvent(new Event("visibilitychange"));
   await Bun.sleep(POLL_INTERVAL_MILLISECONDS + 300);
   expect(requestedCommands()).toHaveLength(requestsWhenRevoked);

@@ -1,0 +1,15 @@
+---
+import Site from "../layouts/Site.astro";
+import Home from "../locales/en/Home.astro";
+import { site } from "../locales/en/site";
+---
+<Site title={site.title} description={site.description}>
+  <Fragment slot="head">
+    <link rel="preload" href="/assets/mascot-poster.webp" as="image" fetchpriority="high" />
+    <script is:inline defer src="/assets/gsap/gsap.min.js"></script>
+    <script is:inline defer src="/motion.js"></script>
+    <script is:inline defer src="/ascii-field.js"></script>
+    <script is:inline defer src="/mascot.js"></script>
+  </Fragment>
+  <Home />
+</Site>

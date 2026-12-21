@@ -62,7 +62,7 @@ struct PanelState {
     terminals: Vec<TerminalInfo>,
     folders: Vec<Folder>,
     active_root: String,
-    workspace: String,
+    terminal_scope: String,
     feature_tabs: Vec<panel_header::FeaturePanelTab>,
     panel: bool,
     tab: Option<String>,
@@ -80,7 +80,7 @@ fn read_panel_state(store: &Store, ready: bool) -> PanelState {
         terminals: list(store, "/terminals"),
         folders: workspace.folders_value().cloned().and_then(|folders| serde_json::from_value(folders).ok()).unwrap_or_default(),
         active_root: workspace.active_root_id().to_owned(),
-        workspace: workspace.id().to_owned(),
+        terminal_scope: workspace.terminal_scope().to_owned(),
         feature_tabs: panel_header::read_feature_tabs(&store.snapshot, store.ui.panel_tab.as_deref(), store.locale()),
         panel: store.ui.panel,
         tab: store.ui.panel_tab.clone(),
@@ -118,7 +118,7 @@ pub struct TerminalPanel {
     selected: Option<String>,
     tabs_scroll: ScrollHandle,
     revealed_tab: Option<String>,
-    is_opening_shell: bool,
+    pending_shell: Option<Task<()>>,
     error: Option<String>,
     is_focus_requested: bool,
     was_open_at_window_start: bool,
@@ -181,8 +181,8 @@ fn panel_of(model: &Entity<Model>, cx: &App) -> Option<Entity<TerminalPanel>> {
     view.downcast::<TerminalPanel>().ok()
 }
 
-pub fn run_panel_command(model: &Entity<Model>, command: PanelCommand, cx: &mut App) {
-    let Some(panel) = panel_of(model, cx) else { return };
+pub fn run_panel_command(model: &Entity<Model>, command: PanelCommand, window: &mut Window, cx: &mut App) {
+    let Ok(panel) = mount(model, window, cx).downcast::<TerminalPanel>() else { return };
     panel.update(cx, |panel, cx| {
         let selected = panel.selected.clone();
         let current = active_terminal(&panel.state.terminals, selected.as_deref()).map(|t| t.id.clone());
@@ -203,9 +203,8 @@ pub fn run_panel_command(model: &Entity<Model>, command: PanelCommand, cx: &mut 
             }
             PanelCommand::Clear => {
                 if let Some(id) = current {
-                    if let Some(screen) = panel.screens.get(&id) {
-                        screen.update(cx, |screen, cx| screen.clear(cx));
-                    }
+                    let screen = panel.screen(&id, window, cx);
+                    screen.update(cx, |screen, cx| screen.clear(cx));
                     panel.select(id, cx);
                 }
             }
@@ -214,12 +213,14 @@ pub fn run_panel_command(model: &Entity<Model>, command: PanelCommand, cx: &mut 
 }
 
 pub fn run_project_command(model: &Entity<Model>, root_id: String, id: String, window: &mut Window, cx: &mut App) {
+    let terminal_scope = model.read(cx).store.workspace_scope().terminal_scope().to_owned();
     let answer = model.read(cx).call("projectCommandRun", json!({ "rootId": root_id, "id": id }), cx);
     let model = model.clone();
     window
         .spawn(cx, async move |cx| {
             let result = answer.await;
             let _ = cx.update(|window, cx| match result {
+                _ if model.read(cx).store.workspace_scope().terminal_scope() != terminal_scope => {}
                 Ok(info) => {
                     model.update(cx, |model, cx| {
                         model.set_ui(cx, |ui| {
@@ -272,7 +273,7 @@ impl TerminalPanel {
             selected: None,
             tabs_scroll: ScrollHandle::new(),
             revealed_tab: None,
-            is_opening_shell: false,
+            pending_shell: None,
             error: None,
             is_focus_requested: false,
             has_requested_shell: false,
@@ -288,19 +289,32 @@ impl TerminalPanel {
         panel
     }
 
-    fn apply_state_change(&mut self, before: &PanelState, cx: &mut Context<Self>) {
-        if self.state.panel != before.panel || self.state.workspace != before.workspace {
+    fn update_selection(&mut self, before: &PanelState, has_scope_changed: bool) {
+        if self.state.panel != before.panel || has_scope_changed {
             self.revealed_tab = None;
         }
-        let visible: Vec<TerminalInfo> = tab_terminals(&self.state.terminals, self.selected.as_deref()).into_iter().cloned().collect();
-        self.follow_login_terminals(&visible, cx);
-        if self.state.workspace != before.workspace {
+        if !self.state.panel || has_scope_changed {
+            self.has_requested_shell = false;
+        }
+        if has_scope_changed {
             self.selected = None;
+            self.new_terminal_root = None;
+            self.pending_shell = None;
+            self.error = None;
+            self.is_focus_requested = false;
         } else if was_selected_terminal_closed(&before.terminals, &self.state.terminals, self.selected.as_deref()) {
             self.selected = None;
             self.is_focus_requested = true;
         }
-        let emptied = !self.known_tab_ids.is_empty() && visible.is_empty();
+    }
+
+    fn apply_state_change(&mut self, before: &PanelState, cx: &mut Context<Self>) {
+        let has_scope_changed = self.state.terminal_scope != before.terminal_scope;
+        self.update_selection(before, has_scope_changed);
+        let visible: Vec<TerminalInfo> = tab_terminals(&self.state.terminals, self.selected.as_deref()).into_iter().cloned().collect();
+        let should_follow_login = !has_scope_changed || before.terminal_scope.is_empty();
+        self.follow_login_terminals(&visible, should_follow_login, cx);
+        let emptied = !has_scope_changed && !self.known_tab_ids.is_empty() && visible.is_empty();
         if emptied && self.state.tab.is_none() {
             self.model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.panel = false));
         }
@@ -316,24 +330,18 @@ impl TerminalPanel {
             self.fixed.remove("commands");
             self.fixed.remove("containers");
         }
-        if !self.state.panel || self.state.workspace != before.workspace {
-            self.has_requested_shell = false;
-        }
-        if self.state.workspace != before.workspace {
-            self.new_terminal_root = None;
-        }
         let shown = self.state.ready && self.state.panel && self.state.tab.is_none();
         let none = self.selected.is_none() && active_terminal(terminals, None).is_none();
-        if shown && !emptied && !self.has_requested_shell && !self.is_opening_shell && none {
+        if shown && !emptied && !self.has_requested_shell && self.pending_shell.is_none() && none {
             self.has_requested_shell = true;
             let focus = !std::mem::take(&mut self.was_open_at_window_start);
             self.open_shell(focus, None, cx);
         }
     }
 
-    fn follow_login_terminals(&mut self, terminals: &[TerminalInfo], cx: &mut Context<Self>) {
+    fn follow_login_terminals(&mut self, terminals: &[TerminalInfo], should_select: bool, cx: &mut Context<Self>) {
         for terminal in terminals.iter().filter(|terminal| terminal.kind == "login") {
-            if !self.known_tab_ids.contains(&terminal.id) && terminal.exit_code.is_none() {
+            if should_select && !self.known_tab_ids.contains(&terminal.id) && terminal.exit_code.is_none() {
                 self.select(terminal.id.clone(), cx);
             }
             if terminal.exit_code == Some(0) && self.closing_login_ids.insert(terminal.id.clone()) {
@@ -365,10 +373,9 @@ impl TerminalPanel {
     }
 
     fn open_shell(&mut self, focus: bool, root: Option<String>, cx: &mut Context<Self>) {
-        if self.is_opening_shell {
+        if self.pending_shell.is_some() {
             return;
         }
-        self.is_opening_shell = true;
         self.error = None;
         self.has_requested_shell = true;
         self.model.update(cx, |m, cx| {
@@ -379,10 +386,10 @@ impl TerminalPanel {
         });
         let (cols, rows) = LAST_FITTED_SIZE.get();
         let call = self.model.read(cx).call("terminalOpen", json!({ "cols": cols, "rows": rows, "rootId": root }), cx);
-        cx.spawn(async move |this, cx| {
+        self.pending_shell = Some(cx.spawn(async move |this, cx| {
             let info = call.await;
             let _ = this.update(cx, |this, cx| {
-                this.is_opening_shell = false;
+                this.pending_shell = None;
                 match info {
                     Ok(value) => {
                         if let Some(id) = value["id"].as_str() {
@@ -394,8 +401,7 @@ impl TerminalPanel {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -436,6 +442,8 @@ fn login_notice(terminal: &TerminalInfo, ui_locale: &'static str, theme: &Theme)
     let name = terminal.engine.as_deref().map(|engine| theme.agents.name(engine)).unwrap_or(&terminal.title).to_owned();
     let (text, hint) = if ui_locale == "es" {
         (format!("Inicio de sesión oficial de {name}"), "CodeBun no lee ni guarda lo que escribes aquí.")
+    } else if ui_locale == "de" {
+        (format!("Offizielle Anmeldung bei {name}"), "CodeBun liest und speichert deine Eingaben hier nicht.")
     } else if ui_locale == "fr" {
         (format!("Connexion officielle à {name}"), "CodeBun ne lit ni ne conserve ce que vous saisissez ici.")
     } else if ui_locale == "pt" {
@@ -503,7 +511,7 @@ impl Render for TerminalPanel {
                 .flex_col()
                 .children(notice)
                 .child(div().flex_1().min_h_0().pt(px(8.)).pb(px(4.)).pl(px(12.)).child(screen)),
-            (None, None) if self.is_opening_shell => div().flex_1(),
+            (None, None) if self.pending_shell.is_some() => div().flex_1(),
             (None, None) => empty_panel(ui_locale, &theme).child(
                 ui::primary("terminal-empty-new", new_label).icon(Icon::default().path(kit::icon_path("Plus"))).on_click(cx.listener(|this, _, _, cx| {
                     let root = this.new_terminal_root_id();

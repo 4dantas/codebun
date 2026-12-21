@@ -11,7 +11,7 @@ import {
   sherpaLibrary,
   voiceDirectory,
   voiceEnginePath,
-  voiceInstalled,
+  recognitionInstalled,
   voiceModelArguments,
 } from "./voice-installation";
 import {
@@ -203,7 +203,7 @@ export async function previewSpeech(file: string, workers: AudioWorkers) {
 export const managedRecognition = () =>
   !process.env.CODEBUN_STT_COMMAND &&
   process.env.CODEBUN_STT !== "openai" &&
-  voiceInstalled();
+  recognitionInstalled();
 
 export async function transcribe(
   file: string,
@@ -216,7 +216,7 @@ export async function transcribe(
     return transcribeWithOpenAi(file, language);
   try {
     if (customCommand) return await transcribeWithCommand(file, customCommand);
-    if (voiceInstalled()) return await transcribeWithSherpa(file, workers);
+    if (recognitionInstalled()) return await transcribeWithSherpa(file, workers);
     return await transcribeWithWhisper(file, language);
   } catch (error) {
     throw new Error(t("voice.transcriptionFailed", { detail: errorMessage(error) }), { cause: error });

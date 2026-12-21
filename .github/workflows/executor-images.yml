@@ -1,0 +1,33 @@
+name: Build executor image artifacts
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  oci:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        engine: [codex, claude, opencode]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build OCI archive
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          docker buildx build \
+            --file desktop/executor/Containerfile \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg "CODEBUN_IMAGE_ENGINE=$ENGINE" \
+            --output "type=oci,dest=$RUNNER_TEMP/codebun-$ENGINE.oci.tar" \
+            desktop/executor
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codebun-${{ matrix.engine }}-oci
+          path: ${{ runner.temp }}/codebun-${{ matrix.engine }}.oci.tar
+          if-no-files-found: error
+          compression-level: 0

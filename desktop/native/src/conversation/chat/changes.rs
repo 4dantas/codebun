@@ -312,9 +312,11 @@ impl SessionChanges {
                 (1, "pt") => "arquivo",
                 (1, "es") => "archivo",
                 (1, "fr") => "fichier",
+                (1, "de") => "Datei",
                 (_, "pt") => "arquivos",
                 (_, "es") => "archivos",
                 (_, "fr") => "fichiers",
+                (_, "de") => "Dateien",
                 (1, _) => "file",
                 _ => "files",
             };

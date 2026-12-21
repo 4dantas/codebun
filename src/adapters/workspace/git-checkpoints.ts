@@ -2,14 +2,18 @@ import { git } from "../process/process";
 import type { Checkpoint, CheckpointRestore } from "../../ports/change-integration";
 import type { OperationJournal } from "../../ports/persistence";
 import { t } from "../../i18n/core";
+import { errorMessage } from "../../domain/types";
+import { decodeFileText } from "./text-format";
 import { applyTree, serializeRepositoryOperation } from "./git-tree-application";
-import { diffWithoutExternalDrivers, gitText, snapshot } from "./git-snapshot";
+import { diffBytesWithoutExternalDrivers, gitText, snapshot } from "./git-snapshot";
+import { decodeReviewPatch } from "./review-patch";
 
 function checkpointPrefix(conversationId: string) {
   if (!/^[a-zA-Z0-9_-]+$/.test(conversationId))
     throw new Error(t("changes.invalidCheckpoint"));
   return `refs/codebun/checkpoints/${conversationId}/`;
 }
+const restoreMarker = (conversationId: string) => `${checkpointPrefix(conversationId)}restored`;
 export async function listCheckpoints(
   repository: string,
   conversationId: string,
@@ -20,10 +24,10 @@ export async function listCheckpoints(
     "--format=%(refname)%00%(objectname)%00%(committerdate:iso-strict)",
     prefix,
   ]);
-  return output
-    .split("\n")
-    .flatMap((line) => {
-      const [ref, commit, createdAt] = line.split("\0");
+  const lines = output.split("\n").map((line) => line.split("\0"));
+  const restoreBackupCommit = lines.find(([ref]) => ref === restoreMarker(conversationId))?.[1];
+  const checkpoints = lines
+    .flatMap(([ref, commit, createdAt]) => {
       const suffix = ref?.slice(prefix.length);
       return ref?.startsWith(prefix) && suffix && /^[1-9][0-9]*$/.test(suffix)
         ? [
@@ -37,6 +41,20 @@ export async function listCheckpoints(
         : [];
     })
     .sort((left, right) => right.number - left.number);
+  const restoreBackup = checkpoints.find((checkpoint) => checkpoint.commit === restoreBackupCommit);
+  return checkpoints.map((checkpoint) =>
+    checkpoint === restoreBackup ? { ...checkpoint, undoesRestore: true } : checkpoint,
+  );
+}
+const rememberRestore = (repository: string, conversationId: string, backup: Checkpoint) =>
+  git(repository, ["update-ref", restoreMarker(conversationId), backup.commit]);
+const forgetRestore = (repository: string, conversationId: string) =>
+  git(repository, ["update-ref", "-d", restoreMarker(conversationId)]);
+export function deleteCheckpoints(repository: string, conversationId: string): Promise<void> {
+  return serializeRepositoryOperation(repository, async () => {
+    const refs = await gitText(repository, ["for-each-ref", "--format=%(refname)", checkpointPrefix(conversationId)]);
+    for (const ref of refs.split("\n").filter(Boolean)) await git(repository, ["update-ref", "-d", ref]);
+  });
 }
 const blobAt = async (repository: string, commit: string, file: string) =>
   (await gitText(repository, ["ls-tree", commit, "--", `:(literal)${file}`])).split(/\s+/)[2];
@@ -55,7 +73,7 @@ export async function readCheckpointFile(repository: string, conversationId: str
   const blob = await blobAt(repository, checkpoint.commit, file);
   if (!blob || Number(await gitText(repository, ["cat-file", "-s", blob])) > 256 * 1024) return null;
   const bytes = await git(repository, ["cat-file", "--filters", `--path=${file}`, blob]);
-  return bytes.includes(0) ? null : bytes.toString("utf8");
+  return bytes.includes(0) ? null : decodeFileText(bytes).text;
 }
 async function createCheckpointWithRepositoryLock(
   repository: string,
@@ -78,12 +96,12 @@ export function createCheckpoint(
 ): Promise<Checkpoint> {
   return serializeRepositoryOperation(repository, () => createCheckpointWithRepositoryLock(repository, conversationId));
 }
-export function reviewCheckpoint(repository: string, conversationId: string, ref: string): Promise<string> {
+export function reviewCheckpoint(repository: string, conversationId: string, ref: string) {
   return serializeRepositoryOperation(repository, async () => {
     const checkpoint = (await listCheckpoints(repository, conversationId)).find((checkpoint) => checkpoint.ref === ref);
     if (!checkpoint) throw new Error(t("changes.invalidCheckpoint"));
     const current = await snapshot(repository);
-    return diffWithoutExternalDrivers(repository, checkpoint.commit, current);
+    return decodeReviewPatch(await diffBytesWithoutExternalDrivers(repository, checkpoint.commit, current));
   });
 }
 export function restoreCheckpoint(
@@ -106,11 +124,12 @@ export function restoreCheckpoint(
         return { status: "applied", backup: previousOperation.backup };
       throw new Error(t("changes.alreadyStarted"));
     }
-    const target = (await listCheckpoints(repository, conversationId)).find(
-      (checkpoint) => checkpoint.ref === ref,
-    );
+    const checkpoints = await listCheckpoints(repository, conversationId);
+    const target = checkpoints.find((checkpoint) => checkpoint.ref === ref);
+    const previousBackup = checkpoints.find((checkpoint) => checkpoint.undoesRestore);
     if (!target) throw new Error(t("changes.invalidCheckpoint"));
     const backup = await createCheckpointWithRepositoryLock(repository, conversationId);
+    if (previousBackup) await forgetRestore(repository, conversationId);
     const result = await applyTree(
       repository,
       backup.commit,
@@ -123,6 +142,16 @@ export function restoreCheckpoint(
         backup,
       },
     );
+    if (result.status !== "applied") {
+      if (previousBackup) await rememberRestore(repository, conversationId, previousBackup).catch(() => {});
+      return { ...result, backup };
+    }
+    try {
+      if (!target.undoesRestore) await rememberRestore(repository, conversationId, backup);
+    } catch (error) {
+      const warning = t("changes.restoreMarkerNotSaved", { backup: backup.ref, reason: errorMessage(error) });
+      return { ...result, backup, warning };
+    }
     return { ...result, backup };
   });
 }

@@ -1,9 +1,16 @@
 use serde_json::json;
 
 use super::file_kind::{has_external_preview, is_pdf};
-use crate::conversation::media::picture_format;
+use crate::conversation::media::{picture_format, playback_type};
 use super::*;
+use crate::host::bridge::RequestError;
 use crate::screens::files::review;
+
+pub(super) const FILE_OUTSIDE_PROJECT: &str = "FILE_OUTSIDE_PROJECT";
+
+pub(super) fn parse_disk(reply: Result<serde_json::Value, RequestError>) -> Result<Disk, RequestError> {
+    reply.and_then(|disk| parse::<Disk>(disk).map_err(|message| RequestError { message, code: None }))
+}
 
 impl FileTab {
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -55,25 +62,28 @@ impl FileTab {
 
     fn load_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let generation = self.load_generation;
-        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        let is_media = playback_type(&self.name).is_some();
+        let read = self.model.read(cx).call_with_error_code("fileRead", json!({ "path": self.path, "metadataOnly": is_media }), cx);
         let draft = self.storage.read_draft(&self.path);
         let is_lsp_on = self.model.read(cx).store.snapshot.pointer("/features/lsp").and_then(Value::as_bool).unwrap_or(false);
         cx.spawn_in(window, async move |this, cx| {
-            let disk = read.await.and_then(parse::<Disk>);
+            let disk = parse_disk(read.await);
             this.update_in(cx, |this, window, cx| {
                 if this.load_generation != generation {
                     return;
                 }
+                this.is_access_lost = disk.as_ref().is_err_and(|error| error.has_code(FILE_OUTSIDE_PROJECT));
                 let (disk, is_missing) = match (disk, &draft) {
                     (Ok(disk), _) => (disk, false),
-                    (Err(_), Some(draft)) => (Disk::from_draft(draft), true),
-                    (Err(error), None) => {
-                        this.load = this.failed(error);
+                    (Err(error), Some(draft)) if error.has_code("ENOENT") || error.has_code(FILE_OUTSIDE_PROJECT) => (Disk::from_draft(draft), true),
+                    (Err(error), _) => {
+                        this.missing = error.has_code("ENOENT");
+                        this.load = this.failed(error.message);
                         cx.notify();
                         return;
                     }
                 };
-                if is_pdf(&this.name) || disk.binary {
+                if is_media || is_pdf(&this.name) || disk.binary {
                     this.show_binary(&disk, window, cx);
                 } else {
                     this.show_loaded_text(disk, draft, is_missing, is_lsp_on, window, cx);
@@ -86,7 +96,7 @@ impl FileTab {
 
     fn show_binary(&mut self, disk: &Disk, window: &mut Window, cx: &mut Context<Self>) {
         self.base.mtime_ms = disk.mtime_ms;
-        self.load = if is_pdf(&self.name) || has_external_preview(&self.name) {
+        self.load = if playback_type(&self.name).is_some() || is_pdf(&self.name) || has_external_preview(&self.name) {
             let view = crate::screens::previews::document(&self.path, self.model.clone(), window, cx);
             self.watch_board(view.as_ref(), window, cx);
             Load::Document(view)
@@ -109,7 +119,8 @@ impl FileTab {
         }
         self.recovery = unsaved_draft;
         self.tidy_rules = detect_tidy_rules(&disk.text, &self.name);
-        self.indent = detect_indent(&disk.text, &self.name);
+        self.detected_indent = detect_indent(&disk.text, &self.name);
+        self.indent = self.options(cx).indent;
         self.crlf = disk.text.contains("\r\n");
         self.make_editor(&disk.text, disk.truncated || self.recovery.is_some(), window, cx);
         self.load = Load::Text { truncated: disk.truncated, size: disk.size };
@@ -140,12 +151,15 @@ impl FileTab {
         self.base = disk.base();
         self.missing = false;
         self.tidy_rules = detect_tidy_rules(&disk.text, &self.name);
+        self.detected_indent = detect_indent(&disk.text, &self.name);
+        self.indent = self.options(cx).indent;
         if let Some(editor) = &self.editor {
             let text = disk.text.clone();
             editor.update(cx, |editor, cx| {
                 let cursor = editor.cursor_position();
                 let scroll = editor.scroll_offset();
                 editor.set_value(text, window, cx);
+                editor.set_tab_size(TabSize { tab_size: self.indent.width, hard_tabs: self.indent.tabs }, cx);
                 editor.set_readonly(disk.truncated, cx);
                 editor.set_cursor_position(cursor, window, cx);
                 editor.set_scroll_offset(scroll, cx);
@@ -189,7 +203,7 @@ impl FileTab {
 
     fn restart_if_modified(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mtime = self.base.mtime_ms;
-        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        let read = self.call("fileRead", json!({ "path": self.path, "metadataOnly": true }), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(disk) = read.await.and_then(parse::<Disk>) else { return };
             this.update_in(cx, |this, window, cx| {
