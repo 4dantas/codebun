@@ -81,11 +81,12 @@ async function createBundleInputs(
 ) {
   const ui = join(root, interfaceExecutable);
   await writeFile(ui, "release executable");
+  await writeFile(join(root, "codebun-launcher.exe"), "graphical launcher");
   const remote = join(root, "dist");
   await mkdir(join(remote, "assets"), { recursive: true });
   await writeFile(join(remote, "remote.html"), "<html/>");
   await writeFile(join(remote, "assets/remote.js"), "js");
-  return { ui, remote, host: probeHost };
+  return { ui, remote, host: probeHost, runtime: process.execPath };
 }
 
 for (const layout of packageLayouts) {
@@ -157,6 +158,7 @@ for (const layout of packageLayouts) {
       );
     }
     if (layout.platform === "win32") {
+      expect(await readFile(join(bundlePath, "CodeBun.exe"), "utf8")).toBe("graphical launcher");
       const command = await readFile(launcher, "utf8");
       expect(command).toContain(
         'set "CODEBUN_UI_BIN=%~dp0Resources\\app\\native\\codebun-ui.exe"',
@@ -228,6 +230,24 @@ for (const layout of packageLayouts) {
     },
   );
 }
+
+test("Windows packaging uses the specified Bun executable", async () => {
+  const root = await directory();
+  const inputs = await createBundleInputs(root);
+  const runtime = join(root, "bun.exe");
+  const bundlePath = join(root, "CodeBun");
+  await writeFile(runtime, "Windows Bun");
+  await bundleApp(bundlePath, { ...inputs, platform: "win32", runtime });
+  expect(await readFile(join(bundlePath, "bin/bun.exe"), "utf8")).toBe("Windows Bun");
+});
+
+test.if(process.platform !== "win32")("a Windows cross-build requires an explicit runtime", async () => {
+  const root = await directory();
+  const inputs = await createBundleInputs(root);
+  await expect(
+    bundleApp(join(root, "CodeBun"), { ...inputs, platform: "win32", runtime: undefined }),
+  ).rejects.toThrow("bun.exe");
+});
 
 test("a failed bundle preserves the previous package and removes staging files", async () => {
   const root = await directory();

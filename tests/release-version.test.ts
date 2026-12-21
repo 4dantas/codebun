@@ -40,3 +40,23 @@ test("writeVersion moves every versioned file to the new version", async () => {
     await rm(copy, { recursive: true, force: true });
   }
 });
+
+test("reading and updating a Windows checkout preserves CRLF in both Cargo files", async () => {
+  const checkout = await mkdtemp(join(tmpdir(), "codebun-windows-version-"));
+  try {
+    for (const { path } of versionedFiles) {
+      const contents = await Bun.file(join(root, path)).text();
+      await Bun.write(join(checkout, path), contents.replace(/\r?\n/g, "\r\n"));
+    }
+    const current = (await Bun.file(join(root, "package.json")).json()).version;
+    await assertMatchingVersions(current, checkout);
+    await writeVersion("1.2.3", checkout);
+    await assertMatchingVersions("1.2.3", checkout);
+    for (const filename of ["Cargo.toml", "Cargo.lock"]) {
+      const contents = await Bun.file(join(checkout, "desktop/native", filename)).text();
+      expect(contents).toContain('name = "codebun-ui"\r\nversion = "1.2.3"');
+    }
+  } finally {
+    await rm(checkout, { recursive: true, force: true });
+  }
+});

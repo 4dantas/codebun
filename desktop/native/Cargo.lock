@@ -1062,6 +1062,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "csv",
+ "embed-resource",
  "futures",
  "gpui-kit",
  "hayro",

@@ -1,0 +1,38 @@
+name: Build CodeBun Desktop
+
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      macos_only:
+        description: Build and test only the Apple Silicon package
+        type: boolean
+        default: true
+
+concurrency:
+  group: desktop-${{ github.event_name }}-${{ github.ref }}-${{ github.sha }}-${{ inputs.macos_only }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      runner: macos-15
+      package: CodeBun.app
+      archive: CodeBun-macos-arm64.zip
+      runtime: Contents/MacOS/bun
+      resources: Contents/Resources
+
+  windows:
+    needs: macos
+    if: ${{ !inputs.macos_only }}
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      runner: windows-2025
+      package: CodeBun
+      archive: CodeBun-windows-x64.zip
+      runtime: bin/bun.exe
+      resources: Resources

@@ -1,0 +1,101 @@
+name: Package CodeBun Desktop
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      archive:
+        required: true
+        type: string
+      package:
+        required: true
+        type: string
+      runtime:
+        required: true
+        type: string
+      resources:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ inputs.runner }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      ARCHIVE_NAME: ${{ inputs.archive }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - run: bun test tests/release-version.test.ts
+      - name: Test the launcher from a relocated package
+        run: bun test desktop/tests/native-install.test.ts --test-name-pattern "launcher uses bundled Bun"
+      - name: Check the Apple Silicon toolchain
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun --sdk macosx --find metallib
+      - run: rustup update stable --no-self-update
+      - name: Compile the native desktop
+        run: cargo +stable build --release --locked --jobs 2 --manifest-path desktop/native/Cargo.toml ${{ runner.os == 'Windows' && '--features windows-launcher' || '' }}
+      - name: Test the native window controls
+        run: cargo +stable test --release --locked --jobs 2 --manifest-path desktop/native/Cargo.toml --bin codebun-ui shell::title_bar::window_controls
+      - name: Bundle the runtime, host and interface
+        run: bun desktop/scripts/bundle.ts --ui=desktop/native/target/release/codebun-ui${{ runner.os == 'Windows' && '.exe' || '' }} --out=desktop/build/${{ inputs.package }}
+      - name: Archive the macOS application
+        if: runner.os == 'macOS'
+        working-directory: desktop/build
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent CodeBun.app "$ARCHIVE_NAME"
+          ditto -x -k "$ARCHIVE_NAME" "$RUNNER_TEMP/unpacked"
+          plutil -lint "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/Info.plist"
+          codesign --verify --strict "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/MacOS/bun"
+          test -x "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/MacOS/CodeBun"
+      - name: Archive the Windows application
+        id: windows_archive
+        if: runner.os == 'Windows'
+        working-directory: desktop/build
+        run: |
+          Compress-Archive -Path CodeBun -DestinationPath $env:ARCHIVE_NAME
+          Expand-Archive -Path $env:ARCHIVE_NAME -DestinationPath "$env:RUNNER_TEMP/unpacked"
+          Get-Item "$env:RUNNER_TEMP/unpacked/CodeBun/CodeBun.cmd" -ErrorAction Stop
+          Get-Item "$env:RUNNER_TEMP/unpacked/CodeBun/CodeBun.exe" -ErrorAction Stop
+      - name: Verify the extracted application
+        timeout-minutes: 3
+        shell: bash
+        working-directory: ${{ runner.temp }}/unpacked/${{ inputs.package }}
+        run: '"./${{ inputs.runtime }}" --no-install "$GITHUB_WORKSPACE/desktop/tests/packaged-desktop.ts" "${{ inputs.resources }}"'
+      - uses: actions/upload-artifact@v4
+        with:
+          path: desktop/build/${{ inputs.archive }}
+          name: ${{ inputs.archive }}-package
+          compression-level: 0
+          if-no-files-found: error
+      - name: Verify the Mac installer with the packaged ZIP
+        if: runner.os == 'macOS'
+        run: |
+          export HOME="$RUNNER_TEMP/CodeBun test home"
+          export CODEBUN_RELEASE_URL="file://$GITHUB_WORKSPACE/desktop/build"
+          (cd desktop/build && shasum -a 256 "$ARCHIVE_NAME" > SHA256SUMS)
+          sh install.sh
+          test -x "$HOME/.local/bin/cbun"
+          cmp "$HOME/Applications/CodeBun.app/Contents/MacOS/CodeBun" "$RUNNER_TEMP/unpacked/CodeBun.app/Contents/MacOS/CodeBun"
+      - name: Check the extracted window on macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: swift desktop/tests/macos-window.swift "$RUNNER_TEMP/unpacked/CodeBun.app"
+      - name: Check the extracted window on Windows
+        if: ${{ !cancelled() && steps.windows_archive.outcome == 'success' }}
+        timeout-minutes: 3
+        run: python desktop/tests/windows-window.py "$env:RUNNER_TEMP/unpacked/CodeBun"

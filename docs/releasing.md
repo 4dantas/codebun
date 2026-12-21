@@ -27,10 +27,33 @@ On a `v*` tag, `.github/workflows/release.yml`:
 1. checks the tag against the versioned files;
 2. runs the full CI (`check.yml`);
 3. builds `cb` for Linux x64 and Linux arm64, and checks each binary reports the tag's version;
-4. builds the Linux desktop bundle (`CodeBun-linux-x64.tar.gz`);
+4. builds the Linux x64, macOS Apple Silicon and Windows x64 desktop bundles and checks the Mac window before starting Windows;
 5. attaches the files and `SHA256SUMS` to a GitHub release with notes generated from the merged pull requests, grouped by label (`.github/release.yml`).
 
 A tag with a suffix (`-rc.1`) becomes a published **pre-release** that testers can download. A tag without one becomes a **draft** that waits for you to publish it.
+
+## Desktop validation
+
+Pull requests and pushes to `main` run Linux checks. Use [Build CodeBun Desktop](../.github/workflows/desktop-build.yml) on demand before tagging a release, especially after changing window controls, packaging or installation. Select the branch in **Actions → Build CodeBun Desktop → Run workflow**, or run one of these commands with the branch you want to test.
+
+| Platforms | Command |
+| --- | --- |
+| Apple Silicon (default) | `gh workflow run desktop-build.yml --ref main` |
+| Apple Silicon, then Windows x64 | `gh workflow run desktop-build.yml --ref main -f macos_only=false` |
+
+Manual runs upload Actions artifacts. Every release tag runs the full suite and rebuilds both packages from the tagged commit, even if a manual run already passed.
+
+The [package workflow](../.github/workflows/desktop-package.yml) checks the extracted runtime, Rust executable and initial host response before uploading the ZIP. Extract the Actions artifact first to get the distribution ZIP.
+
+| Distribution | Launch |
+| --- | --- |
+| `CodeBun-linux-x64.tar.gz` | `CodeBun/codebun` |
+| `CodeBun-macos-arm64.zip` | `CodeBun.app` |
+| `CodeBun-windows-x64.zip` | `CodeBun/CodeBun.exe` |
+
+The [Mac window check](../desktop/tests/macos-window.swift) needs Metal and Accessibility. It verifies the order and position of the native controls and exercises minimize, restore and close. A missing capability fails the job and prevents Windows and release publication. To reproduce the check from a matching checkout on an Apple Silicon Mac, run `swift desktop/tests/macos-window.swift "$HOME/Downloads/CodeBun.app"`. Check fullscreen entry and exit, dragging and the unsaved-file dialog in Finder as well.
+
+The [Windows window check](../desktop/tests/windows-window.py) sends Win32 caption messages to the extracted app and verifies maximize, restore, minimize and close. Run it with `python desktop/tests/windows-window.py CodeBun` from the checkout, replacing `CodeBun` with the extracted directory. On Windows x64, extract the entire ZIP and open `CodeBun.exe`. Use `CodeBun.cmd` for diagnostics. Check minimize, maximize, restore and close on the right, including the unsaved-file dialog. The Mac app lacks Developer ID signing and notarization. Windows binaries lack publisher signatures.
 
 ## Cutting a release
 

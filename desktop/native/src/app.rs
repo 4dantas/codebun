@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use crate::host::bridge::{Bridge, Inbound, read_scenario};
@@ -281,10 +280,12 @@ fn open_main_window(model: Entity<Model>, benchmark_directory: Option<PathBuf>, 
         #[cfg(target_os = "linux")]
         window_decorations: Some(WindowDecorations::Client),
         app_id: Some(std::env::var("CODEBUN_UI_APP_ID").unwrap_or_else(|_| "codebun-ui".into())),
-        ..TitleBar::window_options()
+        ..crate::shell::title_bar_options(Theme::global(cx).title_bar_height)
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("CodeBun");
+        #[cfg(target_os = "macos")]
+        crate::shell::align_traffic_lights(window, cx);
         if let Some(gpu) = window.gpu_specs() {
             eprintln!(
                 "codebun-ui: gpu={:?} driver={:?} software={}",
