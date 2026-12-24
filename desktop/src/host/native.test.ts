@@ -2,6 +2,10 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { invocation as cliInvocation } from "../../../src/cli";
+import { CACHE_RETENTION_DAYS, cleanStateFiles } from "../../../src/adapters/workspace/cleanup";
 import {
   defaultInterface,
   launchNative,
@@ -52,6 +56,42 @@ function createNativeAppFixture() {
     ports: () => ports!,
   };
 }
+
+test.skipIf(process.platform !== "linux")(
+  "desktop and CLI MCP commands still start after process shortcut cleanup",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codebun-bridge-"));
+    const previousState = process.env.CODEBUN_STATE_DIR;
+    process.env.CODEBUN_STATE_DIR = directory;
+    const fixture = createNativeAppFixture();
+    const app = fixture.start(async () => {});
+    try {
+      await app.open({ welcome: true });
+      const commands = [fixture.ports().invocation, cliInvocation()];
+      const afterRetention = new Date();
+      afterRetention.setUTCDate(afterRetention.getUTCDate() + CACHE_RETENTION_DAYS + 1);
+      await cleanStateFiles(directory, afterRetention.getTime());
+      for (const { command, args } of commands) {
+        const client = new Client({ name: "codebun-test", version: "1" });
+        try {
+          await client.connect(new StdioClientTransport({
+            command,
+            args: [...args, "mcp-bridge"],
+            env: { CODEBUN_STATE_DIR: directory, CODEBUN_CONTROL_ENGINE: "codex" },
+          }));
+          expect((await client.listTools()).tools.map(tool => tool.name)).toContain("get_goal");
+        } finally {
+          await client.close();
+        }
+      }
+    } finally {
+      app.forceQuit();
+      if (previousState === undefined) delete process.env.CODEBUN_STATE_DIR;
+      else process.env.CODEBUN_STATE_DIR = previousState;
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test.skipIf(process.platform === "win32")(
   "one owner per session: a second launch opens its window in the first, New window adds one, closing all exits",

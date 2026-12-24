@@ -21,29 +21,34 @@ export function checkAvailability(value: unknown): Availability {
       EngineId[] | undefined;
     if (!checked.agents) throw new Error(t("core.availabilityInvalid"));
   }
-  if (requested.models !== undefined) {
+  for (const field of ["models", "knownModels"] as const) {
+    const modelsByEngine = requested[field];
+    if (modelsByEngine === undefined) continue;
     if (
-      typeof requested.models !== "object" ||
-      !requested.models ||
-      Array.isArray(requested.models)
+      typeof modelsByEngine !== "object" ||
+      !modelsByEngine ||
+      Array.isArray(modelsByEngine)
     )
       throw new Error(t("core.availabilityInvalid"));
-    for (const [engine, list] of Object.entries(requested.models)) {
+    for (const [engine, list] of Object.entries(modelsByEngine)) {
+      if (field === "knownModels" && !list?.length) continue;
       const models = uniqueValidIds(list, (id) => !!id.trim());
       if (!isEngine(engine) || !models)
         throw new Error(t("core.availabilityInvalid"));
-      (checked.models ??= {})[engine] = models;
+      (checked[field] ??= {})[engine] = models;
     }
   }
   return checked;
 }
 export function availabilityWithoutAccount(availability: Availability, account: AccountEngineId): Availability {
-  const { agents, models } = availability;
+  const { agents, models, knownModels } = availability;
   const remaining = agents?.filter(engine => engine !== account);
   const { [account]: _, ...otherModels } = models ?? {};
+  const { [account]: __, ...otherKnownModels } = knownModels ?? {};
   return {
     ...(remaining && { agents: remaining.length ? remaining : [providerEngine(account)] }),
     ...(Object.keys(otherModels).length && { models: otherModels }),
+    ...(Object.keys(otherKnownModels).length && { knownModels: otherKnownModels }),
   };
 }
 export function sessionAvailabilityWithoutAccount(

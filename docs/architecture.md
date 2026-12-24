@@ -88,6 +88,8 @@ The [Git sequence diagram](git-extension.mmd) follows the request, event and rep
 3. The [Git service](../desktop/src/features/git/host.ts) validates the selected root and binds the call to that folder. The [status handler](../desktop/src/features/git/overview-handlers.ts) reads the repository, branch, HEAD and changes and checks GitHub CLI availability. Its [command adapter](../desktop/src/features/git/commands.ts) runs processes through the injected `HostContext.exec`.
 4. The service emits a `branch` event for subscribers and separately returns status to the caller. Disabling Git through `featureEnable` drops the service and prevents further calls. The kernel also reclaims idle services without active resources. The [feature guide](../desktop/src/features/README.md) covers resource ownership and the whiteboard's dedicated commands.
 
+When the repository list and status overlap, [overview reads](../desktop/src/features/git/overview-reads.ts) share matching Git queries for the same folder, project and Git environment. A new request of the same kind starts a separate refresh. Starting or finishing a mutation prevents new readers from joining a pending refresh.
+
 Use [Extending CodeBun](extending.md) for registration steps. Run `bun test tests/architecture-guards.test.ts tests/registry-agents.test.ts desktop/tests/agent-extensions-host.test.ts desktop/tests/plugin-lifecycle.test.ts desktop/src/features/git/host.test.ts` to exercise these boundaries.
 
 ## Layers
@@ -137,11 +139,15 @@ A process crash leaves uncertain work uncertain. Restoring a UI does not prove t
 
 On Linux with a systemd user manager, every agent process starts in its own transient scope (`codebun-agent-<owner pid>-<n>-<suffix>.scope`) under `app-codebun.slice` (`src/adapters/process/agent-scope.ts`). The slice gets `CPUWeight=10`, so agents yield CPU to the interface and other apps, and memory limits that leave about 6 GB before throttling and 4 GB before an OOM kill, so a runaway agent is killed inside the slice and not the desktop. Each scope gets its own short, private `TMPDIR` under the CodeBun cache. Long cache paths use a private directory under `/tmp` to leave room for Unix socket names. When the agent exits, its scope is stopped, which ends whatever it left behind, even processes detached with `setsid` or `nohup`, and the `TMPDIR` is removed. CodeBun stops its live scopes on exit, and at startup it stops scopes and removes `TMPDIR`s whose owner process is gone. Without systemd, or with `CODEBUN_AGENT_SCOPE=0`, agents run as before, contained only by their process group.
 
+Linux agent sessions with the CodeBun bridge receive [launchers](../src/adapters/process/build-budget.ts) on `PATH` for supported build, test and install commands. They count overlapping commands at launch and divide the available processors between them. A single command keeps its defaults under normal memory pressure. The desktop monitor can delay new heavy commands for up to 30 seconds during critical memory pressure. Running processes keep their initial settings. Absolute executable paths bypass the launchers. Package managers and scripts determine whether they use the suggested job count.
+
 Fresh tasks have no inherited parent conversation. History search is scoped to the task actor, and delegated control applies to descendants. [Task reports](../src/application/task-reports.ts) let a parent share selected results with a local delegate by ID. The coordinator checks access and project scope, builds bounded previews and reads pages from the persisted task result. No additional copy of the report is stored for the receiving task. Native project instructions and filesystem access remain governed by their providers and project conventions.
 
 ## Goal lifecycle and principal configuration
 
 [Goal rules](../src/domain/goal.ts) define pure transitions and objective instructions. The coordinator persists the first Goal task as the objective, increments its native turn count and continues only across confirmed completed turns while the objective remains active. A text reply never serves as the completion signal. `get_goal`, `update_goal_steps` and `update_goal` pass through the same authenticated control socket as delegation, and require the current principal. Completion or blocking requires nonempty evidence; completion also rejects nonterminal CodeBun delegates, including unknown outcomes. The coordinator does not independently verify the principal's evidence or infer acceptance from prose.
+
+The [Goal connection check](../src/application/goal-bridge.ts) runs before dispatch on user turns and after a turn without progress. Codex checks the MCP tool list. Claude starts the CodeBun bridge first and checks its connection status. Both adapters read `get_goal` when direct calls are supported. Each session has up to four seconds for startup checks. If the check fails, CodeBun reopens the session once and checks again before sending anything. A persistent failure pauses the Goal. Repeated control calls, identical checklist updates and failed tools alone cannot sustain continuation.
 
 Pause is persisted before requesting native cancellation. Cancellation, execution/authentication failure, principal handoff and process restart stop continuation without deleting the objective. An explicit resume inspects the current state through a new native instruction; uncertain execution must first be reconciled. Fresh reviewers receive only assigned task context and never inherit the principal Goal instructions. Historical changesets keep their existing review/incorporation lifecycle; they are not silently applied by a Goal status transition.
 
@@ -190,6 +196,12 @@ The interface keeps no agent state. The phone page (`desktop/src/remote-page`) i
 The bundle ships an MCP bridge (`desktop/src/host/bridge.ts`): native agents start it with the app's own Bun, and it connects back to the coordinator's control socket like `cb mcp-bridge` does. Official login commands run in a pseudo-terminal shown in the interface, because a window has no TTY to lend them; CodeBun still never reads what is typed there.
 
 Conversations are stored in `codebun.db` in the state directory. A per-conversation lease keeps two coordinator instances from owning the same conversation.
+
+### Local performance measurements
+
+The [Dashboard](../desktop/src/features/dashboard/host.ts) compares the selected 7, 30 or 90 calendar days with the preceding period of equal length. [Performance metrics](../src/adapters/metrics/performance.ts) cover Goal progress, MCP reconnection attempts, avoided Git reads, refresh and queue latencies, and task outcomes. The 95th percentile uses the nearest rank. Queue wait covers tasks with a recorded start time. Git savings count identical reads served within a refresh. The comparison is descriptive and does not adjust for changes in workload.
+
+On Linux the desktop samples running agent processes every five seconds. It records project peaks of summed resident memory and concurrent heavy commands, critical host samples and observed OOM kills when a dedicated cgroup counter is readable. Short-lived processes may fall between samples. The [sampler](../desktop/src/host/services/resource-sampler.ts) writes a summary after twelve readings or when the project leaves the sample. The local SQLite journal retains performance events for 180 days. A busy writer can cause a sample to be dropped.
 
 ### Agent connections and features
 

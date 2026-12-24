@@ -105,6 +105,7 @@ export interface HostContext<E extends EventMap<E> = EventMap> extends Backgroun
   readFile(path: string): Promise<string | undefined>;
   keepAlive(): () => void;
   worktreeTasks(path: string): Task[];
+  recordGitRefresh?(sample: import("../../../../src/domain/performance").GitRefresh & { projectId: string }): void;
   metrics(filter?: MetricsFilter): Promise<Metrics>;
   rtkSavings(): Promise<RtkSavingsReport>;
   readOnlyTurn(prompt: string, instructions: string): Promise<string>;

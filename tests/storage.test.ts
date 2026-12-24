@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fixture } from "./helpers";
 import { Store } from "../src/adapters/storage/store";
+import { settledDeliveryCondition } from "../src/adapters/storage/schema";
 import { t } from "../src/i18n/core";
 import { agentName } from "../src/domain/agent-identity";
 import type { Task } from "../src/domain/types";
@@ -331,8 +332,8 @@ test("a version 2 database opens without folders, and deleting a folder never de
     store = new Store(path);
     expect(store.db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
     const queryPlan = store.db.query(`EXPLAIN QUERY PLAN SELECT task_json FROM tasks
-      WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure')`).all();
-    expect(JSON.stringify(queryPlan)).toContain("tasks_verified");
+      WHERE ${settledDeliveryCondition}`).all();
+    expect(JSON.stringify(queryPlan)).toContain("tasks_settled_deliveries");
     expect(store.folders("w")).toEqual([]);
     expect(store.folderOf("w").size).toBe(0);
     const folderId = store.createFolder("w", "Bugs");

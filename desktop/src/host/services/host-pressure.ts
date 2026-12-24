@@ -22,6 +22,8 @@ export interface AgentUsageReading {
   actorId: string;
   memoryBytes: number;
   cpuPercent: number;
+  builds?: number;
+  memoryKills?: number;
 }
 
 export interface HostReading {

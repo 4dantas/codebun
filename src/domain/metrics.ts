@@ -1,6 +1,7 @@
 import type { EngineId, TaskState, ToolKind, UsageTotals } from "./types";
 
 export interface MetricsFilter {
+  previousSince?: string;
   projectId?: string;
   since?: string;
   until?: string;
@@ -49,6 +50,8 @@ export interface ToolBucket {
 }
 
 export interface Metrics {
+  previousPerformance?: import("./performance").PerformanceSummary;
+  performance?: import("./performance").PerformanceSummary;
   usage: UsageBucket[];
   delegates: DelegateBucket[];
   nativeAgents: OutcomeBucket[];

@@ -1,3 +1,4 @@
+import { measurePerformance } from "./performance";
 import { durationBetween } from "../../domain/task-metrics";
 import type { StoredEvent } from "../../domain/types";
 import {
@@ -158,13 +159,26 @@ export function aggregateMetrics(
   const scope = metricsScope(input, events, filter);
   const models = modelTally();
   const tally = eventTally(scope, models);
-  for (const event of events) tally.add(event);
+  const performance = measurePerformance(scope);
+  const previous = filter.previousSince && filter.since
+    ? measurePerformance(metricsScope(input, [], {
+      projectId: filter.projectId, since: filter.previousSince, until: filter.since,
+    }))
+    : undefined;
+  for (const event of events) {
+    if (event.kind === "performance") {
+      performance.add(event.data, event.at);
+      previous?.add(event.data, event.at);
+    } else tally.add(event);
+  }
   const delegates = delegateBuckets(input.tasks, scope);
   const nativeAgents = nativeAgentBuckets(tally.latestNative.values(), scope);
   const tools = toolBuckets(tally.latestTools.values(), scope);
   const calls = summarizeCalls(tally.calls.values(), scope);
   const modelBuckets = models.summarize();
   return {
+    performance: performance.summarize(input.tasks),
+    previousPerformance: previous?.summarize(input.tasks),
     usage: [...tally.usage.buckets.values()],
     delegates: delegates.buckets,
     nativeAgents,

@@ -22,7 +22,7 @@ export function readMetrics(db: Database, filter: MetricsFilter = {}): ReturnTyp
       .query(
         `SELECT id,conversation_id AS conversationId,actor_id AS actorId,kind,
           CASE WHEN kind='tool' THEN json_object('id',json_extract(payload_json,'$.id'),'kind',json_extract(payload_json,'$.kind'),'state',json_extract(payload_json,'$.state'),'engine',json_extract(payload_json,'$.engine'),'projectId',json_extract(payload_json,'$.projectId')) ELSE payload_json END AS data,recorded_at AS at
-          FROM events WHERE kind IN ('usage','session','subagent','tool','permission','call','dictation','error')`,
+          FROM events WHERE kind IN ('usage','session','subagent','tool','permission','call','dictation','error','performance')`,
       )
       .all() as (Omit<MetricsEvent, "data"> & { data: string })[]
   ).map((row) => ({ ...row, data: JSON.parse(row.data) }) as MetricsEvent);

@@ -1,3 +1,10 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { runControlOperation } from "../../src/adapters/mcp/control-operations";
+import { Containers } from "../src/host/workspace/containers";
+import { createProjectPanel } from "../src/host/commands/project-panel";
+import { Terminals } from "../src/host/workspace/terminals";
+import { existsSync } from "node:fs";
 import { afterEach, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -33,7 +40,7 @@ async function setup() {
   const terminalData: { id: string; outputText: string }[] = [];
   const host = new Host({
     version: "test",
-    invocation: { command: "true", args: [] },
+    invocation: { command: process.execPath, args: [join(import.meta.dir, "../../src/cli.ts")] },
     workspace,
     native,
     statePath: join(harness.directory, "state/db"),
@@ -292,3 +299,122 @@ test("closing a running project command terminates its child process group", asy
   for (let i = 0; i < 100 && (await running()); i++) await Bun.sleep(10);
   expect(await running()).toBe(false);
 });
+
+async function connectProjectClient(host: Host) {
+  const client = new Client({ name: "project-panel-test", version: "1" });
+  const bridge = host.core.bridgeFor!(host.core.main);
+  await client.connect(new StdioClientTransport({ ...bridge, stderr: "pipe" }));
+  cleanup.push(() => client.close());
+  return async (name: string, parameters = {}) => {
+    const response = await client.callTool({
+      name: "tool_call",
+      arguments: { name, arguments: parameters },
+    });
+    const content = response.content as { text: string }[];
+    if (response.isError) throw new Error(content[0]!.text);
+    return JSON.parse(content[0]!.text);
+  };
+}
+
+test("MCP starts a managed terminal in the requested project and another session can reuse it", async () => {
+  const { host, second, request, native } = await setup();
+  await mkdir(join(second, ".codebun"));
+  await Bun.write(join(second, ".codebun/actions.json"), JSON.stringify({
+    actions: { serve: { command: ["sh", "-c", "echo ready > started && sleep 60"] } },
+  }));
+  await request("submit", { text: "Start the second project" });
+  await until(() => native.codex.sessions.length > 0 && !host.core.main.busy);
+  expect(native.codex.sessions[0]!.options.instructions).toContain("run_project_command");
+  const callTool = await connectProjectClient(host);
+  const projects = await callTool("list_project_commands");
+  const project = projects.find((folder: { path: string }) => folder.path === second);
+  const command = project.commands[0];
+  expect(command).toMatchObject({ name: "serve", running: false });
+  const selection = { root_id: project.root_id, command_id: command.command_id };
+  const started = await callTool("run_project_command", selection);
+  const marker = join(second, "started");
+  await until(() => existsSync(marker));
+  expect(await Bun.file(marker).text()).toBe("ready\n");
+  const firstSession = host.core.conversation.id;
+  await host.handlers.sessionNew(undefined);
+  expect(host.core.conversation.id).not.toBe(firstSession);
+  await host.handlers.sessionDelete({ id: firstSession });
+  const nextCall = await connectProjectClient(host);
+  const listing = await nextCall("list_project_commands");
+  expect(listing.find((folder: { path: string }) => folder.path === second).commands[0])
+    .toMatchObject({ running: true, terminal_id: started.terminal_id });
+  expect(await nextCall("run_project_command", selection)).toEqual(started);
+  expect(host.snapshot().terminals).toMatchObject([{ id: started.terminal_id, cwd: second }]);
+  await host.handlers.terminalClose({ id: started.terminal_id });
+  expect(host.snapshot().terminals).toHaveLength(0);
+}, 15000);
+
+test("MCP reports the exit code of a failed command without treating a returned terminal as success", async () => {
+  const { host, second } = await setup();
+  await Bun.write(join(second, "package.json"), JSON.stringify({
+    scripts: { fail: "exit 7" },
+  }));
+  const folder = host.core.conversation.workspace.folders.find((folder) => folder.path === second)!;
+  const callTool = await connectProjectClient(host);
+  const selection = { root_id: folder.id, command_id: "package.json:fail" };
+  const started = await callTool("run_project_command", selection);
+  await until(() => host.snapshot().terminals.some((terminal) =>
+    terminal.id === started.terminal_id && terminal.commandExitCode !== undefined,
+  ));
+  const projects = await callTool("list_project_commands");
+  const project = projects.find((entry: { root_id: string }) => entry.root_id === folder.id);
+  expect(project.commands[0]).toMatchObject({
+    running: false, terminal_id: started.terminal_id, exit_code: 7,
+  });
+}, 15000);
+
+test("project tools reject stale commands, arbitrary input and non-local or read-only callers", async () => {
+  const { host, second } = await setup();
+  const core = host.core;
+  const root = core.conversation.workspace.folders.find((folder) => folder.path === second)!;
+  const selection = { root_id: root.id, command_id: "package.json:where" };
+  const start = (parameters = {}, actorId = core.main.id) =>
+    runControlOperation(core, actorId, "run_project_command", { ...selection, ...parameters });
+  await expect(start({ root_id: "other" })).rejects.toThrow();
+  await expect(start({ command: ["sh"] })).rejects.toThrow();
+  await expect(start({}, "delegate")).rejects.toThrow();
+  core.conversation.mode = "plan";
+  await expect(start()).rejects.toThrow();
+  core.conversation.mode = "auto";
+  core.executionMode = () => "isolated";
+  await expect(start()).rejects.toThrow();
+  core.executionMode = () => "standard";
+  await Bun.write(join(second, "package.json"), "{}");
+  await expect(start()).rejects.toThrow();
+  expect(host.snapshot().terminals).toHaveLength(0);
+});
+
+test("MCP selects only a listed project container by engine, root and exact ID", async () => {
+  const { host, second } = await setup();
+  const root = host.core.conversation.workspace.folders.find((folder) => folder.path === second)!;
+  const containerId = "a".repeat(64);
+  const calls: string[][] = [];
+  const simulated = new Containers(async (command) => {
+    if (command[1] !== "ps") {
+      calls.push(command);
+      return "";
+    }
+    return JSON.stringify({
+      ID: containerId, Names: "db", State: "exited",
+      Labels: { "com.docker.compose.project.working_dir": second },
+    });
+  }, (engine) => engine === "docker");
+  host.core.projectPanel = createProjectPanel(host.core, {
+    containers: simulated,
+    terminals: new Terminals(() => {}, () => {}),
+    locale: "pt",
+  });
+  const callTool = await connectProjectClient(host);
+  const { containers } = await callTool("list_project_containers");
+  const selected = { engine: "docker", root_id: root.id, container_id: containerId };
+  expect(containers).toMatchObject([{ ...selected, name: "db", running: false }]);
+  for (const invalid of [{ root_id: "other" }, { engine: "podman" }, { container_id: "--all" }])
+    await expect(callTool("start_project_container", { ...selected, ...invalid })).rejects.toThrow();
+  expect(await callTool("start_project_container", selected)).toMatchObject({ started: true });
+  expect(calls).toEqual([["docker", "start", containerId]]);
+}, 15000);

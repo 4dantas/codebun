@@ -41,6 +41,7 @@ export interface ServiceHost {
   session(): SessionReader;
   preferences(): FeaturePreferences;
   work: BackgroundWork;
+  recordGitRefresh?: HostContext["recordGitRefresh"];
   metrics: HostContext["metrics"];
   rtkSavings(path: string): ReturnType<HostContext["rtkSavings"]>;
   readOnlyTurn: HostContext["readOnlyTurn"];
@@ -373,6 +374,9 @@ export class FeatureServices {
         this.assertEnabled(slot);
         return host.worktreeTasks(path);
       },
+      recordGitRefresh: id === "git" ? (sample) => {
+        if (this.isStillEnabled(slot)) host.recordGitRefresh?.(sample);
+      } : undefined,
       metrics: (filter) => {
         this.assertEnabled(slot);
         return host.metrics(filter);

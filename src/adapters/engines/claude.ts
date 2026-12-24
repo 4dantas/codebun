@@ -24,6 +24,7 @@ import {
   selectedModel,
 } from "./claude-metadata";
 import { claudeQueryOptions } from "./claude-options";
+import { isClaudeGoalBridgeReady } from "./claude-bridge";
 import { ClaudeTurns } from "./claude-turns";
 import type {
   EngineAdapter,
@@ -191,7 +192,7 @@ export class ClaudeAdapter implements EngineAdapter {
       options,
       settings,
       sink,
-      options.githubAccount || options.rtkDirectory ? await sessionEnvironment(options, environment) : environment,
+      await sessionEnvironment(options, environment),
     );
     queryOptions.hooks = {
       ...queryOptions.hooks,
@@ -266,6 +267,7 @@ export class ClaudeAdapter implements EngineAdapter {
         );
       },
       readUsage: async () => ({ ...await sessionUsage(stream), engine: this.id }),
+      isGoalBridgeReady: options.bridge ? () => isClaudeGoalBridgeReady(stream, init) : undefined,
       inspect: (kind) => inspectClaude(stream, init, kind),
       turn: (prompt) => turns.start(prompt),
       steer: (prompt) => turns.steer(prompt),

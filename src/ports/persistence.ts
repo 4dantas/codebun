@@ -10,7 +10,7 @@ import type {
   UsageRecord,
 } from "../domain/types";
 import type { ReplyMeasurement } from "../domain/reply-metrics";
-import type { OutcomeSample } from "../domain/models/outcomes";
+import type { StoredDelivery } from "../domain/models/outcomes";
 
 export interface Preferences {
   preference(key: string): string | undefined;
@@ -107,7 +107,7 @@ export interface TaskStore {
   saveTask(task: Task): Task;
   tasks(conversationId: string): Task[];
   recover(conversationId: string): { tasks: Task[]; rewritten: string[] };
-  verifiedTaskOutcomes(): (OutcomeSample & { id: string })[];
+  settledDeliveries(): StoredDelivery[];
   toolEvents(conversationId: string, actorId: string): EventData["tool"][];
 }
 

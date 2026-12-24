@@ -1,3 +1,4 @@
+import { exactModelKey, successionNote } from "./model-succession";
 import { pauseGoal as pausedGoal } from "../domain/goal";
 import {
   errorMessage,
@@ -34,6 +35,7 @@ interface CandidatePromotion {
   model: string | undefined;
   rootId: string;
   used: ModelSettings;
+  settings: SessionSettings;
   connection: SwitchConnection;
 }
 
@@ -48,7 +50,7 @@ export interface PrincipalSwitchingContext {
   switchTarget?: Pick<LoginConnection, "engine" | "mode" | "model" | "effort" | "ultracode">;
   unclosedCandidate?: Actor;
   planProposal?: PlanProposal;
-  readonly store: Pick<CoordinatorStore, "saveConversation" | "native">;
+  readonly store: Pick<CoordinatorStore, "saveConversation" | "native" | "setPreference">;
   readonly engineProfile: EngineProfileLookup;
   readonly tasks: Task[];
   readonly actors: Map<string, Actor>;
@@ -58,12 +60,15 @@ export interface PrincipalSwitchingContext {
   readonly unconfirmed: boolean;
   notify: () => void;
   createMainActor: (engine: EngineId, generation: number) => Actor;
-  readRememberedSettings: (engine: EngineId) => Pick<Conversation, "model" | "effort" | "ultracode">;
+  readRememberedSettings: (engine: EngineId) => SessionSettings & { model?: string };
+  olderChoice: (engine: EngineId, model: string | undefined) => string | undefined;
   listEnabledEngines: () => EngineId[];
   interruptTask: (taskId: string) => Promise<void>;
   endNativeAgents: (actor: Actor, all?: boolean) => void;
   denyPending: (actor: Actor) => void;
   requestedModel: () => string | undefined;
+  succeedingModel: () => string | undefined;
+  log: (actor: Actor, text: string) => void;
   availableEngines: () => EngineId[];
   stopMain: (options?: { keepTasks?: boolean }) => Promise<void>;
   closePrincipalSession: (actor: Actor) => Promise<void>;
@@ -135,12 +140,22 @@ function prepareSwitch(
   const sameEngine = engine === coordinator.conversation.engine;
   if (model === undefined && settings === undefined) {
     const saved = sameEngine
-      ? { ...coordinator.conversation, model: coordinator.requestedModel() }
+      ? {
+          ...coordinator.conversation,
+          model: coordinator.requestedModel(),
+          succeeds: coordinator.succeedingModel() && coordinator.conversation.model,
+        }
       : coordinator.readRememberedSettings(engine);
     model = saved.model;
     settings = { ...saved, allowSavedFallback: coordinator.unconfirmed || !sameEngine };
   }
   settings ??= {};
+  if (
+    model !== undefined &&
+    !Object.hasOwn(settings, "exactModel") &&
+    !(sameEngine && model === coordinator.requestedModel())
+  )
+    settings = { ...settings, exactModel: coordinator.olderChoice(engine, model) };
   if (
     engine !== coordinator.conversation.engine &&
     coordinator.listEnabledEngines().includes(engine) &&
@@ -213,7 +228,7 @@ export async function switchPrincipal(
     }
     if (coordinator.closing) throw new Error(t("core.sessionClosing"));
     await coordinator.closePrincipalSession(previous);
-    promoteCandidate(coordinator, candidate, { mode, model, rootId, used, connection });
+    promoteCandidate(coordinator, candidate, { mode, model, rootId, used, settings, connection });
   } catch (error) {
     requestSwitchLogin(coordinator, error, { engine, mode, model, rootId }, settings);
     const failure = await discardCandidate(coordinator, candidate, error);
@@ -229,7 +244,7 @@ export async function switchPrincipal(
 function promoteCandidate(
   coordinator: PrincipalSwitchingContext,
   candidate: Actor,
-  { mode, model, rootId, used, connection }: CandidatePromotion,
+  { mode, model, rootId, used, settings, connection }: CandidatePromotion,
 ) {
   const previous = coordinator.main;
   const { engine } = candidate;
@@ -248,7 +263,15 @@ function promoteCandidate(
     generation: candidate.generation,
     workspace: { ...coordinator.conversation.workspace, activeRootId: rootId },
   };
-  coordinator.remember(!model || used.model !== model, conversation, {
+  const { succeeds } = settings;
+  const note = successionNote(model, succeeds, conversation.model);
+  const isAutomatic = !model || !used.model || ![model, succeeds].includes(used.model);
+  if (Object.hasOwn(settings, "exactModel"))
+    coordinator.store.setPreference(
+      exactModelKey(conversation.id),
+      settings.exactModel ?? "",
+    );
+  coordinator.remember(isAutomatic, conversation, {
     actorId: candidate.id,
     event: { from: previous.engine, to: engine, generation: candidate.generation },
   });
@@ -257,6 +280,7 @@ function promoteCandidate(
   coordinator.actors.delete(previous.id);
   coordinator.main = candidate;
   coordinator.conversation = conversation;
+  if (note) coordinator.log(candidate, note);
   coordinator.notice =
     connection === "eager"
       ? t("core.engineReady", { engine })

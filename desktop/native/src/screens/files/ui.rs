@@ -53,6 +53,8 @@ pub fn bar(is_warning: bool, text: impl Into<SharedString>, actions: Vec<AnyElem
         .flex()
         .flex_wrap()
         .flex_shrink_0()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .min_h(theme.control.md)
         .gap_x(px(12.))
@@ -65,7 +67,9 @@ pub fn bar(is_warning: bool, text: impl Into<SharedString>, actions: Vec<AnyElem
         .text_size(theme.text_sm.size)
         .line_height(theme.text_sm.line)
         .child(crate::design::key_badge::prose(&text.into(), theme).flex_1().min_w(px(192.)))
-        .when(!actions.is_empty(), |this| this.child(div().flex().flex_shrink_0().gap(px(6.)).children(actions)))
+        .when(!actions.is_empty(), |bar| {
+            bar.child(div().flex().flex_wrap().min_w_0().max_w_full().gap(px(6.)).children(actions))
+        })
 }
 
 pub fn frame(dialog: Dialog, title: impl Into<SharedString>, width: f32, theme: &Theme) -> Dialog {

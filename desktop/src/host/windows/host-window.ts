@@ -4,6 +4,10 @@ import { dirname } from "node:path";
 import { agentManifest } from "../../../../src/adapters/engines/manifest";
 import { CatalogueRefresh } from "../../../../src/application/models";
 import {
+  proposeDiscoveredModels,
+  refreshPublicModels,
+} from "../../../../src/application/public-models";
+import {
   errorMessage,
   isAccountEngine,
   terminalStates,
@@ -37,6 +41,7 @@ export interface HostWindowContext<Session extends DesktopSession> {
   readonly plugins: AgentConnections;
   readonly options: HostOptions;
   agentUpdates: AgentUpdate[];
+  latestUpdateCheck?: symbol;
   appUpdate: AppUpdate | undefined;
   readonly schedule: () => void;
   guarded(operation: string, work: () => unknown): void;
@@ -75,11 +80,17 @@ export async function checkUpdates<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
   announce = false,
 ): Promise<void> {
-  await checkAppUpdate(context, announce);
+  const check = Symbol();
+  context.latestUpdateCheck = check;
+  await Promise.all([
+    checkAppUpdate(context, announce, check),
+    refreshModelKnowledge(context),
+  ]);
+  if (context.latestUpdateCheck !== check) return;
   const available = await context.options.updates
     ?.available(connectedEngines(context))
     .catch(() => undefined);
-  if (!available) return;
+  if (!available || context.latestUpdateCheck !== check) return;
   context.agentUpdates = available;
   context.schedule();
   if (announce && available.length)
@@ -94,13 +105,31 @@ export async function checkUpdates<Session extends DesktopSession>(
     );
 }
 
+async function refreshModelKnowledge<Session extends DesktopSession>(
+  context: HostWindowContext<Session>,
+): Promise<void> {
+  const { publicModels } = context.options;
+  if (!publicModels) return;
+  const { core } = context;
+  const engines = connectedEngines(context);
+  await Promise.allSettled([
+    refreshPublicModels(core.store, publicModels, () => !core.closing),
+    ...engines.map(async (engine) => refreshModels(context, core, engine)),
+  ]);
+  if (core.closing) return;
+  for (const engine of engines)
+    proposeDiscoveredModels(core.store, engine, core.cachedModels(engine));
+}
+
 async function checkAppUpdate<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
   announce: boolean,
+  check: symbol,
 ): Promise<void> {
   const update = await context.options.appUpdates
     ?.available()
     .catch(() => undefined);
+  if (context.latestUpdateCheck !== check) return;
   const isNewAnnouncement = update && update.latest !== context.appUpdate?.latest;
   context.appUpdate = update;
   context.schedule();

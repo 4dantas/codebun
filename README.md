@@ -83,7 +83,7 @@ flowchart LR
 | [Git](https://git-scm.com) | 2.40+ | Worktrees for delegated edits |
 | [Bun](https://bun.sh) | 1.4.3+ | Builds CodeBun from source |
 | [Rust](https://rustup.rs) | stable | Builds the native interface from source |
-| At least one agent CLI | — | `codex`, `claude`, `agy` or `cursor-agent`, installed and signed in |
+| At least one agent CLI | — | `codex`, `claude`, `agy`, `cursor-agent`, `opencode`, `qwen` or `kimi`, installed and signed in |
 
 Building the interface on Debian or Ubuntu also needs `libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-x11-dev` (on Fedora: `fontconfig-devel freetype-devel libxcb-devel libxkbcommon-x11-devel`). `desktop:build` compiles it through `desktop/native/scripts/build.sh`, which needs a systemd user session and `flock`. Without them, compile with Cargo and bundle the result:
 
@@ -150,8 +150,11 @@ Run `bun run desktop:install --uninstall` for the desktop app. After the one-com
 | ✓ Claude Code | Official Agent SDK with the installed `claude` | `claude auth login` |
 | ✓ Antigravity | `agy acp` | `agy acp --login` |
 | ✓ Cursor | `cursor-agent acp` | `cursor-agent login` |
+| ✓ OpenCode | `opencode acp` | `opencode auth login` |
+| ✓ Qwen Code | `qwen --acp` | Run `qwen` and enter `/auth` |
+| ✓ Kimi Code | `kimi acp` | `kimi login` |
 
-Install each CLI from its vendor and sign in before connecting.
+Install each CLI from its vendor, sign in and choose **Connect** in **Extensions → Agents**. See [native agents](docs/reference.md#native-agents) for installation and switching commands.
 
 ## Documentation
 

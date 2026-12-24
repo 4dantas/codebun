@@ -306,6 +306,7 @@ export async function installAppUpdate(
   latest: string,
   say: (text: string) => void,
   ports: AppUpdatePorts,
+  restartWhenIdle: (restart: () => void) => void = (restart) => restart(),
 ) {
   const appPackage = updatePackage(ports);
   if (!appPackage) throw new Error(t("appUpdate.unavailable"));
@@ -318,6 +319,8 @@ export async function installAppUpdate(
   } catch (error) {
     throw new Error(t("appUpdate.failed", { reason: errorMessage(error) }));
   }
-  say(t("appUpdate.readyToRestart", { version: latest }));
-  ports.requestQuit();
+  restartWhenIdle(() => {
+    say(t("appUpdate.readyToRestart", { version: latest }));
+    ports.requestQuit();
+  });
 }

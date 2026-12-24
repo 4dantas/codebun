@@ -1,3 +1,5 @@
+import { ScopeMemory } from "./scope-memory";
+import { activeBuilds, setBuildPressure } from "../../../../src/adapters/process/build-budget";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { killAgentProcessesOf, runningAgentProcesses } from "../../../../src/ports/agent-processes";
@@ -6,6 +8,7 @@ import type { HostPressure } from "../../contracts/protocol";
 import {
   classifyHostPressure,
   collectDescendants,
+  memorySeverity,
   parseMemoryInfo,
   parseProcessStat,
   parseResidentBytes,
@@ -30,6 +33,7 @@ export interface HostPressureMonitorPorts {
   emit(pressure: HostPressure | null): void;
   describeAgent(actorId: string): DescribedAgent | undefined;
   interruptAgent(actorId: string): Promise<void>;
+  sampleResources?(agents: AgentUsageReading[], isCritical: boolean): void;
   procDirectory?: string;
 }
 
@@ -39,6 +43,7 @@ export class HostPressureMonitor {
   private previousTicks = new Map<number, number>();
   private previousSampleAt = 0;
   private isSampling = false;
+  private readonly scopeMemory = new ScopeMemory();
 
   constructor(private ports: HostPressureMonitorPorts) {}
 
@@ -51,6 +56,7 @@ export class HostPressureMonitor {
   stop() {
     clearInterval(this.timer);
     this.timer = undefined;
+    this.ports.sampleResources?.([], false);
   }
 
   async stopAgent(actorId: string) {
@@ -65,10 +71,18 @@ export class HostPressureMonitor {
     this.isSampling = true;
     try {
       const running = runningAgentProcesses();
-      if (!running.length) return this.publish(null);
+      if (!running.length) {
+        this.ports.sampleResources?.([], false);
+        setBuildPressure(false);
+        return this.publish(null);
+      }
       const agents = await this.readAgentUsage(running);
-      const classified = classifyHostPressure(await this.readHost(), agents);
+      const reading = await this.readHost();
+      const classified = classifyHostPressure(reading, agents);
       this.publish(classified && this.describe(classified));
+      const isCritical = classified?.severity === "critical";
+      setBuildPressure(memorySeverity(reading) === "critical");
+      this.ports.sampleResources?.(agents, isCritical);
     } catch {
       this.publish(null);
     } finally {
@@ -132,6 +146,8 @@ export class HostPressureMonitor {
         childrenOf.set(parsed.parentPid, [...(childrenOf.get(parsed.parentPid) ?? []), Number(name)]);
       }),
     );
+    const kills = await this.scopeMemory.sample(this.procDirectory, running.map((agent) => agent.rootPid));
+    const builds = activeBuilds();
     const usageByActor = new Map<string, AgentUsageReading>();
     for (const { rootPid, actorId } of running) {
       const members = collectDescendants(rootPid, childrenOf).filter((pid) => ticksByPid.has(pid));
@@ -140,6 +156,9 @@ export class HostPressureMonitor {
       );
       const ticks = members.reduce((total, pid) => total + this.ticksSince(pid, ticksByPid), 0);
       const usage = usageByActor.get(actorId) ?? { actorId, memoryBytes: 0, cpuPercent: 0 };
+      const observed = kills.get(rootPid);
+      if (observed !== undefined) usage.memoryKills = (usage.memoryKills ?? 0) + observed;
+      usage.builds = (usage.builds ?? 0) + members.filter((pid) => builds.has(pid)).length;
       usage.memoryBytes += memory.reduce((total, bytes) => total + bytes, 0);
       usage.cpuPercent += this.previousSampleAt ? (ticks / CLOCK_TICKS_PER_SECOND / elapsedSeconds) * 100 : 0;
       usageByActor.set(actorId, usage);

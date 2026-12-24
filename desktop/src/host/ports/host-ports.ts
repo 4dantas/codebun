@@ -1,3 +1,4 @@
+import type { PublicModelSource } from "../../../../src/application/public-models";
 import type { loginCommand } from "../../../../src/adapters/auth/native";
 import type { LightpandaOptions } from "../../../../src/adapters/browser/lightpanda";
 import type { CodegraphOptions } from "../../../../src/adapters/codegraph";
@@ -13,6 +14,7 @@ import type {
   Events,
 } from "../../contracts/protocol";
 import type { VoiceEngine } from "../voice/voice";
+import type { AgentUpdateActivity } from "../services/agent-update-activity";
 
 export const recentsKey = "desktop:recent-workspaces";
 export const projectsKey = "desktop:projects";
@@ -70,14 +72,15 @@ export interface HostOptions {
   notifications?: NotificationSink;
   terminals?: TerminalFactory;
   updates?: {
+    activity?: AgentUpdateActivity;
     available(engines: EngineId[]): Promise<AgentUpdate[]>;
     install(engines: EngineId[], say: (text: string) => void): Promise<void>;
   };
   appUpdates?: {
-    isInstalling(): boolean;
     available(): Promise<AppUpdate | undefined>;
     install(version: string, say: (text: string) => void, workspace?: string): Promise<void>;
   };
+  publicModels?: PublicModelSource;
   statePath?: string;
   native?: Record<EngineId, EngineAdapter>;
   workspace?: string;

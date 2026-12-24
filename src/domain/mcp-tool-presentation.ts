@@ -18,6 +18,8 @@ const targetArguments: Record<string, readonly string[]> = {
   forget: ["id"],
   search_history: ["query"],
   live_browser: ["type"],
+  run_project_command: ["command_id"],
+  start_project_container: ["container_id"],
   show_in_panel: ["url", "path"],
   draw_on_whiteboard: ["request"],
   read_skill: ["name"],
@@ -53,6 +55,10 @@ export const codebunToolNames = [
   "review_changes",
   "apply_changes",
   "list_agents",
+  "list_project_commands",
+  "run_project_command",
+  "list_project_containers",
+  "start_project_container",
   "list_machines",
   "get_machine_status",
   "get_machine_capabilities",
@@ -91,6 +97,7 @@ export interface McpToolName {
 }
 
 export interface McpToolPresentation {
+  isGoalControl?: boolean;
   kind: ToolKind;
   title: string;
   progress?: string;
@@ -168,6 +175,7 @@ export function describeMcpTool(
   }
   if (server === CODEBUN_SERVER && (codebunToolNames as readonly string[]).includes(tool))
     return {
+      ...(["get_goal", "update_goal", "update_goal_steps"].includes(tool) ? { isGoalControl: true } : {}),
       kind: tool === "spawn_agent" ? "delegate" : "other",
       title: t(`mcp.${tool}.done` as CoreKey),
       progress: t(`mcp.${tool}.now` as CoreKey),

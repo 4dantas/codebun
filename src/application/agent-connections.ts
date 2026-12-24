@@ -44,6 +44,11 @@ export class AgentConnections {
         delete this.adapters[id];
         delete this.native[id];
       }
+    for (const fallback of Object.values(this.builtin)) {
+      if (installed.has(fallback.id) || this.native[fallback.id] === fallback) continue;
+      this.native[fallback.id] = fallback;
+      this.adapters[fallback.id] = this.gate(fallback);
+    }
     for (const [id, adapter] of installed) {
       this.native[id] = adapter;
       this.adapters[id] = this.gate(adapter);

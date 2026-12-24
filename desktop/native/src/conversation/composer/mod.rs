@@ -40,6 +40,8 @@ use snapshot::{ComposerSnapshot, list, models_scope, text, toolkit_count, read_s
 
 const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 const MAX_INPUT_SHARE_OF_CHAT_HEIGHT: f32 = 0.4;
+const MIN_INPUT_ROWS: usize = 2;
+const INITIAL_INPUT_ROWS: usize = 12;
 const COMPOSER_COLUMN_HORIZONTAL_PADDING: f32 = 24.;
 const COMPOSER_COLUMN_BOTTOM_PADDING: f32 = 16.;
 
@@ -116,7 +118,7 @@ pub struct Composer {
 
 impl Composer {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).submit_on_enter(true));
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(MIN_INPUT_ROWS, INITIAL_INPUT_ROWS).submit_on_enter(true));
         let events = cx.subscribe_in(&model, window, |this, _, event: &ModelEvent, window, cx| match event {
             ModelEvent::Changed(changed) => {
                 if changed.snapshot {
@@ -192,7 +194,7 @@ impl Composer {
             prompt_overflow: px(0.),
             learned_prompts: Default::default(),
             prompt_read: None,
-            max_rows: 12,
+            max_rows: INITIAL_INPUT_ROWS,
             _subscriptions: subscriptions,
         };
         this.refresh(window, cx);
@@ -488,22 +490,39 @@ impl Composer {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.message_field().focus_handle(cx).focus(window, cx);
     }
+
+    pub(crate) fn fit_to_chat(composer: &Entity<Self>, available_height: Pixels, cx: &mut App) {
+        let theme = Theme::global(cx);
+        let text_area_height = available_height - theme.control.sm - px(COMPOSER_COLUMN_BOTTOM_PADDING);
+        let max_rows = input_row_limit(text_area_height, theme.text_md.line);
+        if composer.read(cx).max_rows == max_rows {
+            return;
+        }
+        composer.update(cx, |composer, cx| {
+            composer.max_rows = max_rows;
+            let resize = |field: &Entity<TextareaState>, cx: &mut App| {
+                field.update(cx, |input, cx| input.set_auto_grow(MIN_INPUT_ROWS, max_rows, cx));
+            };
+            resize(&composer.input, cx);
+            let message = composer.message_field();
+            if message != &composer.input {
+                resize(message, cx);
+            }
+            cx.notify();
+        });
+    }
+}
+
+fn input_row_limit(available_height: Pixels, line_height: Pixels) -> usize {
+    let rows = f32::from(available_height) * MAX_INPUT_SHARE_OF_CHAT_HEIGHT / f32::from(line_height);
+    (rows as usize).max(MIN_INPUT_ROWS)
 }
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
-        let chat = window.viewport_size().height - theme.title_bar_height - theme.status_bar_height;
-        let max_rows = ((f32::from(chat) * MAX_INPUT_SHARE_OF_CHAT_HEIGHT / f32::from(theme.text_md.line)) as usize).max(2);
         let message = self.message_field().clone();
         let is_preview = message != self.input;
-        if max_rows != self.max_rows {
-            self.max_rows = max_rows;
-            self.input.update(cx, |input, cx| input.set_auto_grow(2, max_rows, cx));
-            if is_preview {
-                message.update(cx, |input, cx| input.set_auto_grow(2, max_rows, cx));
-            }
-        }
         let focused = message.focus_handle(cx).is_focused(window);
         let filled = !self.input.read(cx).value().trim().is_empty()
             || !self.attachments.is_empty()
@@ -619,6 +638,15 @@ mod tests {
             is_principal_connected: true,
             ..ComposerSnapshot::default()
         }
+    }
+
+    #[test]
+    fn input_growth_tracks_the_available_chat_height_and_zoom() {
+        use gpui_kit::px;
+        assert_eq!(super::input_row_limit(px(600.), px(20.)), 12);
+        assert_eq!(super::input_row_limit(px(180.), px(20.)), 3);
+        assert_eq!(super::input_row_limit(px(180.), px(28.)), 2);
+        assert_eq!(super::input_row_limit(px(0.), px(28.)), 2);
     }
 
     #[test]

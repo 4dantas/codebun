@@ -1,6 +1,6 @@
 # CodeBun operational reference
 
-Desktop workspace for native Codex, Claude Code, Google Antigravity and Cursor agents. CodeBun owns the conversation, context handoffs, mixed-agent tasks and reviewable worktrees; each engine keeps its native tools and execution loop.
+Desktop workspace for native Codex, Claude Code, Google Antigravity, Cursor, OpenCode, Qwen Code and Kimi Code agents. CodeBun owns the conversation, context handoffs, mixed-agent tasks and reviewable worktrees; each engine keeps its native tools and execution loop.
 
 ## The `cb` command
 
@@ -14,7 +14,7 @@ cb doctor --json
 cb login codex
 ```
 
-The interface is the desktop app below. `cb` is what a shell and the agents need beside it: `cb doctor` reports the installed agents and their sign-in, `cb login <codex|claude|antigravity|cursor|opencode>` runs the official login command, and `cb mcp-bridge` is the MCP bridge the agents are given.
+The interface is the desktop app below. `cb` is what a shell and the agents need beside it: `cb doctor` reports the installed agents and their sign-in, `cb login <codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code>` runs the official login command, and `cb mcp-bridge` is the MCP bridge the agents are given.
 
 `cb mcp-proxy` is an MCP server over stdio for agents that run outside CodeBun. It offers the MCP servers and skills managed in CodeBun that apply to the folder it starts in, with each server's tools prefixed by the server name. The app does not edit other agents' configuration: add the entry to the client's MCP settings yourself.
 
@@ -63,14 +63,20 @@ The installer copies the app to `~/.local/share/codebun/desktop`, the icons to `
 | Antigravity | Installed `agy acp`                                  | Native `agy` login                                 |
 | Cursor      | Installed `cursor-agent acp`                         | Native `cursor-agent` login                        |
 | OpenCode    | Installed `opencode acp`                              | Native `opencode auth login` or configured provider |
+| Qwen Code   | `acp:qwen-code` via `qwen --acp`                     | Open `qwen` and use `/auth`                         |
+| Kimi Code   | `acp:kimi-code` via `kimi acp`                        | Native `kimi login` or configured provider          |
 
 Install [OpenCode](https://opencode.ai/docs/) with `npm install -g @opencode/cli`. In **Extensions → Agents**, select **OpenCode** and choose **Connect**. Use `/agent opencode` and `/model` to select an available provider and model. Use `/login opencode` to connect a provider that requires credentials. CodeBun maps Plan to OpenCode Plan and Auto and Goal to Build. The [ACP session](https://opencode.ai/docs/cli/acp) receives the workspace folders, the CodeBun bridge and enabled MCP servers. CodeBun leaves OpenCode’s configuration files untouched.
 
 Install built-in agents' CLIs separately. For other agents, open **Extensions → Agents → Add from the ACP registry**. Install a compatible entry and connect it before selecting it as principal. See [agent extensions](agent-extensions.md) for session tools and MCP servers.
 
+Install [Qwen Code](https://github.com/QwenLM/qwen-code) with `npm install -g @qwen-code/qwen-code` and [Kimi Code](https://github.com/MoonshotAI/kimi-code) with `npm install -g @moonshot-ai/kimi-code`. Both appear in **Extensions → Agents**. Choose **Connect** to enable either agent. Existing ACP installations keep their launch command and session IDs. Removing a registry installation leaves the npm executable in place and restores the built-in connector on `PATH`.
+
+Use `/agent acp:qwen-code` or `/agent acp:kimi-code` to switch agents. The same IDs work in `spawn_agent.engine` and `/login`. Check executable availability with `cb doctor --json`. When the CLI supports session deletion, CodeBun discovers models and checks login by opening and deleting a temporary ACP session without sending a prompt. The usage panel shows context consumption when the active session reports it. Account quotas remain unknown.
+
 CodeBun runs their unchanged installed executables and reuses the account already signed in there. Claude Code can use your own existing Claude subscription; an API key remains an optional native configuration. CodeBun does not change the configured billing method. The one credential it reads is Cursor's access token, used only to query Cursor's account usage. See [Claude Code authentication conditions](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) for the distinction between signing in to the native binary and offering a separate credential service.
 
-If a native session requires login, CodeBun offers **Sign in** or **Not now**. Signing in opens a terminal in the app with the official login command; the conversation and its draft stay as they were. You can also use `/login [agent]` in the chat or `cb login <agent>` from the shell. These invoke `codex login`, `claude auth login`, `agy acp --login`, `cursor-agent login` or `opencode auth login` directly. Browser authorization, codes, passwords and credential storage belong to the native CLI; they never become chat messages or CodeBun state.
+If a native session requires login, CodeBun offers **Sign in** or **Not now**. Signing in opens a terminal in the app with the official login command; the conversation and its draft stay as they were. You can also use `/login [agent]` in the chat or `cb login <agent>` from the shell. These invoke `codex login`, `claude auth login`, `agy acp --login`, `cursor-agent login`, `opencode auth login`, `qwen` (use `/auth`) or `kimi login` directly. Browser authorization, codes, passwords and credential storage belong to the native CLI; they never become chat messages or CodeBun state.
 
 A successful login reconnects the requested agent. CodeBun does not resend a previous chat message automatically. Delegates blocked before their first native turn can resume from the queue with their original worktree; an already dispatched operation follows the normal failure/reconciliation rules. Dismiss the prompt with Escape or **Not now** to continue editing the saved draft. Closing that terminal cancels the login.
 
@@ -83,8 +89,8 @@ The screens and shortcuts are described in the [interface reference](interface.m
 Use `/help` for the complete command list. Useful commands:
 
 ```text
-/agent codex|claude|antigravity|cursor|opencode
-/login [codex|claude|antigravity|cursor|opencode]
+/agent codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code
+/login [codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code]
 /model [native-model-id]
 /effort [native-effort]
 /mode [goal|plan|auto]
@@ -136,7 +142,7 @@ Codex uses App Server account rate limits. Claude uses the installed SDK's exper
 
 ## Delegation and changes
 
-Agents receive a CodeBun MCP bridge. Delegation: `spawn_agent`, `list_agents`, `send_message`, `wait_agent`, `interrupt_agent`, `review_changes`, `apply_changes`, `propose_model_profile`. Conversation: `get_context`, `search_history`, `ask_user`, `remember`, `recall`, `forget`, `list_skills`, `read_skill`. Goal and Plan: `get_goal`, `update_goal`, `update_goal_steps`, `exit_plan_mode`. Window: `show_in_panel`, `draw_on_whiteboard`, `get_diagnostics`, `get_editor_state`, and `live_browser` for delegates. MCP setup: `request_secret`, `update_mcp_server`. A principal on an engine that loads tools on demand sees the less used ones through `tool_search` and `tool_call`. `show_in_panel` answers `shown: false` and `draw_on_whiteboard` answers `requested: false`, each with the reason, when the window cannot show the result. `spawn_agent` accepts an optional `model` and `effort` for the delegate (validated by its engine when the session opens, and ignored when the task lands on a different pinned engine) and a `timeout_ms`; past the limit the task is cancelled like a user interruption, its error states the limit, and existing edits stay in the worktree. The current principal alone can access `get_goal` and `update_goal`; a delegate or superseded principal cannot finish the conversation's objective.
+Agents receive a CodeBun MCP bridge. Delegation: `spawn_agent`, `list_agents`, `send_message`, `wait_agent`, `interrupt_agent`, `review_changes`, `apply_changes`, `propose_model_profile`. Conversation: `get_context`, `search_history`, `ask_user`, `remember`, `recall`, `forget`, `list_skills`, `read_skill`. Goal and Plan: `get_goal`, `update_goal`, `update_goal_steps`, `exit_plan_mode`. Window: `show_in_panel`, `draw_on_whiteboard`, `get_diagnostics`, `get_editor_state`, and `live_browser` for delegates. MCP setup: `request_secret`, `update_mcp_server`. The local desktop principal can [start projects from chat](interface.md#starting-projects-from-chat) with `list_project_commands`, `run_project_command`, `list_project_containers` and `start_project_container`. A principal on an engine that loads tools on demand sees the less used ones through `tool_search` and `tool_call`. `show_in_panel` answers `shown: false` and `draw_on_whiteboard` answers `requested: false`, each with the reason, when the window cannot show the result. `spawn_agent` accepts an optional `model` and `effort` for the delegate (validated by its engine when the session opens, and ignored when the task lands on a different pinned engine) and a `timeout_ms`; past the limit the task is cancelled like a user interruption, its error states the limit, and existing edits stay in the worktree. The current principal alone can access `get_goal` and `update_goal`; a delegate or superseded principal cannot finish the conversation's objective.
 The [call attendant](voice.md#calls) has a separate read-only session with `get_context`, `search_history`, `list_agents`, `spawn_agent` (analysis only), `wait_agent`, `interrupt_agent` and `end_call`. It uses `ask_principal` to queue a request like a typed message, or `ask_delegate` on a call about a delegate. The attendant hears the result if the call is still open. Only a turn with speech from the caller can request `end_call`. The main session continues after hang-up.
 
 Default limits are four CodeBun-managed actors including the principal, with nesting depth two. Change the agent limit in the Orchestrator; the choice is saved and applies at once. `CODEBUN_MAX_AGENTS` and `CODEBUN_MAX_DEPTH` set the defaults until then. Native internal descendants are not counted as universally managed processes.

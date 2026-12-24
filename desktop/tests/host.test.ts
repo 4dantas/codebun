@@ -60,6 +60,8 @@ const realAgentExecutables = new Set([
   "agy",
   "cursor-agent",
   "opencode",
+  "qwen",
+  "kimi",
 ]);
 
 const repositoryStatus = (host: Host, root: string) =>
@@ -254,6 +256,7 @@ async function setup(
     },
     statePath,
     native,
+    registryAgents: { directory: join(harness.directory, "agents") },
     updates: options.updates,
     workspace: options.launchDirectory
       ? undefined
@@ -395,7 +398,7 @@ test("principal snapshot clears unknown effective configuration without borrowin
 const antigravity = (store: Store) =>
   store.setPreference("engine", "antigravity");
 
-test.each(["cursor", "opencode"] as const)("%s starts disconnected and becomes available after an explicit connection", async (engine) => {
+test.each(["cursor", "opencode", "acp:qwen-code", "acp:kimi-code"] as const)("%s starts disconnected and becomes available after an explicit connection", async (engine) => {
   const { native, host, view, done } = await setup();
   try {
     await host.handlers.ready(undefined);
@@ -2414,6 +2417,71 @@ test("sessions reports idle, running, waiting and finished states for the curren
   }
 });
 
+test("answering a question after the turn ends leaves the session timer stopped", async () => {
+  const { native, host, view, done } = await connected(await setup());
+  try {
+    native.claude.hold = true;
+    await host.handlers.submit({ text: "Ask about the calendar" });
+    await until(() => !!native.claude.sessions.at(-1)?.wait && view().principal.busy);
+    const question = host.core.askUser(host.core.main.id, {
+      questions: [{ question: "Which color?" }],
+    });
+    await until(() => view().permissions.length === 1);
+    const permission = view().permissions[0]!;
+    native.claude.sessions.at(-1)!.wait!.resolve({ text: "Done", status: "completed" });
+    await until(() => !view().principal.busy);
+
+    await host.handlers.answerPermission({
+      id: permission.id,
+      answer: { allow: true, answers: { "Which color?": "Green" } },
+    });
+    expect(await question).toMatchObject({ answered: true });
+    await until(() => view().permissions.length === 0);
+    const current = (await host.handlers.sessions(undefined)).find((session) => session.current);
+    expect(view().principal.state).toBe("idle");
+    expect(current?.state).toBe("finished");
+    expect(current?.running).toBeUndefined();
+    expect(current?.startedAt).toBeUndefined();
+  } finally {
+    for (const session of native.claude.sessions)
+      session.wait?.resolve({ text: "", status: "cancelled" });
+    await done();
+  }
+});
+
+test("only the last answer resumes a waiting turn and idle questions do not start a turn", async () => {
+  const { native, host, view, done } = await connected(await setup());
+  const ask = (question: string) => host.core.askUser(host.core.main.id, {
+    questions: [{ question }],
+  });
+  const dismissQuestion = () => host.handlers.answerPermission({
+    id: host.core.permissions[0]!.id,
+    answer: { allow: false },
+  });
+  try {
+    const idleQuestion = ask("Which calendar?");
+    await dismissQuestion();
+    expect(await idleQuestion).toMatchObject({ answered: false });
+    expect(host.core.main.state).toBe("idle");
+
+    native.claude.hold = true;
+    await host.handlers.submit({ text: "Update the calendar" });
+    await until(() => !!native.claude.sessions.at(-1)?.wait && view().principal.busy);
+    const first = ask("Which day?");
+    const second = ask("Which time?");
+    await dismissQuestion();
+    await first;
+    expect(host.core.main.state).toBe("waiting");
+    await dismissQuestion();
+    await second;
+    expect(host.core.main.state).toBe("running");
+  } finally {
+    for (const session of native.claude.sessions)
+      session.wait?.resolve({ text: "", status: "cancelled" });
+    await done();
+  }
+});
+
 test("an idle session is closed when another opens; quitting closes the ones in the background too", async () => {
   const { native, host, view, done } = await setup();
   let finished = false;
@@ -2979,6 +3047,8 @@ test("Unavailable RTK is reported and leaves the agent session settings alone", 
         antigravity: { configured: false },
         cursor: { configured: false },
         opencode: { configured: false },
+        "acp:qwen-code": { configured: false },
+        "acp:kimi-code": { configured: false },
       },
     });
     await host.handlers.pluginConnect({ id: "codex" });

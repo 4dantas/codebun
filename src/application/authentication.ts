@@ -20,9 +20,15 @@ export function authenticationError(
     return new AuthenticationRequiredError(engine, engineName);
 }
 
+export function isKimiSubscriptionDenied(error: unknown, engine: EngineId): boolean {
+  return engine === "acp:kimi-code" && error instanceof Error && !(error instanceof OutcomeUnknownError) &&
+    /\b(?:subscription|plan) (?:does not|doesn't) (?:have access to|include(?: access to)?) Kimi Code\b/i.test(error.message);
+}
+
 export function requiresAuthentication(error: unknown, engine: EngineId): boolean {
   if (error instanceof AuthenticationRequiredError) return true;
   if (!(error instanceof Error) || error instanceof OutcomeUnknownError) return false;
+  if (isKimiSubscriptionDenied(error, engine)) return false;
   const message = error.message;
   if (
     /api[ _-]?key|chave[^\n]*api|quota|rate.?limit|billing|credits?|payment|usage[ _-]?limit|limit[^\n]*(?:reached|exceeded)/i.test(

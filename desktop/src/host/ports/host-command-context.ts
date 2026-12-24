@@ -107,7 +107,6 @@ export interface HostCommandsContext<Session extends DesktopSession> {
   ) => ModelOption[];
   readonly liveSessions: () => Iterable<DesktopSession>;
   readonly parked: Map<string, Parked<Session>>;
-  isUpdatingAgents: boolean;
   readonly connectedEngines: () => EngineId[];
   guarded(operation: string, work: () => unknown): void;
   readonly engineBusy: (engine: EngineId) => boolean;

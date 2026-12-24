@@ -52,13 +52,7 @@ test("a plugin runs only after the user connects it, and delegation leaves the o
     expect(core.orchestration()).not.toContain("codex:");
 
     plugins.setConnected("codex", true);
-    expect((await plugins.status()).map((p) => p.connected)).toEqual([
-      true,
-      false,
-      false,
-      false,
-      false,
-    ]);
+    expect((await plugins.status()).filter((plugin) => plugin.connected).map((plugin) => plugin.id)).toEqual(["codex"]);
     expect(await core.send("hello")).toBe(true);
     expect(native.codex.sessions).toHaveLength(1);
     expect(core.orchestration()).toContain("codex:");

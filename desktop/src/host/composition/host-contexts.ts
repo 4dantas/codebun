@@ -1,3 +1,4 @@
+import { createProjectPanel } from "../commands/project-panel";
 import { machineWorkspace } from "../sessions/machine-workspace";
 import { MACHINE_WORKSPACE_ID, MACHINE_WORKSPACE_SOURCE } from "../../../../src/domain/workspace-scope";
 import type { CatalogueRefresh } from "../../../../src/application/models";
@@ -216,12 +217,6 @@ export function createCommandsContext(
     get parked() {
       return host.parked;
     },
-    get isUpdatingAgents() {
-      return sessionState.isUpdatingAgents;
-    },
-    set isUpdatingAgents(isUpdating) {
-      sessionState.isUpdatingAgents = isUpdating;
-    },
     connectedEngines: host.connectedEngines,
     engineBusy: host.engineBusy,
     startPeriodicUpdateCheck: host.startPeriodicUpdateCheck,
@@ -324,7 +319,12 @@ export function createSessionSupervisionContext(
     },
     openStore: host.openStore,
     makeAgentConnections: host.makeAgentConnections,
-    makeCoordinator: host.makeCoordinator,
+    makeCoordinator(...parameters) {
+      const session = host.makeCoordinator(...parameters);
+      if (session.conversation.workspace.id !== MACHINE_WORKSPACE_ID)
+        session.projectPanel = createProjectPanel(session, sessionState);
+      return session;
+    },
     makeControl: host.makeControl,
     rememberState: host.rememberState,
     schedule: host.schedule,

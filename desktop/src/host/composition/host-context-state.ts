@@ -62,7 +62,6 @@ export class HostContextState {
   agentUpdates: AgentUpdate[] = [];
   appUpdate: AppUpdate | undefined;
   hasAskedForUpdates = false;
-  isUpdatingAgents = false;
   rtkRun = 0;
   pendingModalChoice?: {
     id: string;

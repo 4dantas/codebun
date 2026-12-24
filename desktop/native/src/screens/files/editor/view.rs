@@ -26,7 +26,8 @@ impl Render for FileTab {
         let options = self.options_bar(ui_locale, &theme, cx);
         let status = self.status_bar(ui_locale, &theme, cx);
         let ask = self.ask_overlay(cx);
-        div().track_focus(&self.focus_handle).flex().flex_col().size_full().child(header).children(bars).child(body).children(options).children(status).children(ask)
+        div().track_focus(&self.focus_handle).flex().flex_col().size_full().overflow_hidden()
+            .child(header).children(bars).child(body).children(options).children(status).children(ask)
     }
 }
 
@@ -475,40 +476,42 @@ impl FileTab {
             position.push(' ');
             position.push_str(&fill(text::selected(ui_locale), &[("count", &selected.to_string())]));
         }
+        let position = div()
+            .id("position")
+            .flex_shrink_0()
+            .max_w(relative(0.5))
+            .truncate()
+            .px(px(4.))
+            .rounded(theme.radius_sm)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover).text_color(theme.fg))
+            .tooltip(crate::design::key_badge::tooltip(position.clone()))
+            .child(position)
+            .on_click(cx.listener(|this, _, window, cx| this.open_go_to_line(window, cx)));
+        Some(div()
+            .flex().flex_shrink_0().items_center().justify_end().overflow_hidden()
+            .gap(px(12.)).h(theme.status_bar_height).px(px(12.))
+            .border_t_1().border_color(theme.line_subtle)
+            .font_family(theme.mono.clone())
+            .text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle)
+            .child(position)
+            .when(self.editable() && !self.project_key.is_empty(), |bar| bar.child(self.options_button(ui_locale, theme, cx)))
+            .child(self.format_summary(ui_locale)))
+    }
+
+    fn format_summary(&self, locale: &'static str) -> Stateful<Div> {
         let indent = fill(
-            if self.indent.tabs { text::tabs(ui_locale) } else { text::spaces(ui_locale) },
+            if self.indent.tabs { text::tabs(locale) } else { text::spaces(locale) },
             &[("width", &self.indent.width.to_string())],
         );
-        Some(div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_end()
-        .gap(px(16.))
-        .h(theme.status_bar_height)
-        .px(px(12.))
-        .border_t_1()
-        .border_color(theme.line_subtle)
-        .font_family(theme.mono.clone())
-        .text_size(theme.text_xs.size)
-        .line_height(theme.text_xs.line)
-        .text_color(theme.subtle)
-        .child(
-            div()
-                .id("position")
-                .px(px(4.))
-                .rounded(theme.radius_sm)
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.hover).text_color(theme.fg))
-                .child(position)
-                .on_click(cx.listener(|this, _, window, cx| this.open_go_to_line(window, cx))),
-        )
-        .when(self.editable() && !self.project_key.is_empty(), |bar| bar.child(self.options_button(ui_locale, theme, cx)))
-        .child(indent)
-        .child(if self.crlf { "CRLF" } else { "LF" })
-        .child(self.base.format.unwrap_or_default().label())
-        .child(language_label(&self.name).unwrap_or(text::plain(ui_locale))))
-}
+        let ending = if self.crlf { "CRLF" } else { "LF" };
+        let encoding = self.base.format.unwrap_or_default().label();
+        let language = language_label(&self.name).unwrap_or(text::plain(locale));
+        let summary = [indent.as_str(), ending, encoding, language].join("  ");
+        div().id("file-format").min_w_0().truncate()
+            .tooltip(crate::design::key_badge::tooltip(summary.clone()))
+            .child(summary)
+    }
 
 fn no_preview(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
     empty(

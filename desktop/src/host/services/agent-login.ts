@@ -77,7 +77,7 @@ export class AgentLogin {
   ) {
     try {
       await this.waitForOrStopMainTurn(core, engine);
-      await runNativeLogin(engine, { execute: () => exited });
+      await runNativeLogin(engine, { executable: command, execute: () => exited });
       const status = await nativeAuthStatus(engine, command);
       if (status.authenticated === false || (isAccountEngine(engine) && !status.authenticated))
         throw new Error(t("host.loginUnconfirmed"));

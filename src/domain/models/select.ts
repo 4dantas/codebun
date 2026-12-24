@@ -1,14 +1,19 @@
 import { providerEngine, type EngineId } from "../types";
 import {
+  compareDeliveries,
+  deliveryEvidence,
+  isBetterDelivery,
+  versionBeforeRegression,
+  type DeliveryEvidence,
+} from "./evidence";
+import {
   compareVersions,
   isNumericVersion,
   modelFamily,
   modelVersion,
 } from "./family";
 import {
-  statsKey,
   type EngineCapabilities,
-  type OutcomeStats,
   type ProfiledModel,
   type RouteChoice,
   type RouteRequest,
@@ -54,13 +59,6 @@ const listPrice = (profiledModel?: ProfiledModel) => {
   const price = profiledModel?.profile?.facts.price;
   return price ? price.input + price.output : Infinity;
 };
-
-function learnedOutcome(stats?: OutcomeStats) {
-  if (!stats) return;
-  const count = stats.success + stats.failure;
-  if (count >= 5)
-    return { count, successes: stats.success + 1, total: count + 2 };
-}
 
 function variantRank(id: string, tier: Tier): number {
   const effort = id.match(
@@ -115,6 +113,8 @@ export function selectRoute(
   request: RouteRequest,
   candidates: RouteCandidate[],
 ): RouteChoice | undefined {
+  if (request.learning === "shadow")
+    return selectObservedRoute(request, candidates);
   const maximumTier = tierCaps[request.task];
   const capped =
     maximumTier &&
@@ -137,6 +137,22 @@ export function selectRoute(
   return chooseRoute(request, choices, tier, capped);
 }
 
+function selectObservedRoute(
+  request: RouteRequest,
+  candidates: RouteCandidate[],
+): RouteChoice | undefined {
+  const route = selectRoute({ ...request, learning: "off" }, candidates);
+  const learned = selectRoute({ ...request, learning: "on" }, candidates);
+  if (
+    !route ||
+    !learned ||
+    (route.engine === learned.engine && route.model === learned.model)
+  )
+    return route;
+  const { engine, model, reason } = learned;
+  return { ...route, shadow: { engine, model, reason } };
+}
+
 function choicesForEngine(
   candidate: RouteCandidate,
   request: RouteRequest,
@@ -145,8 +161,7 @@ function choicesForEngine(
   if (request.task === "image" && !candidate.capabilities.imageGeneration)
     return [];
   const families = new Map<string, ProfiledModel>();
-  for (const profiledModel of candidate.models) {
-    if (!canRouteModel(profiledModel, candidate.engine, request.task)) continue;
+  for (const profiledModel of routableVersions(candidate, request)) {
     const family = modelFamily(profiledModel.model.id),
       previous = families.get(family);
     if (
@@ -164,6 +179,37 @@ function choicesForEngine(
       request.task === "architecture" &&
       !profiledModel.profile!.goodAt.includes("architecture"),
   }));
+}
+
+function routableVersions(
+  candidate: RouteCandidate,
+  request: RouteRequest,
+): ProfiledModel[] {
+  const routable = (models: ProfiledModel[]) =>
+    models.filter((model) =>
+      canRouteModel(model, candidate.engine, request.task),
+    );
+  const newest = routable(candidate.models);
+  if (request.learning !== "on") return newest;
+  return newest.flatMap((profiledModel) => {
+    const { id } = profiledModel.model;
+    const betterVersion = versionBeforeRegression(
+      request.stats,
+      candidate.engine,
+      id,
+    );
+    if (betterVersion === undefined) return [profiledModel];
+    const previous = routable(
+      candidate.models
+        .filter(
+          ({ model }) =>
+            modelFamily(model.id) === modelFamily(id) &&
+            compareVersions(modelVersion(model.id), betterVersion) === 0,
+        )
+        .map((model) => ({ ...model, newest: true })),
+    );
+    return previous.length ? previous : [profiledModel];
+  });
 }
 
 function canRouteModel(
@@ -248,12 +294,19 @@ function rankCandidates(
   );
 }
 
+const describeEvidence = ({
+  acceptance,
+  count,
+  costPerAccepted,
+}: DeliveryEvidence) =>
+  `accepted ${Math.round(100 * acceptance)}% of ${Math.round(count)}${costPerAccepted === undefined ? "" : `, about $${costPerAccepted.toFixed(2)} per accepted delivery`}`;
+
 function describeRoute(
   request: RouteRequest,
   tier: Tier,
   capped: Tier | undefined,
   choice: RankedRouteCandidate,
-  outcome?: ReturnType<typeof learnedOutcome>,
+  evidence?: DeliveryEvidence,
 ): RouteChoice {
   const { candidate, profiledModel } = choice;
   const profile = profiledModel?.profile;
@@ -287,10 +340,7 @@ function describeRoute(
     reason.push(
       "architecture fallback: strong model with debug, research or review",
     );
-  if (outcome)
-    reason.push(
-      `learned ${Math.round((100 * outcome.successes) / outcome.total)}% of ${outcome.count}`,
-    );
+  if (evidence) reason.push(describeEvidence(evidence));
   reason.push(`capacity ${candidate.capacity || "unknown"}`);
   if (
     candidate.capacity === "exhausted" ||
@@ -326,48 +376,34 @@ function chooseRoute(
   if (!request.learning || request.learning === "off")
     return describeRoute(request, tier, capped, baseline);
 
-  const outcomeFor = ({ candidate, profiledModel }: RankedRouteCandidate) =>
+  const { winner, evidence } = bestByEvidence(request, choices, baseline);
+  return describeRoute(request, tier, capped, winner, evidence);
+}
+
+function bestByEvidence(
+  request: RouteRequest,
+  choices: RankedRouteCandidate[],
+  baseline: RankedRouteCandidate,
+): { winner: RankedRouteCandidate; evidence?: DeliveryEvidence } {
+  const evidenceFor = ({ candidate, profiledModel }: RankedRouteCandidate) =>
     profiledModel &&
-    learnedOutcome(
-      request.stats?.[statsKey(candidate.engine, profiledModel.model.id)],
-    );
+    deliveryEvidence(request.stats, candidate.engine, profiledModel.model.id);
   let winner = baseline;
-  let outcome = outcomeFor(winner);
-  let hasLearnedEvidence = false;
-  for (const alternative of choices.slice(1)) {
-    if (!outcome || choiceTierRank(alternative) !== choiceTierRank(baseline))
-      break;
-    const alternativeOutcome = outcomeFor(alternative);
-    if (!alternativeOutcome) continue;
-    const delta =
-      alternativeOutcome.successes * outcome.total -
-      outcome.successes * alternativeOutcome.total;
-    if (10 * Math.abs(delta) < alternativeOutcome.total * outcome.total)
+  const baselineEvidence = evidenceFor(baseline);
+  let evidence = baselineEvidence;
+  for (const alternative of choices) {
+    if (choiceTierRank(alternative) < choiceTierRank(baseline)) continue;
+    const alternativeEvidence = evidenceFor(alternative);
+    const isSameTier = choiceTierRank(alternative) === choiceTierRank(baseline);
+    if (
+      !alternativeEvidence ||
+      !isBetterDelivery(alternativeEvidence, baselineEvidence, isSameTier) ||
+      (winner !== baseline &&
+        compareDeliveries(alternativeEvidence, evidence!) >= 0)
+    )
       continue;
-    hasLearnedEvidence = true;
-    if (delta > 0) {
-      winner = alternative;
-      outcome = alternativeOutcome;
-    }
+    winner = alternative;
+    evidence = alternativeEvidence;
   }
-  if (request.learning === "on")
-    return describeRoute(
-      request,
-      tier,
-      capped,
-      winner,
-      hasLearnedEvidence ? outcome : undefined,
-    );
-  const route = describeRoute(request, tier, capped, baseline);
-  if (winner !== baseline) {
-    const { engine, model, reason } = describeRoute(
-      request,
-      tier,
-      capped,
-      winner,
-      outcome,
-    );
-    route.shadow = { engine, model, reason };
-  }
-  return route;
+  return { winner, evidence };
 }

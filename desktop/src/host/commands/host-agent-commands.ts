@@ -47,6 +47,7 @@ import { activeTaskStates } from "../sessions/session-activity";
 import type { HostCommandsContext } from "../ports/host-command-context";
 import { requireEngine } from "./host-command-validation";
 import { forgetCallAgent } from "../voice/voice";
+import { AgentUpdateActivity } from "../services/agent-update-activity";
 
 type BackgroundInstallation<Report extends { status: string }> = Omit<
   Parameters<typeof trackInstallation<Report>>[0],
@@ -233,6 +234,7 @@ export function agentSettingCommands<Session extends DesktopSession>(
 export function engineCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
+  const activity = context.options.updates?.activity ?? new AgentUpdateActivity();
   return {
     pluginConnect: ({ id }) => {
       requireEngine(id);
@@ -293,34 +295,33 @@ export function engineCommands<Session extends DesktopSession>(
     agentUpdate: async ({ engine } = {}) => {
       const updates = context.options.updates;
       if (!updates) throw new Error(t("updates.unavailable"));
-      if (context.isUpdatingAgents || context.options.appUpdates?.isInstalling())
-        throw new Error(t("updates.running"));
       if (engine !== undefined && !isEngine(engine))
         throw new Error(t("cmd.chooseEngine"));
-      const enginesToUpdate = context
-        .connectedEngines()
-        .filter((id) => !engine || id === engine);
+      const selected = context.connectedEngines().filter((id) => !engine || id === engine);
+      const enginesToUpdate = selected.filter((id) => !activity.isUpdating(id));
+      if (selected.length && !enginesToUpdate.length) throw new Error(t("updates.running"));
       const busy = enginesToUpdate.find((id) => context.engineBusy(id));
       if (busy) throw new Error(t("updates.busy", { name: agentManifest(busy).name }));
-      context.isUpdatingAgents = true;
-      let installMessageCount = 0;
-      try {
-        await updates.install(enginesToUpdate, (text) => {
-          installMessageCount++;
-          context.toast("info", text);
-        });
-        if (!installMessageCount) context.toast("info", t("updates.none"));
-      } finally {
-        context.isUpdatingAgents = false;
-      }
+      let hasProgress = false;
+      const reportProgress = (text: string) => {
+        hasProgress = true;
+        context.toast("info", text);
+      };
+      const installations = await Promise.allSettled(
+        enginesToUpdate.map((engineId) =>
+          activity.track(engineId, () => updates.install([engineId], reportProgress)),
+        ),
+      );
+      const failure = installations.find((installation) => installation.status === "rejected");
+      if (!hasProgress && !failure) context.toast("info", t("updates.none"));
       await context.checkUpdates();
       if (context.isInstallationStateRequested)
         context.guarded("refresh plugins", () => context.refreshAgentConnections());
+      if (failure) throw failure.reason;
     },
     appUpdate: async (input) => {
       const appUpdates = context.options.appUpdates;
       if (!appUpdates) throw new Error(t("appUpdate.unavailable"));
-      if (context.isUpdatingAgents) throw new Error(t("updates.running"));
       const update = context.appUpdate;
       if (!update || update.latest !== input?.version)
         throw new Error(t("updates.none"));

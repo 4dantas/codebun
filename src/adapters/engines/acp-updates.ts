@@ -117,15 +117,14 @@ export function acpUpdateListener(
           .map((planEntry: any) => `${planEntry.status}: ${planEntry.content}`)
           .join("\n"),
       });
-    if (update.sessionUpdate === "usage_update")
-      sink.emit({
-        type: "usage",
-        usage: {
-          contextTokens: update.used,
-          contextWindow: update.size,
-          source: "estimated",
-          estimated: true,
-        },
-      });
+    if (update.sessionUpdate === "usage_update") {
+      acpState.contextUsage = {
+        contextTokens: update.used,
+        contextWindow: update.size,
+        source: "estimated",
+        estimated: true,
+      };
+      sink.emit({ type: "usage", usage: acpState.contextUsage });
+    }
   };
 }

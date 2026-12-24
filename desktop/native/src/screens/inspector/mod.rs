@@ -38,9 +38,7 @@ pub(crate) struct Inspector {
     plan_open: bool,
     prose_plan: Option<(String, Entity<MarkdownView>)>,
     finished_open: bool,
-    delivery_filter: Option<deliveries::Filter>,
-    pending_sessions: Vec<crate::host::store::SessionSummary>,
-    pending_sessions_failed: bool,
+    pending_filter: Option<deliveries::OtherSessions>,
     choosing: Option<String>,
     conversation: Option<String>,
     focus: FocusHandle,
@@ -56,8 +54,7 @@ fn is_inspector_visible(model: &Entity<Model>, cx: &App) -> bool {
 
 fn agent_count_label(native_count: usize, locale: &str, theme: &Theme) -> Div {
     row()
-        .flex_1()
-        .min_w_0()
+        .flex_shrink_0()
         .gap(px(4.))
         .child(parts::hint_icon("agents-label", "Bot", theme.icon.sm, theme.muted, pick(locale, "Agentes simultâneos", "Simultaneous agents")))
         .when(native_count > 0, |label| {
@@ -87,9 +84,7 @@ impl Inspector {
             plan_open: true,
             prose_plan: None,
             finished_open: true,
-            delivery_filter: None,
-            pending_sessions: Vec::new(),
-            pending_sessions_failed: false,
+            pending_filter: None,
             choosing: None,
             conversation: None,
             focus: cx.focus_handle(),
@@ -113,9 +108,7 @@ impl Inspector {
             self.detail = None;
             self.palette = AvatarPalette::default();
             self.conversation = conversation;
-            self.pending_sessions.clear();
-            self.pending_sessions_failed = false;
-            self.delivery_filter = None;
+            self.pending_filter = None;
             self.choosing = None;
         }
         let selected_task = store.ui.task_id.clone();
@@ -279,19 +272,22 @@ impl Inspector {
             .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
             .child(
                 row()
-                    .h(theme.control.md)
+                    .min_h(theme.control.md)
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(px(4.))
                     .pl(px(12.))
                     .pr(px(8.))
-                    .child(agent_count_label(native_count, locale, theme))
+                    .child(row().flex_shrink_0().child(agent_count_label(native_count, locale, theme)).child(more))
                     .child(
                         row()
                             .gap(px(4.))
+                            .flex_shrink_0()
                             .font_family(theme.mono.clone())
                             .child(div().when(active > 0, |this| this.text_color(theme.accent)).child(active.to_string()))
-                            .child(div().text_color(theme.subtle).child("/")),
-                    )
-                    .child(more)
-                    .child(parts::limit_stepper(&self.model, "maxActors", locale, theme, cx)),
+                            .child(div().text_color(theme.subtle).child("/"))
+                            .child(parts::limit_stepper(&self.model, "maxActors", locale, theme, cx)),
+                    ),
             )
             .child(usage_row(session_usage_label(snapshot, locale), locale, theme))
     }
@@ -396,7 +392,8 @@ impl Inspector {
 
     fn header(&self, locale: &'static str, theme: &Theme) -> Div {
         row()
-            .h(theme.control.lg)
+            .min_h(theme.control.lg)
+            .flex_wrap()
             .flex_shrink_0()
             .gap(px(4.))
             .pl(px(12.))
@@ -405,13 +402,14 @@ impl Inspector {
             .border_color(theme.line_subtle)
             .child(
                 mono_xs(theme)
-                    .flex_1()
-                    .min_w_0()
+                    .flex_grow_1()
+                    .whitespace_nowrap()
                     .text_color(theme.muted)
                     .child(pick(locale, "Orquestrador", "Orchestrator")),
             )
-            .child(compare::compare_icon(&self.model, locale, theme))
-            .children(self.header_actions(locale, theme))
+            .child(row().gap(px(4.)).flex_shrink_0()
+                .child(compare::compare_icon(&self.model, locale, theme))
+                .children(self.header_actions(locale, theme)))
     }
 
     fn header_actions(&self, locale: &str, theme: &Theme) -> [Stateful<Div>; 2] {
@@ -440,40 +438,45 @@ impl Inspector {
                 true,
                 theme,
             )
-            .child(compare::compare_button(&self.model, locale)),
+            .child(compare::compact_compare_button(&self.model, locale)),
         )
     }
 
-    fn board_body(&self, plan: &str, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let now = chrono::Utc::now().timestamp_millis();
-        let snapshot = self.model.read(cx).store.snapshot.clone();
-        let plan = (!plan.is_empty()).then(|| self.plan_section(plan, locale, theme, cx));
+    fn board_body(&self, content: BoardContent, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let plan = (!content.plan.is_empty()).then(|| self.plan_section(&content.plan, locale, theme, cx));
         let comparison = compare::comparison_board(
-            &snapshot,
+            &content.snapshot,
             self.choosing.as_deref(),
-            now,
+            content.now,
             theme,
             cx,
             Self::choose_participant,
             Self::open_diff,
         );
-        let agents = self.agent_board(&snapshot, now, locale, theme, cx);
+        let agents = self.agent_section(&content, locale, theme, cx);
         col().children(plan).children(comparison).child(
             col()
                 .flex_shrink_0()
                 .px(px(8.))
                 .pt(px(4.))
                 .pb(px(8.))
-                .child(
-                    row()
-                        .justify_between()
-                        .child(parts::section_header(pick(locale, "Agentes", "Agents"), None, theme))
-                        .when(snapshot["principal"]["liveDesktop"] == true || snapshot["tasks"].as_array().is_some_and(|tasks| tasks.iter().any(|task| task["liveBrowser"] == true)), |header| {
-                            header.child(self.monitor_toggle(locale, cx))
-                        }),
-                )
                 .child(agents),
         )
+    }
+}
+
+struct BoardContent {
+    snapshot: Value,
+    now: i64,
+    plan: String,
+    tasks: Vec<model::Task>,
+    natives: Vec<model::NativeAgent>,
+    is_busy: bool,
+}
+
+impl BoardContent {
+    fn is_idle(&self) -> bool {
+        self.plan.is_empty() && self.tasks.is_empty() && self.natives.is_empty() && !self.is_busy
     }
 }
 
@@ -502,11 +505,15 @@ impl Render for Inspector {
             return root.child(detail.clone());
         }
         let header = self.header(locale, &theme);
-        let is_idle = plan.is_empty() && tasks.is_empty() && natives.is_empty() && !busy;
-        let body = if is_idle {
-            col().p(px(8.)).child(self.delivery_center(&tasks, locale, &theme, cx))
-                .when(self.delivery_filter.is_none(), |panel| panel.child(self.nothing_running(locale, &theme)))
-        } else { self.board_body(&plan, locale, &theme, cx) };
+        let content = BoardContent {
+            snapshot: self.model.read(cx).store.snapshot.clone(),
+            now: chrono::Utc::now().timestamp_millis(),
+            plan,
+            tasks,
+            natives,
+            is_busy: busy,
+        };
+        let body = self.board_body(content, locale, &theme, cx);
         root.child(header)
             .child(
                 div()

@@ -66,6 +66,8 @@ async function openSettingsFixture() {
     antigravity: new CatalogAdapter("antigravity"),
     cursor: new CatalogAdapter("cursor"),
     opencode: new CatalogAdapter("opencode"),
+    "acp:qwen-code": new CatalogAdapter("acp:qwen-code"),
+    "acp:kimi-code": new CatalogAdapter("acp:kimi-code"),
   };
   const core = createCoordinator(new Store(path), workspace, adapters);
   return { ...settingsFixture, workspace, path, adapters, core };
@@ -422,6 +424,8 @@ test("usage refresh starts all providers concurrently, streams partial results a
       antigravity: deferred<AgentUsage>(),
       cursor: deferred<AgentUsage>(),
       opencode: deferred<AgentUsage>(),
+      "acp:qwen-code": deferred<AgentUsage>(),
+      "acp:kimi-code": deferred<AgentUsage>(),
     };
     for (const adapter of Object.values(settingsFixture.adapters))
       adapter.readUsage = (cwd) => {
@@ -436,6 +440,8 @@ test("usage refresh starts all providers concurrently, streams partial results a
       "antigravity",
       "cursor",
       "opencode",
+      "acp:qwen-code",
+      "acp:kimi-code",
     ]);
     expect(usageRequests.every((item) => item.cwd === settingsFixture.repo)).toBe(true);
     expect(settingsFixture.core.usageLoading).toBe(true);
@@ -452,11 +458,15 @@ test("usage refresh starts all providers concurrently, streams partial results a
     pendingUsageReports.antigravity.reject(new AuthenticationRequiredError("antigravity", "Antigravity"));
     pendingUsageReports.opencode.resolve(usageReport("opencode", 20));
     pendingUsageReports.cursor.resolve(usageReport("cursor", 25));
+    pendingUsageReports["acp:qwen-code"].resolve(usageReport("acp:qwen-code"));
+    pendingUsageReports["acp:kimi-code"].resolve(usageReport("acp:kimi-code"));
     const reports = await refresh;
     expect(reports.map((item) => item.status)).toEqual([
       "error",
       "available",
       "login-required",
+      "available",
+      "available",
       "available",
       "available",
     ]);
@@ -466,6 +476,8 @@ test("usage refresh starts all providers concurrently, streams partial results a
       "antigravity",
       "cursor",
       "opencode",
+      "acp:qwen-code",
+      "acp:kimi-code",
     ]);
     expect(settingsFixture.core.usageLoading).toBe(false);
     expect(settingsFixture.core.main).toBe(principal);

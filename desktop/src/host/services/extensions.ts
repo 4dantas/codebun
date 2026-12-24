@@ -5,7 +5,7 @@ import {
   type EngineId,
   type Probe,
 } from "../../../../src/domain/types";
-import { agentManifest } from "../../../../src/adapters/engines/manifest";
+import { agentManifest, connectionManifest } from "../../../../src/adapters/engines/manifest";
 import { t } from "../../../../src/i18n/core";
 import {
   solarExtensionId,
@@ -113,7 +113,7 @@ export function extensionHandlers(host: ExtensionHost) {
       purge,
     }: CommandInput<"extensionUninstall">) {
       const extension = parseExtensionId(id);
-      if (extension.kind === "agent" && isRegistryEngine(extension.name))
+      if (extension.kind === "agent" && isRegistryEngine(extension.name) && connectionManifest(extension.name).registryManaged !== false)
         await host.commands().agentRegistryRemove({
           id: extension.name.slice(registryEnginePrefix.length),
         });

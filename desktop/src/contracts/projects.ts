@@ -13,19 +13,4 @@ export interface ProjectCommands {
   commands: ProjectCommand[];
   error?: string;
 }
-export type ContainerEngine = "docker" | "podman";
-export interface ContainerInfo {
-  id: string;
-  engine: ContainerEngine;
-  name: string;
-  image: string;
-  state: string;
-  running: boolean;
-  project?: string;
-  rootId?: string;
-  ports: string;
-}
-export interface ContainerInventory {
-  containers: ContainerInfo[];
-  engines: { engine: ContainerEngine; available: boolean; error?: string }[];
-}
+export type { ContainerEngine, ContainerInfo, ContainerInventory } from "../../../src/ports/project-panel";

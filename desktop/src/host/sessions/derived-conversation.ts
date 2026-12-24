@@ -2,6 +2,7 @@ import { machineWorkspace } from "./machine-workspace";
 import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { randomUUID } from "node:crypto";
 import { automaticModelKey } from "../../../../src/application/models";
+import { exactModelKey } from "../../../../src/application/model-succession";
 import type {
   Attachment,
   Conversation,
@@ -118,6 +119,9 @@ export function createDerivedConversation(
       const automatic = store.preference(automaticModelKey(source.id));
       if (automatic && automatic === source.model)
         store.setPreference(automaticModelKey(conversation.id), automatic);
+      const exact = store.preference(exactModelKey(source.id));
+      if (exact && exact === source.model)
+        store.setPreference(exactModelKey(conversation.id), exact);
       if (folder) store.moveSession(conversation.id, folder);
       store.setPreference(`draft:${conversation.id}`, "");
       store.setPreference(

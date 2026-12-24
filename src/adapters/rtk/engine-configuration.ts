@@ -32,6 +32,8 @@ export const rtkDetectors: Record<
   codex: async (engineHome) =>
     /\bRTK\.md\b/.test(await readTextOrEmpty(join(engineHome, "AGENTS.md"))),
   opencode: async () => false,
+  "acp:qwen-code": async () => false,
+  "acp:kimi-code": async () => false,
   cursor: (engineHome) =>
     hasRtkHook(
       join(engineHome, "hooks.json"),

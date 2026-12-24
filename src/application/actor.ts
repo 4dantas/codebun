@@ -31,6 +31,7 @@ export interface Actor {
   toolActivityRows?: Map<string, ToolActivityRow>;
   startedAt?: number;
   orchestration?: string;
+  attemptedSuccessor?: string;
   conversationContext?: { session: NativeSession; digest: string };
   inbox: string[];
   pendingReports?: Map<string, string>;

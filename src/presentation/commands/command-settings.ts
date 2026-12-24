@@ -1,6 +1,6 @@
 import type { Coordinator } from "../../application/coordinator";
 import { newestModel } from "../../application/models";
-import { engines, isEngine, type ModelOption } from "../../domain/types";
+import { isEngine, type ModelOption } from "../../domain/types";
 import { t } from "../../i18n/core";
 import type { CommandInvocation, Modal } from "./commands";
 
@@ -31,7 +31,7 @@ export async function configureAgent(
   }
   await loadModal(t("cmd.agentTitle"), t("cmd.agentLoading"), async () => {
     const probes = await Promise.all(
-      engines.map((engine) => core.adapters[engine].probe()),
+      core.availableEngines().map((engine) => core.adapters[engine].probe()),
     );
     return {
       kind: "agent",
@@ -43,8 +43,8 @@ export async function configureAgent(
         value: probe.engine,
       })),
       choose: (value) => {
-        if (value === core.conversation.engine && core.main.session) return;
-        runReportingErrors(() => core.switch(value as (typeof engines)[number]));
+        if (!isEngine(value) || (value === core.conversation.engine && core.main.session)) return;
+        runReportingErrors(() => core.switch(value));
       },
     };
   });

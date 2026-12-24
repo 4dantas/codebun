@@ -3,6 +3,7 @@ import { TOOL_DETAIL_LIMIT, trimToolDetail } from "./tool-detail";
 
 export const TOOL_RETENTION_DAYS = 30;
 export const VOICE_EVENT_RETENTION_DAYS = 90;
+const PERFORMANCE_RETENTION_DAYS = 180;
 const DAY_MS = 86_400_000;
 const EVENT_BATCH_SIZE = 2000;
 const VACUUM_PAGES = 1024;
@@ -52,6 +53,7 @@ async function expireOldEvents(
     SELECT id FROM events WHERE kind=? AND recorded_at<? LIMIT ${EVENT_BATCH_SIZE}
   )`);
   for (const [kind, days] of [
+    ["performance", PERFORMANCE_RETENTION_DAYS],
     ["tool", TOOL_RETENTION_DAYS],
     ["call", VOICE_EVENT_RETENTION_DAYS],
     ["dictation", VOICE_EVENT_RETENTION_DAYS],

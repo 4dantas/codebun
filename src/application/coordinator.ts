@@ -1,3 +1,4 @@
+import type { ProjectPanel } from "../ports/project-panel";
 import { suggestedEditors } from "./delegation-capacity";
 import type { TaskBrowsers } from "../ports/live-browser";
 import { randomUUID } from "node:crypto";
@@ -53,6 +54,7 @@ import * as delegation from "./delegation";
 import { pauseGoal as pausedGoal } from "../domain/goal";
 import * as goalTurns from "./goal-turns";
 import { automaticModelKey, modelsKey, newestModel } from "./models";
+import { exactModelKey, hasNewerVersion, rememberedModelSettings, succeedingModel, withKnownModels, withSucceedingModels } from "./model-succession";
 import { OrderedWrites } from "./ordered-writes";
 import type { CoordinatorStore, PrincipalSwitchRecord } from "../ports/persistence";
 import * as principalSwitching from "./principal-switching";
@@ -179,6 +181,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   delegateTarget?: (task: Task) => string | undefined;
   executionMode?: (role?: "principal" | "delegate") => "standard" | "isolated" | "auto";
   editor?: EditorAccess;
+  projectPanel?: ProjectPanel;
   machines?: MachineInventory;
   readonly changes: ChangeIntegration;
   constructor(
@@ -247,13 +250,17 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     const offered = permittedEngines(this.store, workspace.id, this.enabledEngines());
     const engine = offered.includes(last) ? last : sameAgentEngine(offered, last) ?? offered[0] ?? last;
     const mode = this.store.preference("mode");
+    const id = randomUUID();
+    const remembered = rememberedModelSettings(this.store, engine);
+    const exactModel = initial ? this.olderChoice(initial.engine, initial.model) : remembered.exactModel;
+    if (exactModel) this.store.setPreference(exactModelKey(id), exactModel);
     return {
-      id: randomUUID(),
+      id,
       workspace,
       title: t("core.newConversation"),
       engine,
       mode: mode === "goal" || mode === "plan" ? mode : "auto",
-      ...this.remembered(engine),
+      ...remembered.settings,
       ...initial,
       generation: 0,
       createdAt: new Date().toISOString(),
@@ -503,22 +510,29 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   resetTurn(actor: Actor): void {
     return actorEvents.resetTurn(this.actorEventsContext, actor);
   }
-  private remembered(
-    engine: EngineId,
-  ): Pick<Conversation, "model" | "effort" | "ultracode"> {
-    let saved: Record<string, unknown> = {};
-    try {
-      saved = JSON.parse(this.store.preference(`engine-model-settings:${engine}`) || "{}") ?? {};
-    } catch {}
-    return {
-      ...(typeof saved.model === "string" && saved.automatic !== true ? { model: saved.model } : {}),
-      ...(typeof saved.effort === "string" ? { effort: saved.effort } : {}),
-      ...(saved.ultracode === true ? { ultracode: true } : {}),
-    };
+  private remembered(engine: EngineId): sessionOpening.SessionSettings & { model?: string } {
+    const { settings, exactModel } = rememberedModelSettings(this.store, engine);
+    const successor = exactModel ? undefined : this.successorOf(engine, settings);
+    return { ...settings, exactModel, ...(successor && { model: successor, succeeds: settings.model }) };
   }
   requestedModel() {
     const model = this.conversation.model;
-    return model === this.store.preference(automaticModelKey(this.conversation.id)) ? undefined : model;
+    if (model === this.store.preference(automaticModelKey(this.conversation.id))) return undefined;
+    return this.succeedingModel() ?? model;
+  }
+  succeedingModel(): string | undefined {
+    const { id, engine, model } = this.conversation;
+    return model === this.store.preference(exactModelKey(id)) ? undefined : this.successorOf(engine, this.conversation);
+  }
+  private successorOf(engine: EngineId, { model, effort, ultracode }: Pick<Conversation, "model" | "effort" | "ultracode">) {
+    const successor = model && succeedingModel(this.store, this.offeredModels(engine), model);
+    const allowed = this.allowedModels(engine);
+    return successor && canRunWith(successor, effort, ultracode) && (!allowed || allowed.includes(successor.id))
+      ? successor.id
+      : undefined;
+  }
+  olderChoice(engine: EngineId, model: string | undefined) {
+    return model && hasNewerVersion(this.offeredModels(engine), model) ? model : undefined;
   }
   remember(automatic: boolean, conversation = this.conversation, principalSwitch?: PrincipalSwitchRecord) {
     const { id, engine, mode, model, effort, ultracode } = conversation;
@@ -526,7 +540,9 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     if (this.canRememberPrincipalDefaults?.() !== false) {
       preferences.engine = engine;
       preferences.mode = mode;
-      preferences[`engine-model-settings:${engine}`] = JSON.stringify({ model, effort, ultracode, automatic });
+      preferences[`engine-model-settings:${engine}`] = JSON.stringify({
+        model, effort, ultracode, automatic, exact: !!model && model === this.store.preference(exactModelKey(id)),
+      });
     }
     this.store.saveConversationSettings(conversation, preferences, principalSwitch);
   }
@@ -582,19 +598,22 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     );
   }
   availability(): Availability {
-    return (
-      this.conversation.availability ??
-      workspaceAvailability(this.store, this.conversation.workspace.id)
-    );
+    const { availability } = this.conversation;
+    return availability
+      ? withSucceedingModels(this.store, availability, (engine) => this.offeredModels(engine))
+      : this.workspaceAvailability();
   }
   workspaceAvailability() {
-    return workspaceAvailability(this.store, this.conversation.workspace.id);
+    const availability = workspaceAvailability(this.store, this.conversation.workspace.id);
+    return withSucceedingModels(this.store, availability, (engine) => this.offeredModels(engine));
   }
   spaceAvailability() {
     return spaceAvailability(this.store, this.conversation.workspace.id, Object.keys(this.adapters) as EngineId[]);
   }
   setAvailability(scope: "workspace" | "session" | "space", value?: Availability) {
-    const chosen = value === undefined ? undefined : checkAvailability(value);
+    const chosen = value === undefined
+      ? undefined
+      : withKnownModels(checkAvailability(value), (engine) => this.offeredModels(engine));
     if (scope === "space")
       saveSpaceAvailability(this.store, this.conversation.workspace.id, Object.keys(this.adapters) as EngineId[], chosen);
     else if (scope === "workspace")
@@ -648,7 +667,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     this.usageBoard.rememberReportedCapacity();
     return this.availableEngines().map((engine) => {
       const allowed = this.allowedModels(engine);
-      const models = this.cachedModels(engine).filter((model) => !allowed || allowed.includes(model.id));
+      const models = this.offeredModels(engine).filter((model) => !allowed || allowed.includes(model.id));
       return {
         engine,
         models: modelProfiles(this.store, engine, models),
@@ -660,7 +679,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   }
   familyModel(engine: EngineId, model: string) {
     const allowed = this.allowedModels(engine);
-    const models = this.cachedModels(engine).filter((option) => !allowed || allowed.includes(option.id));
+    const models = this.offeredModels(engine).filter((option) => !allowed || allowed.includes(option.id));
     if (models.some((option) => option.id === model)) return model;
     return modelProfiles(this.store, engine, models).find((profiled) => profiled.newest && modelFamily(profiled.model.id) === model.toLowerCase())?.model.id ?? model;
   }
@@ -774,8 +793,12 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
       (!id ? models.find((model) => model.isDefault) || models[0] : undefined)
     );
   }
+  offeredModels(engine: EngineId): ModelOption[] {
+    const saved = this.savedCatalogues.read(engine);
+    return saved.length ? saved : this.cachedModels(engine);
+  }
   cachedModels(engine: EngineId): ModelOption[] {
-    const principal = this.main.engine === engine ? this.main.session?.capabilities.modelOptions : undefined;
+    const principal = this.main?.engine === engine ? this.main.session?.capabilities.modelOptions : undefined;
     if (principal?.length) return principal;
     const live = [...this.actors.values()].find((actor) => actor.engine === engine && actor.session)
       ?.session?.capabilities.modelOptions;
@@ -857,19 +880,18 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
         throw new Error(t("core.ultracodeUnavailable"));
       ultracode = false;
     }
-    await this.switch(
-      this.conversation.engine,
-      mode,
-      model,
-      this.conversation.workspace.activeRootId,
-      {
-        effort,
-        ultracode,
-        validateCatalogue: useCache
-          ? catalogueValidator(model, effort, ultracode)
-          : undefined,
-      },
-    );
+    const { engine, model: previousModel, workspace } = this.conversation;
+    const choice = Object.hasOwn(settings, "model")
+      ? { exactModel: this.olderChoice(engine, model) }
+      : { succeeds: model && model !== previousModel ? previousModel : undefined };
+    await this.switch(engine, mode, model, workspace.activeRootId, {
+      effort,
+      ultracode,
+      ...choice,
+      validateCatalogue: useCache
+        ? catalogueValidator(model, effort, ultracode)
+        : undefined,
+    });
   }
   refreshUsage(quiet = false): Promise<AgentUsage[]> {
     return this.usageBoard.refresh(quiet);

@@ -134,6 +134,8 @@ export const fakeAdapters = () => ({
   antigravity: new FakeAdapter("antigravity"),
   cursor: new FakeAdapter("cursor"),
   opencode: new FakeAdapter("opencode"),
+  "acp:qwen-code": new FakeAdapter("acp:qwen-code"),
+  "acp:kimi-code": new FakeAdapter("acp:kimi-code"),
 });
 export async function until(check: () => boolean, timeout = 3000) {
   const end = Date.now() + timeout;

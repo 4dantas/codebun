@@ -1,0 +1,21 @@
+{
+  "name": "codebun-desktop-analytics",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": true,
+  "preview_urls": false,
+  "ratelimits": [
+    {
+      "name": "VISIT_LIMIT",
+      "namespace_id": "39127461",
+      "simple": { "limit": 120, "period": 60 }
+    }
+  ],
+  "observability": { "enabled": false },
+  "d1_databases": [
+    {
+      "binding": "ANALYTICS",
+      "database_name": "codebun-desktop-analytics"
+    }
+  ]
+}

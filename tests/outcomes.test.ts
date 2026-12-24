@@ -7,6 +7,7 @@ import {
   checkOutput,
   classifyOutcome,
   nextTier,
+  acceptedShare,
   outcomeStats,
   weakenedChecks,
   verification,
@@ -470,7 +471,7 @@ test("classify: review task", () => {
   );
 });
 
-test("outcomeStats counts only success/failure of the kind with a model", () => {
+test("outcomeStats counts settled deliveries of the task kind with a model", () => {
   const make = (extra: Partial<Task>) =>
     task({ task: "implement", model: "gpt-5", ...extra });
   const outcome = (
@@ -539,4 +540,53 @@ test("nextTier: escalates only on cheap failure evidence", () => {
   expect(
     nextTier(task({ task: "docs", routeTier: "fast", result: "" }), failure, 0),
   ).toBe("balanced");
+});
+
+test("acceptedShare trusts what happened to the change over the review alone", () => {
+  const share = (
+    verdict: "success" | "failure" | "tainted" | "unverified",
+    changeStatus?: "applied" | "discarded" | "pending",
+    extra = {},
+  ) =>
+    acceptedShare({
+      ...task(),
+      changeStatus,
+      outcome: { verdict, reason: "", ...extra },
+    });
+  expect(share("unverified", "applied")).toBe(1);
+  expect(share("failure", "applied")).toBe(0.5);
+  expect(share("success", "discarded")).toBe(0);
+  expect(share("success", "applied", { reason: "replaced by a retry/escalation" })).toBe(0);
+  expect(share("success", "pending")).toBe(1);
+  expect(share("failure", "pending")).toBe(0);
+  expect(share("unverified", "pending")).toBeUndefined();
+  expect(share("tainted", "applied", { taint: ["skipped-tests"] })).toBeUndefined();
+  expect(share("tainted", "applied", { taint: ["edited-tests"] })).toBe(1);
+  const answer = { ...task({ editing: false }) };
+  expect(acceptedShare({ ...answer, outcome: { verdict: "success", reason: "" } })).toBeUndefined();
+  expect(
+    acceptedShare({
+      ...answer,
+      outcome: { verdict: "failure", reason: "", hasDecidedFindings: true },
+    }),
+  ).toBe(0);
+});
+
+test("weakened checks are recorded even when no verifier ran", () => {
+  const patch = "--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1 +1 @@\n+test.skip(\"x\", () => {});\n";
+  const outcome = classifyOutcome({
+    task: task({ changeSet: { patch } as Task["changeSet"] }),
+    now,
+  });
+  expect(outcome.verdict).toBe("unverified");
+  expect(outcome.taint?.length).toBeGreaterThan(0);
+  expect(
+    acceptedShare({ ...task(), changeStatus: "applied", outcome }),
+  ).toBeUndefined();
+  const reviewed = classifyOutcome({
+    task: task({ changeSet: { patch } as Task["changeSet"] }),
+    findings: [],
+    now,
+  });
+  expect(reviewed.taint).toEqual(outcome.taint);
 });

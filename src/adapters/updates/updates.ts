@@ -59,6 +59,8 @@ const updateChecks: Record<
   antigravity: { found: /Found new version v?(\d+(?:\.\d+)+)/ },
   cursor: {},
   opencode: {},
+  "acp:qwen-code": {},
+  "acp:kimi-code": {},
 };
 
 export const updateSources: UpdateSource[] = (
@@ -98,7 +100,8 @@ async function update(source: UpdateSource, say: (text: string) => void) {
     const match = !target && source.found && text.match(source.found);
     if (match) announce(match[1]!);
   };
-  const { code } = await run([probe.executable, "update"], {
+  const updateArgs = source.engine === "acp:kimi-code" ? ["update", "--yes"] : ["update"];
+  const { code } = await run([probe.executable, ...updateArgs], {
     env: { CODEX_NON_INTERACTIVE: "1" },
     timeoutMs: 300_000,
     maxOutput: 0,

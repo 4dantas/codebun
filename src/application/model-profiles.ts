@@ -3,6 +3,7 @@ import { engines, providerEngine, type EngineId, type ModelOption } from "../dom
 import type { Preferences } from "../ports/persistence";
 import { t } from "../i18n/core";
 import { profiles } from "../domain/models/catalog";
+import { publicModelFacts } from "./public-model-facts";
 import {
   compareVersions,
   isNumericVersion,
@@ -12,11 +13,13 @@ import {
 import {
   taskKinds,
   tiers,
+  type ModelPrice,
   type ModelProfile,
   type ProfiledModel,
 } from "../domain/models/types";
 
 export const profileKey = (family: string) => `model-profile:${family}`;
+const rejectedProfileKey = (family: string) => `model-profile-rejected:${family}`;
 export const proposalSchema = z.object({
   family: z
     .string()
@@ -66,6 +69,41 @@ function savedProfile(
   } catch {}
 }
 
+export const hasProfileDecision = (
+  store: Pick<Preferences, "preference">,
+  family: string,
+) => !!store.preference(profileKey(family)) || !!store.preference(rejectedProfileKey(family));
+
+function withPublicFacts(
+  store: Pick<Preferences, "preference">,
+  modelId: string,
+  profile?: ModelProfile,
+): ModelProfile | undefined {
+  const published = profile && publicModelFacts(store, modelId);
+  if (!published) return profile;
+  const { price, context, vision } = published;
+  return {
+    ...profile,
+    facts: {
+      ...profile.facts,
+      ...(price && { price }),
+      ...(context !== undefined && { context }),
+      ...(vision !== undefined && { vision }),
+    },
+  };
+}
+
+export function listPrice(
+  store: Pick<Preferences, "preference">,
+  modelId: string,
+): ModelPrice | undefined {
+  const family = modelFamily(modelId);
+  return (
+    publicModelFacts(store, modelId)?.price ??
+    profiles.find((profile) => profile.family === family)?.facts.price
+  );
+}
+
 export function modelProfiles(
   store: Pick<Preferences, "preference">,
   engine: EngineId,
@@ -97,7 +135,7 @@ export function modelProfiles(
           : undefined,
       );
     }
-    const profile = profilesByFamily.get(family);
+    const profile = withPublicFacts(store, model.id, profilesByFamily.get(family));
     return {
       engine,
       model,
@@ -155,10 +193,11 @@ export function approveModelProfile(
   store.setPreference(profileKey(family), JSON.stringify(approved));
 }
 export function rejectModelProfile(
-  store: Pick<Preferences, "deletePreference">,
+  store: Pick<Preferences, "deletePreference" | "setPreference">,
   family: string,
   builtins: ModelProfile[] = profiles,
 ): void {
   requireWritableProfileFamily(family, builtins);
   store.deletePreference(profileKey(family));
+  store.setPreference(rejectedProfileKey(family), "1");
 }

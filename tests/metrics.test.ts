@@ -844,14 +844,58 @@ test("a conversation counts one session even when its first event had no native 
 });
 
 test("usage is grouped by the local day of the machine", async () => {
-  const previousZone = process.env.TZ;
+  const previousZone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   process.env.TZ = "America/Sao_Paulo";
   const metricsDb = await database();
   try {
     metricsDb.event("principal:0", "usage", { ...normalizeUsage({ inputTokens: 1 }, undefined, meta) }, "2026-11-11T01:30:00.000Z");
     expect(readMetrics(metricsDb.store.db).usage[0]?.day).toBe("2026-11-10");
   } finally {
-    process.env.TZ = previousZone ?? "";
+    process.env.TZ = previousZone;
     await metricsDb.done();
+  }
+});
+
+test("performance samples are scoped, preserve missing measurements and compute nearest-rank p95", async () => {
+  const sandbox = await fixture();
+  const store = new Store(join(sandbox.directory, "metrics.db"));
+  try {
+    store.saveConversation(conversation);
+    expect(readMetrics(store.db).performance).toBeUndefined();
+    const sample = { kind: "git" as const, projectId: "first", commands: 6, shared: 3 };
+    for (let durationMs = 1; durationMs <= 20; durationMs++)
+      store.event(conversation.id, "principal", "performance", { ...sample, durationMs });
+    store.event(conversation.id, "principal", "performance", { ...sample, projectId: "second", durationMs: 900 });
+    store.event(conversation.id, "principal", "performance", { kind: "bridge", projectId: "first", recovered: true });
+    store.event(conversation.id, "principal", "performance", { kind: "goal", projectId: "first", automatic: true, progressed: false });
+    const summary = readMetrics(store.db, { projectId: "first" }).performance;
+    expect(summary).toMatchObject({
+      gitCommands: 120, gitShared: 60, gitP95Ms: 19, gitRefreshes: 20,
+      bridgeFailures: 1, bridgeRecoveries: 1, stalledTurns: 1, automaticTurns: 1,
+    });
+    expect(summary?.peakBytes).toBeUndefined();
+    expect(readMetrics(store.db, { until: "2000-01-01" }).performance).toBeUndefined();
+  } finally {
+    store.close();
+    await sandbox.cleanup();
+  }
+});
+
+test("performance compares adjacent windows without attributing missing memory counters to zero", async () => {
+  const metrics = await database();
+  const sample = { kind: "resources", projectId: "first", samples: 4, peakBytes: 900, peakBuilds: 2, critical: 1 };
+  try {
+    metrics.event("principal", "performance", { ...sample, memoryKills: 2 }, "2026-11-01");
+    metrics.event("principal", "performance", { ...sample, projectId: "second", memoryKills: 5 }, "2026-11-05");
+    metrics.event("principal", "performance", { ...sample, peakBytes: 500 }, "2026-11-08");
+    metrics.event("principal", "performance", { ...sample, memoryKills: 4 }, "2026-11-15");
+    const periods = readMetrics(metrics.store.db, {
+      projectId: "first", previousSince: "2026-11-01", since: "2026-11-08", until: "2026-11-15",
+    });
+    expect(periods.previousPerformance).toMatchObject({ resourceSamples: 4, peakBytes: 900, memoryKills: 2 });
+    expect(periods.performance).toMatchObject({ resourceSamples: 4, peakBytes: 500, criticalSamples: 1 });
+    expect(periods.performance?.memoryKills).toBeUndefined();
+  } finally {
+    await metrics.done();
   }
 });

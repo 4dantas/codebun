@@ -116,6 +116,13 @@ fn fit_horizontal_panels(
     fitted
 }
 
+pub(super) fn minimum_stacked_height(available: Pixels, conversation: Pixels) -> Pixels {
+    let panel = px(ResizablePanel::Panel.bounds().0);
+    let spare = available - conversation - panel - DIVIDER_SIZE;
+    let preview_share = (spare / 2.).floor().clamp(px(0.), panel);
+    conversation + preview_share
+}
+
 fn fit_panels<const COUNT: usize>(available: Pixels, minimum: Pixels, preferred: [Pixels; COUNT]) -> [Pixels; COUNT] {
     let dividers = preferred.iter().filter(|size| **size > px(0.)).count();
     let room = (available - minimum - DIVIDER_SIZE * dividers as f32).max(px(0.));
@@ -377,6 +384,16 @@ mod tests {
             assert!(resize.keep_for_visibility(&enabled, &closed).is_none());
             assert!(resize.keep_for_visibility(&closed, &enabled).is_none());
         }
+    }
+
+    #[test]
+    fn stacked_resources_and_terminal_share_height_above_the_terminal_minimum() {
+        let conversation = px(350.);
+        let panel = px(ResizablePanel::Panel.bounds().0);
+        let minimum = conversation + panel + DIVIDER_SIZE;
+        assert_eq!(super::minimum_stacked_height(px(420.), conversation), conversation);
+        assert_eq!(super::minimum_stacked_height(minimum + px(50.), conversation), conversation + px(25.));
+        assert_eq!(super::minimum_stacked_height(px(900.), conversation), conversation + panel);
     }
 
     #[test]

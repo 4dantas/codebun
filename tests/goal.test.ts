@@ -372,6 +372,57 @@ test("restart retains the Goal and pauses an active persisted record without aut
   }
 });
 
+function simulateBridgeStartup(adapter: ReturnType<typeof fakeAdapters>["claude"]) {
+  const open = adapter.open.bind(adapter);
+  let isOffline = true;
+  adapter.open = async (options, sink) => {
+    const session = await open(options, sink);
+    let probes = 0;
+    session.isGoalBridgeReady = async () => {
+      if (isOffline) throw new Error("Disconnected");
+      return ++probes >= 3;
+    };
+    return session;
+  };
+  return () => { isOffline = false; };
+}
+
+test.each(["Resume", "Continue"])("Claude %s reuses the saved session once after a failed Goal check and restart", async (command) => {
+  const harness = await setup();
+  let restored: LocalCoordinator | undefined;
+  try {
+    await harness.core.switch("claude");
+    await harness.core.configure({ mode: "goal" });
+    harness.handlers.claude = () => {
+      harness.core.updateGoal(harness.core.main.id, "blocked", "Waiting for input");
+    };
+    await harness.core.send("Keep the original task");
+    const nativeId = harness.core.main.session!.id;
+    await harness.core.closePrincipalSession(harness.core.main);
+    const restoreBridge = simulateBridgeStartup(harness.adapters.claude);
+    expect(await harness.core.send("Continue")).toBeFalse();
+    expect(harness.core.goalStatus()?.pauseReason).toBe(t("core.goalBridgeUnavailable"));
+    const conversationId = harness.core.conversation.id;
+    await harness.core.shutdown();
+    restoreBridge();
+    restored = createCoordinator(new Store(harness.path), harness.workspace, harness.adapters, conversationId);
+    expect(harness.turns).toHaveLength(1);
+    harness.handlers.claude = () => {
+      restored!.updateGoal(restored!.main.id, "complete", "Verified after explicit resume");
+    };
+    if (command === "Resume") await restored.resumeGoal();
+    else expect(await restored.send(command)).toBeTrue();
+    expect(restored.goalStatus()).toMatchObject({ status: "complete", objective: "Keep the original task" });
+    expect(harness.turns).toHaveLength(2);
+    expect(harness.turns[1]!.options.resume).toBe(nativeId);
+    expect(harness.turns[1]!.prompt).toContain(command === "Resume" ? "Resume the preserved CodeBun goal" : command);
+  } finally {
+    await restored?.shutdown();
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
 test("Goal MCP requires the current principal, explicit evidence and settled delegates", async () => {
   const harness = await setup();
   const server = new ControlServer(harness.core, {
@@ -750,6 +801,134 @@ test("Plan mode exit_plan_mode proposes transition and applyPlanDecision launche
   } finally {
     await harness.core.shutdown();
     await server.close();
+    await harness.cleanup();
+  }
+});
+
+test("Goal pauses after repeated control reads and failed updates without crediting tool traffic as progress", async () => {
+  const harness = await setup();
+  const { describeCodexItem } = await import("../src/adapters/engines/tool-activity");
+  try {
+    await harness.core.configure({ mode: "goal" });
+    harness.handlers.codex = () => {
+      const sink = harness.adapters.codex.sessions.at(-1)!.sink;
+      for (const tool of ["get_goal", "update_goal"]) {
+        const activity = describeCodexItem({ type: "mcpToolCall", server: "codebun", tool })!;
+        const toolId = tool + harness.turns.length;
+        sink.emit({ ...activity, id: toolId, type: "tool", state: "running" });
+        sink.emit({ id: toolId, type: "tool", title: "", state: tool === "get_goal" ? "completed" : "failed" });
+      }
+      if (harness.turns.length > 3) throw new Error("Goal kept looping");
+    };
+    await harness.core.send("Wait for unavailable control");
+    expect(harness.turns).toHaveLength(2);
+    expect(harness.core.goalStatus()?.status).toBe("paused");
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("Goal credits a changed checklist once and pauses when identical steps repeat", async () => {
+  const harness = await setup();
+  try {
+    await harness.core.configure({ mode: "goal" });
+    harness.handlers.codex = () => {
+      if (harness.turns.length > 4) throw new Error("Goal kept looping");
+      harness.core.updateGoalSteps(harness.core.main.id, [{ title: "Review", status: "in_progress" }]);
+    };
+    await harness.core.send("Keep the same checklist");
+    expect(harness.turns).toHaveLength(3);
+    expect(harness.core.goalStatus()?.status).toBe("paused");
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+test("Goal keeps a slow starting bridge alive beyond the second probe and dispatches once", async () => {
+  const harness = await setup();
+  const adapter = harness.adapters.codex;
+  const open = adapter.open.bind(adapter);
+  adapter.open = async (options, sink) => {
+    const session = await open(options, sink);
+    let probes = 0;
+    session.isGoalBridgeReady = async () => ++probes >= 3;
+    return session;
+  };
+  try {
+    await harness.core.configure({ mode: "goal" });
+    harness.handlers.codex = () => {
+      harness.core.updateGoal(harness.core.main.id, "complete", "Verified after startup");
+    };
+    expect(await harness.core.send("Wait for the bridge")).toBeTrue();
+    expect(adapter.sessions).toHaveLength(1);
+    expect(harness.turns).toHaveLength(1);
+  } finally {
+    await harness.core.shutdown();
+    await harness.cleanup();
+  }
+});
+
+for (const recovers of [false, true]) {
+  test("Goal reconnects only before dispatch and " + (recovers ? "delivers once" : "pauses without sending"), async () => {
+    const harness = await setup();
+    const adapter = harness.adapters.codex;
+    const open = adapter.open.bind(adapter);
+    adapter.open = async (options, sink) => {
+      const session = await open(options, sink);
+      const isSecond = adapter.sessions.length === 2;
+      session.isGoalBridgeReady = async () => {
+        if (!isSecond || !recovers) throw new Error("Disconnected");
+        return true;
+      };
+      return session;
+    };
+    try {
+      await harness.core.configure({ mode: "goal" });
+      harness.handlers.codex = () => {
+        harness.core.updateGoal(harness.core.main.id, "complete", "Verified in the test");
+      };
+      expect(await harness.core.send("Run once")).toBe(recovers);
+      expect(adapter.sessions).toHaveLength(2);
+      expect(harness.turns).toHaveLength(recovers ? 1 : 0);
+      expect(harness.core.goalStatus()?.status).toBe(recovers ? "complete" : "paused");
+      if (!recovers) expect(harness.core.goalStatus()?.pauseReason).toBe(t("core.goalBridgeUnavailable"));
+    } finally {
+      await harness.core.shutdown();
+      await harness.cleanup();
+    }
+  });
+}
+
+test("stopping the principal during the MCP readiness check prevents dispatch and recovery", async () => {
+  const harness = await setup();
+  const adapter = harness.adapters.codex;
+  const open = adapter.open.bind(adapter);
+  const readiness = Promise.withResolvers<boolean>();
+  const started = Promise.withResolvers<void>();
+  adapter.open = async (options, sink) => {
+    const session = await open(options, sink);
+    session.isGoalBridgeReady = () => {
+      started.resolve();
+      return readiness.promise;
+    };
+    return session;
+  };
+  try {
+    await harness.core.configure({ mode: "goal" });
+    const running = harness.core.send("Stop during preparation");
+    await started.promise;
+    const stopping = harness.core.stopMain();
+    readiness.resolve(true);
+    await stopping;
+    expect(await running).toBeFalse();
+    expect(adapter.sessions).toHaveLength(1);
+    expect(harness.turns).toHaveLength(0);
+    expect(harness.core.goalStatus()?.status).toBe("paused");
+  } finally {
+    readiness.resolve(false);
+    await harness.core.shutdown();
     await harness.cleanup();
   }
 });

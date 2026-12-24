@@ -1,7 +1,8 @@
 import type { ModelProfile, ProfileSource } from "./types";
 
 const claimsReadOn = "2026-11-12";
-const profileSource = (title: string, url: string): ProfileSource => ({ title, url, date: claimsReadOn });
+const decemberReleasesReadOn = "2026-12-21";
+const profileSource = (title: string, url: string, date = claimsReadOn): ProfileSource => ({ title, url, date });
 
 const arenaWebDev = profileSource("Arena WebDev leaderboard", "https://arena.ai/leaderboard/webdev");
 const cursorModels = profileSource("Cursor docs: Models", "https://cursor.com/docs/models");
@@ -12,9 +13,11 @@ const claudeModels = profileSource(
 );
 const openaiModels = profileSource("OpenAI API docs: Models", "https://developers.openai.com/api/docs/models");
 
-const claudePricing = profileSource("Claude docs: Pricing", "https://platform.claude.com/docs/en/about-claude/pricing");
-const openaiPricing = profileSource("OpenAI API docs: Pricing", "https://developers.openai.com/api/docs/pricing");
-const geminiPricing = profileSource("Gemini API: Pricing", "https://aistudio.google.com/docs/pricing");
+const claudePricing = profileSource("Claude docs: Pricing", "https://platform.claude.com/docs/en/about-claude/pricing", decemberReleasesReadOn);
+const openaiPricing = profileSource("OpenAI API docs: Pricing", "https://developers.openai.com/api/docs/pricing", decemberReleasesReadOn);
+const geminiPricing = profileSource("Gemini API: Pricing", "https://aistudio.google.com/docs/pricing", decemberReleasesReadOn);
+const modelsDev = profileSource("models.dev", "https://models.dev", decemberReleasesReadOn);
+const claudeRelease56 = profileSource("Introducing Claude Opus 5.6 and Sonnet 5.6", "https://www.anthropic.com/news/claude-opus-5-6", decemberReleasesReadOn);
 const xaiModels = profileSource("xAI docs: Models and pricing", "https://docs.x.ai/docs/models");
 const metaPricing = profileSource("Meta Model API docs: Pricing and rate limits", "https://dev.meta.ai/docs/pricing-rate-limits");
 
@@ -36,23 +39,23 @@ export const profiles: ModelProfile[] = [
   },
   {
     family: "claude-opus",
-    checkedVersion: "5.5",
+    checkedVersion: "5.6",
     tier: "strong",
     goodAt: ["implement", "review", "frontend", "long", "research"],
     facts: { vision: true, context: 1_000_000, price: { input: 4, output: 20 } },
-    sources: [profileSource("Introducing Claude Opus 5.5", "https://www.anthropic.com/news/claude-opus-5-5"), claudeModels, arenaWebDev, claudePricing],
+    sources: [claudeRelease56, claudeModels, arenaWebDev, claudePricing],
     status: "verified",
-    note: "Anthropic's daily driver: Terminal-Bench 4.0 66.4%, codebase-wide migrations and audits; Opus 4.5 had 200K.",
+    note: "Use for complex implementations, migrations and reviews.",
   },
   {
     family: "claude-sonnet",
-    checkedVersion: "5.5",
+    checkedVersion: "5.6",
     tier: "balanced",
-    goodAt: ["implement", "debug", "review", "frontend", "docs", "long"],
+    goodAt: ["implement", "debug", "review", "frontend", "docs", "long", "research"],
     facts: { vision: true, context: 1_000_000, price: { input: 2, output: 10 } },
-    sources: [profileSource("Introducing Claude Sonnet 5.5", "https://www.anthropic.com/claude-sonnet-5-5"), claudeModels, arenaWebDev, claudePricing],
+    sources: [claudeRelease56, claudeModels, arenaWebDev, claudePricing],
     status: "verified",
-    note: "Near-Opus coding at half the price and faster; vendor aims it at scoped everyday work and bug fixing.",
+    note: "Use for scoped changes, bug fixes and reviews.",
   },
   {
     family: "claude-haiku",
@@ -67,17 +70,17 @@ export const profiles: ModelProfile[] = [
 
   {
     family: "gpt-astra",
-    checkedVersion: "6",
+    checkedVersion: "6.3",
     tier: "strong",
     goodAt: ["implement", "debug", "review", "frontend", "docs", "long", "research"],
-    facts: { vision: true, context: 1_050_000, price: { input: 10, output: 50 } },
+    facts: { vision: true, context: 1_050_000, price: { input: 8, output: 40 } },
     sources: [profileSource("GPT-6 Astra", "https://openai.com/index/gpt-6-astra"), openaiModels, valsTerminalBench, openaiPricing],
     status: "verified",
-    note: "OpenAI flagship for the hardest coding and research; about 5x Sol's price. Price: up to 272K input; above, input 2x and output 1.5x.",
+    note: "The listed rates apply up to 272K input tokens. Longer requests double the input rate and multiply the output rate by 1.5.",
   },
   {
     family: "gpt-sol",
-    checkedVersion: "6.1",
+    checkedVersion: "6.2",
     tier: "strong",
     goodAt: ["implement", "debug", "long", "docs"],
     facts: { vision: true, context: 1_050_000, price: { input: 2, output: 10 } },
@@ -217,6 +220,35 @@ export const profiles: ModelProfile[] = [
     ],
     status: "verified",
     note: "Google's newest frontier model (Nov 2026): Terminal-Bench 4.0 65.2%, top long-context scores. Price from 2026-12-01; $2/$10 until 2026-11-30.",
+  },
+  {
+    family: "gemini-neon",
+    checkedVersion: "4",
+    tier: "strong",
+    goodAt: ["implement", "debug", "long", "research"],
+    facts: { vision: true, context: 1_048_576, price: { input: 3, output: 15 } },
+    sources: [geminiPricing, modelsDev],
+    status: "verified",
+    note: "Use for complex implementations and debugging.",
+  },
+  {
+    family: "gemini-hydrogen",
+    checkedVersion: "4",
+    tier: "balanced",
+    goodAt: ["implement", "long"],
+    facts: { vision: true, context: 1_048_576, price: { input: 1.5, output: 7.5 } },
+    sources: [geminiPricing, modelsDev],
+    status: "verified",
+    note: "Use for implementation and longer coding tasks.",
+  },
+  {
+    family: "gemini-helium",
+    tier: "balanced",
+    goodAt: ["quick", "research"],
+    facts: { vision: true, context: 1_048_576, price: { input: 1.5, output: 7.5 } },
+    sources: [geminiPricing, modelsDev],
+    status: "verified",
+    note: "Use for quick tasks and information gathering.",
   },
   {
     family: "gemini-argon",

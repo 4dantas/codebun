@@ -238,7 +238,7 @@ test("native login reports a cancellation or an execution failure", async () => 
 });
 
 test("only native account auth errors suggest agent login", () => {
-  for (const engine of ["codex", "claude", "antigravity", "cursor", "opencode"] as const) {
+  for (const engine of ["codex", "claude", "antigravity", "cursor", "opencode", "acp:kimi-code"] as const) {
     for (const message of [
       "Not logged in",
       "Please run /login",
@@ -271,6 +271,10 @@ test("only native account auth errors suggest agent login", () => {
       ),
     ).toBeUndefined();
   }
+  expect(nativeAuthenticationError(
+    new NativeRpcError("Authentication required: Your current subscription does not have access to Kimi Code right now.", -32000),
+    "acp:kimi-code",
+  )).toBeUndefined();
   expect(
     nativeAuthenticationError(
       new NativeRpcError("Native sign-in needed", -32000),

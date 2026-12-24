@@ -48,8 +48,8 @@ impl CompareForm {
         let prompt = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(3, 8).placeholder(pick(
                 &locale,
-                "Descreva a tarefa para cada modelo executar em seu próprio worktree…",
-                "Describe the task for each model to run in its own worktree…",
+                "Cada modelo usará seu próprio worktree.",
+                "Each model will use its own worktree.",
             ))
         });
         cx.observe(&prompt, |_, _, cx| cx.notify()).detach();
@@ -311,6 +311,11 @@ fn open_compare(model: Entity<Model>, title: &'static str) -> impl Fn(&ClickEven
 pub fn compare_button(model: &Entity<Model>, locale: &str) -> Button {
     let title = compare_title(locale);
     parts::button("compare", Some("GitCompareArrows"), title, Variant::Secondary, true, open_compare(model.clone(), title))
+}
+
+pub fn compact_compare_button(model: &Entity<Model>, locale: &str) -> Button {
+    let title = compare_title(locale);
+    compare_button(model, locale).label(pick(locale, "Comparar", "Compare")).accessibility_label(title).tooltip(title)
 }
 
 pub fn compare_icon(model: &Entity<Model>, locale: &str, theme: &Theme) -> Stateful<Div> {

@@ -11,12 +11,12 @@ test("compares dotted versions numerically", () => {
   expect(isNewerVersion("1.5", "1.5.1")).toBe(false);
 });
 
-function fakeCli(updateOutput: string) {
+function fakeCli(updateOutput: string, updateCommand = "update") {
   const dir = mkdtempSync(join(tmpdir(), "codebun-update-"));
   const bin = join(dir, "agy");
   writeFileSync(
     bin,
-    `#!/bin/sh\nif [ "$1" = update ]; then printf '${updateOutput}'; touch "${dir}/done"; exit 0; fi\n[ -f "${dir}/done" ] && echo 1.2.0 || echo 1.0.0\n`,
+    `#!/bin/sh\nif [ "$*" = "${updateCommand}" ]; then printf '${updateOutput}'; touch "${dir}/done"; exit 0; fi\n[ -f "${dir}/done" ] && echo 1.2.0 || echo 1.0.0\n`,
   );
   chmodSync(bin, 0o755);
   return bin;
@@ -61,6 +61,19 @@ test("updates from the registry version", async () => {
   expect(notices).toEqual([
     "Atualizando Codex para versão 1.2.0…",
     "Codex atualizado para versão 1.2.0.",
+  ]);
+});
+
+test("confirms a Kimi Code update without an interactive terminal", async () => {
+  const notices: string[] = [];
+  const bin = fakeCli("ok\\n", "update --yes");
+  await updateEngines(
+    (notice) => notices.push(notice),
+    [{ engine: "acp:kimi-code", bin, latest: async () => "1.2.0" }],
+  );
+  expect(notices).toEqual([
+    "Atualizando Kimi Code para versão 1.2.0…",
+    "Kimi Code atualizado para versão 1.2.0.",
   ]);
 });
 

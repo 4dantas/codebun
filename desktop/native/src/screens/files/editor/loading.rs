@@ -150,6 +150,7 @@ impl FileTab {
         }
         self.base = disk.base();
         self.missing = false;
+        self.crlf = disk.text.contains("\r\n");
         self.tidy_rules = detect_tidy_rules(&disk.text, &self.name);
         self.detected_indent = detect_indent(&disk.text, &self.name);
         self.indent = self.options(cx).indent;
@@ -230,12 +231,105 @@ impl FileTab {
     }
 
     pub(super) fn reload_after_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let read = self.call("fileRead", json!({ "path": self.path }), cx);
+        if self.saving || self.conflict.is_none() {
+            return;
+        }
+        self.load_generation += 1;
+        let generation = self.load_generation;
+        let revision = self.revision;
+        let path = self.path.clone();
+        let read = self.model.read(cx).call_with_error_code("fileRead", json!({ "path": path }), cx);
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(disk) = read.await.and_then(parse::<Disk>) {
-                this.update_in(cx, |this, window, cx| this.show_disk_text(&disk, window, cx)).ok();
-            }
+            let disk = parse_disk(read.await);
+            this.update_in(cx, |this, window, cx| {
+                if this.load_generation == generation && this.path == path && this.revision == revision {
+                    this.apply_conflict_reload(disk, window, cx);
+                }
+            }).ok();
         })
         .detach();
+    }
+
+    fn apply_conflict_reload(&mut self, disk: Result<Disk, RequestError>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.conflict.is_none() {
+            return;
+        }
+        match disk {
+            Ok(disk) => {
+                if self.discard_draft(cx) {
+                    self.show_disk_text(&disk, window, cx);
+                    self.flash_updated(cx);
+                }
+            }
+            Err(error) if error.has_code("ENOENT") || error.has_code(FILE_OUTSIDE_PROJECT) => {
+                self.is_access_lost = error.has_code(FILE_OUTSIDE_PROJECT);
+                self.missing = true;
+                self.conflict = None;
+                cx.notify();
+            }
+            Err(error) => crate::shell::toast_error(error.message, window, cx),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::bridge::Bridge;
+    use core::prelude::rust_2024::test;
+    use gpui_kit::platform;
+
+    fn with_conflicted_tab(path: &'static str, verify: impl FnOnce(&mut FileTab, &mut Window, &mut Context<FileTab>) + 'static) {
+        let (completed, completion) = std::sync::mpsc::channel();
+        platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::default().install(cx);
+            let (bridge, _requests) = Bridge::record_requests();
+            let (_events, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let tab = cx.new(|cx| FileTab::new(model, path.into(), false, window, cx));
+                tab.update(cx, |tab, cx| {
+                    let disk = Disk { size: 4, mtime_ms: 1., binary: false, truncated: false, format: None, text: "disk".into() };
+                    tab.show_loaded_text(disk.clone(), None, false, false, window, cx);
+                    replace_keeping_view(tab.editor.as_ref().unwrap(), "local".into(), window, cx);
+                    tab.set_dirty(true, cx);
+                    tab.save_draft(cx);
+                    assert!(tab.storage.has_draft(path));
+                    tab.conflict = Some(disk);
+                    verify(tab, window, cx);
+                    tab.discard_draft(cx);
+                });
+                tab
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| {
+                completed.send(()).unwrap();
+                cx.quit();
+            })).detach();
+        });
+        completion.try_recv().unwrap();
+    }
+
+    #[test]
+    fn reloading_a_conflict_clears_the_stored_and_pending_drafts() {
+        with_conflicted_tab("/project/reload-success.txt", |tab, window, cx| {
+            tab.save_draft_later(cx);
+            let disk = Disk { size: 7, mtime_ms: 2., text: "fresh\r\n".into(), ..tab.conflict.clone().unwrap() };
+            tab.apply_conflict_reload(Ok(disk), window, cx);
+            assert_eq!(tab.text(cx).as_deref(), Some("fresh\r\n"));
+            assert!(tab.crlf && !tab.dirty && tab.conflict.is_none());
+            assert!(tab.draft_timer.is_none() && !tab.storage.has_draft(&tab.path));
+        });
+    }
+
+    #[test]
+    fn reloading_a_moved_file_preserves_the_draft_and_offers_save_as() {
+        with_conflicted_tab("/project/reload-missing.txt", |tab, window, cx| {
+            let missing = RequestError { code: Some("ENOENT".into()), message: "Missing".into() };
+            tab.apply_conflict_reload(Err(missing), window, cx);
+            assert!(tab.missing && !tab.is_access_lost && tab.conflict.is_none());
+            assert!(tab.dirty && tab.storage.has_draft(&tab.path));
+            assert_eq!(tab.text(cx).as_deref(), Some("local"));
+        });
     }
 }

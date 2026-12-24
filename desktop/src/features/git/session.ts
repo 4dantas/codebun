@@ -19,11 +19,12 @@ export interface GitSession {
 export function createMutationRunner(
   context: HostContext<Notices>,
   { fail }: Guards,
-  { cwd, root }: Commands,
+  { cwd, root, overview }: Commands,
 ): GitSession["runMutation"] {
   let busy = false;
   return async (action, work, announce = true) => {
     if (busy) fail("busy");
+    overview.invalidate();
     busy = true;
     const announceProgress = (state: Notices["progress"]["state"]) => {
       if (announce) context.emit("progress", { root: cwd(), action, state });
@@ -37,6 +38,7 @@ export function createMutationRunner(
       announceProgress("failed");
       throw error;
     } finally {
+      overview.invalidate();
       busy = false;
       if (announce)
         context.emit("repositoryChanged", {

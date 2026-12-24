@@ -17,7 +17,7 @@ function parseModelIdentity(modelId: string) {
       )
         return false;
       const prefixedVersion = token.match(/^[kv](\d+(?:\.\d+)*)$/);
-      let version = prefixedVersion?.[1] ?? token;
+      let version = prefixedVersion?.[1] ?? token.replace(/^(\d+)p(\d+)$/, "$1.$2");
       if (modelWithoutVariants.startsWith("deepseek-") && /^v\d{2}$/.test(token))
         version = version[0] + "." + version.slice(1);
       if (!isNumericVersion(version)) return true;

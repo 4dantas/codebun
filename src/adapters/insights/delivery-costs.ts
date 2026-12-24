@@ -1,4 +1,5 @@
 import type { DeliveryCost } from "../../domain/insights";
+import { acceptedShare } from "../../domain/models/outcomes";
 import type { MeasuredDelegate } from "./orchestration";
 
 const minimumAttempts = 5;
@@ -14,18 +15,13 @@ export function deliveryCosts(measured: readonly MeasuredDelegate[]) {
       task.group
     )
       continue;
-    if (
-      task.outcome?.verdict !== "success" &&
-      task.outcome?.verdict !== "failure"
-    )
-      continue;
+    const share = acceptedShare({
+      ...task,
+      changeStatus: task.changeSet?.status,
+    });
+    if (share === undefined) continue;
     const integrated = task.changeSet?.status === "applied";
-    if (
-      !integrated &&
-      task.outcome.verdict === "success" &&
-      !task.changeSet?.integrationFailures
-    )
-      continue;
+    if (!integrated && share && !task.changeSet?.integrationFailures) continue;
     const { engine, model, routeTier: tier, task: kind } = task;
     const key = JSON.stringify([kind, tier, engine, model]);
     const route = routes.get(key) ?? {
@@ -39,7 +35,7 @@ export function deliveryCosts(measured: readonly MeasuredDelegate[]) {
       costUsd: 0,
     };
     route.attempts++;
-    if (integrated && task.outcome.verdict === "success") route.accepted++;
+    if (integrated) route.accepted += share;
     if (delegate.costUsd !== undefined && !delegate.costPartial) {
       route.priced++;
       route.costUsd += delegate.costUsd;

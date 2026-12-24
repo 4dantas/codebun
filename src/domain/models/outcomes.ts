@@ -1,5 +1,11 @@
 import type { Finding } from "../review-findings";
-import type { Task, TaskOutcome, VerificationCheck } from "../types";
+import {
+  providerEngine,
+  type ChangeSet,
+  type Task,
+  type TaskOutcome,
+  type VerificationCheck,
+} from "../types";
 import { statsKey, type OutcomeStats, type TaskKind, type Tier } from "./types";
 
 export interface ToolRecord {
@@ -155,6 +161,8 @@ function keptAgentChecks(outcome?: TaskOutcome): VerificationCheck[] {
   return [{ ...verifier, kind: checkKind(verifier.command), origin: "agent" }];
 }
 
+const replacedReason = "replaced by a retry/escalation";
+
 type OutcomeEvidence = {
   task: Task;
   tools?: ToolRecord[];
@@ -197,7 +205,7 @@ export function classifyOutcome(input: OutcomeEvidence): TaskOutcome {
   if (task.infrastructureFailure)
     return conclude("unverified", "executor unavailable");
   if (task.escalatedTo || input.retried)
-    return conclude("failure", "replaced by a retry/escalation");
+    return conclude("failure", replacedReason);
   if (task.state === "failed" || task.state === "unknown")
     return conclude("failure", `task ${task.state}`);
   if (task.state === "cancelled") {
@@ -247,8 +255,8 @@ function editOutcome(
       `verifier failed: ${verifier.command}`,
       evidence,
     );
+  const flags = weakenedChecks(task.changeSet?.patch);
   if (verifier) {
-    const flags = weakenedChecks(task.changeSet?.patch);
     return flags.length
       ? conclude("tainted", `verifier passed but ${flags.join(", ")}`, {
           ...evidence,
@@ -256,12 +264,13 @@ function editOutcome(
         })
       : conclude("success", `verifier passed: ${verifier.command}`, evidence);
   }
+  const editEvidence = flags.length ? { ...evidence, taint: flags } : evidence;
   if (findings && !unresolved.length)
-    return conclude("success", "clean review", evidence);
+    return conclude("success", "clean review", editEvidence);
   return conclude(
     "unverified",
     "no verifier ran after the last edit",
-    evidence,
+    editEvidence,
   );
 }
 
@@ -282,32 +291,72 @@ function reviewOutcome(
     ? conclude(
         "success",
         `${accepted} findings accepted, ${invalid} invalidated`,
+        { hasDecidedFindings: true },
       )
-    : conclude("failure", "most findings invalidated");
+    : conclude("failure", "most findings invalidated", {
+        hasDecidedFindings: true,
+      });
 }
 
-export type OutcomeSample = Pick<Task, "task" | "model" | "engine"> & {
-  outcome?: Pick<TaskOutcome, "verdict">;
+export type DeliverySample = Pick<Task, "task" | "model" | "engine" | "editing"> & {
+  outcome?: Pick<
+    TaskOutcome,
+    "verdict" | "reason" | "taint" | "hasDecidedFindings"
+  >;
+  changeStatus?: ChangeSet["status"];
+  costUsd?: number;
 };
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+}
+
+export type StoredDelivery = Omit<DeliverySample, "costUsd"> & {
+  id: string;
+  usageByModel?: Record<string, TokenUsage>;
+};
+
+const reworkedShare = 0.5;
+
+export function acceptedShare(sample: DeliverySample): number | undefined {
+  const { outcome, changeStatus } = sample;
+  if (!outcome) return;
+  if (!sample.editing)
+    return outcome.hasDecidedFindings
+      ? Number(outcome.verdict === "success")
+      : undefined;
+  if (outcome.reason === replacedReason || changeStatus === "discarded")
+    return 0;
+  if (changeStatus !== "applied") {
+    if (outcome.verdict === "success") return 1;
+    return outcome.verdict === "failure" ? 0 : undefined;
+  }
+  if (outcome.verdict === "failure") return reworkedShare;
+  const hasWeakenedVerifier = outcome.taint?.some(
+    (flag) => flag !== "edited-tests",
+  );
+  return hasWeakenedVerifier ? undefined : 1;
+}
+
 export function outcomeStats(
-  tasks: readonly OutcomeSample[],
+  samples: readonly DeliverySample[],
   task: TaskKind,
 ): Record<string, OutcomeStats> {
   const stats: Record<string, OutcomeStats> = {};
-  for (const sample of tasks) {
-    const verdict = sample.outcome?.verdict;
-    if (
-      sample.task !== task ||
-      !sample.model ||
-      (verdict !== "success" && verdict !== "failure")
-    )
-      continue;
-    const modelStats = (stats[statsKey(sample.engine, sample.model)] ??= {
-      success: 0,
-      failure: 0,
-    });
-    modelStats[verdict]++;
+  for (const sample of samples) {
+    if (sample.task !== task || !sample.model) continue;
+    const share = acceptedShare(sample);
+    if (share === undefined) continue;
+    const key = statsKey(providerEngine(sample.engine), sample.model);
+    const modelStats = (stats[key] ??= { success: 0, failure: 0 });
+    modelStats.success += share;
+    modelStats.failure += 1 - share;
+    if (sample.costUsd === undefined) continue;
+    modelStats.costUsd = (modelStats.costUsd ?? 0) + sample.costUsd;
+    modelStats.priced = (modelStats.priced ?? 0) + 1;
   }
   return stats;
 }

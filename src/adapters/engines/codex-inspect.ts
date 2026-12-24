@@ -1,6 +1,33 @@
 import { t } from "../../i18n/core";
 import type { NativeResource, SessionOptions } from "../../domain/types";
-import type { RpcProcess } from "./rpc";
+import { NativeRpcError, type RpcProcess } from "./rpc";
+
+const PROBE_TIMEOUT_MS = 2000;
+const METHOD_NOT_FOUND = -32601;
+
+interface GoalBridgeClient {
+  request(method: string, parameters: unknown, timeoutMs: number): Promise<{
+    data?: { name: string; tools?: Record<string, unknown> }[];
+    content?: unknown[];
+    isError?: boolean;
+  }>;
+}
+
+export async function isCodexGoalBridgeReady(rpc: GoalBridgeClient, threadId: string) {
+  const servers = await rpc.request("mcpServerStatus/list", {
+    threadId, serverName: "codebun", detail: "toolsAndAuthOnly",
+  }, PROBE_TIMEOUT_MS);
+  const tools = servers.data?.find((server) => server.name === "codebun")?.tools;
+  if (!tools?.get_goal || !tools.update_goal || !tools.update_goal_steps) return false;
+  try {
+    const probe = await rpc.request("mcpServer/tool/call", {
+      threadId, server: "codebun", tool: "get_goal", arguments: {},
+    }, PROBE_TIMEOUT_MS);
+    return !probe.isError && Array.isArray(probe.content);
+  } catch (error) {
+    return error instanceof NativeRpcError && error.code === METHOD_NOT_FOUND;
+  }
+}
 
 async function inspectSkills(
   rpc: RpcProcess,

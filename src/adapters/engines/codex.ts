@@ -13,7 +13,7 @@ import {
 } from "./native-authentication";
 import { RpcProcess, executableProbe } from "./rpc";
 import { readModels, withInitializedAppServer } from "./codex-app-server";
-import { inspectCodex } from "./codex-inspect";
+import { inspectCodex, isCodexGoalBridgeReady } from "./codex-inspect";
 import { codexRequestHandler } from "./codex-requests";
 import {
   codexSessionArgs,
@@ -171,6 +171,7 @@ export class CodexAdapter implements EngineAdapter {
       async listModels(this: NativeSession) {
         return replaceCatalogue(this.capabilities, await readModels(rpc));
       },
+      isGoalBridgeReady: options.bridge ? () => isCodexGoalBridgeReady(rpc, threadId) : undefined,
       inspect: (kind) => inspectCodex(rpc, options, threadId, kind),
       turn: (prompt) => turns.start(prompt, turnParams),
       steer: (prompt) => turns.steer(prompt),

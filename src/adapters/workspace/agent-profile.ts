@@ -264,6 +264,8 @@ const engineFeatureDescriptions: Record<
   antigravity: antigravityFeatures,
   cursor: () => cursorFeatures(),
   opencode: () => [],
+  "acp:qwen-code": () => [],
+  "acp:kimi-code": () => [],
 };
 
 export function buildAgentResources(input: {

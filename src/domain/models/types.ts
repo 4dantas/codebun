@@ -17,10 +17,17 @@ export type TaskKind = (typeof taskKinds)[number];
 export const tiers = ["fast", "balanced", "strong"] as const;
 export type Tier = (typeof tiers)[number];
 
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
 export interface ModelFacts {
   vision?: boolean;
   context?: number;
-  price?: { input: number; output: number };
+  price?: ModelPrice;
 }
 
 export interface ProfileSource {
@@ -55,6 +62,8 @@ export type LearningMode = (typeof learningModes)[number];
 export interface OutcomeStats {
   success: number;
   failure: number;
+  costUsd?: number;
+  priced?: number;
 }
 export const statsKey = (engine: EngineId, model: string) => `${engine}:${model}`;
 
