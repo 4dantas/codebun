@@ -12,6 +12,7 @@ import {
 import type { AcpSessionState } from "./acp-state";
 import type { AcpAgent } from "./acp";
 import { acpMessageKey } from "./acp-messages";
+import { isNativeAcpEngine } from "../../domain/types";
 
 const nameValuePairs = (record: Record<string, string> | undefined) =>
   Object.entries(record || {}).map(([name, value]) => ({ name, value }));
@@ -101,9 +102,10 @@ export function acpSessionRequest(
   resume: boolean,
 ) {
   const support = capabilities?.sessionCapabilities;
-  const useResume = agent.engine === "opencode" && support?.resume;
+  const supportsSessionOptions = agent.engine === "opencode" || isNativeAcpEngine(agent.engine);
+  const useResume = supportsSessionOptions && support?.resume;
   const additionalDirectories = options.roots.filter(root => root !== options.cwd);
-  const directories = agent.engine === "opencode" && support?.additionalDirectories
+  const directories = supportsSessionOptions && support?.additionalDirectories
     ? { additionalDirectories }
     : (agent.multiRoot ?? true) && options.roots.length > 1 ? { roots: options.roots } : {};
   return {
@@ -136,11 +138,11 @@ export async function selectMode(
   modelsInModes: boolean,
 ) {
   const wanted =
-    options.mode === "plan" ? "plan" : agent.defaultMode || "default";
+    options.mode === "plan" || (options.readOnly && isNativeAcpEngine(agent.engine)) ? "plan" : agent.defaultMode || "default";
   const target = !modelsInModes && modes.find((mode) => mode.id === wanted);
   if (target)
     await rpc.request("session/set_mode", { sessionId, modeId: target.id });
-  else if (options.mode === "plan")
+  else if (wanted === "plan")
     throw new Error(t(acpMessageKey(agent.engine, "noPlanMode")));
 }
 

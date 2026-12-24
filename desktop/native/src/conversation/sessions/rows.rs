@@ -114,7 +114,8 @@ impl SessionsView {
         let disabled = self.is_busy() || held;
         let is_current = session.current;
         let open_id = session.id.clone();
-        let rename_target = SessionMenuTarget::current(&self.model, session, &self.sidebar_snapshot.workspace_id, cx);
+        let session_target = SessionMenuTarget::current(&self.model, session, &self.sidebar_snapshot.workspace_id, cx);
+        let rename_target = session_target.clone();
         let rename_key = row_key.clone();
         let rename_input = self.render_rename_input(cx).filter(|_| self.is_renaming(row_key));
         let is_renaming = rename_input.is_some();
@@ -135,7 +136,7 @@ impl SessionsView {
             .rounded(theme.radius)
             .tooltip(crate::design::key_badge::tooltip_with_shortcut(tip.into(), jump_shortcut))
             .when(!held && !is_renaming, |element| {
-                element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                self.draggable_session(element, &session_target, &name).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.click_count() >= 2 {
                         this.start_rename(rename_key.clone(), rename_target.clone(), window, cx);
                     } else if !is_current && !this.is_busy() {

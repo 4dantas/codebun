@@ -869,8 +869,9 @@ test("unknown ids and unsupported verbs fail clearly", async () => {
         testHost.host.handlers.extensionEnable({ id, enabled: true }),
       ).rejects.toThrow(t("extensions.unknown", { id }));
     }
-    await expect(testHost.host.handlers.extensionUninstall({ id: "agent:codex" }))
-      .rejects.toThrow(t("extensions.unsupported", { id: "agent:codex", verb: t("extensions.verb.uninstall") }));
+    for (const id of ["agent:codex", "agent:acp:qwen-code", "agent:acp:kimi-code"] as const)
+      await expect(testHost.host.handlers.extensionUninstall({ id }))
+        .rejects.toThrow(t("extensions.unsupported", { id, verb: t("extensions.verb.uninstall") }));
     for (const id of [
       "agent:codex",
       "feature:example",

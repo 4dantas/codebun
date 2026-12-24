@@ -88,6 +88,8 @@ test("status: on by default, the preference persists, each agent's own setup is 
         antigravity: { configured: false },
         cursor: { configured: false },
         opencode: { configured: false },
+        "acp:qwen-code": { configured: false },
+        "acp:kimi-code": { configured: false },
       },
       savings: { tokens: 1500, percent: 42 },
     });
@@ -101,6 +103,8 @@ test("status: on by default, the preference persists, each agent's own setup is 
       antigravity: { configured: true },
       cursor: { configured: true },
       opencode: { configured: false },
+      "acp:qwen-code": { configured: false },
+      "acp:kimi-code": { configured: false },
     });
     expect(await harness.rtk.configured("antigravity", harness.directory)).toBe(false);
     await rm(join(harness.repo, ".agents/rules/antigravity-rtk-rules.md"));

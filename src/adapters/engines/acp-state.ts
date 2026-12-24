@@ -1,4 +1,7 @@
+import type { Usage } from "../../domain/types";
+
 export class AcpSessionState {
+  contextUsage?: Usage;
   id = "";
   text = "";
   commands: any[] = [];

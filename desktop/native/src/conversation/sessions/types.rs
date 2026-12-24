@@ -179,6 +179,12 @@ pub struct ProjectSummary {
     pub current: bool,
 }
 
+impl ProjectSummary {
+    pub(super) fn accepts_sessions(&self) -> bool {
+        !self.archived && !self.missing
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionHome {
     pub workspace_id: String,

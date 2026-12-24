@@ -1,3 +1,4 @@
+import { registerProjectTools } from "./project-panel";
 import { CODEBUN_VERSION } from "../../domain/version";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -53,7 +54,7 @@ function failure(message: string) {
   return { isError: true, content: [{ type: "text" as const, text: message }] };
 }
 
-function collectToolsShownTo(role: string | undefined) {
+function collectToolsShownTo(role: string | undefined, hasProjectPanel: boolean) {
   const tools: BridgeToolDefinition[] = [];
   const collect: RegisterTool = (name, description, schema, timeoutMs) => {
     if (isToolShownTo(role, name))
@@ -63,6 +64,7 @@ function collectToolsShownTo(role: string | undefined) {
   registerGoalTools(collect);
   registerDelegationTools(collect);
   registerMachineTools(collect);
+  if (hasProjectPanel && !role) registerProjectTools(collect);
   registerConversationTools(collect);
   registerMcpManagementTools(collect);
   return tools;
@@ -71,10 +73,11 @@ function collectToolsShownTo(role: string | undefined) {
 export function listedBridgeTools(
   role: string | undefined,
   engine: string | undefined,
+  hasProjectPanel = false,
 ) {
   const isProgressive = role === undefined && usesProgressiveTools(engine);
   const { direct, deferred } = splitByExposure(
-    collectToolsShownTo(role),
+    collectToolsShownTo(role, hasProjectPanel),
     isProgressive,
   );
   if (!deferred.length) return { direct, deferred };
@@ -113,6 +116,7 @@ export async function startBridge() {
   const { direct, deferred } = listedBridgeTools(
     process.env.CODEBUN_CONTROL_ROLE,
     process.env.CODEBUN_CONTROL_ENGINE,
+    process.env.CODEBUN_CONTROL_PROJECTS === "1",
   );
   for (const tool of direct) {
     if (tool.name === "tool_search" || tool.name === "tool_call") continue;

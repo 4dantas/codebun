@@ -16,6 +16,8 @@ pub struct DashboardData {
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Metrics {
+    pub performance: Option<Performance>,
+    pub previous_performance: Option<Performance>,
     pub usage: Vec<UsageBucket>,
     pub delegates: Vec<DelegateBucket>,
     pub native_agents: Vec<DelegateBucket>,
@@ -27,6 +29,29 @@ pub struct Metrics {
     pub errors: u64,
     pub approximate: bool,
     pub tool_retention_days: u32,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Performance {
+    pub goal_turns: u64,
+    pub automatic_turns: u64,
+    pub stalled_turns: u64,
+    pub bridge_failures: u64,
+    pub bridge_recoveries: u64,
+    pub git_refreshes: u64,
+    pub git_commands: u64,
+    pub git_shared: u64,
+    pub git_p95_ms: Option<f64>,
+    pub resource_samples: u64,
+    pub peak_bytes: Option<u64>,
+    pub critical_samples: u64,
+    pub peak_builds: u64,
+    pub memory_kills: Option<u64>,
+    pub queue_samples: u64,
+    pub queue_p95_ms: Option<f64>,
+    pub finished_tasks: u64,
+    pub completed_tasks: u64,
 }
 
 #[derive(Deserialize, Default, Clone)]

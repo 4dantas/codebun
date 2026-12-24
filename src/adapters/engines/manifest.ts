@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   isBuiltinEngine,
+  isNativeAcpEngine,
+  type NativeAcpEngineId,
   isAccountEngine,
   providerEngine,
   registryEnginePrefix,
@@ -50,6 +52,11 @@ export interface AgentManifest {
   capabilities: EngineCapabilities;
   staticCapabilities: Partial<Capabilities>;
 }
+
+export const nativeAcpArguments: Record<NativeAcpEngineId, string[]> = {
+  "acp:qwen-code": ["--acp"],
+  "acp:kimi-code": ["acp"],
+};
 
 export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
   codex: {
@@ -171,6 +178,79 @@ export const agentManifests: Record<BuiltinEngineId, AgentManifest> = {
       nativeSubagents: false,
     },
   },
+  "acp:qwen-code": {
+    id: "acp:qwen-code",
+    name: "Qwen Code",
+    cliName: "Qwen Code CLI",
+    vendor: "Alibaba Qwen Team",
+    display: {
+      description: {
+        pt: "Programe com os modelos configurados no Qwen Code.",
+        en: "Code with models configured in Qwen Code.",
+        es: "Programa con los modelos configurados en Qwen Code.",
+        fr: "Programmez avec les modèles configurés dans Qwen Code.",
+        de: "Programmiere mit den in Qwen Code konfigurierten Modellen.",
+      },
+      brandColor: { light: 0x5744ce, dark: 0xa69bff },
+      icon: "qwen-code.svg",
+    },
+    binary: "qwen",
+    npmPackage: "@qwen-code/qwen-code",
+    configDirectory: ".qwen",
+    loginArgs: [],
+    rtkInitArgs: [],
+    skillPrefix: "/",
+    profileInstructionFiles: ["QWEN.md", "AGENTS.md"],
+    inheritedInstructionFiles: ["AGENTS.md"],
+    mcpConfig: {
+      format: "json",
+      homeFiles: [],
+      configDirectoryFiles: ["settings.json"],
+      projectFiles: [".qwen/settings.json"],
+      hasAncestorProjectConfigs: false,
+    },
+    homepage: "https://github.com/QwenLM/qwen-code",
+    install: "npm install -g @qwen-code/qwen-code",
+    capabilities: { edits: true, web: true },
+    staticCapabilities: { resume: true, multiRoot: false, mcp: true, plan: true, nativeSubagents: false },
+  },
+  "acp:kimi-code": {
+    id: "acp:kimi-code",
+    name: "Kimi Code",
+    cliName: "Kimi Code CLI",
+    vendor: "Moonshot AI",
+    display: {
+      description: {
+        pt: "Programe com os provedores e modelos configurados no Kimi Code.",
+        en: "Code with providers and models configured in Kimi Code.",
+        es: "Programa con los proveedores y modelos configurados en Kimi Code.",
+        fr: "Programmez avec les fournisseurs et modèles configurés dans Kimi Code.",
+        de: "Programmiere mit den in Kimi Code konfigurierten Anbietern und Modellen.",
+      },
+      brandColor: { light: 0x155ad1, dark: 0x78aaff },
+      icon: "kimi-code.svg",
+    },
+    binary: "kimi",
+    npmPackage: "@moonshot-ai/kimi-code",
+    configDirectory: ".kimi-code",
+    homeEnvironmentVariable: "KIMI_CODE_HOME",
+    loginArgs: ["login"],
+    rtkInitArgs: [],
+    skillPrefix: "/",
+    profileInstructionFiles: ["AGENTS.md"],
+    inheritedInstructionFiles: ["AGENTS.md"],
+    mcpConfig: {
+      format: "json",
+      homeFiles: [],
+      configDirectoryFiles: ["mcp.json"],
+      projectFiles: [],
+      hasAncestorProjectConfigs: false,
+    },
+    homepage: "https://github.com/MoonshotAI/kimi-code",
+    install: "npm install -g @moonshot-ai/kimi-code",
+    capabilities: { edits: true, web: true },
+    staticCapabilities: { resume: true, multiRoot: true, mcp: true, plan: true, nativeSubagents: false },
+  },
   opencode: {
     id: "opencode",
     name: "OpenCode",
@@ -283,6 +363,7 @@ export interface RegistryAgentProfile {
   description: string;
   vendor: string;
   command: string;
+  args?: string[];
   homepage: string;
   version: string;
 }
@@ -290,7 +371,16 @@ export interface RegistryAgentProfile {
 const genericRegistryBrandColor = { light: 0x52525b, dark: 0xa1a1aa };
 const registryManifests = new Map<EngineId, AgentManifest>();
 
+function registryLoginArgs(profile: RegistryAgentProfile) {
+  if (!isNativeAcpEngine(profile.engine)) return [];
+  const [confirmation, packageName] = profile.args ?? [];
+  const runner = profile.command === "npx" && confirmation === "-y" && packageName ? [confirmation, packageName] : [];
+  return [...runner, ...agentManifests[profile.engine].loginArgs];
+}
+
 export function registryAgentManifest(profile: RegistryAgentProfile): AgentManifest {
+  if (isBuiltinEngine(profile.engine))
+    return { ...agentManifests[profile.engine], binary: profile.command, loginArgs: registryLoginArgs(profile) };
   return {
     id: profile.engine,
     name: profile.name,
@@ -303,7 +393,7 @@ export function registryAgentManifest(profile: RegistryAgentProfile): AgentManif
     },
     binary: profile.command,
     configDirectory: join(".acp", profile.engine.slice(registryEnginePrefix.length)),
-    loginArgs: [],
+    loginArgs: registryLoginArgs(profile),
     rtkInitArgs: [],
     skillPrefix: "/",
     profileInstructionFiles: ["AGENTS.md"],
@@ -334,7 +424,7 @@ export function rememberRegistryManifests(profiles: RegistryAgentProfile[]) {
 }
 
 export function agentManifest(engine: EngineId): AgentManifest {
-  if (isBuiltinEngine(engine)) return agentManifests[engine];
+  if (isBuiltinEngine(engine)) return registryManifests.get(engine) ?? agentManifests[engine];
   if (isAccountEngine(engine)) return { ...agentManifest(providerEngine(engine)), id: engine };
   const name = engine.slice(registryEnginePrefix.length);
   return (
@@ -352,7 +442,9 @@ export function agentManifest(engine: EngineId): AgentManifest {
 }
 
 export function connectionManifest(engine: EngineId): ConnectionManifest {
-  return describeConnection(agentManifest(engine));
+  const manifest = describeConnection(agentManifest(engine));
+  if (isNativeAcpEngine(engine)) manifest.registryManaged = registryManifests.has(engine);
+  return manifest;
 }
 
 

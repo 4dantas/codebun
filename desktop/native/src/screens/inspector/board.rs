@@ -3,8 +3,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::Inspector;
+use super::{BoardContent, Inspector};
 use super::avatar::AvatarPalette;
+use super::deliveries::{self, AgentRows};
 use crate::conversation::chat::blocks::{ToolKind, parse_step, step_status};
 use crate::design::i18n::pick;
 use crate::design::kit;
@@ -101,19 +102,40 @@ fn time_label(agent: &AgentView, now: i64, theme: &Theme) -> Option<Div> {
     }
 }
 
-fn compact_card(agent: &AgentView, context: &CardContext<'_>) -> Div {
+fn delivery_status(member: Member<'_>, agent: &AgentView, context: &CardContext<'_>) -> Option<AnyElement> {
+    let CardContext { locale, theme, .. } = *context;
+    if let Member::Task(task) = member
+        && let Some(change) = &task.change_set
+        && model::terminal(&task.state)
+        && (agent.error.is_none() || agent.changes.is_some())
+    {
+        let (icon, tone, label) = parts::change_style(&change.status, locale);
+        let key = SharedString::from(format!("changes-{}", agent.id));
+        return Some(parts::hint_icon(key, icon, theme.icon.xs, parts::tone(tone, theme), label).into_any_element());
+    }
+    agent.error.as_ref().map(|error| {
+        mono_xs(theme)
+            .max_w(relative(0.4))
+            .truncate()
+            .text_color(theme.error)
+            .child(error.lines().next().unwrap_or_default().to_owned())
+            .into_any_element()
+    })
+}
+
+fn compact_card(
+    member: Member<'_>,
+    agent: &AgentView,
+    reason: Option<&'static str>,
+    context: &CardContext<'_>,
+) -> Div {
     let CardContext { palette, now, locale, theme } = *context;
-    let change_or_error_note = if let Some(status) = &agent.changes {
-        Some(changes_hint(&agent.id, status, locale, theme).into_any_element())
-    } else {
-        agent.error.as_ref().map(|error| {
-            mono_xs(theme)
-                .max_w(relative(0.4))
-                .truncate()
-                .text_color(theme.error)
-                .child(error.lines().next().unwrap_or_default().to_owned())
-                .into_any_element()
-        })
+    let mark = match reason {
+        Some(label) if agent.state == "completed" => {
+            let key = SharedString::from(format!("pending-{}", agent.id));
+            parts::hint_icon(key, "CircleAlert", theme.icon.sm, theme.warning, label)
+        }
+        _ => state_mark(agent, locale, theme),
     };
     row()
         .min_h(theme.control.lg)
@@ -122,19 +144,25 @@ fn compact_card(agent: &AgentView, context: &CardContext<'_>) -> Div {
         .gap(px(6.))
         .px(px(6.))
         .py(px(4.))
-        .child(state_mark(agent, locale, theme))
+        .child(mark)
         .child(palette.avatar(&agent.id, &agent.state).render(20., &agent.engine, theme).m(px(2.)))
         .child(
             col()
                 .flex_1()
                 .min_w_0()
                 .child(div().truncate().font_weight(FontWeight::MEDIUM).child(agent.label()))
-                .when(!agent.title.is_empty(), |this| {
-                    this.child(text_xs(theme).truncate().text_color(theme.muted).child(agent.title.clone()))
+                .when(reason.is_some() || !agent.title.is_empty(), |this| {
+                    let title = match reason {
+                        Some(label) if !agent.title.is_empty() => format!("{label} · {}", agent.title),
+                        Some(label) => label.to_owned(),
+                        None => agent.title.clone(),
+                    };
+                    this.child(text_xs(theme).truncate().text_color(theme.muted).child(title))
                 }),
         )
         .children(theme.agents.account_tag(&agent.engine).map(|tag| parts::badge(tag, Tone::Info, theme)))
-        .children(change_or_error_note)
+        .children(deliveries::check_summary(member, theme))
+        .when(reason.is_none(), |card| card.children(delivery_status(member, agent, context)))
         .children(time_label(agent, now, theme))
         .child(kit::icon("ChevronRight", theme.icon.xs, theme.subtle))
 }
@@ -283,33 +311,87 @@ fn guide_rail(guides: &[Guide], is_active: bool, theme: &Theme) -> Div {
 }
 
 impl Inspector {
-    pub(super) fn agent_board(
+    pub(super) fn agent_section(
         &self,
-        snapshot: &serde_json::Value,
-        now: i64,
-        locale: &str,
+        content: &BoardContent,
+        locale: &'static str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tasks: Vec<model::Task> = model::read_snapshot_list(snapshot, "/tasks");
-        let native_agents: Vec<model::NativeAgent> = model::read_snapshot_list(snapshot, "/nativeAgents");
-        let (active_rows, finished_members) = model::board(&tasks, &native_agents);
+        let rows = AgentRows::collect_for_board(&content.snapshot, &content.tasks, &content.natives);
+        let can_monitor = content.snapshot["principal"]["liveDesktop"] == true
+            || content.tasks.iter().any(|task| task.live_browser);
+        let header = row()
+            .flex_wrap()
+            .justify_between()
+            .child(parts::section_header(pick(locale, "Agentes", "Agents"), None, theme))
+            .when(can_monitor && self.pending_filter.is_none(), |header| header.child(self.monitor_toggle(locale, cx)))
+            .child(self.pending_button(rows.pending_count(), locale, cx));
+        let context = CardContext { palette: &self.palette, now: content.now, locale, theme };
+        let agents = if let Some(sessions) = &self.pending_filter {
+            self.pending_agents(&rows, &content.snapshot, &context, cx)
+                .child(self.other_sessions(sessions, locale, theme, cx))
+        } else if content.is_idle() {
+            self.nothing_running(locale, theme)
+        } else {
+            self.agent_board(&rows, &content.snapshot, &context, cx)
+        };
+        col().gap(px(6.)).child(header).child(agents)
+    }
+
+    fn pending_agents(
+        &self,
+        rows: &AgentRows<'_>,
+        snapshot: &serde_json::Value,
+        context: &CardContext<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let CardContext { locale, theme, .. } = *context;
+        let mut board = col().gap(px(4.));
+        if rows.pending_count() == 0 {
+            let label = pick(locale, "Nenhuma pendência nesta conversa", "No pending items in this conversation");
+            return board.child(text_sm(theme).px(px(4.)).py(px(8.)).text_color(theme.muted).child(label));
+        }
+        if rows.requests > 0 {
+            let label = pick(locale, "Precisa de você", "Needs you");
+            board = board.child(row().gap(px(6.)).px(px(4.))
+                .child(kit::icon("CircleAlert", theme.icon.sm, theme.warning))
+                .child(text_sm(theme).child(format!("{label} · {}", rows.requests))));
+        }
+        for (index, task) in rows.pending.iter().enumerate() {
+            let member = Member::Task(task);
+            let agent = member_view(&member, snapshot);
+            let reason = deliveries::pending_reason(task, locale);
+            let body = compact_card(member, &agent, Some(reason), context);
+            let card = self.member_card(member, index, body, cx);
+            board = board.child(row().child(div().flex_1().min_w_0().child(card))
+                .children(self.answer_button(&agent, index, locale, theme)));
+        }
+        board
+    }
+
+    fn agent_board(
+        &self,
+        rows: &AgentRows<'_>,
+        snapshot: &serde_json::Value,
+        context: &CardContext<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let CardContext { locale, theme, .. } = *context;
         let principal = principal_view(snapshot);
-        let context = CardContext { palette: &self.palette, now, locale, theme };
         let screen = snapshot["principal"]["id"].as_str().and_then(|actor| self.previews.get(actor));
         let lead_is_live = snapshot["principal"]["liveDesktop"] == true;
-        let lead = agent_card(&principal, &context).when_some(screen, |card, preview| {
+        let lead = agent_card(&principal, context).when_some(screen, |card, preview| {
             card.child(agent_screen(preview.clone(), lead_is_live, locale, theme))
         });
-        let mut board = col().child(self.delivery_center(&tasks, locale, theme, cx))
-            .child(lead).children(self.answer_button(&principal, 0, locale, theme, cx));
+        let mut board = col().child(lead).children(self.answer_button(&principal, 0, locale, theme));
         let mut index = 1;
-        for (guides, member) in &active_rows {
+        for (guides, member) in &rows.active {
             let agent = member_view(member, snapshot);
             let is_active = matches!(member.state(), "running" | "starting");
             let is_live = matches!(member, Member::Task(task) if task.live_browser);
             let preview = agent.task_id.as_ref().and_then(|task_id| self.previews.get(task_id));
-            let body = agent_card(&agent, &context).when_some(preview, |card, preview| {
+            let body = agent_card(&agent, context).when_some(preview, |card, preview| {
                 card.child(agent_screen(preview.clone(), is_live, locale, theme))
             });
             let body = match member {
@@ -327,30 +409,37 @@ impl Inspector {
                         .min_w_0()
                         .pt(px(8.))
                         .child(self.member_card(*member, index, body, cx))
-                        .children(self.answer_button(&agent, index, locale, theme, cx)),
+                        .children(self.answer_button(&agent, index, locale, theme)),
                 ),
             );
             index += 1;
         }
-        if !finished_members.is_empty() {
-            let finished = FinishedAgents { members: &finished_members, first_index: index, snapshot };
-            board = board.child(self.finished_fold(finished, &context, cx));
+        if !rows.finished.is_empty() {
+            let finished = FinishedAgents { members: &rows.finished, first_index: index, snapshot };
+            board = board.child(self.finished_fold(finished, context, cx));
         }
         board
     }
 
-    fn answer_button(&self, agent: &AgentView, index: usize, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    fn answer_button(&self, agent: &AgentView, index: usize, locale: &str, theme: &Theme) -> Option<Div> {
         (agent.state == "waiting" && agent.role != Role::Native).then(|| {
             let model = self.model.clone();
+            let label = pick(locale, "Responder", "Answer");
+            let answer = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                model.update(cx, |model, cx| model.navigate("agent", cx));
+            };
+            if self.pending_filter.is_some() {
+                return div().child(parts::button(("answer", index), None, label, parts::Variant::Secondary, true, answer));
+            }
             div().flex().pt(px(4.)).child(
                 parts::tinted_icon_button(
                     ("answer", index),
                     "MessageCircleQuestion",
-                    pick(locale, "Responder", "Answer"),
+                    label,
                     theme.accent,
                     theme,
                 )
-                .on_click(cx.listener(move |_, _, _, cx| model.update(cx, |model, cx| model.navigate("agent", cx)))),
+                .on_click(answer),
             )
         })
     }
@@ -359,13 +448,14 @@ impl Inspector {
         let hover = Theme::global(cx).hover;
         let radius = Theme::global(cx).radius_xl;
         let key = super::selection::selection_key(member);
+        let tab = deliveries::delivery_tab(member, self.pending_filter.is_some());
         div()
             .id(("agent", index))
             .w_full()
             .rounded(radius)
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .on_click(cx.listener(move |inspector, _, _, cx| inspector.open_task(key.clone(), None, cx)))
+            .on_click(cx.listener(move |inspector, _, _, cx| inspector.open_task(key.clone(), tab, cx)))
             .child(card)
     }
 
@@ -395,7 +485,7 @@ impl Inspector {
         );
         for member in finished.members.iter().filter(|_| is_open) {
             let agent = member_view(member, finished.snapshot);
-            let body = compact_card(&agent, context);
+            let body = compact_card(*member, &agent, None, context);
             fold = fold.child(self.member_card(*member, index, body, cx));
             index += 1;
         }

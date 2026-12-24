@@ -8,7 +8,7 @@ mod response;
 mod tests;
 
 pub(super) use format::{compact_through_trillions, format_rounded_duration, format_integer, format_percent, format_short_day, usd_with_adaptive_precision};
-pub(super) use response::DashboardData;
+pub(super) use response::{DashboardData, Performance};
 use response::{DelegateBucket, Metrics, RtkDay, UsageBucket};
 
 fn engine_rank(engine: &str, engines: &[SharedString]) -> usize {
@@ -276,7 +276,8 @@ pub fn build_dashboard(snapshot: &DashboardData, engines: &[SharedString]) -> Da
     let tools = build_tools(metrics);
 
     Dashboard {
-        is_empty: !rtk.has_data
+        is_empty: metrics.performance.is_none()
+            && !rtk.has_data
             && !usage.has_data
             && !orchestration.has_data
             && models.rows.is_empty()

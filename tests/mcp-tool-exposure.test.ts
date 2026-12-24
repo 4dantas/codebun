@@ -92,6 +92,27 @@ test("ask_user is listed directly for every engine and hidden from btw and call 
     expect(listedBridgeTools(role, "claude").direct.map((tool) => tool.name)).not.toContain("ask_user");
 });
 
+test("Claude starts the internal bridge first and keeps its configuration when names collide", async () => {
+  const { claudeQueryOptions } = await import("../src/adapters/engines/claude-options");
+  const bridge = { command: "cb", args: ["mcp-bridge"], env: {} };
+  const options = claudeQueryOptions(
+    "claude",
+    {
+      actorId: "principal", cwd: "/tmp", originCwd: "/tmp", roots: [], mode: "goal", instructions: "",
+      bridge,
+      mcp: {
+        slow: { type: "stdio", command: "slow-server" },
+        codebun: { type: "stdio", command: "other-server" },
+        remote: { type: "http", url: "https://example.com/mcp" },
+      },
+    },
+    undefined,
+    { emit() {}, ask: async () => ({ allow: false }) },
+  );
+  expect(Object.keys(options.mcpServers!)).toEqual(["codebun", "slow", "remote"]);
+  expect(options.mcpServers!.codebun).toEqual({ type: "stdio", ...bridge });
+});
+
 test("a read-only Claude session may call the CodeBun lookup tools and nothing that acts", async () => {
   const { claudeQueryOptions } = await import("../src/adapters/engines/claude-options");
   const options = claudeQueryOptions(
@@ -104,4 +125,18 @@ test("a read-only Claude session may call the CodeBun lookup tools and nothing t
   expect((await decide("mcp__codebun__get_context")).behavior).toBe("allow");
   expect((await decide("mcp__codebun__spawn_agent")).behavior).toBe("deny");
   expect((await decide("Bash")).behavior).toBe("deny");
+});
+
+test("project panel tools are discoverable for desktop principals only", () => {
+  const commands = ["list_project_commands", "run_project_command"];
+  const containers = ["list_project_containers", "start_project_container"];
+  const { deferred } = listedBridgeTools(undefined, "codex", true);
+  for (const [query, tools] of [["project commands", commands], ["containers", containers]] as const)
+    expect(searchDeferredTools(deferred, query).map((tool) => tool.name)).toEqual(expect.arrayContaining(tools));
+  const direct = listedBridgeTools(undefined, "claude", true).direct.map((tool) => tool.name);
+  expect(direct).toEqual(expect.arrayContaining([...commands, ...containers]));
+  for (const role of [undefined, "call", "btw", "call-task"]) {
+    const available = listedBridgeTools(role, "claude", !!role).direct.map((tool) => tool.name);
+    for (const tool of [...commands, ...containers]) expect(available).not.toContain(tool);
+  }
 });

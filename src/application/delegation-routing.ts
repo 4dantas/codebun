@@ -2,7 +2,11 @@ import type { TaskRequirements } from "../domain/execution-settings";
 import {
   classifyOutcome,
   outcomeStats as summarizeOutcomes,
+  type DeliverySample,
+  type StoredDelivery,
 } from "../domain/models/outcomes";
+import { usageCost } from "../domain/models/public-facts";
+import { listPrice } from "./model-profiles";
 import { selectRoute } from "../domain/models/select";
 import { taskKinds, type TaskKind, type Tier } from "../domain/models/types";
 import type { DelegationContext } from "./delegation";
@@ -82,18 +86,19 @@ export function outcomeSummary(coordinator: DelegationContext): string {
   if (coordinator.routingLearning === "off") return "";
   const cells = taskKinds.flatMap((kind) =>
     Object.entries(outcomeStats(coordinator, kind))
-      .map(([key, { success, failure }]) => ({
+      .map(([key, { success, failure, costUsd, priced }]) => ({
         kind,
         key,
         success,
         sampleCount: success + failure,
+        averageCost: costUsd && priced ? ` $${(costUsd / priced).toFixed(2)}` : "",
       }))
       .filter((cell) => cell.sampleCount >= 5)
       .sort((left, right) => right.sampleCount - left.sampleCount)
       .slice(0, 3),
   );
   return cells.length
-    ? `Verified outcomes (success/total, every session): ${cells.map((cell) => `${cell.kind} ${cell.key} ${cell.success}/${cell.sampleCount}`).join("; ")}.`
+    ? `Delivery outcomes in every session (accepted/total and average list cost per attempt; work accepted with open findings counts half, harder work often goes to stronger models): ${cells.map((cell) => `${cell.kind} ${cell.key} ${cell.success}/${cell.sampleCount}${cell.averageCost}`).join("; ")}.`
     : "";
 }
 
@@ -103,7 +108,9 @@ function outcomeStats(
 ): ReturnType<typeof summarizeOutcomes> {
   const now = Date.now();
   if (!coordinator.verified || now - coordinator.verified.at > 60_000) {
-    const samples = coordinator.store.verifiedTaskOutcomes();
+    const samples = coordinator.store
+      .settledDeliveries()
+      .map((delivery) => withListCost(coordinator, delivery));
     coordinator.verified = {
       at: now,
       byKind: new Map(
@@ -112,6 +119,22 @@ function outcomeStats(
     };
   }
   return coordinator.verified.byKind.get(kind) ?? {};
+}
+
+function withListCost(
+  coordinator: DelegationContext,
+  { usageByModel, ...delivery }: StoredDelivery,
+): DeliverySample {
+  const usages = Object.entries(usageByModel ?? {});
+  if (!usages.length) return delivery;
+  let costUsd = 0;
+  for (const [model, usage] of usages) {
+    const pricedModel = model || delivery.model;
+    const price = pricedModel && listPrice(coordinator.store, pricedModel);
+    if (!price) return delivery;
+    costUsd += usageCost(usage, price);
+  }
+  return { ...delivery, costUsd };
 }
 
 export function evaluateTaskOutcome(
@@ -139,6 +162,8 @@ export function evaluateTaskOutcome(
     outcome.verdict === task.outcome?.verdict &&
     outcome.reason === task.outcome?.reason &&
     outcome.revision === task.outcome.revision &&
+    outcome.hasDecidedFindings === task.outcome.hasDecidedFindings &&
+    JSON.stringify(outcome.taint) === JSON.stringify(task.outcome.taint) &&
     JSON.stringify(outcome.checks) === JSON.stringify(task.outcome.checks)
   )
     return task.outcome;

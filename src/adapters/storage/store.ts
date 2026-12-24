@@ -7,7 +7,7 @@ import type { ConversationStore, Preferences, PrincipalSwitchRecord, TaskStore }
 import { isProcessAlive } from "../process/process-liveness";
 import { usageBaseline } from "./usage";
 import { trimToolDetail } from "./tool-detail";
-import { enableWriteAheadLog, installSchema, isCurrentSchema, SQLITE_BUSY_TIMEOUT_MS } from "./schema";
+import { enableWriteAheadLog, installSchema, isCurrentSchema, settledDeliveryCondition, SQLITE_BUSY_TIMEOUT_MS } from "./schema";
 import { t } from "../../i18n/core";
 import { Database, SQLiteError } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -28,7 +28,8 @@ import type {
 } from "../../domain/types";
 import { settledStates } from "../../domain/types";
 import { agentName, normalizeAgentName } from "../../domain/agent-identity";
-import type { OutcomeSample } from "../../domain/models/outcomes";
+import type { StoredDelivery } from "../../domain/models/outcomes";
+import { DeliveryUsage, readStoredDelivery, storedDeliveryPaths, type StoredDeliveryRow } from "./stored-delivery";
 export { stateDirectory };
 export { isProcessAlive };
 let sessionsRevision = 0;
@@ -38,6 +39,7 @@ const messageColumns =
   "SELECT id,conversation_id AS conversationId,actor_id AS actorId,role,text,engine,sender,mention_ranges AS ranges,recorded_at AS recordedAt FROM messages";
 const transcriptActor = "actor_id NOT LIKE 'call:%' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=messages.actor_id AND conversation_id=messages.conversation_id)";
 const messageMatches = "role NOT IN ('reasoning','activity') AND instr(lower(text), lower(?2))>0";
+const RECENT_DELIVERY_LIMIT = 600;
 const PROMPT_HISTORY_CHARACTERS = 2048;
 const MESSAGE_TOUCH_CAPACITY = 4096;
 const FOLLOW_UP_TAIL_CHARACTERS = 4000;
@@ -546,20 +548,18 @@ export class Store implements ConversationStore, TaskStore, Preferences {
         AND json_extract(task_json,'$.changeSet.worktree') IS NOT NULL
     `).all(JSON.stringify(ids));
   }
-  verifiedTaskOutcomes(): (OutcomeSample & { id: string })[] {
-    return this.db.query<{
-      id: string;
-      kind: NonNullable<OutcomeSample["task"]> | null;
-      engine: EngineId;
-      model: string | null;
-      verdict: "success" | "failure";
-    }, []>(`
-      SELECT id, json_extract(task_json,'$.task') AS kind, json_extract(task_json,'$.engine') AS engine,
-        json_extract(task_json,'$.model') AS model, json_extract(task_json,'$.outcome.verdict') AS verdict
-      FROM tasks WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure')
-    `).all().map(({ id, kind, engine, model, verdict }) => ({
-      id, task: kind ?? undefined, engine, model: model ?? undefined, outcome: { verdict },
-    }));
+  private deliveryUsage?: DeliveryUsage;
+  settledDeliveries(): StoredDelivery[] {
+    const rows = this.db.query<StoredDeliveryRow, [number]>(`
+      SELECT id, json_extract(task_json,${storedDeliveryPaths}) AS fields
+      FROM tasks WHERE rowid IN (
+        SELECT rowid FROM tasks INDEXED BY tasks_settled_deliveries
+        WHERE ${settledDeliveryCondition} ORDER BY rowid DESC LIMIT ?)
+    `).all(RECENT_DELIVERY_LIMIT);
+    const deliveries = rows.flatMap(readStoredDelivery);
+    this.deliveryUsage ??= new DeliveryUsage(this.db);
+    const usageByTask = this.deliveryUsage.read(deliveries.map(({ id }) => id));
+    return deliveries.map((delivery) => ({ ...delivery, usageByModel: usageByTask.get(delivery.id) }));
   }
   attachmentCitations(): string[] {
     return this.db

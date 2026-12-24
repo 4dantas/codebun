@@ -152,13 +152,14 @@ function recordToolActivity(
   event: ToolEvent,
   receivedAt: number,
 ): void {
-  if (actor === coordinator.main) coordinator.turnHadSignal = true;
   const key = `${actor.id}:${event.id}`;
   const previous = coordinator.tools.get(key);
   const { targetIsAgent, ...toolEvent } = event;
   const target = targetIsAgent ? resolveAgentName(coordinator, event.target) : event.target;
   const resolvedEvent = { ...toolEvent, target };
   const step = { ...describeToolStep(resolvedEvent, previous), detail: event.detail ?? previous?.detail };
+  if (actor === coordinator.main && !step.isGoalControl && /^(completed?|success|succeeded|done)$/i.test(step.state))
+    coordinator.turnHadSignal = true;
   coordinator.tools.delete(key);
   coordinator.tools.set(key, step);
   while (coordinator.tools.size > MAX_RECENT_TOOL_STEPS)
@@ -183,6 +184,7 @@ function describeToolStep(event: ToolEvent, previous?: ToolStep): ToolStep {
     kind: event.kind ?? previous?.kind,
     target: event.target ?? previous?.target,
     server: event.server ?? previous?.server,
+    isGoalControl: event.isGoalControl ?? previous?.isGoalControl,
     progress: event.progress ?? previous?.progress,
   };
 }

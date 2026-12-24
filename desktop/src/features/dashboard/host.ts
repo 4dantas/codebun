@@ -29,10 +29,13 @@ const service: FeatureService<Requests, Notices> = (context) => ({
       const projectName = folder?.name ?? workspace.name;
       const { since, until, dates } = windowRange(days, query?.now);
 
+      const previous = new Date(localDayStart(since));
+      previous.setDate(previous.getDate() - days);
       const [metrics, rtk] = await Promise.all([
         context.metrics({
           projectId: scope === "project" ? projectId : undefined,
           since: localDayStart(since),
+          previousSince: previous.toISOString(),
           until: localDayStart(until),
         }),
         context.rtkSavings(),

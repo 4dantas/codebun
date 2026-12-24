@@ -1,4 +1,5 @@
 import { CODEBUN_VERSION } from "../../domain/version";
+import { usageResult } from "./usage";
 import { sessionEnvironment } from "./session-environment";
 import {
   cursorPickerCapabilities,
@@ -10,6 +11,7 @@ import {
 } from "./cursor-models";
 import { t } from "../../i18n/core";
 import { nativeAuthenticationError } from "./native-authentication";
+import { isKimiSubscriptionDenied } from "../../application/authentication";
 import { agentManifest } from "./manifest";
 import { withTimeout } from "./model-settings";
 import { RpcProcess, OutcomeUnknownError } from "./rpc";
@@ -18,6 +20,7 @@ import { AcpSessionState } from "./acp-state";
 import { acpRequestHandler } from "./acp-requests";
 import { canAskAntigravityQuestions } from "./acp-questions";
 import { acpUpdateListener } from "./acp-updates";
+import { isNativeAcpEngine } from "../../domain/types";
 import {
   acpMcpServers,
   acpSessionRequest,
@@ -88,6 +91,12 @@ function inspectAcp(
   return [];
 }
 
+function acpAccessError(error: unknown, engine: EngineId) {
+  if (isKimiSubscriptionDenied(error, engine))
+    return new Error(t("auth.kimiSubscriptionDenied"));
+  return nativeAuthenticationError(error, engine);
+}
+
 function acpTurns(
   rpc: RpcProcess,
   engine: AcpAgent["engine"],
@@ -124,7 +133,8 @@ function acpTurns(
         }))
         .catch((error) => {
           throw (
-            ((engine === "cursor" || engine === "opencode") && nativeAuthenticationError(error, engine)) || error
+            ((engine === "cursor" || engine === "opencode" || isNativeAcpEngine(engine)) &&
+              acpAccessError(error, engine)) || error
           );
         })
         .finally(() => {
@@ -166,6 +176,20 @@ function currentModelReader(
     (agent.modelFromCli
       ? modelFromCli()
       : options.model || session.models?.currentModelId);
+}
+
+function sessionUsage(agent: AcpAgent, state: AcpSessionState) {
+  if (!isNativeAcpEngine(agent.engine)) return agent.readUsage;
+  return async (): Promise<AgentUsage> => {
+    const source = agentManifest(agent.engine).name + " · ACP";
+    const session = state.contextUsage;
+    const used = session?.contextTokens;
+    const size = session?.contextWindow;
+    if (used === undefined || !Number.isFinite(used) || used < 0 || !size || !Number.isFinite(size) || size < 0)
+      return usageResult(agent.engine, [], source);
+    const summary = t("usage.acpContext", { used: String(used), size: String(size) });
+    return { ...usageResult(agent.engine, [], source, summary), status: "available", session };
+  };
 }
 
 async function startAcpSession(
@@ -287,7 +311,7 @@ async function startAcpSession(
       },
       ultracode: settings.ultracode,
     },
-    readUsage: agent.readUsage,
+    readUsage: sessionUsage(agent, acpState),
     ...(init.agentCapabilities?.steer
       ? {
           async steer(prompt: string) {
@@ -324,10 +348,10 @@ export async function openAcpSession(
   try {
     return await startAcpSession(rpc, agent, options, acpState);
   } catch (error) {
-    const auth = nativeAuthenticationError(error, agent.engine);
-    if (auth) {
+    const accessError = acpAccessError(error, agent.engine);
+    if (accessError) {
       await rpc.close().catch(() => {});
-      throw auth;
+      throw accessError;
     }
     await rpc.close();
     throw error;

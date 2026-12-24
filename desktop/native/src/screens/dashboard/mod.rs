@@ -203,6 +203,7 @@ impl DashboardPainter<'_> {
 
     fn stat_card(&self, card: StatCard) -> Stateful<Div> {
         let theme = self.theme;
+        let caption_id = card.caption.clone();
         let hint = card.hint.unwrap_or_else(|| card.caption.to_string());
         let caption_row = div()
             .flex()
@@ -221,7 +222,7 @@ impl DashboardPainter<'_> {
                     .child(icon(card.glyph, theme.icon.sm, card.tint)),
             );
         div()
-            .id(SharedString::from(format!("stat-{}", card.glyph)))
+            .id(SharedString::from(format!("stat-{}-{}", card.glyph, caption_id)))
             .tooltip(tooltip(hint))
             .min_w_0()
             .p(px(12.))
@@ -372,6 +373,7 @@ impl DashboardView {
                 .flex_col()
                 .gap(px(16.))
                 .when(self.is_loading, |sections| sections.opacity(0.6))
+                .children(snapshot.metrics.performance.as_ref().map(|metrics| painter.performance_section(metrics, snapshot.metrics.previous_performance.as_ref())))
                 .child(painter.rtk_section(dashboard, self.inputs.rtk_available))
                 .child(painter.usage_section(dashboard))
                 .child(painter.orchestration_section(dashboard, snapshot))

@@ -1,3 +1,4 @@
+import { canUseProjectPanel } from "./project-panel";
 import { t } from "../../i18n/core";
 import { createServer, type Server, type Socket } from "node:net";
 import { mkdtemp, chmod, rm } from "node:fs/promises";
@@ -80,6 +81,7 @@ export class ControlServer {
         CODEBUN_CONTROL_SOCKET: this.socket,
         CODEBUN_CONTROL_TOKEN: token,
         CODEBUN_CONTROL_ENGINE: actor.engine,
+        ...(canUseProjectPanel(this.core, actor.id) ? { CODEBUN_CONTROL_PROJECTS: "1" } : {}),
         ...(actor === this.core.attendant
           ? { CODEBUN_CONTROL_ROLE: attendantRole(actor) }
           : {}),

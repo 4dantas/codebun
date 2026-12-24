@@ -1,5 +1,6 @@
 import type { LocalCoordinator as Coordinator } from "../../../../src/composition/local-coordinator";
 import type { HostPressure } from "../../contracts/protocol";
+import { createResourceSampler } from "./resource-sampler";
 import type { HostPressureMonitorPorts } from "./host-pressure-monitor";
 
 export interface HostPressureSources {
@@ -17,6 +18,7 @@ export function createHostPressurePorts(sources: HostPressureSources): HostPress
   };
   return {
     emit: sources.emit,
+    sampleResources: createResourceSampler(findActor),
     describeAgent(actorId) {
       const found = findActor(actorId);
       if (!found) return undefined;

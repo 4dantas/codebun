@@ -152,7 +152,7 @@ fn agent(plugin: &Value, locale: &str) -> Extension {
     extension.version = probe.and_then(|probe_status| text(probe_status, "version"));
     extension.actions = Actions {
         install: probe.is_some() && !is_available,
-        uninstall: engine.starts_with("acp:"),
+        uninstall: engine.starts_with("acp:") && plugin["registryManaged"] != false,
         enable: is_available && !is_connected,
         disable: is_connected,
     };
@@ -467,6 +467,10 @@ mod tests {
         for (engine, can_uninstall) in [("acp:example", true), ("codex", false)] {
             let extension = super::agent(&json!({"id": engine, "probe": {"available": true}}), "en");
             assert_eq!(extension.actions.uninstall, can_uninstall);
+        }
+        for registry_managed in [false, true] {
+            let plugin = json!({"id": "acp:qwen-code", "registryManaged": registry_managed, "probe": {"available": true}});
+            assert_eq!(super::agent(&plugin, "en").actions.uninstall, registry_managed);
         }
     }
 

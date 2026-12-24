@@ -10,6 +10,7 @@ export interface ConnectionManifest {
   loginArgs: string[];
   homepage: string;
   install?: string;
+  registryManaged?: boolean;
   capabilities: EngineCapabilities;
   display?: AgentDisplay;
 }

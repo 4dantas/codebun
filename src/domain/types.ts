@@ -4,7 +4,9 @@ import type { GitHubAccount } from "./github-account";
 import type { TaskKind, Tier } from "./models/types";
 import type { Review } from "./review-findings";
 
-export const engines = ["codex", "claude", "antigravity", "cursor", "opencode"] as const;
+export const nativeAcpEngines = ["acp:qwen-code", "acp:kimi-code"] as const;
+export type NativeAcpEngineId = (typeof nativeAcpEngines)[number];
+export const engines = ["codex", "claude", "antigravity", "cursor", "opencode", ...nativeAcpEngines] as const;
 export type BuiltinEngineId = (typeof engines)[number];
 export const registryEnginePrefix = "acp:";
 export type RegistryEngineId = `acp:${string}`;
@@ -124,6 +126,7 @@ export interface Workspace {
 export interface Availability {
   agents?: EngineId[];
   models?: Partial<Record<EngineId, string[]>>;
+  knownModels?: Partial<Record<EngineId, string[]>>;
 }
 export interface Conversation {
   id: string;
@@ -234,6 +237,7 @@ export interface TaskOutcome {
   reason: string;
   verifier?: { command: string; passed: boolean };
   taint?: string[];
+  hasDecidedFindings?: true;
   evaluatedAt: string;
 }
 export interface ChangeSet {
@@ -362,6 +366,7 @@ export type EngineEvent =
       kind?: ToolKind;
       target?: string;
       targetIsAgent?: boolean;
+      isGoalControl?: boolean;
       server?: string;
       progress?: string;
       path?: string;
@@ -423,6 +428,7 @@ export interface EventData {
   };
   switch: { from: EngineId; to: EngineId; generation: number };
   goal: GoalState;
+  performance: import("./performance").PerformanceSample;
   error: { version?: 2; message: string; state: string; engine?: EngineId; projectId?: string };
   subagent: NativeAgent & { version: 2; projectId: string; nativeId?: string };
   permission: {
@@ -518,6 +524,7 @@ export interface NativeSession {
   id: string;
   engine: EngineId;
   capabilities: Capabilities;
+  isGoalBridgeReady?(): Promise<boolean>;
   inspect?(kind: NativeResource["kind"]): Promise<NativeResource[]>;
   readUsage?(): Promise<AgentUsage>;
   listModels?(): Promise<ModelOption[]>;
@@ -546,6 +553,7 @@ export type ToolKind =
   | "delegate"
   | "other";
 export interface ToolStep {
+  isGoalControl?: boolean;
   title: string;
   state: string;
   kind?: ToolKind;
@@ -573,6 +581,9 @@ export interface QueuedMessage {
 export type Delegation = "auto" | EngineId;
 export function isBuiltinEngine(engine: string): engine is BuiltinEngineId {
   return engines.includes(engine as BuiltinEngineId);
+}
+export function isNativeAcpEngine(engine: string): engine is NativeAcpEngineId {
+  return nativeAcpEngines.includes(engine as NativeAcpEngineId);
 }
 export function isRegistryEngine(engine: string): engine is RegistryEngineId {
   return registryEnginePattern.test(engine);

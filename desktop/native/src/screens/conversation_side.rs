@@ -590,7 +590,6 @@ impl ChatSide {
             (Some(Section::Changes), _) => self.changes.clone().into_any_element(),
             _ => Empty.into_any_element(),
         };
-        let height = px(self.width).min(window.viewport_size().height * STACKED_PANEL_HEIGHT_FRACTION);
         div()
             .flex_shrink_0()
             .flex()
@@ -599,7 +598,7 @@ impl ChatSide {
             .map(|panel| match (self.maximized, wide) {
                 (true, _) => panel.size_full(),
                 (false, true) => panel.h_full().w(width),
-                (false, false) => panel.w_full().h(height).border_b_1().border_color(theme.line_subtle),
+                (false, false) => panel.size_full().border_b_1().border_color(theme.line_subtle),
             })
             .child(tabs)
             .child(div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(section))
@@ -921,6 +920,9 @@ impl Render for ChatSide {
             .flex()
             .flex_shrink_0()
             .map(|side| if wide { side.h_full() } else { side.w_full().flex_col() })
+            .when(self.open && !wide && !self.maximized, |side| {
+                side.flex_shrink_1().min_h(theme.control.lg).h(relative(STACKED_PANEL_HEIGHT_FRACTION)).max_h(px(self.width))
+            })
             .when(self.open && self.maximized, |side| side.flex_1())
             .children(preview)
     }

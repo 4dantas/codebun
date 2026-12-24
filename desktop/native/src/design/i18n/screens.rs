@@ -1,5 +1,8 @@
 pub(super) fn lookup(english: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match english {
+        "Count this launch?" => ("¿Contar esta apertura?", "Compter ce lancement ?", "Diesen Start zählen?"),
+        "CodeBun adds one to the daily total on Cloudflare. No app ID or content is sent. Your choice is not saved." => ("CodeBun suma una apertura al total diario en Cloudflare. No se envían identificadores de la aplicación ni contenido. Tu elección no se guarda.", "CodeBun ajoute un lancement au total du jour sur Cloudflare. Aucun identifiant d’application ni contenu envoyé. Votre choix n’est pas enregistré.", "CodeBun erhöht die Tagessumme bei Cloudflare um eins. Keine App-ID oder Inhalte werden gesendet. Deine Wahl wird nicht gespeichert."),
+        "Count once" => ("Contar una vez", "Compter une fois", "Einmal zählen"),
         "This subagent is not accepting messages." => ("Este subagente no recibe mensajes en este momento.", "Ce sous-agent ne reçoit pas de messages pour le moment.", "Dieser Teilagent nimmt gerade keine Nachrichten an."),
         "Test the connection under Environments or choose another machine." => ("Prueba la conexión en Entornos o elige otro equipo.", "Testez la connexion dans Environnements ou sélectionnez une autre machine.", "Teste die Verbindung unter Umgebungen oder wähle einen anderen Rechner."),
         "Use Monitor in the inspector to watch isolated agents." => ("Usa Supervisar en el inspector para ver los agentes aislados.", "Utilisez Surveiller dans l’inspecteur pour voir les agents isolés.", "Nutze Überwachen im Inspektor, um isolierte Agenten zu beobachten."),
@@ -524,7 +527,7 @@ pub(super) fn lookup(english: &str) -> Option<(&'static str, &'static str, &'sta
         "Delete its settings" => ("Eliminar su configuración", "Supprimer ses paramètres", "Einstellungen dafür löschen"),
         "Delete this note?" => ("¿Borrar esta nota?", "Supprimer cette note ?", "Diese Notiz löschen?"),
         "Descending. Restore original order" => ("Descendente. Restaurar el orden original", "Décroissant. Rétablir l’ordre d’origine", "Absteigend. Ursprüngliche Reihenfolge wiederherstellen"),
-        "Describe the task for each model to run in its own worktree…" => ("Describe la tarea que cada modelo ejecutará en su propio worktree…", "Décrivez la tâche que chaque modèle exécutera dans son propre worktree…", "Beschreibe die Aufgabe, die jedes Modell in seinem eigenen Worktree ausführen soll…"),
+        "Each model will use its own worktree." => ("Cada modelo usará su propio worktree.", "Chaque modèle utilisera son propre worktree.", "Jedes Modell nutzt einen eigenen Worktree."),
         "Description (optional)" => ("Descripción (opcional)", "Description (facultative)", "Beschreibung (optional)"),
         "Details" => ("Detalles", "Détails", "Details"),
         "Diagnostic" => ("Diagnóstico", "Diagnostic", "Diagnose"),
@@ -1048,7 +1051,7 @@ pub(super) fn lookup(english: &str) -> Option<(&'static str, &'static str, &'sta
         "Use global theme" => ("Usar el tema global", "Utiliser le thème global", "Globales Theme verwenden"),
         "Use in sessions" => ("Usar en sesiones", "Utiliser dans les sessions", "In Sitzungen verwenden"),
         "Use only on private networks (HTTP). Anyone with the link can read your sessions and send requests." => ("Usa solo redes privadas (HTTP). Quien tenga el enlace puede leer tus sesiones y enviar solicitudes.", "Utilisez uniquement un réseau privé (HTTP). Toute personne disposant du lien peut lire vos sessions et envoyer des demandes.", "Nur in privaten Netzwerken verwenden (HTTP). Jeder mit dem Link kann deine Sitzungen lesen und Anfragen senden."),
-        "Uses verified tests and reviews to pick models. 'Observe only' records what it would pick without changing anything." => ("Utiliza pruebas y revisiones verificadas para elegir modelos. «Observar solamente» registra lo que elegiría sin cambiar nada.", "Utilise des tests et des revues vérifiés pour choisir les modèles. « Observer uniquement » enregistre ce qu’il choisirait sans rien changer.", "Nutzt verifizierte Tests und Prüfungen zur Modellwahl. 'Nur beobachten' protokolliert, was gewählt würde, ohne etwas zu ändern."),
+        "Picks the model by what was applied, the tests and the cost of past deliveries. 'Observe only' records what it would pick without changing anything." => ("Elige el modelo por lo que se aplicó, las pruebas y el coste de las entregas anteriores. «Observar solamente» registra lo que elegiría sin cambiar nada.", "Choisit le modèle selon ce qui a été appliqué, les tests et le coût des livraisons précédentes. « Observer uniquement » enregistre ce qu’il choisirait sans rien changer.", "Wählt das Modell danach, was übernommen wurde, nach Tests und Kosten früherer Lieferungen. 'Nur beobachten' protokolliert, was gewählt würde, ohne etwas zu ändern."),
         "Version" => ("Versión", "Version", "Version"),
         "Version not reported" => ("Versión no comunicada", "Version non communiquée", "Version nicht gemeldet"),
         "View" => ("Ver", "Affichage", "Ansicht"),

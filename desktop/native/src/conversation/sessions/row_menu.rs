@@ -80,6 +80,14 @@ impl SessionMenuTarget {
         self.execute(SessionCommand::new("sessionRename", json!({ "title": title })), window, cx);
     }
 
+    pub(super) fn move_to_project(&self, path: &str, window: &mut Window, cx: &mut App) {
+        self.execute(SessionCommand::move_to_project(path), window, cx);
+    }
+
+    pub(super) fn is_independent(&self) -> bool {
+        self.workspace_id == Model::INDEPENDENT_WORKSPACE_ID
+    }
+
     pub(crate) fn snooze_tooltip(&self, locale: &str) -> Option<String> {
         snooze_tooltip(self.is_snoozed, self.snoozed_until.as_deref(), locale)
     }
@@ -242,7 +250,7 @@ fn append_project_menu(menu: PopupMenu, target: &SessionMenuTarget, window: &mut
     let locale = store.locale();
     let projects = SidebarSnapshot::from_store(store).projects;
     let destinations: Vec<_> = projects.into_iter().filter(|project| {
-        !project.archived && !project.missing && project.workspace_id != target.workspace_id
+        project.accepts_sessions() && project.workspace_id != target.workspace_id
             && target.project_path.as_deref() != Some(project.path.as_str())
     }).collect();
     let label = pick(locale, "Mover para projeto", "Move to project");
@@ -254,8 +262,7 @@ fn append_project_menu(menu: PopupMenu, target: &SessionMenuTarget, window: &mut
     menu.submenu_with_icon(Some(icon), label, window, cx, move |menu, _, cx| {
         destinations.iter().fold(menu, |menu, project| {
             menu.item(command_item(
-                &target, project.name.clone(), menu_icon("Folder", Theme::global(cx)),
-                SessionCommand::new("sessionMoveToProject", json!({ "path": project.path })),
+                &target, project.name.clone(), menu_icon("Folder", Theme::global(cx)), SessionCommand::move_to_project(&project.path),
             ))
         })
     })
@@ -312,6 +319,10 @@ struct SessionCommand {
 impl SessionCommand {
     fn new(name: &'static str, input: Value) -> Self {
         Self { name, input }
+    }
+
+    fn move_to_project(path: &str) -> Self {
+        Self::new("sessionMoveToProject", json!({ "path": path }))
     }
 }
 

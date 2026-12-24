@@ -1,3 +1,6 @@
+import { ensureGoalBridge } from "./goal-bridge";
+import { recordPerformance } from "./performance";
+import { successionNote } from "./model-succession";
 import { indexMentions, withoutMentions, type SentPrompt } from "../domain/message-mentions";
 import {
   applyGoalBudget,
@@ -389,11 +392,14 @@ function hasChangedWorkspaceRoots(
 async function preparePrincipalSession(
   coordinator: GoalTurnsContext,
   principal: Actor,
-  questionId?: string,
 ) {
+  const successor = coordinator.succeedingModel();
+  const hasNewSuccessor =
+    !!successor && successor !== principal.attemptedSuccessor;
   if (
     principal.session &&
-    (principal.pendingMcpChanges?.size ||
+    (hasNewSuccessor ||
+      principal.pendingMcpChanges?.size ||
       principal.session.isExecutionCurrent?.() === false ||
       hasChangedWorkspaceRoots(coordinator, principal))
   )
@@ -408,6 +414,7 @@ async function preparePrincipalSession(
       undefined,
       {
         ...coordinator.conversation,
+        succeeds: successor && coordinator.conversation.model,
         allowSavedFallback: coordinator.unconfirmed,
       },
     );
@@ -418,16 +425,11 @@ async function preparePrincipalSession(
       coordinator.switching
     ) {
       await coordinator.closePrincipalSession(principal);
-      settleInterruptedTurn(coordinator, principal, questionId);
       return false;
     }
     rememberOpenedModel(coordinator, principal, requestedModel, openedSettings);
   }
-  if (principal.state === "cancelling") {
-    settleInterruptedTurn(coordinator, principal, questionId);
-    return false;
-  }
-  return true;
+  return principal.state !== "cancelling";
 }
 
 async function runPrincipalTurns(
@@ -450,6 +452,7 @@ async function runPrincipalTurns(
     const root = activeRoot(coordinator.conversation.workspace);
     let isFirstTurn = true;
     let consecutiveTurnsWithoutWork = 0;
+    let isAutomatic = false;
     do {
       if (!isFirstTurn && coordinator.queuePaused) break;
       const goal =
@@ -467,8 +470,27 @@ async function runPrincipalTurns(
           break;
         }
       }
-      if (!(await preparePrincipalSession(coordinator, principal, questionId)))
+      const prepare = () => preparePrincipalSession(coordinator, principal);
+      if (!await prepare()) {
+        settleInterruptedTurn(coordinator, principal, questionId);
         return;
+      }
+      if (goal && goal.status === "active" && (!isAutomatic || consecutiveTurnsWithoutWork)) {
+        const bridge = await ensureGoalBridge(coordinator, prepare);
+        if (bridge === "interrupted") {
+          settleInterruptedTurn(coordinator, principal, questionId);
+          break;
+        }
+        if (bridge === "unavailable") {
+          coordinator.notice = t("core.goalBridgeUnavailable");
+          pauseAndSaveGoal(coordinator, coordinator.notice);
+          coordinator.queuePaused = true;
+          principal.state = "idle";
+          if (questionId) coordinator.settleAsk(questionId, "cancelled");
+          coordinator.notify();
+          break;
+        }
+      }
       const turnContext = preparePrincipalTurn(coordinator, principal, {
         prompt,
         isNativeCommand,
@@ -529,6 +551,13 @@ async function runPrincipalTurns(
         principal,
         turnResult.status === "cancelled" ? "interrupted" : "completed",
       );
+      if (settledGoal && turnResult.status === "completed")
+        recordPerformance(coordinator, {
+          projectId: root.id,
+          kind: "goal",
+          automatic: isAutomatic,
+          progressed: didWork || settledGoal.status !== "active",
+        });
       consecutiveTurnsWithoutWork = didWork
         ? 0
         : consecutiveTurnsWithoutWork + 1;
@@ -565,6 +594,7 @@ async function runPrincipalTurns(
         if (coordinator.conversation.mode === "goal")
           beginGoal(coordinator, sentPrompt);
         consecutiveTurnsWithoutWork = 0;
+        isAutomatic = false;
         continue;
       }
       if (
@@ -583,6 +613,7 @@ async function runPrincipalTurns(
         coordinator.notify();
         break;
       }
+      isAutomatic = true;
       prompt = continueGoalPrompt;
       await new Promise((resolve) => setTimeout(resolve, 20));
     } while (!coordinator.closing && !coordinator.switching);
@@ -617,8 +648,15 @@ function rememberOpenedModel(
 ): void {
   const selectedModel =
     principal.session!.capabilities.selectedModel ?? openedSettings.model;
+  const previousModel = coordinator.conversation.model;
+  const note = successionNote(
+    principal.attemptedSuccessor,
+    previousModel,
+    selectedModel,
+  );
+  if (note && selectedModel !== previousModel) coordinator.log(principal, note);
   if (
-    selectedModel !== coordinator.conversation.model ||
+    selectedModel !== previousModel ||
     openedSettings.effort !== coordinator.conversation.effort ||
     !!openedSettings.ultracode !== !!coordinator.conversation.ultracode
   ) {
@@ -629,7 +667,9 @@ function rememberOpenedModel(
       ultracode: !!openedSettings.ultracode,
     };
     coordinator.remember(
-      !requestedModel || openedSettings.model !== requestedModel,
+      !requestedModel ||
+        (openedSettings.model !== requestedModel &&
+          openedSettings.model !== previousModel),
     );
   }
 }

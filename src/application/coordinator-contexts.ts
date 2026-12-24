@@ -120,6 +120,7 @@ export function goalTurnsContext(
       return owner.changes;
     },
     requestedModel: (...args) => owner.requestedModel(...args),
+    succeedingModel: () => owner.succeedingModel(),
     open: (...args) => owner.open(...args),
     get unconfirmed() {
       return owner.unconfirmed;
@@ -234,6 +235,9 @@ export function principalSwitchingContext(
     endNativeAgents: (...args) => owner.endNativeAgents(...args),
     denyPending: (actor) => owner.denyPending(actor),
     requestedModel: () => owner.requestedModel(),
+    succeedingModel: () => owner.succeedingModel(),
+    log: (...args) => owner.log(...args),
+    olderChoice: (...args) => owner.olderChoice(...args),
     availableEngines: () => owner.availableEngines(),
     stopMain: (...args) => owner.stopMain(...args),
     closePrincipalSession: (actor) => owner.closePrincipalSession(actor),
@@ -635,6 +639,8 @@ export function sessionOpeningContext(
       return owner.maxDepth;
     },
     cachedModels: (...args) => owner.cachedModels(...args),
+    offeredModels: (...args) => owner.offeredModels(...args),
+    succeedingModel: () => owner.succeedingModel(),
     allowedModels: (...args) => owner.allowedModels(...args),
     orchestration: (...args) => owner.orchestration(...args),
     executionMode: (role) => owner.executionMode?.(role) ?? "standard",

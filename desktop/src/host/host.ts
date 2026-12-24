@@ -1,3 +1,4 @@
+import { recordPerformance } from "../../../src/application/performance";
 import { watchInstallations } from "./execution/installations";
 import { terminalScope } from "./sessions/machine-workspace";
 import { MACHINE_WORKSPACE_SOURCE } from "../../../src/domain/workspace-scope";
@@ -256,6 +257,7 @@ export class Host {
       report: (operation, error) => this.report(operation, error),
       session: () => this.createFeatureSessionPort(),
       preferences: () => this.core.store,
+      recordGitRefresh: (sample) => recordPerformance(this.core, sample),
       metrics: (filter) => readMetricsInWorker(this.core.store.path, filter),
       rtkSavings: (path) => this.sessionFactories.managedTools.rtk.getTool().readSavings(path),
       readOnlyTurn: (prompt, instructions) =>

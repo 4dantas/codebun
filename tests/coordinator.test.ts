@@ -385,6 +385,9 @@ test.each(["auto", "goal", "plan"] as const)(
     }
   },
 );
+const handoffCount = engines.length * (engines.length - 1);
+const timeoutPerHandoffMs = 250;
+
 test("all engine handoffs preserve the conversation and fence superseded principals", async () => {
   const harness = await setup();
   try {
@@ -405,12 +408,12 @@ test("all engine handoffs preserve the conversation and fence superseded princip
     expect(
       harness.store.messages(harness.core.conversation.id).filter((m) => m.role === "user")
         .length,
-    ).toBe(1 + engines.length * (engines.length - 1));
+    ).toBe(1 + handoffCount);
   } finally {
     await harness.core.shutdown();
     await harness.cleanup();
   }
-});
+}, handoffCount * timeoutPerHandoffMs);
 test("switch cancels old principal safely while a mixed delegate continues", async () => {
   const harness = await setup();
   try {
@@ -620,7 +623,6 @@ test("a preferred engine is the default, an explicit engine still wins, and the 
       engine: "antigravity",
       model: "gemini-x",
     });
-    await until(() => harness.core.tasks.every((task) => task.state === "completed"));
     await harness.core.send("Segunda");
     await harness.core.send("Terceira");
     expect(principal.prompts[1]).toContain("the user prefers claude");
@@ -768,9 +770,8 @@ test("policy keeps the last capacity during a refresh and only streams bucket ch
     expect(harness.core.orchestration()).not.toBe(policy);
     expect(harness.core.orchestration()).toContain("capacity: ok");
     expect(harness.core.orchestration()).toContain("capacity: high use");
-    pending.antigravity.resolve(usageReport("antigravity", 90));
-    pending.cursor.resolve(usageReport("cursor", 90));
-    pending.opencode.resolve(usageReport("opencode", 90));
+    for (const engine of engines)
+      if (engine !== "claude" && engine !== "codex") pending[engine].resolve(usageReport(engine, 90));
     await refresh;
   } finally {
     for (const engine of engines)
@@ -826,7 +827,7 @@ test("a principal turn joins an in-flight usage-view refresh even when it become
   const ready = deferred<void>();
   const now = Date.now();
   const clock = spyOn(Date, "now").mockReturnValue(now);
-  const reads = { codex: 0, claude: 0, antigravity: 0, cursor: 0, opencode: 0 };
+  const reads = Object.fromEntries(engines.map((engine) => [engine, 0]));
   try {
     for (const engine of engines)
       (harness.adapters[engine] as EngineAdapter).readUsage = async () => {
@@ -837,12 +838,12 @@ test("a principal turn joins an in-flight usage-view refresh even when it become
     const refresh = harness.core.refreshUsage();
     clock.mockReturnValue(now + 5 * 60 * 1000);
     await harness.core.send("Continue while the usage view waits for its readers");
-    expect(reads).toEqual({ codex: 1, claude: 1, antigravity: 1, cursor: 1, opencode: 1 });
+    expect(reads).toEqual(Object.fromEntries(engines.map((engine) => [engine, 1])));
     expect(harness.core.refreshUsage()).toBe(refresh);
     expect(harness.core.usageLoading).toBe(true);
     ready.resolve();
     await refresh;
-    expect(reads).toEqual({ codex: 1, claude: 1, antigravity: 1, cursor: 1, opencode: 1 });
+    expect(reads).toEqual(Object.fromEntries(engines.map((engine) => [engine, 1])));
   } finally {
     ready.resolve();
     clock.mockRestore();

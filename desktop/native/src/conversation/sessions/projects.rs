@@ -438,7 +438,7 @@ impl SessionsView {
                 div().id("open-project-session").flex().flex_1().min_w_0().h_full().items_center().gap(px(8.0))
                     .tooltip(crate::shell::tooltip(tip))
                     .when(is_locked, |row| row.text_color(theme.muted))
-                    .when(!busy && !is_locked && !is_renaming, |row| row.track_focus(&focus).tab_stop(true).on_click(cx.listener(move |this, _, window, cx| {
+                    .when(!busy && !is_locked && !is_renaming, |row| self.draggable_session(row, &target, &title).track_focus(&focus).tab_stop(true).on_click(cx.listener(move |this, _, window, cx| {
                         this.run_act("sessionOpen", json!({ "id": session_id }), window, cx);
                     })))
                     .child(render_engine_mark(&session.engine, theme.icon.sm, is_locked, theme))
@@ -564,7 +564,7 @@ impl SessionsView {
             .child(
                 div().id("open-background-session").flex().flex_1().min_w_0().h_full().items_center().gap(px(8.0))
                     .tooltip(crate::shell::tooltip(tip))
-                    .when(!busy && !is_renaming, |row| row.track_focus(&focus).tab_stop(true).on_click(cx.listener(move |this, _, window, cx| {
+                    .when(!busy && !is_renaming, |row| self.draggable_session(row, &target, &title).track_focus(&focus).tab_stop(true).on_click(cx.listener(move |this, _, window, cx| {
                         this.run_act("sessionOpen", json!({ "id": id }), window, cx);
                     })))
                     .child(render_engine_mark(&session.engine, theme.icon.sm, false, theme))

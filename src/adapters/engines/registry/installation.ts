@@ -12,6 +12,7 @@ import { downloadVerified } from "../../process/verified-download";
 import { run } from "../../process/process";
 import { stateDirectory } from "../../storage/store";
 import { chooseLaunch, platformTarget, type RegistryLaunch } from "./catalog";
+import type { ConnectorCandidate } from "./local-connectors";
 
 export interface RegistryInstallationOptions {
   directory?: string;
@@ -87,14 +88,15 @@ export class RegistryInstallation {
       .flatMap((name) => readInstallRecord(join(this.directory, name, installRecordFile)) ?? []);
   }
 
-  launchFor(agent: RegistryAgent) {
+  launchFor(agent: ConnectorCandidate) {
+    if (agent.local) return { kind: "binary" as const, local: agent.local };
     return chooseLaunch(
       agent,
       platformTarget(this.options.platform ?? process.platform, this.options.arch ?? process.arch),
     );
   }
 
-  async install(agent: RegistryAgent, signal: AbortSignal): Promise<InstalledRegistryAgent> {
+  async install(agent: ConnectorCandidate, signal: AbortSignal): Promise<InstalledRegistryAgent> {
     const launch = this.launchFor(agent);
     if (!launch) throw new UnsupportedRegistryPlatformError(agent.id);
     const agentDirectory = join(this.directory, agent.id);
@@ -103,10 +105,11 @@ export class RegistryInstallation {
     await mkdir(staging, { mode: 0o700 });
     try {
       const versionDirectory = join(agentDirectory, encodeURIComponent(agent.version));
-      const installed =
-        launch.kind === "binary"
-          ? await this.installBinary(agent, launch.target, staging, versionDirectory, signal)
-          : this.describeInstall(agent, launch.kind, { ...packageCommand(launch), env: launch.runner.env });
+      let installed: InstalledRegistryAgent;
+      if ("local" in launch) installed = this.describeInstall(agent, "binary", launch.local);
+      else if (launch.kind === "binary")
+        installed = await this.installBinary(agent, launch.target, staging, versionDirectory, signal);
+      else installed = this.describeInstall(agent, launch.kind, { ...packageCommand(launch), env: launch.runner.env });
       signal.throwIfAborted();
       await this.activate(agentDirectory, staging, versionDirectory, installed);
       return installed;
@@ -177,7 +180,8 @@ export class RegistryInstallation {
     installed: InstalledRegistryAgent,
   ) {
     const unpacked = join(staging, "files");
-    if (installed.distribution === "binary") {
+    const hasArchive = existsSync(unpacked);
+    if (hasArchive) {
       await rm(versionDirectory, { recursive: true, force: true });
       await rename(unpacked, versionDirectory);
     }
@@ -188,7 +192,7 @@ export class RegistryInstallation {
     for (const entry of await readdir(agentDirectory))
       if (!keep.has(entry) && !entry.startsWith(stagingPrefix))
         await rm(join(agentDirectory, entry), { recursive: true, force: true });
-    if (installed.distribution !== "binary")
+    if (!hasArchive)
       await rm(versionDirectory, { recursive: true, force: true });
   }
 }

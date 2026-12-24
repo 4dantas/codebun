@@ -2,22 +2,23 @@
 import { systemLocale } from "./i18n";
 import { setCoreLocale, t } from "./i18n/core";
 import { runNativeLogin } from "./adapters/auth/native";
-import { nameProcess, namedTool } from "./adapters/process/process-name";
+import { nameProcess } from "./adapters/process/process-name";
 import { fileURLToPath } from "node:url";
 import { nativeAdapters } from "./adapters/engines";
-import { errorMessage, isEngine } from "./domain/types";
+import { RegistryAgents } from "./adapters/engines/registry/registry-agents";
+import { errorMessage, isBuiltinEngine, isEngine, isRegistryEngine } from "./domain/types";
 import { CODEBUN_VERSION } from "./domain/version";
 export const VERSION = CODEBUN_VERSION;
 export function invocation() {
-  const executable = namedTool("codebun-mcp", [process.execPath]).cmd[0]!;
-  return process.execPath.endsWith("bun")
-    ? { command: executable, args: [fileURLToPath(import.meta.url)] }
-    : { command: executable, args: [] };
+  return {
+    command: process.execPath,
+    args: process.execPath.endsWith("bun") ? [fileURLToPath(import.meta.url)] : [],
+  };
 }
 const usage = () => `CodeBun ${VERSION}
 
 ${t("cli.usage")}: cb doctor [--json]
-     cb login <codex|claude|antigravity|cursor|opencode>
+     cb login <codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code|acp:registry-id>
 
 ${t("cli.desktop")}`;
 async function main() {
@@ -60,6 +61,11 @@ async function main() {
     const engine = engineArgument;
     if (!engine || !isEngine(engine))
       throw new Error(t("cli.loginHelp"));
+    if (isRegistryEngine(engine)) {
+      const registry = new RegistryAgents();
+      if (!isBuiltinEngine(engine) && !registry.installed().some((agent) => agent.engine === engine))
+        throw new Error(t("auth.notInstalled", { name: engine }));
+    }
     await runNativeLogin(engine);
     console.log(t("cli.loggedIn", { engine }));
     return;
@@ -71,6 +77,7 @@ async function main() {
 
 async function diagnoseAgents(asJson: boolean) {
   const adapters = nativeAdapters();
+  for (const adapter of new RegistryAgents().adapters()) adapters[adapter.id] = adapter;
   const probes = await Promise.all(
     Object.values(adapters).map((adapter) => adapter.probe()),
   );

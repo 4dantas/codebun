@@ -13,6 +13,21 @@ export interface ApprovalsContext {
   notify: () => void;
 }
 
+function syncApprovalState(context: ApprovalsContext, actor: Actor) {
+  if (actor.task?.awaitingAuthentication) return;
+  const hasPending = context.permissions.some((pending) => pending.actorId === actor.id);
+  if (hasPending) {
+    if (actor.state !== "running" && actor.state !== "starting") return;
+  } else if (actor.state !== "waiting") return;
+
+  const state = hasPending ? "waiting" : "running";
+  actor.state = state;
+  if (actor.task) {
+    actor.task.state = state;
+    context.saveTask(actor.task);
+  }
+}
+
 export function requestApproval(
   context: ApprovalsContext,
   actor: Actor,
@@ -34,13 +49,6 @@ export function requestApproval(
         actor.metrics?.projectId ?? context.conversation.workspace.activeRootId,
       isQuestion: !!request.questions?.length,
     });
-  const setActorState = (state: "running" | "waiting") => {
-    actor.state = state;
-    if (actor.task) {
-      actor.task.state = state;
-      context.saveTask(actor.task);
-    }
-  };
   record("asked");
   if (context.closing || actor === context.attendant) {
     record("answered", false);
@@ -54,13 +62,13 @@ export function requestApproval(
         (pending) => pending.id !== permission.id,
       );
       context.decisions.delete(permission.id);
-      setActorState("running");
+      syncApprovalState(context, actor);
       resolve(answer);
       context.notify();
     });
     context.permissions.push(permission);
     if (permission.kind !== "secret") context.store.pending(context.conversation.id, permission);
-    setActorState("waiting");
+    syncApprovalState(context, actor);
     context.notify();
   });
 }

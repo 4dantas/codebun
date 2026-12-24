@@ -38,6 +38,7 @@ mod rename;
 mod rows;
 mod search;
 mod sections;
+mod session_drag;
 mod spaces;
 #[cfg(test)]
 mod tests;
@@ -189,6 +190,7 @@ pub struct SessionsView {
     archived_projects_open: bool,
     hovered_row: Option<SharedString>,
     open_menu_row: Option<SharedString>,
+    drop_project_id: Option<String>,
     row_focus: HashMap<SharedString, SessionRowFocus>,
     pressure: PressureState,
     navigation: SessionNavigation,
@@ -333,6 +335,7 @@ impl SessionsView {
             archived_projects_open: false,
             hovered_row: None,
             open_menu_row: None,
+            drop_project_id: None,
             row_focus: HashMap::new(),
             pressure: PressureState::load(),
             navigation: SessionNavigation::default(),
@@ -659,6 +662,11 @@ impl Render for SessionsView {
             .font_family(theme.sans.clone())
             .text_size(theme.text_base.size)
             .text_color(theme.fg)
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<SessionMenuTarget>, _, cx| {
+                if !event.bounds.contains(&event.event.position) {
+                    this.aim_session_at(None, cx);
+                }
+            }))
             .child(self.render_header(cx))
             .when(self.search_open, |element| element.child(self.render_search_bar(cx)))
             .child(
@@ -681,6 +689,7 @@ impl Render for SessionsView {
                                             window,
                                             cx,
                                         );
+                                        let item = view.accept_dropped_session(row_index, item, cx);
                                         view.decorate_search_option(row_index, item)
                                     })
                                     .collect()

@@ -1,3 +1,5 @@
+import { createDesktopAnalytics } from "./services/desktop-analytics";
+import { AgentUpdateActivity } from "./services/agent-update-activity";
 import { defaultInterface } from "./native-interface";
 export { defaultInterface } from "./native-interface";
 import { CODEBUN_VERSION } from "../../../src/domain/version";
@@ -15,10 +17,8 @@ import {
   realAppUpdatePorts,
 } from "../../../src/adapters/updates/app-update";
 import { t } from "../../../src/i18n/core";
-import {
-  nameProcess,
-  namedTool,
-} from "../../../src/adapters/process/process-name";
+import { nameProcess } from "../../../src/adapters/process/process-name";
+import { modelsDevSource } from "../../../src/adapters/models/models-dev";
 import { stateDirectory } from "../../../src/adapters/storage/store";
 import {
   activate,
@@ -72,11 +72,13 @@ export function startNative(options: {
     options.create ??
     ((intent, ports, onClosed) =>
       createNativeWindow(intent, ports, onClosed, nativeInterface));
+  const agentUpdates = new AgentUpdateActivity();
   const appUpdates = Bun.env.CODEBUN_NO_UPDATE
     ? undefined
     : createNativeAppUpdates(
         () => manager,
         options.createAppUpdatePorts ?? realAppUpdatePorts,
+        agentUpdates,
       );
   const ports: NativeWindowPorts = nativeWindowPorts(
     async (path, resume) => {
@@ -85,6 +87,7 @@ export function startNative(options: {
     options.ports,
     appUpdates,
   );
+  if (ports.updates) ports.updates = { ...ports.updates, activity: agentUpdates };
   const manager: WindowManager<ManagedWindow> = new WindowManager(
     (intent, onClosed) => createWindow(intent, ports, onClosed),
     (exitCode) =>
@@ -102,6 +105,7 @@ export function startNative(options: {
 function createNativeAppUpdates(
   getManager: () => WindowManager<ManagedWindow>,
   createUpdatePorts: typeof realAppUpdatePorts,
+  agentUpdates: AgentUpdateActivity,
 ): NonNullable<NativeWindowPorts["appUpdates"]> {
   let isInstalling = false;
   let installedVersion: string | undefined;
@@ -109,18 +113,19 @@ function createNativeAppUpdates(
     if (!getManager().hasAppUpdateBlocker()) getManager().requestQuit();
   };
   return {
-    isInstalling: () => isInstalling,
-    available: () =>
-      availableAppUpdate(
+    available: async () => {
+      if (installedVersion) return undefined;
+      return availableAppUpdate(
         CODEBUN_VERSION,
         createUpdatePorts(requestQuitWhenIdle),
-      ),
+      );
+    },
     install: async (version, reportProgress, workspace) => {
+      if (isInstalling || agentUpdates.hasPendingRestart) throw new Error(t("updates.running"));
       if (installedVersion)
         throw new Error(
           t("appUpdate.readyToRestart", { version: installedVersion }),
         );
-      if (isInstalling) throw new Error(t("updates.running"));
       if (getManager().hasAppUpdateBlocker()) throw new Error(t("appUpdate.busy"));
       isInstalling = true;
       try {
@@ -128,6 +133,7 @@ function createNativeAppUpdates(
           version,
           reportProgress,
           createUpdatePorts(requestQuitWhenIdle, workspace),
+          (restart) => agentUpdates.restartWhenIdle(restart),
         );
         installedVersion = version;
       } finally {
@@ -148,6 +154,7 @@ function nativeWindowPorts(
   const bundledAssets = join(import.meta.dir, "../remote");
   return {
     version: CODEBUN_VERSION,
+    analytics: createDesktopAnalytics(process.env.CODEBUN_ANALYTICS_URL),
     updates: Bun.env.CODEBUN_NO_UPDATE
       ? undefined
       : {
@@ -156,11 +163,12 @@ function nativeWindowPorts(
             updateEngines(reportProgress, sourcesForEngines(engines)),
         },
     appUpdates,
+    publicModels: Bun.env.CODEBUN_NO_UPDATE ? undefined : modelsDevSource,
     remoteAssets: existsSync(join(bundledAssets, "remote.html"))
       ? bundledAssets
       : join(import.meta.dir, "../../dist"),
     invocation: {
-      command: namedTool("codebun-mcp", [process.execPath]).cmd[0]!,
+      command: process.execPath,
       args: [
         existsSync(bridgeBundle)
           ? bridgeBundle

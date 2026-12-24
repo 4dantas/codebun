@@ -4,6 +4,8 @@ import { migrateStoredContracts, renameStoredColumns } from "./contract-migratio
 
 export const SQLITE_BUSY_TIMEOUT_MS = 5000;
 const SCHEMA_VERSION = 5;
+export const settledDeliveryCondition =
+  "(json_extract(task_json,'$.editing')=1 OR json_extract(task_json,'$.outcome.hasDecidedFindings')=1)";
 
 const incrementWorkspaceRevisionSql = (workspaceIdExpression: string) =>
   `INSERT INTO session_revisions(workspace_id,revision) VALUES(${workspaceIdExpression},1) ON CONFLICT(workspace_id) DO UPDATE SET revision=revision+1;`;
@@ -138,7 +140,7 @@ export function isCurrentSchema(database: Database) {
     (
       database
         .query(
-          "SELECT count(*) AS presentObjects FROM sqlite_schema WHERE (type='trigger' AND name IN ('session_rev_lease_delete','session_rev_session_archive_delete','session_rev_session_snooze_delete','session_rev_user_message','session_rev_conversation_move')) OR (type='index' AND name='tasks_verified')",
+          "SELECT count(*) AS presentObjects FROM sqlite_schema WHERE (type='trigger' AND name IN ('session_rev_lease_delete','session_rev_session_archive_delete','session_rev_session_snooze_delete','session_rev_user_message','session_rev_conversation_move')) OR (type='index' AND name='tasks_settled_deliveries')",
         )
         .get() as { presentObjects: number }
     ).presentObjects === 6
@@ -175,8 +177,9 @@ export function installSchema(database: Database) {
       if (previousVersion < 3) migrateStoredContracts(database);
       ensureStoredColumn(database, "session_snooze", "wake_at");
       database.exec(`PRAGMA user_version=${SCHEMA_VERSION};
-        CREATE INDEX IF NOT EXISTS tasks_verified ON tasks(id)
-        WHERE json_extract(task_json,'$.outcome.verdict') IN ('success','failure');`);
+        DROP INDEX IF EXISTS tasks_verified;
+        CREATE INDEX IF NOT EXISTS tasks_settled_deliveries ON tasks(id)
+        WHERE ${settledDeliveryCondition};`);
     })
     .immediate();
 }

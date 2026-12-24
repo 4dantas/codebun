@@ -31,6 +31,7 @@ test("official Claude SDK preserves subscription streaming and real questions wi
         roots: [dir],
         mode: "code",
         instructions: "Fixture",
+        bridge: { command: "cb", args: ["mcp-bridge"], env: {} },
       },
       {
         emit: (e) => events.push(e),
@@ -40,6 +41,8 @@ test("official Claude SDK preserves subscription streaming and real questions wi
         },
       },
     );
+    expect(await session.isGoalBridgeReady!()).toBeFalse();
+    expect(await session.isGoalBridgeReady!()).toBeTrue();
     const result = await session.turn("Read the fixture");
     expect(result.text).toBe("CLAUDE_WIRE_OK");
     expect(session.id).toBe("wire-session");

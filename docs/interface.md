@@ -180,6 +180,15 @@ Prepare the environment, dependencies and executables first. An invalid manifest
 
 **Containers** detects Docker and Podman separately. It lists running and stopped containers with image, ports and project from Compose labels. Start and stop revalidate the ID, runtime and project. These controls leave services, container definitions and volumes intact.
 
+### Starting projects from chat
+
+When you ask the local desktop principal to start one or more projects, it checks **Commands** or **Containers** first. A managed command keeps running when the agent session ends or you switch conversations. Open **Commands** to inspect its output or stop it. Closing the CodeBun window closes its terminals. Docker and Podman manage the lifetime of their containers.
+
+The CodeBun MCP exposes these tools to the local principal in a project outside Plan mode. Engines with deferred tools use `tool_search` and `tool_call`.
+
+- `list_project_commands` returns commands by folder, including running status, managed terminal ID and the last exit code when available. `run_project_command` takes the listed `root_id` and `command_id`. It rereads the definition and returns the new or running terminal ID immediately. List again to check for early exits.
+- `list_project_containers` returns existing Compose containers associated with workspace folders. `start_project_container` takes the listed `root_id`, `engine` and `container_id`. To create a stack for the first time, expose a Compose command through a project action.
+
 ### Project actions
 
 Each workspace folder can declare actions in `.codebun/actions.json`.

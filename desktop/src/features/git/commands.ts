@@ -1,3 +1,4 @@
+import { createOverviewReads } from "./overview-reads";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalize } from "node:path";
 import type { HostContext } from "../api/host";
@@ -54,7 +55,8 @@ export function createCommands(
   { messages }: Guards,
 ) {
   type Access = ReturnType<NonNullable<typeof context.githubAccess>>;
-  const requestFolder = new AsyncLocalStorage<{ folder: string; access?: Access }>();
+  const requestFolder = new AsyncLocalStorage<{ folder: string; access?: Access; root?: Promise<string> }>();
+  const overview = createOverviewReads(context, () => requestFolder.getStore()?.access?.gitEnvironment);
   const cwd = () => requestFolder.getStore()!.folder;
   const commandEnvironment = async (command: string[]) => {
     const access = requestFolder.getStore()?.access;
@@ -74,16 +76,17 @@ export function createCommands(
     allowedCodes = [0],
     options: CommandOptions = {},
   ) => {
-    const result = await context.exec(command, {
+    const environment = await commandEnvironment(command);
+    const result = await overview.read(command, () => context.exec(command, {
       cwd: cwd(),
       timeoutMs: 120_000,
-      env: { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", ...await commandEnvironment(command), ...options.env },
+      env: { GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", ...environment, ...options.env },
       input: options.input,
       onOutput: options.progress
         ? (stream, text) =>
             context.emit("output", { root: cwd(), stream, text })
         : undefined,
-    });
+    }));
     const isMissingOutput = options.requireOutput && !result.stdout.trim();
     if (!allowedCodes.includes(result.code) || isMissingOutput)
       throw new GitCommandError(
@@ -99,20 +102,19 @@ export function createCommands(
     return result.stdout;
   };
 
-  let cachedRoot: { cwd: string; path: Promise<string> } | undefined;
   const probeRoot = () => {
-    const folder = cwd();
+    const request = requestFolder.getStore()!;
     const path = exec(["git", "rev-parse", "--show-toplevel"], [0], { env: { LC_ALL: "C" } })
       .then((output) => normalize(output.replace(/\r?\n$/, "")))
       .catch((error) => {
-        if (cachedRoot?.path === path) cachedRoot = undefined;
+        if (request.root === path) request.root = undefined;
         throw error;
       });
-    cachedRoot = { cwd: folder, path };
+    request.root = path;
     return path;
   };
 
-  const root = () => cachedRoot && cachedRoot.cwd === cwd() ? cachedRoot.path : probeRoot();
+  const root = () => requestFolder.getStore()?.root ?? probeRoot();
 
   const git = async (
     args: string[],
@@ -134,6 +136,7 @@ export function createCommands(
 
   return {
     cwd,
+    overview,
     runInFolder: <T>(folder: string, work: () => T) =>
       requestFolder.run({ folder, access: context.githubAccess?.(folder) }, work),
     exec,

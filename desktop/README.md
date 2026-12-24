@@ -37,6 +37,22 @@ Each Git panel request uses the folder override, the project's current space, th
 - HTTPS uses a credential helper scoped to github.com. SSH keys, other hosts and credentials embedded in remote URLs remain under the system's configuration.
 - The local sessions option applies Git authorship and the HTTPS helper to newly started local agent processes and interactive terminals. Restart existing sessions to adopt changes. A separate opt-in exposes the selected account’s `GH_TOKEN` to those processes and their children, including shell commands and tools they launch. Only enable this for trusted projects. Without it, direct `gh` commands in those sessions use their existing authentication. Isolated executors manage their own authentication. Processes can still use the machine's existing credentials. Space preferences do not provide a security sandbox.
 
+## Optional desktop opening count
+
+The first ready window offers **Count once**. Clicking sends an empty HTTPS POST to the [opening counter](analytics/worker.ts). Closing or ignoring the notice sends nothing. The host offers it once per launch across all windows. It saves no choice, identifier, timestamp or retry queue and removes the old analytics consent preference. The local Dashboard operates independently.
+
+The [D1 table](analytics/schema.sql) holds one UTC date and a count of accepted openings per day. Multiple launches can contribute to the same total. The endpoint is public, so the totals are estimates and cannot measure distinct installations. Cloudflare receives network metadata. The Worker uses the connection address for rate limiting only, does not write it to D1 and does not forward requests to Google. Worker observability is disabled in [the configuration](analytics/wrangler.jsonc).
+
+The default endpoint is `https://codebun-desktop-analytics.brunomenesessousa-5d8.workers.dev/open`. Set `CODEBUN_ANALYTICS_URL` to another HTTPS endpoint or `off` to disable the prompt. Set the environment variable when running `bun run desktop:build` or `bun run desktop`. The bundled desktop uses the selection made at build time.
+
+Run these commands from `desktop/analytics` with the D1 database bound as `ANALYTICS`. To deploy your own counter, create the database with `bunx wrangler d1 create codebun-desktop-analytics` and set its database ID in the configuration before deployment.
+
+```sh
+bunx wrangler d1 execute codebun-desktop-analytics --remote --file schema.sql
+bunx wrangler deploy
+bunx wrangler d1 execute codebun-desktop-analytics --remote --command "SELECT day, openings FROM daily_openings ORDER BY day DESC LIMIT 30"
+```
+
 ## Running
 
 ```sh
@@ -160,13 +176,15 @@ welcome's connect step, the Agents view and the RTK extension ask with `pluginsR
 and only from then on does a session or language switch ask again. Adding a built-in agent takes a
 manifest, an adapter and an entry in `engines`. [ACP Registry agents](../docs/extending.md#agents-from-the-acp-registry) use the shared ACP adapter and join the connection list at runtime.
 
-**Agent updates.** The one thing asked without a screen: when the app opens, the host asks the npm
+**Agent updates.** Asked without a screen: when the app opens, the host asks the npm
 registry whether the connected agents' CLIs are behind (`availableUpdates` in
 `../src/adapters/updates/updates.ts`: Claude Code and Codex; Antigravity and Cursor have no way to be asked
 short of running their own `update`). What is behind shows as a chip at the right of the status bar
 (`Snapshot.updates`) and in one toast; choosing an agent there, or "Update agents" in the palette
 (every connected agent, the only way for Antigravity and Cursor), runs the official updater
-(`agentUpdate`), refused while that agent is working. `CODEBUN_NO_UPDATE=1` turns all of it off, and
+(`agentUpdate`), refused while that agent is working. The same check refreshes the connected agents'
+model lists and, once a day, the [public model data](../docs/model-profiles.md#public-data)
+(`HostOptions.publicModels`). `CODEBUN_NO_UPDATE=1` turns all of it off, and
 tests never have it (`HostOptions.updates`). Beside the chip, the reload button loads the interface
 again (`reloadWindow`): the main process, its sessions and its terminals keep running; it is refused
 while a file has unsaved edits.

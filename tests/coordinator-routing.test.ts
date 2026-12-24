@@ -382,7 +382,7 @@ test("tier strong outside its default tasks without a reason falls back to defau
       verdict: "failure",
       reason: "replaced by a retry/escalation",
     });
-    expect(harness.store.verifiedTaskOutcomes().map((task) => task.id)).toContain(first.id);
+    expect(harness.store.settledDeliveries().map((task) => task.id)).not.toContain(first.id);
   } finally {
     await harness.cleanup();
   }

@@ -94,6 +94,7 @@ export interface GoalTurnsContext {
   runActorTurn: (actor: Actor, prompt: string) => Promise<TurnResult>;
   readonly changes: ChangeIntegration;
   requestedModel: () => string | undefined;
+  succeedingModel: () => string | undefined;
   open: (
     actor: Actor,
     mode: Mode,
@@ -152,7 +153,6 @@ export function updateGoalSteps(
 ): GoalState {
   const actor = requireGoalPrincipal(coordinator, actorId);
   const goal = requireActiveGoalMode(coordinator);
-  coordinator.turnHadSignal = true;
   coordinator.conversation.goal = setGoalSteps(goal, steps);
   return saveGoalUpdate(coordinator, actor);
 }

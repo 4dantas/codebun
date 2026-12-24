@@ -124,3 +124,19 @@ fn explicit_zero_counts_as_a_reported_cost() {
     snapshot.metrics.usage[0].cost_usd = None;
     assert!(!build_dashboard(&snapshot, &[]).usage.has_cost);
 }
+
+#[test]
+fn performance_can_fill_the_dashboard_without_model_usage() {
+    let snapshot: DashboardData = serde_json::from_value(serde_json::json!({
+        "metrics": {
+            "performance": {"gitShared": 5, "gitCommands": 9, "gitP95Ms": 4.5, "memoryKills": 0},
+            "previousPerformance": {"gitCommands": 14}
+        }
+    })).unwrap();
+    assert!(!build_dashboard(&snapshot, &[]).is_empty);
+    let current = snapshot.metrics.performance.unwrap();
+    assert_eq!(current.git_p95_ms, Some(4.5));
+    assert_eq!(current.memory_kills, Some(0));
+    assert_eq!(current.peak_bytes, None);
+    assert_eq!(snapshot.metrics.previous_performance.unwrap().git_commands, 14);
+}

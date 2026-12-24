@@ -17,6 +17,19 @@ if (process.argv[2] === "auth" && process.argv[3] === "status") {
 const send = (message: unknown) => process.stdout.write(JSON.stringify(message) + "\n");
 let pending: string | undefined;
 let questionHook: string | undefined;
+let hasReadGoal = false;
+
+function bridgeResponse(request: Record<string, unknown>) {
+  if (request.subtype === "mcp_status")
+    return { mcpServers: [{ name: "codebun", status: "connected" }] };
+  if (request.subtype !== "mcp_call") return {};
+  if (request.tool !== "mcp__codebun__get_goal" || request.check_permissions !== true ||
+      request.result_not_for_model !== true) throw new Error("Unexpected bridge probe");
+  const isError = !hasReadGoal;
+  hasReadGoal = true;
+  return { isError, content: [{ type: "text", text: isError ? "Disconnected" : "null" }] };
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   if (message.type === "control_request") {
@@ -33,12 +46,13 @@ for await (const line of createInterface({ input: process.stdin })) {
             ? {
                 commands: [],
                 agents: [],
+                capabilities: ["mcp_call_check_permissions_v1", "mcp_call_result_not_for_model_v1"],
                 models: [{ value: "fixture", displayName: "Fixture" }],
                 account: {},
                 output_style: "default",
                 available_output_styles: [],
               }
-            : {},
+            : bridgeResponse(message.request),
       },
     });
     if (subtype === "interrupt") {

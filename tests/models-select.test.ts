@@ -405,7 +405,7 @@ test("the route reports the chosen profile tier and omits it without a profile",
   );
 });
 
-test("learning uses verified posterior rates only as a tier tiebreaker", () => {
+test("learning prefers the model whose deliveries are accepted more, once there is enough evidence", () => {
   const cheaper = candidate("codex");
   const better = candidate("claude");
   cheaper.models[0]!.profile!.facts.price = { input: 1, output: 2 };
@@ -426,7 +426,7 @@ test("learning uses verified posterior rates only as a tier tiebreaker", () => {
 
   const learned = selectRoute({ ...request, learning: "on" }, choices)!;
   expect(learned.engine).toBe("claude");
-  expect(learned.reason).toContain("learned 70% of 8");
+  expect(learned.reason).toContain("accepted 70% of 8");
   expect(selectRoute({ ...request, learning: "shadow" }, choices)).toEqual({
     ...baseline,
     shadow: {
@@ -444,18 +444,113 @@ test("learning uses verified posterior rates only as a tier tiebreaker", () => {
     for (const learning of ["on", "shadow"] as const) {
       expect(
         selectRoute({ ...request, learning, stats: outcomes }, choices),
-      ).toEqual(baseline);
+      ).toMatchObject({ engine: baseline.engine, model: baseline.model });
     }
   }
   const favorsBaseline = { ...stats, [cheaperKey]: { success: 5, failure: 0 } };
   expect(
     selectRoute({ ...request, learning: "on", stats: favorsBaseline }, choices)
       ?.reason,
-  ).toContain("learned 86% of 5");
+  ).toContain("accepted 86% of 5");
   expect(
     selectRoute({ ...request, learning: "shadow", stats: favorsBaseline }, choices),
   ).toEqual(baseline);
 
   better.models[0]!.profile!.tier = "fast";
-  expect(selectRoute({ ...request, learning: "on" }, choices)).toEqual(baseline);
+  expect(selectRoute({ ...request, learning: "on" }, choices)).toMatchObject({
+    engine: baseline.engine,
+    tier: baseline.tier,
+  });
+});
+
+function pricedStats(accepted: number, rejected: number, costPerAttempt: number) {
+  const priced = accepted + rejected;
+  return { success: accepted, failure: rejected, costUsd: costPerAttempt * priced, priced };
+}
+
+test("learning crosses to a stronger tier only when each accepted delivery is worth it", () => {
+  const balanced = candidate("claude", "alpha-6-model");
+  const strong = candidate("codex", "beta-6-model", "strong");
+  const pick = (strongCost: number) =>
+    selectRoute(
+      {
+        task: "implement",
+        learning: "on",
+        stats: {
+          "claude:alpha-6-model": pricedStats(10, 10, 1),
+          "codex:beta-6-model": pricedStats(16, 4, strongCost),
+        },
+      },
+      [balanced, strong],
+    );
+  expect(pick(1.5)).toMatchObject({ engine: "codex", tier: "strong" });
+  expect(pick(1.5)?.reason).toContain("per accepted delivery");
+  expect(pick(6)).toMatchObject({ engine: "claude", tier: "balanced" });
+});
+
+test("a new version inherits part of the previous evidence and gives way when it regresses", () => {
+  const versions = realCandidate("claude", ["claude-sonnet-5-5", "claude-sonnet-5-6"]);
+  const route = (stats: Record<string, { success: number; failure: number }>) =>
+    selectRoute({ task: "implement", learning: "on", stats }, [versions]);
+  const previous = { "claude:claude-sonnet-5-5": { success: 30, failure: 10 } };
+  expect(route(previous)).toMatchObject({ model: "claude-sonnet-5-6" });
+  expect(route(previous)?.reason).toContain("of 10");
+  expect(
+    route({ ...previous, "claude:claude-sonnet-5-6": { success: 3, failure: 12 } }),
+  ).toMatchObject({ model: "claude-sonnet-5-5" });
+  expect(
+    route({ ...previous, "claude:claude-sonnet-5-6": { success: 1, failure: 4 } }),
+  ).toMatchObject({ model: "claude-sonnet-5-6" });
+});
+
+test("the learned choice does not depend on candidate order nor drift past the tolerated loss", () => {
+  const stats = {
+    "codex:alpha-6-model": pricedStats(49, 49, 1),
+    "claude:beta-6-model": pricedStats(44, 54, 0.675),
+    "antigravity:gamma-6-model": pricedStats(39, 59, 0.488),
+  };
+  const first = candidate("codex", "alpha-6-model");
+  first.preferred = true;
+  const others = [
+    candidate("claude", "beta-6-model"),
+    candidate("antigravity", "gamma-6-model"),
+  ];
+  for (const choices of [others, [...others].reverse()])
+    expect(
+      selectRoute({ task: "implement", learning: "on", stats }, [first, ...choices]),
+    ).toMatchObject({ model: "beta-6-model" });
+});
+
+test("a regression returns to the version it was measured against, at the exact limit, and observe mode reports it", () => {
+  const versions = realCandidate("claude", [
+    "claude-sonnet-5-4",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
+  ]);
+  const stats = {
+    "claude:claude-sonnet-5-4": { success: 13, failure: 5 },
+    "claude:claude-sonnet-5-6": { success: 9, failure: 9 },
+  };
+  const request = { task: "implement", stats } as const;
+  expect(selectRoute({ ...request, learning: "on" }, [versions])?.model).toBe(
+    "claude-sonnet-5-4",
+  );
+  expect(selectRoute({ ...request, learning: "shadow" }, [versions])).toMatchObject({
+    model: "claude-sonnet-5-6",
+    shadow: { model: "claude-sonnet-5-4" },
+  });
+});
+
+test("a regression counts every variant of the version, in any catalogue order", () => {
+  const ids = ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-sonnet-5-6-20261201"];
+  const stats = {
+    "claude:claude-sonnet-5-5": { success: 12, failure: 0 },
+    "claude:claude-sonnet-5-6": { success: 1, failure: 11 },
+  };
+  for (const catalogue of [ids, [...ids].reverse()])
+    expect(
+      selectRoute({ task: "implement", learning: "on", stats }, [
+        realCandidate("claude", catalogue),
+      ])?.model,
+    ).toBe("claude-sonnet-5-5");
 });

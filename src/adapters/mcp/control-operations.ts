@@ -1,3 +1,4 @@
+import { runProjectOperation } from "./project-panel";
 import { acknowledgeTaskReport, getReportPage, reportPreview } from "../../application/task-reports";
 import { parseBrowserAction } from "./live-browser";
 import { isAbsolute, resolve } from "node:path";
@@ -341,6 +342,11 @@ export async function runControlOperation(
       return drawOnWhiteboard(core, params.request);
     case "get_diagnostics":
       return readDiagnostics(core, actorId, params.paths);
+    case "list_project_commands":
+    case "run_project_command":
+    case "list_project_containers":
+    case "start_project_container":
+      return runProjectOperation(core, actorId, method, params);
     case "get_editor_state":
       return readEditorState(core);
     case "list_skills":

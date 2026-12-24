@@ -1,11 +1,12 @@
+import { inspectAcpModels } from "../engines/acp-inspection";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { accountDirectory, accountEnvironment } from "../engines/account-environment";
-import { isAccountEngine, providerEngine, isBuiltinEngine, type BuiltinEngineId, type EngineId } from "../../domain/types";
+import { isAccountEngine, isNativeAcpEngine, providerEngine, isBuiltinEngine, isRegistryEngine, type BuiltinEngineId, type EngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { agentManifests, agentManifest, resolveEngineHome } from "../engines/manifest";
+import { agentManifests, agentManifest, nativeAcpArguments, resolveEngineHome } from "../engines/manifest";
 
 export interface NativeLoginCommand {
   command: string;
@@ -146,6 +147,8 @@ const authStatusParsers: Record<BuiltinEngineId, AuthStatusParser | null> = {
   },
   antigravity: null,
   opencode: null,
+  "acp:qwen-code": null,
+  "acp:kimi-code": null,
 };
 
 export interface PrintedAuthStatus {
@@ -176,6 +179,7 @@ export async function nativeAuthStatus(
   const statusArgs = agentManifest(engine).statusArgs;
   const provider = providerEngine(engine);
   const parser = isBuiltinEngine(provider) ? authStatusParsers[provider] : null;
+  if (isRegistryEngine(provider)) return { auth: t("acp.registryAuth", { name: agentManifest(provider).name }) };
   if (provider === "opencode") return { auth: t("auth.official", { name: "opencode" }) };
   if (!statusArgs || !parser) return { auth: t("auth.agyVerified") };
   if (isAccountEngine(engine) && !existsSync(accountDirectory(engine)))
@@ -246,7 +250,12 @@ export async function runNativeLogin(
             command: loginHint(engine),
           }),
     );
-  if (!options.execute) {
+  if (isNativeAcpEngine(engine)) {
+    const runner = command.args[0] === "-y" ? command.args.slice(0, 2) : [];
+    const args = [...runner, ...nativeAcpArguments[engine]];
+    const models = await inspectAcpModels(command.command, args).catch(() => undefined);
+    if (!models?.length) throw new Error(t("auth.unconfirmed", { command: loginHint(engine) }));
+  } else if (!options.execute) {
     const status = await nativeAuthStatus(engine, command.command);
     if (status.authenticated === false)
       throw new Error(t("auth.unconfirmed", { command: loginHint(engine) }));

@@ -105,28 +105,17 @@ function answerQuestionHook(askQuestion: AskClaudeQuestion): HookCallback {
 function mcpServerConfigs(
   options: SessionOptions,
 ): NonNullable<Options["mcpServers"]> {
-  return {
-    ...Object.fromEntries(
-      Object.entries(options.mcp || {}).map(([name, server]) => [
-        name,
-        server.type === "stdio"
-          ? {
-              type: "stdio" as const,
-              command: server.command!,
-              args: server.args,
-              env: server.env,
-            }
-          : {
-              type: "http" as const,
-              url: server.url!,
-              headers: server.headers,
-            },
-      ]),
-    ),
-    ...(options.bridge
-      ? { codebun: { type: "stdio" as const, ...options.bridge } }
-      : {}),
-  };
+  const servers = Object.fromEntries(
+    Object.entries(options.mcp || {}).map(([name, server]) => [
+      name,
+      server.type === "stdio"
+        ? { type: "stdio" as const, command: server.command!, args: server.args, env: server.env }
+        : { type: "http" as const, url: server.url!, headers: server.headers },
+    ]),
+  );
+  if (!options.bridge) return servers;
+  delete servers[CODEBUN_SERVER];
+  return { [CODEBUN_SERVER]: { type: "stdio", ...options.bridge }, ...servers };
 }
 
 export function claudeQueryOptions(

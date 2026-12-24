@@ -1714,3 +1714,33 @@ test("concurrent PR requests retain the account captured when the request starte
   expect((await personal)[0]?.title).toBe("personal");
   expect((await work)[0]?.title).toBe("work");
 });
+
+test("overview shares reads only across simultaneous summary and status for one worktree", async () => {
+  const repository = await fixture();
+  const samples: { commands: number; shared: number }[] = [];
+  repository.context.recordGitRefresh = (sample) => samples.push(sample);
+  const [summary, status] = await Promise.all([
+    repository.handlers.repositories(undefined),
+    repository.handlers.status(undefined),
+  ]);
+  expect(summary[0]?.changes).toBe(status?.changes.length);
+  expect(repository.commands.filter((command) => command.includes("status"))).toHaveLength(1);
+  expect(repository.commands.filter((command) => command.includes("symbolic-ref"))).toHaveLength(1);
+  expect(samples).toMatchObject([{ commands: 6, shared: 4 }]);
+  await writeFile(join(repository.repo, "later.txt"), "external change");
+  const latest = await repository.handlers.status(undefined);
+  expect(latest?.changes.map((change) => change.path)).toEqual(["later.txt"]);
+  expect(repository.commands.filter((command) => command.includes("status"))).toHaveLength(2);
+  expect(samples).toHaveLength(2);
+});
+
+test("simultaneous Git overview reads stay separate when the account changes", async () => {
+  const repository = await fixture();
+  let account = "personal";
+  repository.context.githubAccess = () => ({ isDisabled: false, gitEnvironment: { GIT_AUTHOR_NAME: account } });
+  const summary = repository.handlers.repositories(undefined);
+  account = "work";
+  const status = repository.handlers.status(undefined);
+  await Promise.all([summary, status]);
+  expect(repository.commands.filter((command) => command.includes("status"))).toHaveLength(2);
+});

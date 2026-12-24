@@ -207,7 +207,7 @@ export function workspaceCommands<Session extends DesktopSession>(
 }
 
 export function projectCommandHandlers<Session extends DesktopSession>(
-  context: HostCommandsContext<Session>,
+  context: Pick<HostCommandsContext<Session>, "core" | "locale" | "terminals" | "containers">,
 ) {
   return {
     projectCommands: async () => {
@@ -236,9 +236,10 @@ export function projectCommandHandlers<Session extends DesktopSession>(
     },
     projectCommandRun: async ({ rootId, id }) => {
       const core = context.core;
-      const root = context.project(rootId);
+      const root = core.conversation.workspace.folders.find((folder) => folder.id === rootId);
+      if (!root?.available) throw new Error(t("workspace.activeUnavailable"));
       const project = await discoverCommands(root, context.locale);
-      if (core !== context.core)
+      if (core !== context.core || core.closing || !core.conversation.workspace.folders.includes(root))
         throw new Error(t("workspace.activeUnavailable"));
       const command = project.commands.find((candidate) => candidate.id === id);
       if (!command) throw new Error(t("project.commands.unavailable"));

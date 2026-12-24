@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 mod layout;
+mod opening;
 mod shortcuts;
 
 use self::shortcuts::{Shortcut, ShortcutContext, shortcut};
@@ -33,6 +34,8 @@ use self::layout::{FittedHorizontalResize, PanelResize, PanelSizes, ResizablePan
 
 const MIN_CONVERSATION_WIDTH: Pixels = px(480.);
 const MIN_CONVERSATION_HEIGHT: Pixels = px(350.);
+const MIN_STACKED_CHAT_ROWS: f32 = 6.;
+const MAX_ACTIVITY_HEIGHT_FRACTION: f32 = 0.5;
 const BASE_CONTROL_HEIGHT: Pixels = px(24.);
 const ZOOM_WIDTH_ALLOWANCE: f32 = 10.;
 const ZOOM_HEIGHT_ALLOWANCE: f32 = 4.;
@@ -260,6 +263,7 @@ impl Root {
             ModelEvent::Other(name, _) if name == "closeRequested" => close_dialog::request_close(window, cx),
             ModelEvent::Other(name, _) if name == "$ready" => {
                 window.remove_notification::<ReloadFailure>(cx);
+                self.offer_opening_count(window, cx);
                 if self.failure.is_none() && self.welcome.is_none() {
                     self.title_bar.update(cx, |bar, cx| bar.set_bare(false, cx));
                 }
@@ -487,7 +491,7 @@ impl Root {
         self.model.read(cx).ready && self.welcome.is_none() && self.failure.is_none()
     }
 
-    fn chat_column(&self, cx: &App) -> impl IntoElement + use<> {
+    fn chat_column(&self, has_stacked_preview: bool, cx: &App) -> impl IntoElement + use<> {
         let theme = Theme::global(cx);
         let cached_style = StyleRefinement::default;
         let (header, chat, bars, composer) =
@@ -496,35 +500,40 @@ impl Root {
         let background = self.chat.read(cx).background.clone();
         let minimum_reading_width = theme.read_width;
         let header_height = theme.control.lg;
-        container_query(move |bounds, window, _| {
+        let composer_view = self.composer.clone();
+        container_query(move |bounds, window, cx| {
+            Composer::fit_to_chat(&composer_view, bounds.height - header_height, cx);
             let read_width = Theme::read_width_for(minimum_reading_width, bounds.width);
+            let reading_column = || div()
+                .w(bounds.width.min(read_width))
+                .ml(crate::conversation::chat::reading_margin(bounds.width, read_width, window));
             div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .key_context("AgentColumn")
                 .child(header.cached(cached_style().w_full().h(header_height).flex_shrink_0()))
+                .child(reading_column().flex_shrink_0().child(call))
                 .child(
-                    div()
-                        .w(bounds.width.min(read_width))
-                        .ml(crate::conversation::chat::reading_margin(bounds.width, read_width, window))
-                        .flex_shrink_0()
-                        .child(call.clone()),
+                    div().flex_1().min_h_0().flex().flex_col()
+                        .child(div().w_full().flex_1().min_h_0().child(chat))
+                        .child(reading_column().id("conversation-activity")
+                            .max_h(relative(MAX_ACTIVITY_HEIGHT_FRACTION))
+                            .overflow_y_scroll().child(background).child(bars)),
                 )
-                .child(div().w_full().flex_1().min_h_0().child(chat))
-                .child(
-                    div()
-                        .w(bounds.width.min(read_width))
-                        .ml(crate::conversation::chat::reading_margin(bounds.width, read_width, window))
-                        .flex_shrink_0()
-                        .child(background.clone())
-                        .child(bars)
-                        .child(composer),
-                )
+                .child(reading_column().flex_shrink_0().child(composer))
         })
         .flex_1()
         .min_w_0()
         .min_h_0()
+        .when(has_stacked_preview, |column| {
+            column.flex_basis(MIN_CONVERSATION_HEIGHT).min_h(header_height * MIN_STACKED_CHAT_ROWS)
+        })
+    }
+
+    fn has_stacked_preview(&self, is_wide_layout: bool, cx: &App) -> bool {
+        self.ui.view == "agent" && self.side.is_none() && !is_wide_layout
+            && cx.try_global::<PreviewState>().is_some_and(|preview| preview.open && !preview.maximized)
     }
 
     fn main_column(&self, is_wide_layout: bool, panel_height: Pixels, preview_width: Pixels, cx: &mut Context<Self>) -> Div {
@@ -535,7 +544,7 @@ impl Root {
         let preview = cx.try_global::<PreviewState>().copied().unwrap_or_default();
         let is_preview_maximized = preview.open && preview.maximized;
         let preview_resizer = (is_agent_view && is_wide_layout && preview.open && !is_preview_maximized).then(|| self.resizer(ResizablePanel::Preview, preview_width, cx));
-        let chat_column = (!is_preview_maximized).then(|| self.chat_column(cx));
+        let chat_column = (!is_preview_maximized).then(|| self.chat_column(self.has_stacked_preview(is_wide_layout, cx), cx));
         let theme = Theme::global(cx);
         div()
             .flex_1()
@@ -611,7 +620,10 @@ impl Root {
     }
 
     fn fit_workbench(&self, window: &Window, cx: &App) -> WorkbenchSizes {
-        let (available, minimum) = self.workbench_space(window, cx);
+        let (available, mut minimum) = self.workbench_space(window, cx);
+        if self.has_stacked_preview(BtwPanel::wide(window, Theme::global(cx)), cx) {
+            minimum.height = layout::minimum_stacked_height(available.height, minimum.height);
+        }
         self.sizes.fit_workbench(available, minimum, &self.ui, self.horizontal_resize)
     }
 

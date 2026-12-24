@@ -75,8 +75,8 @@ impl Configuration {
                 pick(locale, "Aprender com resultados", "Learn from outcomes"),
                 pick(
                     locale,
-                    "Usa testes e reviews verificados para escolher modelos. Em 'Só observar', registra o que escolheria sem mudar nada.",
-                    "Uses verified tests and reviews to pick models. 'Observe only' records what it would pick without changing anything.",
+                    "Escolhe o modelo pelo que foi aplicado, pelos testes e pelo custo das entregas anteriores. Em 'Só observar', registra o que escolheria sem mudar nada.",
+                    "Picks the model by what was applied, the tests and the cost of past deliveries. 'Observe only' records what it would pick without changing anything.",
                 ),
                 learning.into_any_element(),
                 theme,

@@ -21,12 +21,12 @@ export function createOverviewHandlers({
     if (!folder.available)
       return { ...entry, error: guards.messages().folderUnavailable };
     try {
-      return await runInFolder(folder.path, async () => ({
+      return await runInFolder(folder.path, () => commands.overview.observe(folder.path, "summary", async () => ({
         ...entry,
         repository: await root(),
         branch: await branchName(),
         changes: (await changes()).length,
-      }));
+      })));
     } catch (error) {
       return {
         ...entry,
@@ -51,7 +51,7 @@ export function createOverviewHandlers({
     },
     repositories: () =>
       Promise.all(context.workspace().folders.map(describeRepository)),
-    status: async () => {
+    status: () => commands.overview.observe(cwd(), "status", async () => {
       const top = await commands.discoverRoot();
       if (!top) return null;
       const [branch, commit, files, hasGitHubCli, operation, tracking, symbolic] = await Promise.all([
@@ -75,7 +75,7 @@ export function createOverviewHandlers({
         hasGitHubCli,
         aiSession: readAiSession(context.preference(aiSessionKey(top)), top),
       };
-    },
+    }),
   } satisfies Partial<Handlers<Requests>>;
 }
 

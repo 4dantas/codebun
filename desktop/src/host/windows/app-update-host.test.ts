@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import type { AppUpdatePorts } from "../../../../src/adapters/updates/app-update";
 import type { RootFolder } from "../../../../src/domain/types";
+import type { AgentUpdate } from "../../../../src/domain/updates";
 import { t } from "../../../../src/i18n/core";
 import { engineCommands } from "../commands/host-agent-commands";
 import { Host } from "../host";
@@ -54,6 +55,79 @@ test("clears the app update when none is available", async () => {
   expect(state.appUpdate).toBeUndefined();
 });
 
+test("a slow update check cannot restore an already installed version", async () => {
+  const earlier = Promise.withResolvers<typeof UPDATE | undefined>();
+  const available = mock(async (): Promise<typeof UPDATE | undefined> => undefined);
+  available.mockImplementationOnce(() => earlier.promise);
+  const { context, state } = fakeWindowContext(available);
+  const pending = checkUpdates(context);
+  await checkUpdates(context);
+  earlier.resolve(UPDATE);
+  await pending;
+  expect(state.appUpdate).toBeUndefined();
+});
+
+test("ignores an older agent list arriving after another agent finished", async () => {
+  const earlier = Promise.withResolvers<AgentUpdate[]>();
+  const started = Promise.withResolvers<void>();
+  const available = mock(async (): Promise<AgentUpdate[]> => []);
+  available.mockImplementationOnce(() => {
+    started.resolve();
+    return earlier.promise;
+  });
+  const context = {
+    options: { updates: { available } },
+    agentUpdates: [],
+    schedule: () => {},
+    plugins: { ids: () => ["claude"], connected: () => true },
+  };
+  const pending = checkUpdates(context as never);
+  await started.promise;
+  await checkUpdates(context as never);
+  earlier.resolve([{ engine: "claude", current: "1.0.0", latest: "1.1.0" }]);
+  await pending;
+  expect(context.agentUpdates).toEqual([]);
+});
+
+test("the periodic check refreshes model lists and survives a public data failure", async () => {
+  const refreshed: string[] = [];
+  const folder = { ...PROJECT_FOLDER, available: true };
+  const publicModels = mock(async () => {
+    throw new Error("offline");
+  });
+  const offered = [{ id: "claude-opus-5-6", name: "Opus", efforts: [] }];
+  const core = {
+    store: { preference: () => undefined, setPreference: () => {} },
+    main: { engine: "codex" },
+    conversation: {
+      workspace: { folders: [folder], activeRootId: folder.id },
+    },
+    cachedModels: () => offered,
+  };
+  const context = {
+    options: { publicModels },
+    schedule: () => {},
+    core,
+    plugins: {
+      ids: () => ["claude", "codex"],
+      connected: (engine: string) => engine === "claude",
+      adapters: { claude: { listModels: async () => offered } },
+    },
+    catalogues: {
+      refresh: async (engine: string) => {
+        refreshed.push(engine);
+        return false;
+      },
+    },
+  };
+  await checkUpdates(context as never);
+  expect(publicModels).toHaveBeenCalledTimes(1);
+  expect(refreshed).toEqual(["claude"]);
+  folder.available = false;
+  await checkUpdates(context as never);
+  expect(refreshed).toEqual(["claude"]);
+});
+
 function fakeCommandContext({
   isWelcomeScreen = false,
   source,
@@ -98,22 +172,54 @@ test.each([
   },
 );
 
-test("app and agent updates refuse to run at the same time", async () => {
-  const appInstall = fakeCommandContext();
-  const agentRunning = engineCommands({
+function updateCommands(options: Partial<NativeWindowPorts>) {
+  const toast = mock<(kind: string, text: string) => void>();
+  const commands = engineCommands({
     appUpdate: UPDATE,
-    isUpdatingAgents: true,
-    options: { appUpdates: { install: appInstall.install } },
+    isWelcomeScreen: true,
+    connectedEngines: () => ["claude", "acp:kimi-code"],
+    engineBusy: () => false,
+    checkUpdates: async () => {},
+    toast,
+    options,
   } as never);
-  await expect(agentRunning.appUpdate({ version: UPDATE.latest })).rejects.toThrow(
-    t("updates.running"),
-  );
-  expect(appInstall.install).not.toHaveBeenCalled();
-  const appInstalling = engineCommands({
-    isUpdatingAgents: false,
-    options: { updates: {}, appUpdates: { isInstalling: () => true } },
-  } as never);
-  await expect(appInstalling.agentUpdate()).rejects.toThrow(t("updates.running"));
+  return { ...commands, toast };
+}
+
+type AgentInstaller = NonNullable<HostOptions["updates"]>["install"];
+
+test.each(["single", "all"])("a second %s request starts other agents and skips duplicates", async (selection) => {
+  const first = Promise.withResolvers<void>();
+  const install = mock<AgentInstaller>(async () => {});
+  install.mockImplementationOnce(() => first.promise);
+  const commands = updateCommands({ updates: { available: async () => [], install } });
+  const updating = commands.agentUpdate({ engine: "claude" });
+  try {
+    await commands.agentUpdate(selection === "all" ? undefined : { engine: "acp:kimi-code" });
+    await expect(commands.agentUpdate({ engine: "claude" })).rejects.toThrow(t("updates.running"));
+    expect(install.mock.calls.map(([engines]) => engines)).toEqual([["claude"], ["acp:kimi-code"]]);
+  } finally {
+    first.resolve();
+    await updating;
+  }
+});
+
+test("a failed update releases only its own agent for retry", async () => {
+  const first = Promise.withResolvers<void>();
+  const install = mock<AgentInstaller>(async () => {});
+  install.mockImplementationOnce(() => first.promise);
+  install.mockRejectedValueOnce(new Error("installer failed"));
+  const commands = updateCommands({ updates: { available: async () => [], install } });
+  const updating = commands.agentUpdate({ engine: "claude" });
+  try {
+    await expect(commands.agentUpdate({ engine: "acp:kimi-code" })).rejects.toThrow("installer failed");
+    await commands.agentUpdate({ engine: "acp:kimi-code" });
+    await expect(commands.agentUpdate({ engine: "claude" })).rejects.toThrow(t("updates.running"));
+    expect(install).toHaveBeenCalledTimes(3);
+  } finally {
+    first.resolve();
+    await updating;
+  }
 });
 
 test("refuses a selection that differs from the advertised version", async () => {
@@ -145,9 +251,10 @@ function createHost(ports: NativeWindowPorts, emit: HostOptions["emit"]) {
   return host;
 }
 
-async function openUpdateWindows() {
+async function openUpdateWindows(install?: AgentInstaller) {
   const windows: Array<{
     host: Host;
+    commands: ReturnType<typeof updateCommands>;
     appUpdates: NonNullable<NativeWindowPorts["appUpdates"]>;
     emit: ReturnType<typeof mock<HostOptions["emit"]>>;
   }> = [];
@@ -165,6 +272,7 @@ async function openUpdateWindows() {
   const spawnDetached = mock<AppUpdatePorts["spawnDetached"]>();
   const app = startNative({
     exit,
+    ports: install ? { updates: { available: async () => [], install } } : undefined,
     createAppUpdatePorts: (requestQuit, workspace) => ({
       platform: "linux",
       fileExists: () => true,
@@ -185,7 +293,7 @@ async function openUpdateWindows() {
       const windowId = windows.length + 1;
       const emit = mock<HostOptions["emit"]>();
       const host = createHost(ports, emit);
-      windows.push({ host, appUpdates: ports.appUpdates!, emit });
+      windows.push({ host, commands: updateCommands(ports), appUpdates: ports.appUpdates!, emit });
       return {
         id: windowId,
         blocksAppUpdate: () => host.blocksAppUpdate(),
@@ -212,6 +320,45 @@ async function openUpdateWindows() {
     app,
   };
 }
+
+test.each(["app", "agent"])("starting the %s first lets both windows update before restarting", async (firstClick) => {
+  const claude = Promise.withResolvers<void>();
+  const kimi = Promise.withResolvers<void>();
+  const install = mock<AgentInstaller>(([engine]) => engine === "claude" ? claude.promise : kimi.promise);
+  const { first, second, app, runInstallCommand, closeRequests, exited } = await openUpdateWindows(install);
+  const installer = Promise.withResolvers<{ code: number; stderr: string }>();
+  runInstallCommand.mockImplementationOnce(() => installer.promise);
+  const updateApp = () => first.commands.appUpdate({ version: UPDATE.latest });
+  const updateAgent = () => second.commands.agentUpdate({ engine: "claude" });
+  const appFirst = firstClick === "app" ? updateApp() : undefined;
+  const updatingClaude = updateAgent();
+  const updatingApp = appFirst ?? updateApp();
+  const updatingKimi = first.commands.agentUpdate({ engine: "acp:kimi-code" });
+  try {
+    expect(install).toHaveBeenCalledTimes(2);
+    await expect(first.commands.agentUpdate({ engine: "claude" })).rejects.toThrow(t("updates.running"));
+    installer.resolve({ code: 0, stderr: "" });
+    await updatingApp;
+    expect(runInstallCommand).toHaveBeenCalledTimes(1);
+    const ready = t("appUpdate.readyToRestart", { version: UPDATE.latest });
+    expect(first.commands.toast).not.toHaveBeenCalledWith("info", ready);
+    await expect(second.appUpdates.install(UPDATE.latest, () => {})).rejects.toThrow(t("updates.running"));
+    expect(closeRequests).toEqual([]);
+    kimi.resolve();
+    await updatingKimi;
+    expect(closeRequests).toEqual([]);
+    claude.resolve();
+    await updatingClaude;
+    expect(first.commands.toast).toHaveBeenCalledWith("info", ready);
+    expect(closeRequests).toEqual([1, 2]);
+    expect(await exited).toBe(0);
+  } finally {
+    installer.resolve({ code: 0, stderr: "" });
+    kimi.resolve();
+    claude.resolve();
+    app.forceQuit();
+  }
+});
 
 test.each(["unsaved files", "a busy session"] as const)(
   "refuses the update when another window has %s",

@@ -33,6 +33,16 @@ function compareVersionParts(leftVersion: number[], rightVersion: number[]) {
   return 0;
 }
 
+export function isNewerModel(modelId: string, previousId: string): boolean {
+  const model = splitModelVersion(modelId);
+  const previous = splitModelVersion(previousId);
+  return (
+    model.family === previous.family &&
+    previous.parts.length > 0 &&
+    compareVersionParts(model.parts, previous.parts) > 0
+  );
+}
+
 export function newestModelIds(models: readonly ModelOption[]): Set<string> {
   const versions = models.map(model => splitModelVersion(model.id));
   const newestByFamily = new Map<string, number[]>();

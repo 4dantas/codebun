@@ -16,6 +16,21 @@ Use public benchmarks to compare families.
 | Artificial Analysis Intelligence Index | An independent aggregate score to break tier ties |
 | Aider polyglot | Coding performance, only when the vendor publishes the score |
 
+## Public data
+
+[models.dev](https://models.dev) (MIT) supplies prices, context size, image input and Terminal-Bench scores. The [desktop host](../desktop/src/host/windows/host-window.ts) refreshes [these facts](../src/application/public-models.ts) at most once a day, keeps the last good copy for offline use and sends nothing but the download request. `CODEBUN_NO_UPDATE=1` turns the download off. Only entries listed by the vendor itself count, and a price from this source replaces the catalog's for that exact version. When sizes of the same version have different prices, the price is left out.
+
+An offered model without a profile but with a score on the latest widely reported Terminal-Bench version becomes a `proposed` profile. Its tier comes from its share of the top score: 90% or more is strong, 75% or more is balanced and the rest is fast. It takes part in profile routing only after the user approves it. Models listed as `provider/model`, as in OpenCode, are not proposed because they can bill by API. A rejected family is not proposed again.
+
+## New versions
+
+When an engine starts offering a newer version of a family, [succession](../src/application/model-succession.ts) applies everywhere a model is chosen:
+
+- Delegated tasks use the newest version. With learning on, the router returns to the previous version if both have at least ten deliveries and the new one's acceptance rate is at least 20 percentage points lower.
+- A conversation moves to the new version on its next turn and the chat records the change. If the new version cannot be opened, the conversation stays on the current one until the session is opened again.
+- Allowed model lists accept the new version of a listed model, unless that version was already offered and left out when the list was saved.
+- A conversation or list does not move to a version that is known to cost more. A user who picks an older version while the newer one is offered keeps it.
+
 ## Profile fields
 
 - **`tier`** expresses relative capability. `strong` covers frontier models, `balanced` trades some capability for cost or speed, and `fast` favors low cost or latency. Reassess older families as the frontier moves.
@@ -33,11 +48,22 @@ For a subscription, the router uses API prices as a rough proxy for relative quo
 [Selection](../src/domain/models/select.ts) and [outcomes](../src/domain/models/outcomes.ts) refine the profile's starting point. [ACP Registry agents](extending.md#agents-from-the-acp-registry) have no routing profiles. To delegate to one, supply `engine: "acp:<id>"` to `spawn_agent`.
 
 1. **Choose a tier.** By default, `quick` uses fast, `debug`, `architecture` and `image` use strong, and the rest use balanced. For `quick` and `docs`, the router caps a higher request at balanced when any eligible model at or below that tier exists. The route records `capped`. Requesting strong above a task's default requires `reason` or `retry_of`. Without either, the router uses the task default. Explicit model selection and automatic escalation are independent of this rule.
-2. **Rank candidates.** Prefer the nearest tier, then the higher tier at equal distance. Within a tier, compare price, remaining quota and preferred engine in that order, subject to the learning rule below. Effort follows the selected model's tier.
+2. **Rank candidates.** Prefer the nearest tier, then the higher tier at equal distance. Within a tier, compare price, remaining quota and preferred engine in that order. The learning rule below can then replace the first choice. Effort follows the selected model's tier.
 3. **Separate review from authorship.** A `review` task puts the author's engine in `avoid` and model family in `avoidFamilies`, so a different engine cannot silently supply the same family. The router still compares tier and price. It can fall back to the author's engine when no other eligible reviewer has quota.
-4. **Classify the result.** Every terminal task gets an `outcome`, including tasks cancelled in the queue. Only successes and failures count toward routing. The latest completed review takes precedence. The recorded verification survives the 30-day expiry of tool events. The latest result for each distinct command after the last edit is kept with the delivery revision. Remote recipe checks and project finish actions also contribute to the verdict. An unrelated passing command cannot mask a failure. Completing a review or deciding a finding triggers recalculation.
+4. **Classify the result.** Every terminal task gets an `outcome`, including tasks cancelled in the queue. The latest completed review takes precedence. The recorded verification survives the 30-day expiry of tool events. The latest result for each distinct command after the last edit is kept with the delivery revision. Remote recipe checks and project finish actions also contribute to the verdict. An unrelated passing command cannot mask a failure. Completing a review or deciding a finding triggers recalculation.
 5. **Escalate on failure.** When enabled in the Orchestrator, a routed task that fails a session, response or verification check can retry once on the next tier, up to strong and at most two escalations in a chain. Review findings go to the author. `wait_agent` follows the replacement. Direct SSH work, infrastructure failures and unknown outcomes skip model escalation.
-6. **Learn from results.** The Orchestrator offers off, observe only (default) and on. Each task type, engine and model combination has a smoothed success rate of `(successes + 1) / (successes + failures + 2)`. With at least five outcomes on both sides and a gap of at least ten percentage points, the rate breaks same-tier ties before price. Observe mode records the alternative in `shadowRoute` without changing the selection. Compare that field with stored outcomes before enabling learning. The principal also sees verified rates in the orchestration prompt.
+6. **Learn from results.** The Orchestrator offers off, observe only (default) and on. [Evidence](../src/domain/models/evidence.ts) combines the acceptance rate, `(accepted + 1) / (attempts + 2)`, with the list-price cost of each accepted delivery, for each task type, engine and model. It needs five deliveries, at least three of them with a known cost to compare costs. A new version starts with half of the previous version's evidence, up to ten deliveries. Among the alternatives at the same tier or above, the one with the lowest cost per accepted delivery replaces the default when an accepted delivery costs at least 15% less without losing more than five percentage points of acceptance, or when acceptance is at least ten points higher and costs at most 25% more. Without cost data only the same tier competes. A default without enough deliveries is kept, so new models get tried. Observe mode records the alternative in `shadowRoute` without changing the selection. The principal also sees accepted deliveries and average cost in the orchestration prompt.
+
+What happened to the change decides whether a delivery counts as accepted:
+
+| Delivery | Accepted share |
+| --- | --- |
+| Applied | 1 |
+| Applied with a `failure` outcome, such as open review findings | 0.5 |
+| Discarded, or replaced via `retry_of` or escalation | 0 |
+| Not applied yet | 1 for `success`, 0 for `failure`, otherwise not counted |
+| Applied after weakening its own checks, other than editing existing tests | Not counted, or 0.5 with a `failure` outcome |
+| Read-only task | Counts only when its review findings were accepted or invalidated |
 
 | Outcome | Evidence |
 | --- | --- |

@@ -24,6 +24,7 @@ test.each([
   ["gemini-3.1-pro", "gemini-pro", "3.1"],
   ["claude-4.6-sonnet-medium-thinking", "claude-sonnet", "4.6"],
   ["gpt-reserve", "gpt-reserve", ""],
+  ["glm-5p3", "glm", "5.3"],
   ["auto", "auto", ""],
   ["codex-auto-review", "codex-auto-review", ""],
   ["CLAUDE-3-7-SONNET-20250219-thinking", "claude-sonnet", "3.7"],

@@ -182,7 +182,7 @@ test("the coordinator and its commands answer in the active locale", async () =>
     );
     const english = await openHelpMenu();
     expect(english.title).toBe("CodeBun commands");
-    expect(english.text).toContain("/login codex|claude|antigravity|cursor|opencode  Open");
+    expect(english.text).toContain("/login codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code  Open");
     expect(english.text!.split("\n")).toHaveLength(
       portuguese.text!.split("\n").length,
     );

@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { t } from "../../../i18n/core";
 import type { InstalledRegistryAgent } from "../../../domain/agent-registry";
 import type {
@@ -20,11 +19,7 @@ export class RegistryAgentAdapter implements EngineAdapter {
 
   private executable() {
     const { command } = this.installed;
-    return this.installed.distribution === "binary"
-      ? existsSync(command)
-        ? command
-        : undefined
-      : (Bun.which(command) ?? undefined);
+    return Bun.which(command) ?? undefined;
   }
 
   async probe(): Promise<Probe> {

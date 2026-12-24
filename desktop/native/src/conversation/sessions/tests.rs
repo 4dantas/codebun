@@ -132,6 +132,33 @@ fn independent_sessions_stay_out_of_the_project_folders() {
 }
 
 #[test]
+fn a_dragged_session_lands_on_the_project_of_the_row_under_the_pointer() {
+    use super::{SessionHome, VirtualRow, session_drag::drop_destination};
+    let mut missing = project("missing", false);
+    missing.missing = true;
+    let snapshot = |workspace_id: &str| SidebarSnapshot {
+        workspace_id: workspace_id.to_owned(),
+        projects: vec![project("web", false), project("api", false), project("old", true), missing.clone()],
+        ..SidebarSnapshot::default()
+    };
+    let destination = |row: &VirtualRow, workspace_id: &str| {
+        drop_destination(row, &snapshot(workspace_id)).map(|project| project.name.clone())
+    };
+    let header = |project| VirtualRow::ProjectFolder { project, summary: Default::default() };
+    let listed = |home| VirtualRow::ListedSession { session: summary("listed"), home };
+    let current = super::session_row(super::resolve_session(&summary("open"), false, None, None));
+
+    assert_eq!(destination(&header(project("web", false)), "machine").as_deref(), Some("web"));
+    assert_eq!(destination(&listed(SessionHome::of_project(&project("web", false))), "machine").as_deref(), Some("web"));
+    assert_eq!(destination(&VirtualRow::ElsewhereSession(behind("live", false)), "machine").as_deref(), Some("api"));
+    assert_eq!(destination(&current, "id-web").as_deref(), Some("web"));
+    assert_eq!(destination(&current, "machine"), None);
+    assert_eq!(destination(&listed(SessionHome::independent()), "id-web"), None);
+    assert_eq!(destination(&header(project("old", true)), "machine"), None);
+    assert_eq!(destination(&header(missing.clone()), "machine"), None);
+}
+
+#[test]
 fn collapsed_folder_summarizes_hidden_sessions_without_counting_live_copies_twice() {
     let waiting = behind("review", true);
     let working = behind("build", false);

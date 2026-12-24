@@ -10,10 +10,13 @@ How the agents, chat commands, modes, delegation and state behave. Installation 
 | Claude Code | Official Agent SDK, using the installed `claude`     | Native Claude subscription login or configured API |
 | Antigravity | Installed `agy acp`                                  | Native `agy` login                                 |
 | Cursor      | Installed `cursor-agent acp`                         | Native `cursor-agent` login                        |
+| OpenCode    | Installed `opencode acp`                              | Native `opencode auth login` or configured provider |
+| Qwen Code   | `acp:qwen-code` via `qwen --acp`                     | Open `qwen` and use `/auth`                         |
+| Kimi Code   | `acp:kimi-code` via `kimi acp`                        | Native `kimi login` or configured provider          |
 
-Existing vendor tools must be installed separately. CodeBun runs their unchanged installed executables and reuses the account already signed in there. Claude Code can use your own existing Claude subscription; an API key remains an optional native configuration. CodeBun does not change the configured billing method. The one credential it reads is Cursor's access token, used only to query Cursor's account usage. See [Claude Code authentication conditions](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) for the distinction between signing in to the native binary and offering a separate credential service.
+Follow the [installation instructions](reference.md#native-agents) for each CLI, then choose **Connect** in **Extensions → Agents**. CodeBun runs their unchanged installed executables and reuses the account already signed in there. Claude Code can use your own existing Claude subscription; an API key remains an optional native configuration. CodeBun does not change the configured billing method. The one credential it reads is Cursor's access token, used only to query Cursor's account usage. See [Claude Code authentication conditions](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) for the distinction between signing in to the native binary and offering a separate credential service.
 
-If a native session requires login, CodeBun offers **Sign in** or **Not now**. Signing in opens a terminal in the app with the official login command; the conversation and its draft stay as they were. You can also use `/login [agent]` in the chat or `cb login <agent>` from the shell. These invoke `codex login`, `claude auth login`, `agy acp --login` or `cursor-agent login` directly. Browser authorization, codes, passwords and credential storage belong to the native CLI; they never become chat messages or CodeBun state.
+If a native session requires login, CodeBun offers **Sign in** or **Not now**. Signing in opens a terminal in the app with the official login command; the conversation and its draft stay as they were. You can also use `/login [agent]` in the chat or `cb login <agent>` from the shell. These invoke `codex login`, `claude auth login`, `agy acp --login`, `cursor-agent login`, `opencode auth login`, `qwen` (use `/auth`) or `kimi login` directly. Browser authorization, codes, passwords and credential storage belong to the native CLI; they never become chat messages or CodeBun state.
 
 A successful login reconnects the requested agent. CodeBun does not resend a previous chat message automatically. Delegates blocked before their first native turn can resume from the queue with their original worktree; an already dispatched operation follows the normal failure/reconciliation rules. Dismiss the prompt with Escape or **Not now** to continue editing the saved draft. Closing that terminal cancels the login.
 
@@ -26,8 +29,8 @@ The screens and shortcuts are described in the [interface reference](interface.m
 Use `/help` for the complete command list. Useful commands:
 
 ```text
-/agent codex|claude|antigravity|cursor
-/login [codex|claude|antigravity|cursor]
+/agent codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code
+/login [codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code]
 /model [native-model-id]
 /effort [native-effort]
 /mode [goal|plan|auto]
