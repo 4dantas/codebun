@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -7,7 +7,7 @@ import { nativeAdapters } from "../src/adapters/engines";
 import { KimiCodeAdapter } from "../src/adapters/engines/kimi-code";
 import { QwenCodeAdapter } from "../src/adapters/engines/qwen-code";
 import { acpSessionRequest } from "../src/adapters/engines/acp-setup";
-import { connectionManifest } from "../src/adapters/engines/manifest";
+import { connectionManifest, rememberRegistryManifests } from "../src/adapters/engines/manifest";
 import { RegistryAgents } from "../src/adapters/engines/registry/registry-agents";
 import { Store } from "../src/adapters/storage/store";
 import { loadWorkspace } from "../src/adapters/workspace/load";
@@ -17,6 +17,8 @@ import { createCoordinator } from "../src/composition/local-coordinator";
 import type { EventSink, SessionOptions } from "../src/domain/types";
 import type { Modal } from "../src/presentation/commands/commands";
 import { FakeAdapter, fakeAdapters, fixture } from "./helpers";
+
+afterEach(() => rememberRegistryManifests([]));
 
 const packages = [
   { id: "qwen-code", command: "qwen", name: "@qwen-code/qwen-code", bin: "cli-entry.js", args: ["--acp"], login: [] },

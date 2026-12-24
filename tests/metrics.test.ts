@@ -844,14 +844,14 @@ test("a conversation counts one session even when its first event had no native 
 });
 
 test("usage is grouped by the local day of the machine", async () => {
-  const previousZone = process.env.TZ;
+  const previousZone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   process.env.TZ = "America/Sao_Paulo";
   const metricsDb = await database();
   try {
     metricsDb.event("principal:0", "usage", { ...normalizeUsage({ inputTokens: 1 }, undefined, meta) }, "2026-11-11T01:30:00.000Z");
     expect(readMetrics(metricsDb.store.db).usage[0]?.day).toBe("2026-11-10");
   } finally {
-    process.env.TZ = previousZone ?? "";
+    process.env.TZ = previousZone;
     await metricsDb.done();
   }
 });

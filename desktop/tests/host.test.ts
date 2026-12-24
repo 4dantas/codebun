@@ -2895,9 +2895,9 @@ test("a terminal without a project starts at the filesystem root and leaves the 
     const sessionDirectory = activeRoot(host.core.conversation.workspace).path;
     const terminal = await host.handlers.terminalOpen({ cols: 80, rows: 24 });
     expect(terminal.cwd).toBe("/");
-    host.handlers.terminalWrite({ id: terminal.id, inputText: "pwd\r" });
+    host.handlers.terminalWrite({ id: terminal.id, inputText: 'echo "terminal-root:$(pwd):end"\r' });
     await until(() =>
-      /^\/$/m.test(host.handlers.terminalAttach({ id: terminal.id }) as string),
+      (host.handlers.terminalAttach({ id: terminal.id }) as string).includes("terminal-root:/:end"),
     );
     expect(activeRoot(host.core.conversation.workspace).path).toBe(sessionDirectory);
   } finally {
@@ -4182,8 +4182,9 @@ test("interrupting a goodbye cancels hang-up and leaves the next reply on the li
     heard(voice.mics[2]!, "Obrigado, mas como se diz tchau em inglês?");
     await until(() => voice.speeches.length === 3);
     voice.speeches[2]!.done.resolve();
-    await until(() => voice.mics.length === 4);
-    expect(view().voice.call?.state).toBe("listening");
+    await until(
+      () => voice.mics.length === 4 && view().voice.call?.state === "listening",
+    );
   } finally {
     await done();
   }
