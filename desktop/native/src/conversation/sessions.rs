@@ -38,7 +38,6 @@ mod marks;
 mod navigation;
 mod pressure;
 mod projects;
-pub(crate) use projects::project_row;
 mod rename;
 mod rows;
 mod search;

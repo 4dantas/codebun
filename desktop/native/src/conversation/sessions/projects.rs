@@ -548,7 +548,7 @@ fn relative_time_label(label: String, theme: &Theme) -> impl IntoElement {
         .child(label)
 }
 
-pub(crate) fn project_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+fn project_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .h(theme.control.sm)
