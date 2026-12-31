@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffSide};
 use gpui_kit::{App, AppContext as _, Context, Window, WindowOptions, platform};
 use serde_json::json;
@@ -221,7 +222,7 @@ fn a_tab_change_keeps_the_warning_and_the_follow_up_of_a_running_operation() {
             answers.clone(),
             Box::new(move |view, window, cx| {
                 view.set_commit_message("Committed", window, cx);
-                view.run_exclusive_request(name, json!({}), after, window, cx);
+                view.run_exclusive_request(name, json!({}), after, WindowScope { window, cx });
                 view.set_tab(Tab::History, window, cx);
             }),
             Box::new(move |view, _, cx| {
@@ -241,7 +242,7 @@ fn checks_that_arrive_after_leaving_the_tab_are_dropped() {
     check_answered_git_view(
         json!({"plugin:git.checks": [{"name": "build", "state": "FAILURE", "link": ""}]}),
         Box::new(|view, window, cx| {
-            view.run_exclusive_request("checks", json!({"number": 3}), FollowUp::ShowChecks(3), window, cx);
+            view.run_exclusive_request("checks", json!({"number": 3}), FollowUp::ShowChecks(3), WindowScope { window, cx });
             view.set_tab(Tab::History, window, cx);
         }),
         Box::new(|view, _, _| assert!(view.repository.checks.is_none())),
@@ -347,7 +348,7 @@ fn a_finished_git_operation_reads_the_repository_counts_again() {
         Box::new(|view, window, cx| {
             view.repository_summaries = Vec::new();
             view.summaries_task = None;
-            view.run_exclusive_request("commit", json!({}), FollowUp::ShowOutput, window, cx);
+            view.run_exclusive_request("commit", json!({}), FollowUp::ShowOutput, WindowScope { window, cx });
         }),
         Box::new(|view, _, _| assert_eq!(view.repository_summaries.first().and_then(|summary| summary.changes), Some(1))),
     );

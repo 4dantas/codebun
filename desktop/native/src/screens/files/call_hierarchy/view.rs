@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::design::kit::SegmentOptions;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use lsp_types::SymbolKind;
@@ -66,10 +68,15 @@ impl HierarchyView<'_> {
 
     fn direction_switch(&self, selected: Direction, cx: &mut Context<Files>) -> Div {
         let files = cx.entity().downgrade();
-        let options = [(Direction::Incoming, text::callers(self.ui_locale)), (Direction::Outgoing, text::callees(self.ui_locale))];
-        kit::segmented("call-hierarchy-direction", &options, Some(selected), self.theme, move |direction, window, cx| {
-            files.update(cx, |files, cx| files.select_call_direction(direction, window, cx)).ok();
-        })
+        let options =
+            [(Direction::Incoming, text::callers(self.ui_locale)), (Direction::Outgoing, text::callees(self.ui_locale))];
+        kit::segmented(
+            SegmentOptions { id: "call-hierarchy-direction", options: &options, selected: Some(selected) },
+            self.theme,
+            move |direction, window, cx| {
+                files.update(cx, |files, cx| files.select_call_direction(direction, window, cx)).ok();
+            },
+        )
     }
 
     fn list(&self, contents: &Contents, cx: &mut Context<Files>) -> Stateful<Div> {
@@ -157,7 +164,7 @@ impl HierarchyView<'_> {
                 .child(div().max_w(relative(0.3)).truncate().child(name.to_owned())))
             .child(div().max_w(relative(0.4)).truncate().font_family(self.theme.mono.clone()).text_color(self.theme.muted).child(label))
             .child(self.snippet(site))
-            .on_click(cx.listener(move |this, _, window, cx| this.show_place(target.clone(), false, None, window, cx).detach()))
+            .on_click(cx.listener(move |this, _, window, cx| this.show_place(target.clone(), false, None, WindowScope { window, cx }).detach()))
     }
 
     fn snippet(&self, site: &Site) -> Div {

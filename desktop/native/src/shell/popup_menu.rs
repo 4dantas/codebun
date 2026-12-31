@@ -23,10 +23,14 @@ pub(super) fn with_menu_width(menu: PopupMenu) -> PopupMenu {
     menu.min_w(px(224.)).max_w(px(MENU_WIDTH))
 }
 
+pub(crate) struct MenuAnchor<'a, V: 'static> {
+    pub(crate) view: &'a mut V,
+    pub(crate) slot: PopupSlot<V>,
+    pub(crate) id: &'static str,
+}
+
 pub(crate) fn toggle_menu<V: 'static>(
-    view: &mut V,
-    slot: PopupSlot<V>,
-    id: &'static str,
+    MenuAnchor { view, slot, id }: MenuAnchor<'_, V>,
     window: &mut Window,
     cx: &mut Context<V>,
     build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
@@ -95,11 +99,15 @@ pub(crate) fn entry(
     }
 }
 
+pub(crate) struct MenuLabel<'a, Label, Hint> {
+    pub(crate) label: Label,
+    pub(crate) hint: Hint,
+    pub(crate) icon: Option<&'a str>,
+}
+
 pub(super) fn entry_with_icon_size(
     icon_size: Pixels,
-    label: impl Into<SharedString>,
-    hint: impl Into<SharedString>,
-    icon: Option<&str>,
+    MenuLabel { label, hint, icon }: MenuLabel<'_, impl Into<SharedString>, impl Into<SharedString>>,
     click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
     let item = menu_entry(label, hint, click);

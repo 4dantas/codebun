@@ -28,31 +28,28 @@ export function dependencyStatus(coordinator: DelegationContext, task: Task) {
   return "ready";
 }
 
+function canStillDeliver(task: Task) {
+  if (!task.editing || task.state === "cancelled" || task.state === "failed") return false;
+  if (task.discarded) return false;
+  return task.state !== "completed" || !!task.changeSet?.patch;
+}
+
+function isSuccessorOf(candidate: Task, task: Task) {
+  return candidate.id === task.escalatedTo ||
+    candidate.retryOf === task.id ||
+    candidate.escalatedFrom === task.id;
+}
+
 function findReplacementId(
   tasks: readonly Task[],
   task: Task,
 ): string | undefined {
+  const isApplied = task.changeSet?.status === "applied";
   const replacement = tasks
-    .filter(
-      (candidate) =>
-        task.changeSet?.status !== "applied" ||
-        (candidate.editing &&
-          candidate.state !== "cancelled" &&
-          candidate.state !== "failed" &&
-          !candidate.discarded &&
-          (candidate.state !== "completed" || !!candidate.changeSet?.patch)),
-    )
-    .filter(
-      (candidate) =>
-        candidate.id === task.escalatedTo ||
-        candidate.retryOf === task.id ||
-        candidate.escalatedFrom === task.id,
-    )
+    .filter((candidate) => !isApplied || canStillDeliver(candidate))
+    .filter((candidate) => isSuccessorOf(candidate, task))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-  return (
-    replacement?.id ??
-    (task.changeSet?.status === "applied" ? undefined : task.escalatedTo)
-  );
+  return replacement?.id ?? (isApplied ? undefined : task.escalatedTo);
 }
 
 export function appliedDependencyError(

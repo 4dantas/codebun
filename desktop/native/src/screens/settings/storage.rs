@@ -1,3 +1,4 @@
+use crate::screens::settings::ui::SettingsRequest;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariant};
@@ -79,18 +80,7 @@ impl Storage {
                 let answer = answer.await;
                 let Ok(wait) = this.update(cx, |this, cx| {
                     cx.notify();
-                    match answer {
-                        Ok(status) if status.is_object() => {
-                            let wait = if status["phase"] == "idle" { 5 } else { 1 };
-                            this.has_failed = false;
-                            this.status = Some(status);
-                            Some(wait)
-                        }
-                        _ => {
-                            this.has_failed = true;
-                            None
-                        }
-                    }
+                    this.apply_maintenance_status(answer.ok())
                 }) else { return };
                 let Some(wait) = wait else { return };
                 cx.background_executor().timer(Duration::from_secs(wait)).await;
@@ -108,9 +98,24 @@ impl Storage {
         }));
     }
 
+    fn apply_maintenance_status(&mut self, answer: Option<Value>) -> Option<u64> {
+        match answer {
+            Some(status) if status.is_object() => {
+                let wait = if status["phase"] == "idle" { 5 } else { 1 };
+                self.has_failed = false;
+                self.status = Some(status);
+                Some(wait)
+            }
+            _ => {
+                self.has_failed = true;
+                None
+            }
+        }
+    }
+
     fn start_cleanup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_starting_cleanup = true;
-        ui::request(&self.model, "storageMaintenance", json!({"clean": true}), window, cx, |this, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command: "storageMaintenance", input: json!({"clean": true}) }, window, cx, |this, answer, window, cx| {
             this.is_starting_cleanup = false;
             match answer {
                 Ok(status) if status.is_object() => {
@@ -161,8 +166,20 @@ fn category_sizes(status: &Value, locale_code: &str, theme: &Theme) -> Div {
         }))
 }
 
+struct CleanupStatus<'a> {
+    status: &'a Value,
+    retry: Button,
+    error: &'static str,
+}
+
 impl Storage {
-    fn cleanup_summary(&self, status: &Value, retry: Button, error: &'static str, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn cleanup_summary(
+        &self,
+        CleanupStatus { status, retry, error }: CleanupStatus<'_>,
+        locale_code: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let phase = status["phase"].as_str().unwrap_or("idle").to_owned();
         let last_at: SharedString = match status["last"]["at"].as_str() {
             Some(at) => date_time(at, locale_code).into(),
@@ -210,7 +227,7 @@ impl Render for Storage {
                 div().child(ui::skeleton(64., &theme))
             };
         };
-        let summary = self.cleanup_summary(&status, retry, error, locale_code, &theme, cx);
+        let summary = self.cleanup_summary(CleanupStatus { status: &status, retry, error }, locale_code, &theme, cx);
         let categories = category_sizes(&status, locale_code, &theme);
         div().flex().flex_col().gap(px(12.)).child(summary).child(categories)
     }

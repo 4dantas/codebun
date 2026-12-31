@@ -1,4 +1,4 @@
-import type { GitHubScope, GitHubChoice, GitHubProfile } from "../../../src/domain/github-account";
+import type { GitHubAccountsProblem, GitHubScope, GitHubChoice, GitHubProfile } from "../../../src/domain/github-account";
 import type {
   MachineConnection,
   MachineAgentsReport,
@@ -14,6 +14,11 @@ import type { SkillCatalogQuery, SkillCatalogPage, SkillPreview, SkillPreviewInp
 import type { PromptCommands } from "./prompt-learning";
 import type { DocumentCommands } from "./document-commands";
 import type { MemoryCommands } from "./memory";
+import type { SecretCommands } from "./secrets";
+import type { AutopilotCommands, AutopilotSetup } from "./autopilot";
+import type { AutopilotState } from "../../../src/domain/autopilot/types";
+import type { ComputerControlCommands } from "./computer-control";
+import type { ComputerControlState } from "../../../src/domain/computer-control/types";
 import type { BrowserStatus, CodegraphStatus } from "../../../src/domain/managed-tools";
 import type {
   AgentUsage,
@@ -188,6 +193,11 @@ export interface Snapshot {
   terminals: TerminalInfo[];
   voice: VoiceState;
   sideConversation?: import("./btw").BtwState;
+  canControlComputer?: boolean;
+  computerControl?: ComputerControlState;
+  autopilotScreens: AutopilotState[];
+  autopilotSetup?: AutopilotSetup;
+  canUseAutopilot: boolean;
   draft: { text: string; attachments: Attachment[] };
   projects: ProjectSummary[];
   projectSpaces?: {
@@ -373,7 +383,7 @@ export interface ConversationResource {
   line?: number;
 }
 
-export interface Commands extends MemoryCommands, DocumentCommands, PromptCommands {
+export interface Commands extends AutopilotCommands, ComputerControlCommands, MemoryCommands, SecretCommands, DocumentCommands, PromptCommands {
   editorState(input: {
     path: string | null;
     line?: number;
@@ -539,7 +549,7 @@ export interface Commands extends MemoryCommands, DocumentCommands, PromptComman
   sessionMoveToProject(input: { id: string; path: string }): void;
   setSessionAutoArchiveDays(input: { days: number }): void;
   sessionDelete(input: { id: string }): void;
-  githubSettings(input: { scopes: GitHubScope[] }): { accounts: string[]; choices: (GitHubChoice | null)[] };
+  githubSettings(input: { scopes: GitHubScope[] }): { accounts: string[]; problem?: GitHubAccountsProblem; choices: (GitHubChoice | null)[] };
   githubProfiles(input: { logins: string[] }): GitHubProfile[];
   githubLogin(): TerminalInfo;
   githubSave(input: { changes: { scope: GitHubScope; choice: GitHubChoice | null }[] }): void;
@@ -563,6 +573,8 @@ export interface Commands extends MemoryCommands, DocumentCommands, PromptComman
 
   voiceInstall(input?: { cancel?: boolean }): void;
   planWhiteboardDrawing(input: { request: string; scene: unknown[]; conversationId: string }): unknown[];
+  readWhiteboardDrawing(input: { conversationId: string }): string | null;
+  saveWhiteboardDrawing(input: { conversationId: string; drawing: string | null }): void;
   dictationStart(): void;
   dictationStop(): string | null;
   dictationCancel(): void;

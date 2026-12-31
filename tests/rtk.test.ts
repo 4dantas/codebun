@@ -242,7 +242,7 @@ test("the coordinator prepares the principal and its delegates alike", async () 
   const adapters = fakeAdapters();
   const core = createCoordinator(
     harness.store, await loadWorkspace(harness.repo), adapters,
-    undefined, undefined, undefined, undefined, [harness.rtk],
+    { sessionTools: [harness.rtk] },
   );
   try {
     await core.switch("claude");

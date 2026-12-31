@@ -27,13 +27,17 @@ function needsJsonFieldRename(source: string, [oldPath, newPath]: JsonFieldRenam
   return `json_type(${source},'${oldPath}') IS NOT NULL AND json_type(${source},'${newPath}') IS NULL`;
 }
 
+interface JsonArrayRename {
+  table: string;
+  column: string;
+  path: string;
+  fields: readonly JsonFieldRename[];
+  filter?: string;
+}
+
 function renameJsonFieldsInArray(
   database: Database,
-  table: string,
-  column: string,
-  path: string,
-  fields: readonly JsonFieldRename[],
-  filter = "TRUE",
+  { table, column, path, fields, filter = "TRUE" }: JsonArrayRename,
 ) {
   const source = `CASE WHEN json_valid(stored.${column}) THEN stored.${column} END`;
   const array = `(${source}) -> '${path}'`;
@@ -98,12 +102,21 @@ export function migrateStoredContracts(database: Database) {
     ["$.outcome.at", "$.outcome.evaluatedAt"],
   ] as const) renameTaskField.run(oldPath, newPath);
 
-  renameJsonFieldsInArray(database, "pending_permissions", "permission_json", "$.questions", [
-    ["$.other", "$.allowsOtherAnswer"],
-  ]);
-  renameJsonFieldsInArray(database, "preferences", "value", "$", [
-    ["$.ask", "$.questionId"],
-    ["$.shown", "$.displayedMessageId"],
-  ], "stored.key GLOB 'queue:*'");
+  renameJsonFieldsInArray(database, {
+    table: "pending_permissions",
+    column: "permission_json",
+    path: "$.questions",
+    fields: [["$.other", "$.allowsOtherAnswer"]],
+  });
+  renameJsonFieldsInArray(database, {
+    table: "preferences",
+    column: "value",
+    path: "$",
+    fields: [
+      ["$.ask", "$.questionId"],
+      ["$.shown", "$.displayedMessageId"],
+    ],
+    filter: "stored.key GLOB 'queue:*'",
+  });
   renamePreferences(database);
 }

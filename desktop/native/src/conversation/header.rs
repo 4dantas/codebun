@@ -1,3 +1,11 @@
+mod usage;
+use usage::header_state;
+#[cfg(test)]
+use usage::{context_meter, format_header_usage, compact_rounded_tokens, usd_from_rounded_cents};
+
+use crate::design::WindowScope;
+use crate::design::format::CompactSuffix;
+use crate::shell::{ButtonLabel, IconColors, SessionObserver};
 use crate::design::glyph::Glyph;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::progress::ProgressCircle;
@@ -8,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::conversation::agent;
 use crate::conversation::chat::prefs::{self, Prefs};
+use crate::conversation::autopilot_notice;
 use crate::conversation::chat::PreviewState;
 use crate::conversation::composer::Chip;
 use crate::conversation::session_analysis::{OpenSessionAnalysis, ShowAnalysisMessage};
@@ -38,41 +47,6 @@ struct ContextMeter {
     hint: SharedString,
 }
 
-fn context_meter(usage: &Value, ui_locale: &'static str) -> Option<ContextMeter> {
-    let used_tokens = reported_tokens(usage, "contextTokens")?;
-    let context_capacity = reported_tokens(usage, "contextWindow").filter(|capacity| *capacity > 0.)?;
-    let used_percent = (used_tokens / context_capacity * 100.).min(100.);
-    let level = if used_percent > CRITICAL_CONTEXT_PERCENT {
-        ContextPressure::Critical
-    } else if used_percent >= WARNING_CONTEXT_PERCENT {
-        ContextPressure::Warning
-    } else {
-        ContextPressure::Normal
-    };
-    let used = compact_rounded_tokens(used_tokens, ui_locale);
-    let capacity = compact_rounded_tokens(context_capacity, ui_locale);
-    let remaining = compact_rounded_tokens((context_capacity - used_tokens).max(0.), ui_locale);
-    let (remaining, mut hint) = if ui_locale == "es" {
-        (format!("{remaining} libres"), format!("Contexto · {used} de {capacity} tokens usados ({used_percent:.0}%) · {remaining} libres"))
-    } else if ui_locale == "de" {
-        (format!("{remaining} verbleibend"), format!("Kontext · {used} von {capacity} Tokens genutzt ({used_percent:.0} %) · {remaining} verbleibend"))
-    } else if ui_locale == "fr" {
-        (format!("{remaining} restants"), format!("Contexte · {used} tokens sur {capacity} utilisés ({used_percent:.0} %) · {remaining} restants"))
-    } else if ui_locale == "pt" {
-        (format!("{remaining} livres"), format!("Contexto · {used} de {capacity} tokens usados ({used_percent:.0}%) · {remaining} livres"))
-    } else {
-        (format!("{remaining} left"), format!("Context · {used} of {capacity} tokens used ({used_percent:.0}%) · {remaining} left"))
-    };
-    if usage["estimated"] == true {
-        hint += crate::design::i18n::pick(ui_locale, " (estimativa)", " (estimate)");
-    }
-    Some(ContextMeter { percent: used_percent as f32, level, remaining: remaining.into(), hint: hint.into() })
-}
-
-fn reported_tokens(usage: &Value, field: &str) -> Option<f64> {
-    usage[field].as_f64().filter(|count| *count >= 0.)
-}
-
 #[derive(PartialEq)]
 struct HeaderState {
     ui_locale: &'static str,
@@ -82,77 +56,11 @@ struct HeaderState {
     context: Option<ContextMeter>,
     is_starred: bool,
     is_in_call: bool,
+    autopilot_screens: usize,
+    is_person_awaited: bool,
     active_agent_count: usize,
     sidebar: bool,
     inspector: bool,
-}
-
-fn header_state(store: &Store) -> HeaderState {
-    let ui_locale = store.locale();
-    let conversation = store.conversation_id().unwrap_or_default();
-    let session = store
-        .sessions
-        .iter()
-        .flat_map(|sessions| &sessions.list)
-        .find(|session| session.id == conversation);
-    let mut title = text_at(store, "/conversation/title");
-    if title.is_empty() {
-        title = session.map(|session| session.title.clone()).unwrap_or_default().into();
-    }
-    let title: SharedString = title.split_whitespace().collect::<Vec<_>>().join(" ").into();
-    let principal_id = text_at(store, "/principal/id");
-    let principal_usage = store.snapshot.get("usage").and_then(|usage| usage.get(principal_id.as_ref()));
-    let usage = principal_usage.and_then(|usage| format_header_usage(usage, ui_locale));
-    let context = principal_usage.and_then(|usage| context_meter(usage, ui_locale));
-    HeaderState {
-        context,
-        ui_locale,
-        conversation: conversation.to_owned().into(),
-        title,
-        usage,
-        is_starred: session.is_some_and(|session| session.starred == Some(true)),
-        is_in_call: store.snapshot.pointer("/voice/call").is_some_and(Value::is_object),
-        active_agent_count: working_agents(store),
-        sidebar: store.ui.sidebar,
-        inspector: store.ui.inspector,
-    }
-}
-
-fn format_header_usage(usage: &Value, ui_locale: &'static str) -> Option<(SharedString, SharedString)> {
-    let input = reported_tokens(usage, "inputTokens")
-        .map(|count| format!("↑{}", compact_rounded_tokens(count, ui_locale)));
-    let output = reported_tokens(usage, "outputTokens")
-        .map(|count| format!("↓{}", compact_rounded_tokens(count, ui_locale)));
-    if input.is_none() && output.is_none() {
-        return None;
-    }
-    let tokens = [input, output].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    let displayed_usage = usage["costUsd"].as_f64().map_or_else(|| tokens.clone(), |cost| usd_from_rounded_cents(cost, ui_locale));
-    let locale = ui_locale;
-    let hint = if usage["estimated"] == true {
-        pick(locale, "Tokens enviados e recebidos nesta sessão (estimativa)", "Tokens sent and received in this session (estimate)")
-    } else {
-        pick(locale, "Tokens enviados e recebidos nesta sessão", "Tokens sent and received in this session")
-    };
-    Some((displayed_usage.into(), format!("{hint}: {tokens}").into()))
-}
-
-fn compact_rounded_tokens(value: f64, ui_locale: &'static str) -> String {
-    use crate::design::format::{COMPACT_UNIT_PROMOTION_THRESHOLD, compact_unit, decimal_tenth, format_compact_suffix};
-
-    let locale = ui_locale;
-    match compact_unit(value, COMPACT_UNIT_PROMOTION_THRESHOLD, false) {
-        Some((scale, english, portuguese)) => {
-            let scaled = decimal_tenth(value / scale, locale);
-            format_compact_suffix(&scaled, locale, english, portuguese, '\u{a0}')
-        }
-        None => format!("{value:.0}"),
-    }
-}
-
-fn usd_from_rounded_cents(value: f64, ui_locale: &'static str) -> String {
-    let cents = (value.max(0.) * CENTS_PER_DOLLAR as f64).round() as u64;
-    crate::design::format::usd(cents as f64 / CENTS_PER_DOLLAR as f64, ui_locale, 2)
 }
 
 pub struct AgentHeader {
@@ -168,7 +76,8 @@ pub struct AgentHeader {
 
 impl AgentHeader {
     pub fn new(model: Entity<Model>, open_session_analysis: OpenSessionAnalysis, cx: &mut Context<Self>) -> Self {
-        let _changes = watch(&model, cx, true, header_state, |view: &mut Self| &mut view.state);
+        let _changes =
+            watch(&model, cx, SessionObserver { sessions: true, read: header_state, state: |view: &mut Self| &mut view.state });
         let state = header_state(&model.read(cx).store);
         let _globals = [
             cx.observe_global::<Prefs>(|_, cx| cx.notify()),
@@ -217,7 +126,7 @@ impl AgentHeader {
         let (is_voice_supported, is_voice_installed, is_side_question) =
             (is_enabled_at("/voice/supported"), is_enabled_at("/voice/installed"), snapshot["sideConversation"].is_object());
         if self.state.is_in_call {
-            return agent::run(&self.model, "callEnd", Value::Null, window, cx);
+            return agent::run(&self.model, "callEnd", Value::Null, WindowScope { window, cx });
         }
         if is_side_question || !is_voice_supported {
             return;
@@ -225,19 +134,24 @@ impl AgentHeader {
         if !is_voice_installed {
             return agent::voice::open_setup(&self.model, window, cx);
         }
-        agent::run(&self.model, "callStart", json!({}), window, cx);
+        agent::run(&self.model, "callStart", json!({}), WindowScope { window, cx });
     }
 }
 
 fn toolbar_button(id: &'static str, active: bool, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let label = label.into();
-    focus_control(ghost_button(id, theme.control.xs, active, label.clone(), theme), theme)
+    focus_control(ghost_button(id, theme.control.xs, ButtonLabel { active, label: label.clone() }, theme), theme)
         .aria_label(label)
 }
 
 fn toolbar_icon(name: &str, active: bool, theme: &Theme) -> Glyph {
     let (muted, fg) = icon_colors(false, theme);
-    icon(name, active, theme.icon.sm, if active { theme.accent } else { muted }, if active { theme.accent } else { fg })
+    icon(
+        name,
+        active,
+        theme.icon.sm,
+        IconColors { color: if active { theme.accent } else { muted }, hover: if active { theme.accent } else { fg } },
+    )
 }
 
 fn usage_label(displayed_usage: SharedString, hint: SharedString, theme: &Theme) -> Stateful<Div> {
@@ -330,14 +244,19 @@ impl AgentHeader {
             .px(px(0.))
             .justify_center()
             .when(!self.is_call_menu_open, |chip| chip.tooltip(tooltip(call_menu_label)))
-            .child(icon("ChevronDown", false, theme.icon.xs, muted, fg));
+            .child(icon("ChevronDown", false, theme.icon.xs, IconColors { color: muted, hover: fg }));
         let header = cx.entity();
         div()
             .flex()
             .flex_shrink_0()
             .child(
                 toolbar_button("call", is_in_call, label, theme)
-                    .child(icon(if is_in_call { "PhoneOff" } else { "Phone" }, is_in_call, theme.icon.sm, color, if is_in_call { color } else { fg }))
+                    .child(icon(
+                        if is_in_call { "PhoneOff" } else { "Phone" },
+                        is_in_call,
+                        theme.icon.sm,
+                        IconColors { color, hover: if is_in_call { color } else { fg } },
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| this.call_pressed(window, cx))),
             )
             .child(if is_in_call {
@@ -410,7 +329,7 @@ impl AgentHeader {
             .px(px(0.))
             .justify_center()
             .when(!self.is_more_menu_open, |chip| chip.tooltip(tooltip(label)))
-            .child(icon("Ellipsis", false, theme.icon.sm, muted, fg))
+            .child(icon("Ellipsis", false, theme.icon.sm, IconColors { color: muted, hover: fg }))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
                 let star_label = match is_starred {
                     true => pick(locale, "Remover dos favoritos", "Unstar session"),
@@ -433,12 +352,22 @@ impl AgentHeader {
                     star_model.read(cx).call("setSessionStarred", input, cx).detach();
                 }))
                 .separator()
-                .item(entry(pick(locale, "Analisar sessão", "Analyze session"), "", Some("ScanSearch"), move |window, cx| {
-                    let chat = insights_model.clone();
-                    let show: ShowAnalysisMessage =
-                        std::rc::Rc::new(move |id, _, cx| agent::signal(&chat, "reveal", json!({ "id": id }), cx));
-                    open_session_analysis(insights_model.clone(), insights_conversation.clone(), Some(show), window, cx);
-                }))
+                .item(entry(
+                    pick(locale, "Analisar sessão", "Analyze session"),
+                    "",
+                    Some("ScanSearch"),
+                    move |window, cx| {
+                        let chat = insights_model.clone();
+                        let show: ShowAnalysisMessage =
+                            std::rc::Rc::new(move |id, _, cx| agent::signal(&chat, "reveal", json!({ "id": id }), cx));
+                        open_session_analysis(
+                            insights_model.clone(),
+                            insights_conversation.clone(),
+                            Some(show),
+                            WindowScope { window, cx },
+                        );
+                    },
+                ))
             })
             .on_open_change(move |open, _, cx| {
                 header.update(cx, |this, cx| {
@@ -449,11 +378,26 @@ impl AgentHeader {
     }
 }
 
+impl AgentHeader {
+    fn autopilot_indicator(&self, theme: &Theme) -> Stateful<Div> {
+        let model = self.model.clone();
+        let locale = self.state.ui_locale;
+        let (label, tint) = if self.state.is_person_awaited {
+            (pick(locale, "Autopiloto aguardando você", "Autopiloto is waiting for you").to_owned(), theme.warning)
+        } else {
+            (autopilot_notice::screens_on_label(self.state.autopilot_screens, locale), theme.accent)
+        };
+        crate::design::kit::icon_button("header-autopilot", "Monitor", label, theme)
+            .bg(tint.opacity(0.15))
+            .on_click(move |_, _, cx| autopilot_notice::show_screen(&model, None, cx))
+    }
+}
+
 impl Render for AgentHeader {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let theme = &theme;
-        let preview = cx.try_global::<PreviewState>().copied().unwrap_or_default();
+        let preview = cx.try_global::<PreviewState>().cloned().unwrap_or_default();
         div()
             .w_full()
             .h(theme.control.lg)
@@ -469,6 +413,7 @@ impl Render for AgentHeader {
             .child(self.title(theme))
             .when_some(self.state.usage.clone(), |header, (displayed_usage, hint)| header.child(usage_label(displayed_usage, hint, theme)))
             .when_some(self.state.context.clone(), |this, meter| this.child(context_ring(meter, theme)))
+            .children((self.state.autopilot_screens > 0).then(|| self.autopilot_indicator(theme)))
             .child(self.reasoning_button(theme, cx))
             .child(self.inspector_button(theme, cx))
             .child(self.call_group(theme, cx))

@@ -61,116 +61,141 @@ const delegateActivity = (prompt: unknown): ToolActivity => ({
   target: firstLine(prompt) || undefined,
 });
 
+type ClaudeToolDescriber = (input: any, name: string) => ToolActivity;
+
+const claudeToolPath = (input: any) =>
+  input?.file_path || input?.notebook_path || input?.path;
+
+const describeClaudeFileTool =
+  (kind: ToolKind): ClaudeToolDescriber =>
+  (input, name) => {
+    const path = claudeToolPath(input);
+    const line = kind === "read" ? input?.offset : undefined;
+    return { kind, title: name, target: path, ...fileLocation(path, line) };
+  };
+
+const describeClaudeTargetTool =
+  (kind: ToolKind, target: (input: any) => string): ClaudeToolDescriber =>
+  (input, name) => ({ kind, title: name, target: target(input) });
+
+const describeClaudeDelegation: ClaudeToolDescriber = (input) =>
+  delegateActivity(input?.description || input?.prompt);
+
+const searchTarget = (query: unknown, path: unknown) =>
+  `"${query ?? ""}"${path ? ` ${t("tool.in", { path: path as string })}` : ""}`;
+
+const claudeToolDescribers = new Map<string, ClaudeToolDescriber>([
+  ["Read", describeClaudeFileTool("read")],
+  ["Write", describeClaudeFileTool("write")],
+  ["Edit", describeClaudeFileTool("edit")],
+  ["MultiEdit", describeClaudeFileTool("edit")],
+  ["NotebookEdit", describeClaudeFileTool("edit")],
+  ["Bash", describeClaudeTargetTool("run", (input) => shellCommand(input?.command))],
+  [
+    "Grep",
+    describeClaudeTargetTool("search", (input) =>
+      searchTarget(input?.pattern, input?.path),
+    ),
+  ],
+  ["Glob", describeClaudeTargetTool("list", (input) => input?.pattern)],
+  ["WebFetch", describeClaudeTargetTool("web", (input) => input?.url)],
+  ["WebSearch", describeClaudeTargetTool("web", (input) => input?.query)],
+  ["Task", describeClaudeDelegation],
+  ["Agent", describeClaudeDelegation],
+  ["TodoWrite", () => ({ kind: "other", title: t("tool.planUpdated") })],
+]);
+
 export function describeClaudeTool(name: string, input: any): ToolActivity {
   const mcpTool = parseMcpToolName(name, curatedMcpNames);
   if (mcpTool) return describeMcpTool(mcpTool, input);
   if (questionToolName.test(name)) return questionActivity(input);
-  const path = input?.file_path || input?.notebook_path || input?.path;
-  switch (name) {
-    case "Read":
-      return {
-        kind: "read",
-        title: name,
-        target: path,
-        ...fileLocation(path, input?.offset),
-      };
-    case "Write":
-      return {
-        kind: "write",
-        title: name,
-        target: path,
-        ...fileLocation(path),
-      };
-    case "Edit":
-    case "MultiEdit":
-    case "NotebookEdit":
-      return { kind: "edit", title: name, target: path, ...fileLocation(path) };
-    case "Bash":
-      return { kind: "run", title: name, target: shellCommand(input?.command) };
-    case "Grep":
-      return {
-        kind: "search",
-        title: name,
-        target: `"${input?.pattern ?? ""}"${input?.path ? ` ${t("tool.in", { path: input.path })}` : ""}`,
-      };
-    case "Glob":
-      return { kind: "list", title: name, target: input?.pattern };
-    case "WebFetch":
-      return { kind: "web", title: name, target: input?.url };
-    case "WebSearch":
-      return { kind: "web", title: name, target: input?.query };
-    case "Task":
-    case "Agent":
-      return delegateActivity(input?.description || input?.prompt);
-    case "TodoWrite":
-      return { kind: "other", title: t("tool.planUpdated") };
-    default:
-      return { kind: "other", title: name };
-  }
+  const describe = claudeToolDescribers.get(name);
+  return describe ? describe(input, name) : { kind: "other", title: name };
 }
 
-export function describeCodexItem(item: any): ToolActivity | undefined {
-  switch (item?.type) {
-    case "commandExecution": {
-      const action = item.commandActions?.[0];
-      if (action?.type === "read")
-        return {
-          kind: "read",
-          title: t("tool.read"),
-          target: action.path || action.name,
-          ...fileLocation(action.path),
-        };
-      if (action?.type === "search")
-        return {
-          kind: "search",
-          title: t("tool.search"),
-          target: `"${action.query ?? ""}"${action.path ? ` ${t("tool.in", { path: action.path })}` : ""}`,
-        };
-      if (action?.type === "listFiles")
-        return {
-          kind: "list",
-          title: t("tool.files"),
-          target: action.path || ".",
-        };
-      return {
-        kind: "run",
-        title: t("tool.command"),
-        target: shellCommand(item.command),
-      };
-    }
-    case "fileChange":
-      return {
-        kind: "edit",
-        title: t("tool.files"),
-        target: (item.changes || [])
-          .map((change: any) => change.path)
-          .filter(Boolean)
-          .join(", "),
-        ...fileLocation(
-          item.changes?.[0]?.path,
-          firstHunkLine(item.changes?.[0]?.diff),
-        ),
-      };
-    case "mcpToolCall":
-      return describeMcpTool(
+const codexCommandActions = new Map<string, (action: any) => ToolActivity>([
+  [
+    "read",
+    (action) => ({
+      kind: "read",
+      title: t("tool.read"),
+      target: action.path || action.name,
+      ...fileLocation(action.path),
+    }),
+  ],
+  [
+    "search",
+    (action) => ({
+      kind: "search",
+      title: t("tool.search"),
+      target: searchTarget(action.query, action.path),
+    }),
+  ],
+  [
+    "listFiles",
+    (action) => ({
+      kind: "list",
+      title: t("tool.files"),
+      target: action.path || ".",
+    }),
+  ],
+]);
+
+function describeCodexCommand(item: any): ToolActivity {
+  const action = item.commandActions?.[0];
+  const describe = codexCommandActions.get(action?.type);
+  if (describe) return describe(action);
+  return {
+    kind: "run",
+    title: t("tool.command"),
+    target: shellCommand(item.command),
+  };
+}
+
+function describeCodexFileChange(item: any): ToolActivity {
+  const firstChange = item.changes?.[0];
+  return {
+    kind: "edit",
+    title: t("tool.files"),
+    target: (item.changes || [])
+      .map((change: any) => change.path)
+      .filter(Boolean)
+      .join(", "),
+    ...fileLocation(firstChange?.path, firstHunkLine(firstChange?.diff)),
+  };
+}
+
+const describeCodexDynamicTool = (item: any): ToolActivity =>
+  questionToolName.test(String(item.tool))
+    ? questionActivity(item.arguments)
+    : { kind: "other", title: item.tool || t("tool.generic") };
+
+const codexItemDescribers = new Map<string, (item: any) => ToolActivity>([
+  ["commandExecution", describeCodexCommand],
+  ["fileChange", describeCodexFileChange],
+  [
+    "mcpToolCall",
+    (item) =>
+      describeMcpTool(
         { server: String(item.server), tool: String(item.tool) },
         item.arguments,
-      );
-    case "webSearch":
-      return { kind: "web", title: t("tool.webSearch"), target: item.query };
-    case "imageView":
-      return { kind: "read", title: t("tool.image"), target: item.path };
-    case "collabAgentToolCall":
-      return delegateActivity(item.prompt);
-    case "dynamicToolCall":
-      return questionToolName.test(String(item.tool))
-        ? questionActivity(item.arguments)
-        : { kind: "other", title: item.tool || t("tool.generic") };
-    case "contextCompaction":
-      return { kind: "other", title: t("tool.compacted") };
-    default:
-      return undefined;
-  }
+      ),
+  ],
+  [
+    "webSearch",
+    (item) => ({ kind: "web", title: t("tool.webSearch"), target: item.query }),
+  ],
+  [
+    "imageView",
+    (item) => ({ kind: "read", title: t("tool.image"), target: item.path }),
+  ],
+  ["collabAgentToolCall", (item) => delegateActivity(item.prompt)],
+  ["dynamicToolCall", describeCodexDynamicTool],
+  ["contextCompaction", () => ({ kind: "other", title: t("tool.compacted") })],
+]);
+
+export function describeCodexItem(item: any): ToolActivity | undefined {
+  return codexItemDescribers.get(item?.type)?.(item);
 }
 
 const acpKinds: Record<string, ToolKind> = {
@@ -183,41 +208,61 @@ const acpKinds: Record<string, ToolKind> = {
   fetch: "web",
 };
 
-export function describeAcpTool(
+function describeAcpMcpTool(
+  mcpTool: NonNullable<ReturnType<typeof parseMcpToolName>>,
   update: any,
-  sessionMcpNames: readonly string[] = [],
 ): ToolActivity {
-  const mcpTool = parseMcpToolName(String(update?.title ?? ""), [
-    ...curatedMcpNames,
-    ...sessionMcpNames,
-  ]);
+  const presentation = describeMcpTool(mcpTool, update?.rawInput);
+  const location = update?.locations?.[0];
+  const nativeLocation = fileLocation(location?.path, location?.line);
+  return {
+    ...presentation,
+    kind:
+      update?.kind == null
+        ? presentation.kind
+        : (acpKinds[update.kind] ?? "other"),
+    ...nativeLocation,
+    ...(nativeLocation.path
+      ? { target: nativeLocation.path, targetIsAgent: undefined }
+      : {}),
+  };
+}
+
+function describeAcpNativeTool(update: any): ToolActivity {
   const kind = acpKinds[update?.kind] ?? "other";
   const title = update?.title || update?.toolCallId || t("tool.generic");
   const location = update?.locations?.[0];
   const path = location?.path;
-  if (mcpTool) {
-    const presentation = describeMcpTool(mcpTool, update?.rawInput);
-    const nativeLocation = fileLocation(path, location?.line);
-    return {
-      ...presentation,
-      kind: update?.kind == null ? presentation.kind : kind,
-      ...nativeLocation,
-      ...(nativeLocation.path ? { target: nativeLocation.path, targetIsAgent: undefined } : {}),
-    };
-  }
-  if (questionToolName.test(String(update?.title ?? ""))) return questionActivity(update?.rawInput);
   if (kind === "run" && update?.rawInput?.command)
-    return { kind, title: t("tool.command"), target: shellCommand(update.rawInput.command) };
-  if (kind !== "other" && path)
+    return {
+      kind,
+      title: t("tool.command"),
+      target: shellCommand(update.rawInput.command),
+    };
+  if (kind !== "other" && path) {
+    const hasLine = kind === "read" || kind === "edit";
     return {
       kind,
       title,
       target: path,
-      ...(kind === "read" || kind === "edit"
-        ? fileLocation(path, location.line)
-        : {}),
+      ...(hasLine ? fileLocation(path, location.line) : {}),
     };
+  }
   if (kind === "run" || kind === "search" || kind === "web")
     return { kind, title, target: title };
   return { kind: "other", title };
+}
+
+export function describeAcpTool(
+  update: any,
+  sessionMcpNames: readonly string[] = [],
+): ToolActivity {
+  const title = String(update?.title ?? "");
+  const mcpTool = parseMcpToolName(title, [
+    ...curatedMcpNames,
+    ...sessionMcpNames,
+  ]);
+  if (mcpTool) return describeAcpMcpTool(mcpTool, update);
+  if (questionToolName.test(title)) return questionActivity(update?.rawInput);
+  return describeAcpNativeTool(update);
 }

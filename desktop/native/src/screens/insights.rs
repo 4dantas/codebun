@@ -1,3 +1,7 @@
+use crate::design::WindowScope;
+use crate::design::art::EmptyState;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::SettingsRequest;
 use crate::design::glyph::Glyph;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
@@ -90,7 +94,7 @@ impl Insights {
     fn work(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = Some(kind);
         let command = if kind == "read" { "insightsRead" } else { "insightsAnalyze" };
-        ui::request(&self.model, command, json!({"id": self.id}), window, cx, move |this, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command, input: json!({"id": self.id}) }, window, cx, move |this, answer, window, cx| {
             this.busy = None;
             match answer {
                 Ok(saved) if saved.is_object() => {
@@ -106,10 +110,15 @@ impl Insights {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        ui::request(&self.model, "insightsLoad", json!({"id": self.id}), window, cx, |this, answer, window, cx| match answer {
-            Ok(saved) if saved.is_object() => this.saved = Some(saved),
-            _ => this.work("analyze", window, cx),
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "insightsLoad", input: json!({"id": self.id}) },
+            window,
+            cx,
+            |this, answer, window, cx| match answer {
+                Ok(saved) if saved.is_object() => this.saved = Some(saved),
+                _ => this.work("analyze", window, cx),
+            },
+        );
     }
 
     fn timeline(report: &Value, locale: &str, theme: &Theme) -> Div {
@@ -117,7 +126,16 @@ impl Insights {
         let totals = phase_totals(&segments);
         let total: f64 = totals.iter().map(|(_, ms)| ms).sum();
         if total <= 0. {
-            return art::empty_state(Art::Sessions, pick(locale, "Sem atividade para analisar.", "No activity to analyze."), None, false, theme).h_auto();
+            return art::empty_state(
+                EmptyState {
+                    art: Art::Sessions,
+                    title: pick(locale, "Sem atividade para analisar.", "No activity to analyze."),
+                    text: None,
+                    is_compact: false,
+                },
+                theme,
+            )
+            .h_auto();
         }
         let bar = div().flex().w_full().h(px(12.)).overflow_hidden().rounded(theme.radius_pill).bg(theme.raised).children(segments.iter().enumerate().map(|(index, segment)| {
             let share = (segment["durationMs"].as_f64().unwrap_or(0.) / total) as f32;
@@ -282,7 +300,13 @@ impl Insights {
             let mut line = div().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(problem_text(problem, locale)));
             if let (Some(message), Some(show)) = (problem["messageId"].as_i64(), self.on_show.clone()) {
                 line = line.child(ui::icon_action(
-                    ("insights-show", index), "ArrowUpRight", pick(locale, "Ver no chat", "Show in chat"), false, theme,
+                    ("insights-show", index),
+                    IconButtonLabel {
+                        name: "ArrowUpRight",
+                        label: pick(locale, "Ver no chat", "Show in chat"),
+                        is_disabled: false,
+                        theme,
+                    },
                     move |_, window, cx| {
                         window.close_dialog(cx);
                         show(message, window, cx);
@@ -357,7 +381,13 @@ impl Render for Insights {
         let locale = locale.as_str();
         let busy = self.busy;
         let redo = ui::icon_action(
-            "insights-redo", "RefreshCw", pick(locale, "Refazer análise", "Analyze again"), busy.is_some(), &theme,
+            "insights-redo",
+            IconButtonLabel {
+                name: "RefreshCw",
+                label: pick(locale, "Refazer análise", "Analyze again"),
+                is_disabled: busy.is_some(),
+                theme: &theme,
+            },
             cx.listener(|this, _, window, cx| this.work("analyze", window, cx)),
         );
         let mut column = div().flex().flex_col().gap(px(20.));
@@ -384,7 +414,12 @@ impl Render for Insights {
     }
 }
 
-pub fn open(model: Entity<Model>, id: String, on_show: Option<ShowAnalysisMessage>, window: &mut Window, cx: &mut App) {
+pub fn open(
+    model: Entity<Model>,
+    id: String,
+    on_show: Option<ShowAnalysisMessage>,
+    WindowScope { window, cx }: WindowScope<'_, App>,
+) {
     let view = cx.new(|cx| {
         let mut view = Insights { model, id, saved: None, error: None, busy: None, on_show };
         view.load(window, cx);

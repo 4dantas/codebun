@@ -145,9 +145,13 @@ function prepareDestinationSession<Session extends DesktopSession>(
     store.close();
     return undefined;
   }
-  return prepareSession(context, store, workspace, sessionId, (plugins) =>
-    applyWorkspaceDefaults(context, store, workspace, sessionId, plugins),
-  );
+  return prepareSession(context, {
+    store,
+    workspace,
+    sessionId,
+    configure: (plugins) =>
+      applyWorkspaceDefaults(context, { store, workspace, sessionId }, plugins),
+  });
 }
 
 function findParkedSession<Session extends DesktopSession>(
@@ -181,9 +185,7 @@ function findResumableConversationId<Session extends DesktopSession>(
 
 function applyWorkspaceDefaults<Session extends DesktopSession>(
   context: SessionSupervisionContext<Session>,
-  store: Session["store"],
-  workspace: Workspace,
-  id: string | undefined,
+  { store, workspace, sessionId: id }: { store: Session["store"]; workspace: Workspace; sessionId: string | undefined },
   plugins: AgentConnections,
 ) {
   const connected = startableEngines(

@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HostContext } from "../api/host";
+import { GitHubAccessError, type HostContext } from "../api/host";
 import { trashByHand } from "../../../../src/adapters/workspace/trash";
 import service, { changedRanges, parseBlame, parseWorkingTreeStatus, splitHunks } from "./host";
 import type { Notices } from "./shared";
@@ -573,19 +573,31 @@ test("stash save/show/apply/drop uses fixture files and confirms deletion", asyn
   expect(await Bun.file(join(f.repo, "untracked.txt")).exists()).toBe(false);
   const [stash] = await f.handlers.stashes(undefined);
   expect(stash?.subject).toContain("Fixture stash");
-  expect(await f.handlers.stash({ action: "show", stashReference: stash!.stashReference })).toContain(
+  expect(await f.handlers.stash({ action: "show", ...stash! })).toContain(
     "+saved",
   );
-  await f.handlers.stash({ action: "apply", stashReference: stash!.stashReference });
+  await f.handlers.stash({ action: "apply", ...stash! });
   expect(await readFile(join(f.repo, "untracked.txt"), "utf8")).toBe("saved\n");
   await expect(
-    f.handlers.stash({ action: "drop", stashReference: stash!.stashReference }),
+    f.handlers.stash({ action: "drop", ...stash! }),
   ).rejects.toThrow("Confirm");
-  await f.handlers.stash({ action: "drop", stashReference: stash!.stashReference, confirmed: true });
+  await f.handlers.stash({ action: "drop", ...stash!, confirmed: true });
   expect(await f.handlers.stashes(undefined)).toEqual([]);
   await expect(
     f.handlers.stash({ action: "apply", stashReference: "--output=bad" }),
   ).rejects.toThrow("Invalid stash");
+});
+
+test("a stash that moved in the list is neither dropped nor applied in place of the shown one", async () => {
+  const f = await fixture();
+  await writeFile(join(f.repo, "file.txt"), "first\n");
+  await f.handlers.stash({ action: "save", message: "first" });
+  const [shown] = await f.handlers.stashes(undefined);
+  await writeFile(join(f.repo, "file.txt"), "second\n");
+  await f.git("stash", "push", "-m", "second");
+  for (const action of ["drop", "pop"] as const)
+    await expect(f.handlers.stash({ action, ...shown!, confirmed: true })).rejects.toThrow("stash list changed");
+  expect(await f.handlers.stashes(undefined)).toHaveLength(2);
 });
 
 test("saving a stash with nothing to keep fails instead of reporting success", async () => {
@@ -722,6 +734,12 @@ test("gh is optional, PR list/checks/create use arrays and a missing base cannot
     "--base",
     "main",
   ]);
+  f.ghReplies["pr create --title Local --body  --base main"] = {
+    code: 1, stdout: "", stderr: "aborted: you must first push the current branch to a remote, or use the --head flag",
+  };
+  await expect(f.handlers.createPr({ title: "Local", body: "", base: "main" })).rejects.toThrow("Publish the branch");
+  f.ghReplies["pr checks 7 --json name,state,link"] = { code: 4, stdout: "", stderr: "please run:  gh auth login" };
+  await expect(f.handlers.checks({ number: 7 })).rejects.toThrow("Connect a GitHub account");
   await expect(
     f.handlers.createPr({ title: "Title", body: "", base: "--head" }),
   ).rejects.toThrow("Invalid branch");
@@ -1672,7 +1690,8 @@ for (const action of ["apply", "pop"] as const) {
     await f.handlers.stash({ action: "save" });
     await writeFile(join(f.repo, "file.txt"), "Committed\n");
     await f.git("commit", "-qam", "Committed");
-    const answer = await f.handlers.stash({ action, stashReference: "stash@{0}", confirmed: true });
+    const [stash] = await f.handlers.stashes(undefined);
+    const answer = await f.handlers.stash({ action, ...stash!, confirmed: true });
     expect(answer).toEqual({ warning: "Stash applied with conflicts. Resolve them in Changes." });
     expect((await f.handlers.status(undefined))?.changes[0]?.conflict).toBe(true);
     expect(await f.handlers.stashes(undefined)).toHaveLength(1);
@@ -1689,6 +1708,12 @@ test("scoped PR access cannot fall back to the active CLI account", async () => 
     apiEnvironment: async () => { throw new Error("secret"); },
   });
   await expect(handlers.prs(undefined)).rejects.toThrow("Reconnect the selected account");
+  context.githubAccess = () => ({
+    isDisabled: false,
+    gitEnvironment: {},
+    apiEnvironment: async () => { throw new GitHubAccessError("Could not reach GitHub."); },
+  });
+  await expect(handlers.prs(undefined)).rejects.toThrow("Could not reach GitHub.");
   context.githubAccess = () => ({ isDisabled: true, gitEnvironment: {} });
   await expect(handlers.prs(undefined)).rejects.toThrow("GitHub integration is disabled");
   expect(commands).toHaveLength(0);

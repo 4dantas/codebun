@@ -126,23 +126,59 @@ export async function prepareLocalExecutor(
     return { status: "changed" };
   if (request.ticket || request.apiKey !== undefined)
     return finishSetup(preparation, directory, previous, services);
+  const target = { context, directory, previous };
+  return buildTestedEnvironment(preparation, target, services);
+}
+
+interface AutomationTarget {
+  context: ExecutorContext;
+  directory: string;
+  previous: ExecutorConfig | undefined;
+}
+
+async function chooseRuntime(
+  request: AutomaticExecutorRequest,
+  previous: ExecutorConfig | undefined,
+  services: ExecutorServices,
+) {
   const { platform, status } = await services.platform();
-  if (status !== "available") return { status, platform, automatic: true };
+  if (status !== "available") {
+    const report = { status, platform, automatic: true };
+    return { report };
+  }
   const runtimes = await availableRuntimes(services.query);
+  const isLinux = platform === "linux";
+  const allowsContainer = request.allowSharedKernel === true;
   const prefersContainer =
-    platform === "linux" &&
-    request.allowSharedKernel === true &&
-    runtimes.includes("crun");
+    isLinux && allowsContainer && runtimes.includes("crun");
   const runtime =
     previous?.runtime ?? (prefersContainer ? "crun" : runtimes[0]);
-  if (!runtime || !runtimes.includes(runtime)) return { status: "runtime" };
-  if (
-    !previous &&
-    runtime === "crun" &&
-    platform === "linux" &&
-    request.allowSharedKernel !== true
-  )
-    return { status: "sharedKernel", automatic: true, platform };
+  if (!runtime || !runtimes.includes(runtime))
+    return { report: { status: "runtime" } as const };
+  const needsConsent =
+    !previous && runtime === "crun" && isLinux && !allowsContainer;
+  if (needsConsent) {
+    const report = {
+      status: "sharedKernel",
+      automatic: true,
+      platform,
+    } as const;
+    return { report };
+  }
+  const canFallBackToContainer =
+    !previous && isLinux && runtime === "krun" && runtimes.includes("crun");
+  return { platform, runtime, canFallBackToContainer };
+}
+
+async function buildTestedEnvironment(
+  preparation: Preparation,
+  { context, directory, previous }: AutomationTarget,
+  services: ExecutorServices,
+): Promise<LocalExecutorReport> {
+  const { currentContext, request } = preparation;
+  const choice = await chooseRuntime(request, previous, services);
+  if (choice.report) return choice.report;
+  const { platform, runtime, canFallBackToContainer } = choice;
   checkContext(context, currentContext());
   const image = request.restoreImage
     ? previous?.previousImages?.[context.engine]
@@ -162,13 +198,7 @@ export async function prepareLocalExecutor(
     previous,
     services,
   );
-  if (
-    tested.status === "testFailed" &&
-    !previous &&
-    platform === "linux" &&
-    runtime === "krun" &&
-    runtimes.includes("crun")
-  )
+  if (tested.status === "testFailed" && canFallBackToContainer)
     return { status: "sharedKernel", automatic: true, platform };
   return tested;
 }
@@ -275,21 +305,11 @@ async function finishSetup(
 ): Promise<LocalExecutorReport> {
   const { ticket, apiKey } = request;
   const environment = ticket && tickets.get(ticket);
-  if (
-    !environment ||
-    environment.directory !== directory ||
-    environment.expires <= Date.now() ||
-    environment.revision !== (previous && configurationRevision(previous))
-  )
+  if (!environment || !isTicketCurrent(environment, directory, previous))
     return { status: "changed" };
   const verify = () => checkContext(environment.context, currentContext());
   verify();
-  if (
-    typeof apiKey !== "string" ||
-    !apiKey.trim() ||
-    apiKey.length > MAX_KEY_LENGTH ||
-    /[\s\x00]/.test(apiKey)
-  )
+  if (!isUsableKey(apiKey))
     return { status: "keyFailed", ticket, automatic: true };
   tickets.delete(ticket);
   if (environment.revision)
@@ -297,6 +317,43 @@ async function finishSetup(
   if (!(await services.query(["image", "exists", environment.image])))
     return { status: "changed" };
   verify();
+  const approved = { environment, apiKey, previous, verify };
+  return storeKeyAndCommit(approved, services);
+}
+
+function isTicketCurrent(
+  environment: TestedEnvironment,
+  directory: string,
+  previous: ExecutorConfig | undefined,
+) {
+  return (
+    environment.directory === directory &&
+    environment.expires > Date.now() &&
+    environment.revision === (previous && configurationRevision(previous))
+  );
+}
+
+function isUsableKey(apiKey: unknown): apiKey is string {
+  return (
+    typeof apiKey === "string" &&
+    !!apiKey.trim() &&
+    apiKey.length <= MAX_KEY_LENGTH &&
+    !/[\s\x00]/.test(apiKey)
+  );
+}
+
+interface ApprovedKey {
+  environment: TestedEnvironment;
+  apiKey: string;
+  previous: ExecutorConfig | undefined;
+  verify: () => void;
+}
+
+async function storeKeyAndCommit(
+  { environment, apiKey, previous, verify }: ApprovedKey,
+  services: ExecutorServices,
+): Promise<LocalExecutorReport> {
+  const { directory, revision } = environment;
   const engine = environment.context.engine;
   const name = `codebun-managed-${engine}-${randomUUID()}`;
   const config = agentConfig(environment, name, previous);
@@ -309,7 +366,7 @@ async function finishSetup(
     return { status: "keyFailed", automatic: true };
   }
   try {
-    await commitConfiguration(directory, config, environment.revision, verify);
+    await commitConfiguration(directory, config, revision, verify);
   } catch {
     await services.vault.remove(name).catch(() => false);
     return { status: "changed" };

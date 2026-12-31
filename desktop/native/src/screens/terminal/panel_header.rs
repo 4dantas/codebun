@@ -1,6 +1,4 @@
-use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::Sizable as _;
+use crate::shell::IconColors;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -8,6 +6,7 @@ use serde_json::Value;
 use crate::design::i18n::pick;
 use crate::design::kit;
 use crate::design::key_badge::tooltip;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::design::theme::Theme;
 
 use super::{TerminalInfo, TerminalPanel, tab_terminals};
@@ -15,8 +14,8 @@ use super::{TerminalInfo, TerminalPanel, tab_terminals};
 use crate::screens::find_feature_screen;
 use crate::shell::views::{feature_manifests, is_feature_on, localized_feature_text};
 
-const PROJECT_PICKER_MAX_WIDTH: Pixels = px(160.);
-const PROJECT_PICKER_HEADER_FRACTION: f32 = 0.2;
+const FOLDER_SELECT_MAX_WIDTH: Pixels = px(160.);
+const FOLDER_SELECT_HEADER_FRACTION: f32 = 0.2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FeaturePanelTab {
@@ -80,7 +79,12 @@ impl TerminalPanel {
         let selected = self.state.tab.as_deref() == Some(id);
         tab_item(SharedString::from(format!("panel-tab-{id}")), selected, theme)
             .tooltip(tooltip(label.clone()))
-            .child(crate::shell::icon(icon, selected, f32::from(theme.icon.sm), if selected { theme.fg } else { theme.muted }, theme.fg))
+            .child(crate::shell::icon(
+                icon,
+                selected,
+                f32::from(theme.icon.sm),
+                IconColors { color: if selected { theme.fg } else { theme.muted }, hover: theme.fg },
+            ))
             .when(shows_label, |tab| tab.child(label))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.panel_tab = Some(id.to_owned())));
@@ -102,7 +106,8 @@ impl TerminalPanel {
         let id = terminal.id.clone();
         let ink = if selected { theme.fg } else { theme.muted };
         let ink = terminal.engine.as_deref().and_then(|engine| theme.engine(engine)).unwrap_or(ink);
-        let mark = crate::shell::icon("SquareTerminal", selected, f32::from(theme.icon.sm), ink, theme.fg);
+        let mark =
+            crate::shell::icon("SquareTerminal", selected, f32::from(theme.icon.sm), IconColors { color: ink, hover: theme.fg });
         let close_label = format!("{} {}", crate::design::i18n::pick(ui_locale, "Fechar", "Close"), terminal.title);
         tab_item(SharedString::from(format!("terminal-tab-{}", terminal.id)), selected, theme)
             .max_w(px(224.))
@@ -147,35 +152,17 @@ impl TerminalPanel {
             }))
     }
 
-    fn project_picker(&self, ui_locale: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let root = self.new_terminal_root_id();
-        let name = self.state.folders.iter().find(|folder| folder.id == root).map(|folder| folder.name.clone()).unwrap_or_default();
-        let folders = self.state.folders.clone();
-        let this = cx.entity().downgrade();
-        Button::new("terminal-project")
-            .outline()
-            .small()
-            .dropdown_caret(true)
-            .w_full()
-            .accessibility_label(name.clone())
-            .child(div().min_w_0().truncate().child(name))
-            .tooltip(crate::design::i18n::pick(ui_locale, "Projeto", "Project"))
-            .dropdown_menu(move |mut menu, _, _| {
-                for folder in &folders {
-                    let (id, this) = (folder.id.clone(), this.clone());
-                    menu = menu.item(
-                        PopupMenuItem::new(folder.name.clone())
-                            .checked(folder.id == root)
-                            .disabled(!folder.available)
-                            .on_click(move |_, _, cx| {
-                                let _ = this.update(cx, |this, cx| {
-                                    this.new_terminal_root = Some(id.clone());
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
+    fn folder_select(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let panel = cx.weak_entity();
+        let choices = self.state.folders.iter()
+            .map(|folder| ScopeChoice::folder(folder.id.clone(), folder.name.clone(), folder.path.clone()).available(folder.available))
+            .collect();
+        ScopeSelect::new("terminal-folder", pick(ui_locale, "Pasta", "Folder"), choices, Some(self.new_terminal_root_id()))
+            .render_filling_width(theme, move |root_id, _, cx| {
+                let _ = panel.update(cx, |panel, cx| {
+                    panel.new_terminal_root = Some(root_id);
+                    cx.notify();
+                });
             })
     }
 
@@ -189,8 +176,8 @@ impl TerminalPanel {
                 let root = this.new_terminal_root_id();
                 this.open_shell(true, Some(root), cx);
             }));
-        let project = (!shows_fixed_tab && self.state.folders.len() > 1)
-            .then(|| self.project_picker(ui_locale, cx));
+        let folder = (!shows_fixed_tab && self.state.folders.len() > 1)
+            .then(|| self.folder_select(ui_locale, theme, cx));
         let close_panel = kit::icon_button("terminal-panel-close", "X", crate::design::i18n::pick(ui_locale, "Fechar o painel", "Close the panel"), theme)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.set_ui(cx, |ui| ui.panel = false));
@@ -216,8 +203,8 @@ impl TerminalPanel {
                     .tooltip(tooltip(error))
                     .child(kit::icon("CircleAlert", theme.icon.sm, theme.error))
             }))
-            .children(project.map(|project| {
-                div().w(relative(PROJECT_PICKER_HEADER_FRACTION)).max_w(PROJECT_PICKER_MAX_WIDTH).min_w_0().child(project)
+            .children(folder.map(|folder| {
+                div().w(relative(FOLDER_SELECT_HEADER_FRACTION)).max_w(FOLDER_SELECT_MAX_WIDTH).min_w_0().child(folder)
             }))
             .child(close_panel)
     }

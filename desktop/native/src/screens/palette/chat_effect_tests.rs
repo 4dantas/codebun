@@ -1,3 +1,4 @@
+use crate::screens::palette::commands::RecentCommands;
 use std::time::Duration;
 
 use gpui_kit::component::{Root, WindowExt as _};
@@ -53,7 +54,12 @@ fn every_palette_command_does_something_from_the_chat() {
             cx.new(|cx| Root::new(empty, window, cx))
         })
         .unwrap();
-        let all = commands(&model.read(cx).store, &SlashCommandCatalog::default(), &["/other".into()], false, &(Some(("a".into(), "bash".into())), 2));
+        let all = commands(
+            &model.read(cx).store,
+            &SlashCommandCatalog::default(),
+            RecentCommands { recent: &["/other".into()], recent_only: false },
+            &(Some(("a".into(), "bash".into())), 2),
+        );
         assert!(all.len() > 40);
         assert!(all.iter().any(|command| command.0.act == RowAction::ClearTestRuns));
         let mut idle = Vec::new();

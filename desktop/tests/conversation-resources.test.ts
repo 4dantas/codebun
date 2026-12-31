@@ -28,12 +28,31 @@ test("conversation resources survive transcript eviction and provider changes an
       { id: "png", name: "reference.png", kind: "file", path: reference },
       { id: "pdf", name: "roteiro.pdf", kind: "text", text: `Documento "roteiro.pdf"\nCaminho: ${JSON.stringify(pdf)}\n\ntexto` },
     ]);
-    store.addMessage(conversationId, main.id, "user", draft);
-    store.addMessage(conversationId, main.id, "activity", JSON.stringify({ kind: "write", target: "report.html", state: "done" }), "claude");
-    for (let index = 0; index < principalTranscriptRowLimit; index++) store.addMessage(conversationId, main.id, "system", "progress");
-    const imageReply = store.addMessage(conversationId, main.id, "assistant", "![Mapa](<mapa%20final.png>)", "codex");
-    store.addMessage(conversationId, main.id, "assistant", "[Resultado](report.html#L2) `[exemplo](demo.md)`", "claude");
-    store.addMessage(conversationId, main.id, "activity", JSON.stringify({ kind: "edit", target: "broken.csv", state: "failed" }), "codex");
+    store.addMessage(conversationId, main.id, { role: "user", content: draft });
+    store.addMessage(conversationId, main.id, {
+      role: "activity",
+      content: JSON.stringify({ kind: "write", target: "report.html", state: "done" }),
+      engine: "claude",
+    });
+    for (let index = 0; index < principalTranscriptRowLimit; index++) store.addMessage(conversationId, main.id, {
+      role: "system",
+      content: "progress",
+    });
+    const imageReply = store.addMessage(conversationId, main.id, {
+      role: "assistant",
+      content: "![Mapa](<mapa%20final.png>)",
+      engine: "codex",
+    });
+    store.addMessage(conversationId, main.id, {
+      role: "assistant",
+      content: "[Resultado](report.html#L2) `[exemplo](demo.md)`",
+      engine: "claude",
+    });
+    store.addMessage(conversationId, main.id, {
+      role: "activity",
+      content: JSON.stringify({ kind: "edit", target: "broken.csv", state: "failed" }),
+      engine: "codex",
+    });
     host.core.emit("panelShow", { conversationId, url: "https://example.org/demo" });
     host.core.emit("panelShow", { conversationId, url: "https://example.org/demo" });
     expect(host.core.messages().some(row => row.text === draft)).toBe(false);

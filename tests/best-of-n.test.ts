@@ -111,8 +111,7 @@ test("/best-of-n spawns N editing tasks with the same group and prompt and respe
     store,
     await loadWorkspace(sandbox.repo),
     adapters,
-    undefined,
-    2,
+    { maxActors: 2 },
   );
   const ui = {
     modal: () => {},
@@ -202,8 +201,7 @@ test("choosing a winner incorporates only its changes, marks the other participa
     store,
     await loadWorkspace(sandbox.repo),
     adapters,
-    undefined,
-    4,
+    { maxActors: 4 },
   );
   try {
     const { group, tasks } = await core.compare(
@@ -343,8 +341,7 @@ test("principal can start, list and apply a best-of-N comparison through MCP too
     new Store(join(sandbox.directory, "state/db")),
     await loadWorkspace(sandbox.repo),
     adapters,
-    undefined,
-    4,
+    { maxActors: 4 },
   );
   core.setReviewDeliveries(false);
   const server = new ControlServer(core, {

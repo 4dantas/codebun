@@ -104,54 +104,63 @@ export function reviewCheckpoint(repository: string, conversationId: string, ref
     return decodeReviewPatch(await diffBytesWithoutExternalDrivers(repository, checkpoint.commit, current));
   });
 }
-export function restoreCheckpoint(
-  repository: string,
-  conversationId: string,
-  ref: string,
-  store: OperationJournal,
-  operationId: string,
-): Promise<CheckpointRestore> {
-  return serializeRepositoryOperation(repository, async () => {
-    const previousOperation = store.operation(operationId);
-    if (previousOperation) {
-      if (
-        previousOperation.status === "applied" &&
-        previousOperation.repository === repository &&
-        previousOperation.conversationId === conversationId &&
-        previousOperation.checkpoint === ref &&
-        previousOperation.backup
-      )
-        return { status: "applied", backup: previousOperation.backup };
-      throw new Error(t("changes.alreadyStarted"));
-    }
-    const checkpoints = await listCheckpoints(repository, conversationId);
-    const target = checkpoints.find((checkpoint) => checkpoint.ref === ref);
-    const previousBackup = checkpoints.find((checkpoint) => checkpoint.undoesRestore);
-    if (!target) throw new Error(t("changes.invalidCheckpoint"));
-    const backup = await createCheckpointWithRepositoryLock(repository, conversationId);
-    if (previousBackup) await forgetRestore(repository, conversationId);
-    const result = await applyTree(
-      repository,
-      backup.commit,
-      target.commit,
-      store,
-      operationId,
-      {
-        conversationId,
-        checkpoint: ref,
-        backup,
-      },
-    );
-    if (result.status !== "applied") {
-      if (previousBackup) await rememberRestore(repository, conversationId, previousBackup).catch(() => {});
-      return { ...result, backup };
-    }
-    try {
-      if (!target.undoesRestore) await rememberRestore(repository, conversationId, backup);
-    } catch (error) {
-      const warning = t("changes.restoreMarkerNotSaved", { backup: backup.ref, reason: errorMessage(error) });
-      return { ...result, backup, warning };
-    }
+interface RestoreRequest {
+  repository: string;
+  conversationId: string;
+  ref: string;
+  store: OperationJournal;
+  operationId: string;
+}
+
+function repeatRestore(
+  previousOperation: any,
+  { repository, conversationId, ref }: RestoreRequest,
+): CheckpointRestore {
+  const isSameRequest =
+    previousOperation.repository === repository &&
+    previousOperation.conversationId === conversationId &&
+    previousOperation.checkpoint === ref;
+  if (previousOperation.status === "applied" && isSameRequest && previousOperation.backup)
+    return { status: "applied", backup: previousOperation.backup };
+  throw new Error(t("changes.alreadyStarted"));
+}
+
+async function markRestore(
+  { repository, conversationId }: RestoreRequest,
+  target: Checkpoint,
+  backup: Checkpoint,
+) {
+  try {
+    if (!target.undoesRestore) await rememberRestore(repository, conversationId, backup);
+  } catch (error) {
+    return t("changes.restoreMarkerNotSaved", { backup: backup.ref, reason: errorMessage(error) });
+  }
+}
+
+async function restoreWithRepositoryLock(request: RestoreRequest): Promise<CheckpointRestore> {
+  const { repository, conversationId, ref, store, operationId } = request;
+  const previousOperation = store.operation(operationId);
+  if (previousOperation) return repeatRestore(previousOperation, request);
+  const checkpoints = await listCheckpoints(repository, conversationId);
+  const target = checkpoints.find((checkpoint) => checkpoint.ref === ref);
+  const previousBackup = checkpoints.find((checkpoint) => checkpoint.undoesRestore);
+  if (!target) throw new Error(t("changes.invalidCheckpoint"));
+  const backup = await createCheckpointWithRepositoryLock(repository, conversationId);
+  if (previousBackup) await forgetRestore(repository, conversationId);
+  const result = await applyTree(
+    { repository, currentRevision: backup.commit, targetTree: target.commit },
+    { store, operationId, metadata: { conversationId, checkpoint: ref, backup } },
+  );
+  if (result.status !== "applied") {
+    if (previousBackup) await rememberRestore(repository, conversationId, previousBackup).catch(() => {});
     return { ...result, backup };
-  });
+  }
+  const warning = await markRestore(request, target, backup);
+  return warning === undefined ? { ...result, backup } : { ...result, backup, warning };
+}
+
+export function restoreCheckpoint(
+  request: RestoreRequest,
+): Promise<CheckpointRestore> {
+  return serializeRepositoryOperation(request.repository, () => restoreWithRepositoryLock(request));
 }

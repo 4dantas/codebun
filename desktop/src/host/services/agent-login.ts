@@ -117,13 +117,15 @@ export class AgentLogin {
     if (connection)
       await core.switch(
         connection.engine,
-        connection.mode,
-        connection.model,
-        connection.rootId,
         {
-          effort: connection.effort,
-          ultracode: connection.ultracode,
-          allowSavedFallback: connection.allowSavedFallback,
+          mode: connection.mode,
+          model: connection.model,
+          rootId: connection.rootId,
+          settings: {
+            effort: connection.effort,
+            ultracode: connection.ultracode,
+            allowSavedFallback: connection.allowSavedFallback,
+          },
         },
       );
     else if (

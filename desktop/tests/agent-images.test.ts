@@ -15,8 +15,7 @@ import {
   supportedImageEngines,
 } from "../src/host/execution/agent-images";
 import type { run } from "../../src/adapters/process/process";
-import agent from "../executor/agent.mjs" with { type: "text" };
-import recipe from "../executor/Containerfile" with { type: "text" };
+import { imageSources } from "../src/host/execution/image-sources";
 
 const agentPath = join(import.meta.dir, "../executor/agent.mjs");
 const imageHash = "a".repeat(64);
@@ -52,6 +51,20 @@ function readArgument(argv: string[], flag: string) {
   return argv[argv.indexOf(flag) + 1]!;
 }
 
+test("the container copies the executor and all its local imports into /opt", () => {
+  const { Containerfile, ...modules } = imageSources;
+  const copied = Containerfile.split("\n")
+    .filter((line) => line.startsWith("COPY ") && line.endsWith(" /opt/"))
+    .flatMap((line) => line.split(/\s+/).slice(1, -1));
+  expect(copied.sort()).toEqual(Object.keys(modules).sort());
+  const transpiler = new Bun.Transpiler({ loader: "js" });
+  for (const source of Object.values(modules)) {
+    for (const { path } of transpiler.scanImports(source)) {
+      if (path.startsWith("./")) expect(copied).toContain(path.slice(2));
+    }
+  }
+});
+
 test("builds each engine from bundled assets and trusts only Podman's build ID", async () => {
   expect(supportedImageEngines).toEqual(["codex", "claude", "opencode"]);
   const tags: string[] = [];
@@ -72,16 +85,10 @@ test("builds each engine from bundled assets and trusts only Podman's build ID",
       );
       tags.push(tag);
       contextPath = options!.cwd!;
-      expect((await readdir(contextPath)).sort()).toEqual([
-        "Containerfile",
-        "agent.mjs",
-      ]);
-      expect(await readFile(join(contextPath, "Containerfile"), "utf8")).toBe(
-        recipe,
-      );
-      expect(await readFile(join(contextPath, "agent.mjs"), "utf8")).toBe(
-        agent,
-      );
+      expect((await readdir(contextPath)).sort()).toEqual(Object.keys(imageSources).sort());
+      for (const [name, source] of Object.entries(imageSources)) {
+        expect(await readFile(join(contextPath, name), "utf8")).toBe(source);
+      }
       expect(
         JSON.parse(await readFile(readArgument(argv, "--authfile"), "utf8")),
       ).toEqual({ auths: {} });
@@ -271,16 +278,16 @@ async function prepareAgentFixture() {
   const scriptPath = join(directory, "agent.mjs");
   await mkdir(work);
   await writeFile(secretPath, "  mounted-fake-key\n");
-  await writeFile(
-    scriptPath,
-    agent
-      .replaceAll('"/work', `"${work}`)
-      .replace(
-        '"/run/codebun-account/session.json"',
-        JSON.stringify(join(directory, "session.json")),
-      )
-      .replace('"/run/secrets/engine-credentials"', JSON.stringify(secretPath)),
-  );
+  for (const [name, source] of Object.entries(imageSources)) {
+    if (!name.endsWith(".mjs")) continue;
+    await writeFile(
+      join(directory, name),
+      source
+        .replaceAll('"/work', `"${work}`)
+        .replace('"/run/codebun-account/session.json"', JSON.stringify(join(directory, "session.json")))
+        .replace('"/run/secrets/engine-credentials"', JSON.stringify(secretPath)),
+    );
+  }
   return { directory, scriptPath };
 }
 

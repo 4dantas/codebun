@@ -99,7 +99,7 @@ fn mcp_server_facts(server: &Value, is_installed: bool, locale: &str) -> Vec<(&'
     };
     let scope = match server["scope"].as_str() {
         _ if !is_installed => None,
-        Some("project") => Some(pick(locale, "Este projeto", "This project").to_owned()),
+        Some("project") => Some(pick(locale, "Projeto", "Project").to_owned()),
         _ => Some("Global".to_owned()),
     };
     [

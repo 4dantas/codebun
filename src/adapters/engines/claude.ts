@@ -2,7 +2,7 @@ import { sessionEnvironment } from "./session-environment";
 import { accountEnvironment } from "./account-environment";
 import type { AccountEngineId } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { nativeAuthStatus, loginHint } from "../auth/native";
+import { nativeAuthStatus } from "../auth/native";
 import { resolveSettings, withTimeout } from "./model-settings";
 import { claudeUsage, usageFailure, usageResult } from "./usage";
 import {
@@ -13,7 +13,7 @@ import type {
   Query,
   SDKControlInitializeResponse,
 } from "@anthropic-ai/claude-agent-sdk";
-import { executableProbe } from "./rpc";
+import { probeNativeEngine } from "./native-probe";
 import { replaceCatalogue } from "../../application/models";
 import {
   appliedSettings,
@@ -56,20 +56,20 @@ function withoutShadowWarning<T>(run: () => T): T {
 
 async function requestedSettings(executable: string, options: SessionOptions, environment?: NodeJS.ProcessEnv) {
   if (!options.effort && !options.ultracode) return undefined;
-  return readClaudeMetadata(
+  const target = {
     executable,
-    options.originCwd,
-    async (stream, init) => {
-      const native = await appliedSettings(stream);
-      const selected = selectedModel(init, native.model || options.model);
-      return resolveSettings(
-        modelCatalog(init).find((model) => model.id === selected),
-        options,
-      );
-    },
-    options.model,
+    cwd: options.originCwd,
+    model: options.model,
     environment,
-  );
+  };
+  return readClaudeMetadata(target, async (stream, init) => {
+    const native = await appliedSettings(stream);
+    const selected = selectedModel(init, native.model || options.model);
+    return resolveSettings(
+      modelCatalog(init).find((model) => model.id === selected),
+      options,
+    );
+  });
 }
 
 async function sessionUsage(stream: Query): Promise<AgentUsage> {
@@ -120,6 +120,12 @@ async function inspectClaude(
   return [];
 }
 
+interface LiveClaudeSession extends Pick<NativeSession, "close"> {
+  stream: Query;
+  turns: ClaudeTurns;
+  requested: ReturnType<typeof resolveSettings> | undefined;
+}
+
 export class ClaudeAdapter implements EngineAdapter {
   constructor(private executable?: string, readonly id: "claude" | AccountEngineId = "claude") {}
   async readUsage(cwd: string): Promise<AgentUsage> {
@@ -135,15 +141,19 @@ export class ClaudeAdapter implements EngineAdapter {
       const auth = await nativeAuthStatus(this.id, executable, cwd);
       if (auth.authenticated === false)
         throw createNativeAuthenticationError(this.id);
-      return await readClaudeMetadata(executable, cwd, async (stream) => {
-        const report = claudeUsage(
-          await stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(
-            { skipBehaviors: true },
-          ),
-        );
-        delete report.session;
-        return { ...report, engine: this.id };
-      }, undefined, accountEnvironment(this.id));
+      const environment = accountEnvironment(this.id);
+      return await readClaudeMetadata(
+        { executable, cwd, environment },
+        async (stream) => {
+          const report = claudeUsage(
+            await stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(
+              { skipBehaviors: true },
+            ),
+          );
+          delete report.session;
+          return { ...report, engine: this.id };
+        },
+      );
     } catch (error) {
       return usageFailure(this.id, error, usageSource);
     }
@@ -152,26 +162,14 @@ export class ClaudeAdapter implements EngineAdapter {
     const executable = this.executable || Bun.which("claude");
     if (!executable)
       throw new Error(t("usage.install", { name: "Claude Code" }));
-    return readClaudeMetadata(executable, cwd, async (_stream, init) =>
-      modelCatalog(init), undefined, accountEnvironment(this.id),
+    const environment = accountEnvironment(this.id);
+    return readClaudeMetadata(
+      { executable, cwd, environment },
+      async (_stream, init) => modelCatalog(init),
     );
   }
-  async probe(): Promise<Probe> {
-    const found = await executableProbe(this.executable || "claude");
-    const status = found.executable
-      ? await nativeAuthStatus(this.id, found.executable)
-      : { auth: t("auth.official", { name: "Claude Code" }) };
-    return {
-      engine: this.id,
-      ...found,
-      ...status,
-      available: !!found.executable,
-      error: !found.executable
-        ? t("claude.install")
-        : status.authenticated === false
-          ? t("auth.signInWith", { command: loginHint(this.id) })
-          : undefined,
-    };
+  probe(): Promise<Probe> {
+    return probeNativeEngine(this.id, "claude", this.executable);
   }
   async open(options: SessionOptions, sink: EventSink): Promise<NativeSession> {
     const executable = this.executable || Bun.which("claude");
@@ -187,13 +185,9 @@ export class ClaudeAdapter implements EngineAdapter {
     const settings = await requestedSettings(executable, options, environment);
     const prompts = new ClaudePromptStream();
     const turns = new ClaudeTurns(sink, prompts, options.resume);
-    const queryOptions = claudeQueryOptions(
-      executable,
-      options,
-      settings,
-      sink,
-      await sessionEnvironment(options, environment),
-    );
+    const queryOptions = claudeQueryOptions(executable, options, settings, sink);
+    const sessionVariables = await sessionEnvironment(options, environment);
+    if (sessionVariables) queryOptions.env = sessionVariables;
     queryOptions.hooks = {
       ...queryOptions.hooks,
       PostToolUse: [{ hooks: [turns.inbox.deliver] }],
@@ -205,7 +199,10 @@ export class ClaudeAdapter implements EngineAdapter {
     );
     const consuming = turns.consume(stream);
     try {
-      return await this.nativeSession(options, stream, turns, settings, {
+      return await this.nativeSession(options, {
+        stream,
+        turns,
+        requested: settings,
         close: async () => {
           prompts.close();
           stream.close();
@@ -220,11 +217,9 @@ export class ClaudeAdapter implements EngineAdapter {
   }
   private async nativeSession(
     options: SessionOptions,
-    stream: Query,
-    turns: ClaudeTurns,
-    requested: ReturnType<typeof resolveSettings> | undefined,
-    lifecycle: Pick<NativeSession, "close">,
+    live: LiveClaudeSession,
   ): Promise<NativeSession> {
+    const { stream, turns, requested } = live;
     const init = await withTimeout(stream.initializationResult());
     const modelOptions = modelCatalog(init);
     const native = await appliedSettings(stream);
@@ -273,7 +268,7 @@ export class ClaudeAdapter implements EngineAdapter {
       steer: (prompt) => turns.steer(prompt),
       subagentMessenger: (agentId) => turns.inbox.messenger(agentId),
       interrupt: () => turns.interrupt(stream),
-      close: lifecycle.close,
+      close: live.close,
     };
   }
 }

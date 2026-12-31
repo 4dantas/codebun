@@ -1,4 +1,25 @@
+mod placeholders;
+
+use crate::conversation::sessions::projects::ProjectHeading;
+use crate::conversation::sessions::row_menu::SessionTime;
+use crate::design::WindowScope;
 use super::*;
+
+struct SessionActions<'a> {
+    row_key: &'a SharedString,
+    session: &'a ResolvedSession,
+    actions_focus: &'a FocusHandle,
+    show_actions: bool,
+}
+
+struct SessionButton<'a> {
+    row_key: &'a SharedString,
+    session: &'a ResolvedSession,
+    open_focus: &'a FocusHandle,
+    name: String,
+    tip: String,
+    rel_time: String,
+}
 
 impl SessionsView {
     pub(super) fn render_virtual_item(
@@ -13,7 +34,7 @@ impl SessionsView {
         };
         match row {
             VirtualRow::SessionRow { row_key, session } => self
-                .render_session_row(row_key, session, shows_relative_times, window, cx)
+                .render_session_row(row_key, session, shows_relative_times, WindowScope { window, cx })
                 .into_any_element(),
             VirtualRow::SkeletonRow => self.render_skeleton_row(cx).into_any_element(),
             VirtualRow::ErrorRow(error) => self.render_error_row(error, cx).into_any_element(),
@@ -22,7 +43,7 @@ impl SessionsView {
                 self.render_show_more(workspace_id, hidden, expanded, cx).into_any_element()
             }
             VirtualRow::ProjectHint(text) => self.render_project_hint(text, cx).into_any_element(),
-            VirtualRow::CurrentProject { name, path, summary } => self.render_current_project(name, path, summary, window, cx).into_any_element(),
+            VirtualRow::CurrentProject { name, path, summary } => self.render_current_project(ProjectHeading { name, path, summary }, window, cx).into_any_element(),
             VirtualRow::ProjectFolder { project, summary } => {
                 self.render_project_header(&project, summary, window, cx).into_any_element()
             }
@@ -30,7 +51,7 @@ impl SessionsView {
             VirtualRow::SectionHeader(section, state) => self.render_section_header(section, state, cx).into_any_element(),
             VirtualRow::ElsewhereSession(session) => self.render_elsewhere_row(&session, window, cx).into_any_element(),
             VirtualRow::GroupHeader { group_id, name, count, is_expanded } => {
-                self.render_group_header(group_id, name, count, is_expanded, cx).into_any_element()
+                self.render_group_header(SessionHeader { group_id, name, count, is_expanded }, cx).into_any_element()
             }
             VirtualRow::UnlistedWorkspace(first) => self.render_unlisted_workspace(&first, cx).into_any_element(),
             VirtualRow::ArchivedProjectsToggle(count) => {
@@ -46,8 +67,7 @@ impl SessionsView {
         row_key: SharedString,
         session: ResolvedSession,
         shows_relative_times: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
     ) -> impl IntoElement {
         self.forget_released_control(window);
         let focus = self.session_row_focus(&row_key, cx);
@@ -70,18 +90,35 @@ impl SessionsView {
             session.title.clone()
         };
         let names = (title.as_str(), theme.agents.name(&session.engine));
-        let tooltip = session_row_tooltip(&session, names, &rel_time, &self.sidebar_snapshot.locale, self.now_ms);
+        let tooltip = session_row_tooltip(
+            &session,
+            names,
+            SessionTime { relative_time: &rel_time, locale: &self.sidebar_snapshot.locale, now_ms: self.now_ms },
+        );
         let displayed_time = if shows_relative_times && !show_actions { rel_time } else { String::new() };
 
         let open_button = self.render_session_open_button(
-            &row_key, &session, &open_focus, title, tooltip, displayed_time, theme, cx,
+            SessionButton {
+                row_key: &row_key,
+                session: &session,
+                open_focus: &open_focus,
+                name: title,
+                tip: tooltip,
+                rel_time: displayed_time,
+            },
+            theme,
+            cx,
         );
-        let actions = self.render_session_actions(&row_key, &session, &actions_focus, show_actions, theme, cx);
+        let actions = self.render_session_actions(
+            SessionActions { row_key: &row_key, session: &session, actions_focus: &actions_focus, show_actions },
+            theme,
+            cx,
+        );
         let marks_star = session.starred && !show_actions;
         let menu_target = SessionMenuTarget::current(&self.model, &session, &self.sidebar_snapshot.workspace_id, cx);
         let indent = if self.is_listed_in_group(&row_key, &session, cx) { NESTED_ROW_INDENT + GROUPED_ROW_INDENT } else { NESTED_ROW_INDENT };
         div().h(theme.control.sm + ROW_GAP).w_full().pb(ROW_GAP).pl(indent).child(
-            render_session_row_frame(row_key, session.current, is_focused, theme, cx)
+            render_session_row_frame(SessionFrame { row_key, is_current: session.current, is_focused }, theme, cx)
                 .child(open_button)
                 .when(marks_star, |row| row.child(kit::icon(session_star_glyph(true), theme.icon.xs, theme.warning)))
                 .child(actions)
@@ -101,12 +138,7 @@ impl SessionsView {
 
     fn render_session_open_button(
         &self,
-        row_key: &SharedString,
-        session: &ResolvedSession,
-        open_focus: &FocusHandle,
-        name: String,
-        tip: String,
-        rel_time: String,
+        SessionButton { row_key, session, open_focus, name, tip, rel_time }: SessionButton<'_>,
         theme: &Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -232,10 +264,7 @@ impl SessionsView {
 
     fn render_session_actions(
         &self,
-        row_key: &SharedString,
-        session: &ResolvedSession,
-        actions_focus: &FocusHandle,
-        show_actions: bool,
+        SessionActions { row_key, session, actions_focus, show_actions }: SessionActions<'_>,
         theme: &Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -326,158 +355,23 @@ impl SessionsView {
 
 }
 
-impl SessionsView {
-    fn render_skeleton_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
-        div()
-            .h(VirtualRow::SkeletonRow.height(theme.control))
-            .w_full()
-            .px(px(8.0))
-            .py(SKELETON_VERTICAL_PADDING)
-            .child(
-                div()
-                    .h(theme.control.xs)
-                    .w_full()
-                    .rounded(theme.radius)
-                    .bg(theme.raised),
-            )
-    }
+struct SessionHeader {
+    group_id: String,
+    name: SharedString,
+    count: usize,
+    is_expanded: bool,
+}
 
-    pub(super) fn render_error_row(&self, error: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
-        let locale = &self.sidebar_snapshot.locale;
-        let retry_text = pick(locale, "Tentar de novo", "Try again");
-        div()
-            .h(error_row_height(theme.control))
-            .w_full()
-            .p(px(8.0))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .text_size(theme.text_xs.size)
-            .line_height(theme.text_xs.line)
-            .text_color(theme.error)
-            .child(div().truncate().child(error))
-            .child(
-                kit::small_button("sessions-retry-button", retry_text)
-                    .w(px(110.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sessions_error = None;
-                        this.sessions_requested_for_workspace = None;
-                        let workspace_id = this.sidebar_snapshot.workspace_id.clone();
-                        this.request_sessions_reload(workspace_id, cx);
-                        this.rebuild_rows(cx);
-                        cx.notify();
-                    })),
-            )
-    }
-
-    pub(super) fn render_empty_filtered(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
-        let locale = &self.sidebar_snapshot.locale;
-        let text = pick(locale, "Nenhum resultado", "No results");
-        div()
-            .h(theme.control.lg)
-            .w_full()
-            .pl(NESTED_ROW_INDENT + px(8.0))
-            .pr(px(8.0))
-            .py(px(8.0))
-            .text_size(theme.text_xs.size)
-            .line_height(theme.text_xs.line)
-            .text_color(theme.subtle)
-            .truncate()
-            .child(text)
-    }
-
-    fn is_listed_in_group(&self, row_key: &SharedString, session: &ResolvedSession, cx: &App) -> bool {
-        !row_key.starts_with(STARRED_ROW_PREFIX)
-            && self.current_groups(cx).iter().any(|group| session.folder.as_deref() == Some(group.id.as_str()))
-    }
-
-    fn render_group_header(&self, group_id: String, name: SharedString, count: usize, is_expanded: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = Theme::global(cx);
-        div()
-            .id(SharedString::from(format!("group:{group_id}")))
-            .group("sessions-disclosure")
-            .role(Role::Button)
-            .tab_index(0)
-            .focus_visible(|style| style.bg(theme.active))
-            .aria_label(format!("{name} ({count})"))
-            .aria_expanded(is_expanded)
-            .h(theme.control.sm)
-            .w_full()
-            .pl(NESTED_ROW_INDENT + px(8.0))
-            .pr(px(8.0))
-            .rounded(theme.radius)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(theme.text_xs.size)
-            .line_height(theme.text_xs.line)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted)
-            .hover(|style| style.text_color(theme.fg).bg(theme.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group_id.clone(), cx)))
-            .child(disclosure_indicator(is_expanded, theme.subtle, theme))
-            .child(div().min_w_0().truncate().child(name))
-            .child(div().flex_shrink_0().text_color(theme.subtle).child(count.to_string()))
-    }
-
-    pub(super) fn shown_session_limit(&self, workspace_id: &str) -> usize {
-        self.shown_session_limits.get(workspace_id).copied().unwrap_or(RECENTS_SHOWN_BEFORE_SHOW_MORE)
-    }
-
-    pub(super) fn show_more_row(&self, workspace_id: &str, shown: usize, hidden: usize) -> Option<VirtualRow> {
-        let expanded = hidden == 0 && shown > RECENTS_SHOWN_BEFORE_SHOW_MORE && self.shown_session_limit(workspace_id) > RECENTS_SHOWN_BEFORE_SHOW_MORE;
-        (hidden > 0 || expanded).then(|| VirtualRow::ShowMore { workspace_id: workspace_id.to_owned(), hidden, expanded })
-    }
-
-    fn show_more_sessions(&mut self, workspace_id: String, expanded: bool, cx: &mut Context<Self>) {
-        if expanded {
-            self.shown_session_limits.remove(&workspace_id);
-        } else {
-            let limit = self.shown_session_limit(&workspace_id) + RECENTS_SHOWN_BEFORE_SHOW_MORE;
-            self.shown_session_limits.insert(workspace_id, limit);
-        }
-        self.rebuild_rows(cx);
-        cx.notify();
-    }
-
-    pub(super) fn render_show_more(&self, workspace_id: String, hidden: usize, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::global(cx);
-        let locale = &self.sidebar_snapshot.locale;
-        let text = if expanded {
-            pick(locale, "Mostrar menos", "Show less").to_owned()
-        } else {
-            format!("{} ({hidden})", pick(locale, "Mostrar mais", "Show more"))
-        };
-        div()
-            .id(SharedString::from(format!("recents-more:{workspace_id}")))
-            .group("sessions-disclosure")
-            .role(Role::Button)
-            .aria_label(text.clone())
-            .aria_expanded(expanded)
-            .h(theme.control.sm)
-            .w_full()
-            .pl(NESTED_ROW_INDENT + px(8.0))
-            .pr(px(8.0))
-            .rounded(theme.radius)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(theme.text_xs.size)
-            .line_height(theme.text_xs.line)
-            .text_color(theme.subtle)
-            .hover(|style| style.text_color(theme.fg).bg(theme.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.show_more_sessions(workspace_id.clone(), expanded, cx)))
-            .child(disclosure_indicator(expanded, theme.subtle, theme))
-            .child(text)
-    }
-
+struct SessionFrame {
+    row_key: SharedString,
+    is_current: bool,
+    is_focused: bool,
 }
 
 fn render_session_row_frame(
-    row_key: SharedString, is_current: bool, is_focused: bool, theme: &Theme, cx: &Context<SessionsView>,
+    SessionFrame { row_key, is_current, is_focused }: SessionFrame,
+    theme: &Theme,
+    cx: &Context<SessionsView>,
 ) -> Stateful<Div> {
     let hover_key = row_key.clone();
     div()

@@ -1,176 +1,16 @@
+mod paths;
+use paths::drive;
+pub use paths::{file_path, parse_file_link};
+pub(super) use paths::decode;
+mod inline;
+use inline::line_links;
+pub use inline::link_code_paths;
+
 pub use crate::shell::screen_requests::FileLink;
 
 const MAX_LINK_LENGTH: usize = 8192;
 
-fn drive(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
-}
-
-fn scheme(path: &str) -> bool {
-    path.split_once(':').is_some_and(|(name, _)| {
-        name.starts_with(|c: char| c.is_ascii_alphabetic())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-    })
-}
-
-pub fn file_path(path: &str) -> Option<&str> {
-    let bad = path.is_empty()
-        || path != path.trim()
-        || path.chars().any(|c| c.is_control() || "<>\"|?*".contains(c))
-        || path.starts_with("//")
-        || path.starts_with(['\\', '~', '#'])
-        || (scheme(path) && !drive(path))
-        || (path.contains(':') && !drive(path))
-        || (drive(path) && path[2..].contains(':'))
-        || matches!(path.trim_end_matches(['/', '\\']), "" | "." | "..");
-    let named = path.starts_with('/')
-        || drive(path)
-        || path.contains(['/', '\\'])
-        || path.rsplit_once('.').is_some_and(|(_, ext)| !ext.is_empty() && !ext.contains(' '));
-    (!bad && named).then_some(path)
-}
-
-pub(super) fn decode(value: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut rest = value.bytes();
-    while let Some(byte) = rest.next() {
-        if byte != b'%' {
-            bytes.push(byte);
-            continue;
-        }
-        let hex = [rest.next()?, rest.next()?];
-        bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-    }
-    String::from_utf8(bytes).ok()
-}
-
-fn split_line_location(link: &str) -> (&str, Option<&str>) {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    if let Some((path, fragment)) = link.rsplit_once('#')
-        && let Some(lines) = fragment.strip_prefix(['L', 'l'])
-    {
-        let line = lines.split(['C', 'c', '-']).next().unwrap_or_default();
-        if digits(line) {
-            return (path, Some(line));
-        }
-    }
-    let name = link.rfind(['/', '\\']).map_or(0, |offset| offset + 1);
-    for (offset, _) in link[name..].match_indices(':') {
-        let tail = &link[name + offset + 1..];
-        let line = tail.split([':', '-']).next().unwrap_or_default();
-        if digits(line) && tail.bytes().all(|byte| byte.is_ascii_digit() || byte == b':' || byte == b'-') {
-            return (&link[..name + offset], Some(line));
-        }
-    }
-    (link, None)
-}
-
-pub fn parse_file_link(href: &str) -> Option<FileLink> {
-    if href.is_empty() || href.len() > MAX_LINK_LENGTH || href.chars().any(char::is_control) {
-        return None;
-    }
-    let mut local_target = href;
-    if href.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
-        let rest = href[5..].strip_prefix("//")?;
-        local_target = rest.strip_prefix("localhost").unwrap_or(rest);
-        if !local_target.starts_with('/') {
-            return None;
-        }
-        if drive(&local_target[1..]) {
-            local_target = &local_target[1..];
-        }
-    }
-    let (local_target, line) = split_line_location(local_target);
-    let line = match line {
-        Some(text) => Some(text.parse::<u32>().ok().filter(|line| *line > 0)?),
-        None => None,
-    };
-    if local_target.contains(['?', '#']) {
-        return None;
-    }
-    let path = decode(local_target)?;
-    file_path(&path)?;
-    Some(FileLink { path, line })
-}
-
 const MAX_EXTENSION_LENGTH: usize = 10;
-
-fn names_a_file(code: &str) -> bool {
-    if code.contains(char::is_whitespace) || code.starts_with("//") {
-        return false;
-    }
-    let Some(link) = parse_file_link(code) else { return false };
-    let Some((folder, name)) = link.path.rsplit_once('/') else { return false };
-    let has_extension = name.rsplit_once('.').is_some_and(|(_, extension)| {
-        (1..=MAX_EXTENSION_LENGTH).contains(&extension.len()) && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    });
-    has_extension || (link.path.starts_with('/') && !folder.is_empty() && !name.is_empty())
-}
-
-fn backtick_run(text: &str) -> usize {
-    text.len() - text.trim_start_matches('`').len()
-}
-
-fn closing_backticks(text: &str, ticks: usize) -> Option<usize> {
-    let mut offset = 0;
-    while let Some(found) = text[offset..].find('`') {
-        let start = offset + found;
-        let run = backtick_run(&text[start..]);
-        if run == ticks {
-            return Some(start);
-        }
-        offset = start + run;
-    }
-    None
-}
-
-fn link_line_code_paths(line: &str, linked: &mut String) {
-    let mut depth = 0usize;
-    let mut rest = line;
-    while let Some(at) = rest.find(['`', '[', ']']) {
-        let (before, from) = rest.split_at(at);
-        linked.push_str(before);
-        let mark = from.as_bytes()[0];
-        if mark != b'`' {
-            depth = if mark == b'[' { depth + 1 } else { depth.saturating_sub(1) };
-            linked.push(mark as char);
-            rest = &from[1..];
-            continue;
-        }
-        let ticks = backtick_run(from);
-        let after = &from[ticks..];
-        let Some(end) = closing_backticks(after, ticks) else {
-            linked.push_str(from);
-            return;
-        };
-        let code = &after[..end];
-        let span = &from[..ticks * 2 + end];
-        if ticks == 1 && depth == 0 && names_a_file(code) {
-            linked.push_str(&format!("[{span}](<{code}>)"));
-        } else {
-            linked.push_str(span);
-        }
-        rest = &from[span.len()..];
-    }
-    linked.push_str(rest);
-}
-
-pub fn link_code_paths(text: &str) -> String {
-    let mut linked = String::with_capacity(text.len());
-    let mut fenced = false;
-    for line in text.split_inclusive('\n') {
-        let lead = line.trim_start();
-        let is_fence = lead.starts_with("```") || lead.starts_with("~~~");
-        fenced ^= is_fence;
-        if fenced || is_fence {
-            linked.push_str(line);
-        } else {
-            link_line_code_paths(line, &mut linked);
-        }
-    }
-    linked
-}
 
 #[derive(Debug, PartialEq)]
 pub struct Source {
@@ -178,30 +18,13 @@ pub struct Source {
     pub label: String,
 }
 
-fn line_links(line: &str) -> Vec<(String, String)> {
-    let mut links = Vec::new();
-    let prose: String = line.split('`').step_by(2).collect::<Vec<_>>().join(" ");
-    let mut rest = prose.as_str();
-    while let Some(at) = rest.find("](") {
-        let label = rest[..at].rsplit('[').next().unwrap_or_default();
-        let image = rest[..at - label.len()].ends_with("![");
-        let tail = &rest[at + 2..];
-        let Some(end) = tail.find(')') else { break };
-        let target = tail[..end].split(" \"").next().unwrap_or_default().trim_matches(['<', '>']);
-        if !image {
-            links.push((label.to_owned(), target.to_owned()));
-        }
-        rest = &tail[end..];
+fn source_label(label: String, href: &str) -> Option<String> {
+    if href.starts_with("https://") || href.starts_with("http://") {
+        let domain = href.split('/').nth(2).unwrap_or_default().trim_start_matches("www.");
+        Some(if label.is_empty() || label == href { domain.to_owned() } else { label })
+    } else {
+        parse_file_link(href).map(|file| crate::conversation::agent::context::basename(&file.path).to_owned())
     }
-    for part in prose.split('<').skip(1) {
-        if let Some((url, _)) = part.split_once('>')
-            && (url.starts_with("https://") || url.starts_with("http://"))
-            && !links.iter().any(|(_, held)| held == url)
-        {
-            links.push((String::new(), url.to_owned()));
-        }
-    }
-    links
 }
 
 pub fn sources(text: &str) -> Vec<Source> {
@@ -215,12 +38,7 @@ pub fn sources(text: &str) -> Vec<Source> {
             continue;
         }
         for (label, href) in line_links(line) {
-            let label = if href.starts_with("https://") || href.starts_with("http://") {
-                let domain = href.split('/').nth(2).unwrap_or_default().trim_start_matches("www.");
-                Some(if label.is_empty() || label == href { domain.to_owned() } else { label })
-            } else {
-                parse_file_link(&href).map(|file| crate::conversation::agent::context::basename(&file.path).to_owned())
-            };
+            let label = source_label(label, &href);
             if let Some(label) = label
                 && !found_sources.iter().any(|source| source.href == href)
             {
@@ -237,6 +55,21 @@ pub struct ChangedFile {
     pub created: bool,
 }
 
+fn resolve_changed_file(raw: &str, root: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.ends_with(['/', '\\']) {
+        return None;
+    }
+    let path = parse_file_link(raw).map(|link| link.path).or_else(|| file_path(raw).map(str::to_owned))?;
+    if path.starts_with('/') || drive(&path) {
+        Some(path)
+    } else if root.is_empty() {
+        None
+    } else {
+        Some(format!("{}/{}", root.trim_end_matches('/'), path.trim_start_matches("./")))
+    }
+}
+
 pub fn changed_files(rows: &[std::sync::Arc<crate::host::store::Message>], root: &str) -> Vec<ChangedFile> {
     use super::blocks::{ToolKind, parse_step};
     let mut files: Vec<ChangedFile> = Vec::new();
@@ -244,21 +77,7 @@ pub fn changed_files(rows: &[std::sync::Arc<crate::host::store::Message>], root:
         let step = parse_step(&row.text);
         if super::blocks::step_status(&step.state) != super::blocks::ToolState::Done { continue; }
         let (Some(kind @ (ToolKind::Edit | ToolKind::Write)), Some(target)) = (step.kind, step.path.or(step.target)) else { continue };
-        for raw in target.split(", ") {
-            let raw = raw.trim();
-            if raw.ends_with(['/', '\\']) {
-                continue;
-            }
-            let Some(path) = parse_file_link(raw).map(|link| link.path).or_else(|| file_path(raw).map(str::to_owned)) else {
-                continue;
-            };
-            let path = if path.starts_with('/') || drive(&path) {
-                path
-            } else if root.is_empty() {
-                continue;
-            } else {
-                format!("{}/{}", root.trim_end_matches('/'), path.trim_start_matches("./"))
-            };
+        for path in target.split(", ").filter_map(|raw| resolve_changed_file(raw, root)) {
             let created = kind == ToolKind::Write;
             match files.iter_mut().find(|file| file.path == path) {
                 Some(file) => file.created &= created,

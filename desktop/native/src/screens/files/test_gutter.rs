@@ -1,3 +1,4 @@
+use crate::screens::files::ui::ButtonStyle;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -65,8 +66,19 @@ pub struct TestGutter {
     _subscriptions: [Subscription; 2],
 }
 
+pub(crate) struct TestDocument {
+    pub(crate) path: String,
+    pub(crate) language: &'static str,
+    pub(crate) editor: Entity<EditorState>,
+}
+
 impl TestGutter {
-    pub fn new(tab: WeakEntity<FileTab>, model: Entity<Model>, path: String, language: &'static str, editor: Entity<EditorState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tab: WeakEntity<FileTab>,
+        model: Entity<Model>,
+        TestDocument { path, language, editor }: TestDocument,
+        cx: &mut Context<Self>,
+    ) -> Self {
         TestRuns::invalidate(cx, &path);
         let text_changes = cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -142,14 +154,22 @@ impl TestGutter {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let theme = Theme::global(cx);
             let confirm = save.clone();
-            let cancel = button("cancel-test", pick(&locale, "Cancelar", "Cancel"), ButtonTone::Ghost, false, theme)
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            let run = button("save-test", pick(&locale, "Salvar e executar", "Save and run"), ButtonTone::Primary, false, theme)
-                .track_focus(&save_focus)
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    confirm(window, cx);
-                });
+            let cancel = button(
+                "cancel-test",
+                pick(&locale, "Cancelar", "Cancel"),
+                ButtonStyle { tone: ButtonTone::Ghost, is_compact: false, theme },
+            )
+            .on_click(|_, window, cx| window.close_dialog(cx));
+            let run = button(
+                "save-test",
+                pick(&locale, "Salvar e executar", "Save and run"),
+                ButtonStyle { tone: ButtonTone::Primary, is_compact: false, theme },
+            )
+            .track_focus(&save_focus)
+            .on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                confirm(window, cx);
+            });
             let save_focus = save_focus.clone();
             let save = save.clone();
             alert.width(px(420.)).centered()

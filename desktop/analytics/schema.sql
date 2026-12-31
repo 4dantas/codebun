@@ -1,4 +1,0 @@
-CREATE TABLE IF NOT EXISTS daily_openings (
-  day TEXT PRIMARY KEY,
-  openings INTEGER NOT NULL CHECK (openings > 0)
-) WITHOUT ROWID;

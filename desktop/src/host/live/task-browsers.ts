@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { parseBrowserAction } from "../../../../src/adapters/mcp/live-browser";
 import type {
   BrowserAction,
@@ -10,78 +9,17 @@ import type {
   TaskBrowsers,
 } from "../../../../src/ports/live-browser";
 import type { DesktopSession } from "../ports/session-port";
-import type { BrowserEndpoint } from "./browser-page";
+import { BrowserStream, staleView } from "./browser-stream";
 import { IsolatedDesktop } from "./isolated-desktop";
-import { openTaskBrowser, browserPolicyKey, executionPolicy } from "../execution/preferences";
-
-const controlLeaseMs = 5000;
-const staleView = "This live view has expired.";
-
-class BrowserStream {
-  readonly id = randomUUID();
-  private queue = Promise.resolve();
-  private controlledUntil = 0;
-  private page?: BrowserEndpoint;
-  private disposed = false;
-
-  get controlled() {
-    return this.controlledUntil > Date.now();
-  }
-
-  get closed() {
-    return this.disposed || !!this.page?.closed;
-  }
-
-  setControl(enabled: boolean) {
-    this.controlledUntil = enabled ? Date.now() + controlLeaseMs : 0;
-  }
-
-  constructor(
-    private readonly launch: () => Promise<BrowserEndpoint>,
-    private readonly onClosed: () => void,
-    readonly policyKey: string,
-  ) {}
-
-  serialize<Reply>(operation: (page: BrowserEndpoint) => Promise<Reply>) {
-    const pending = this.queue.then(async () => {
-      if (this.closed) throw new Error(staleView);
-      try {
-        if (!this.page) {
-          this.page = await this.launch();
-          this.page.ended.addEventListener("abort", this.onClosed, { once: true });
-        }
-      } catch (error) {
-        this.close();
-        throw error;
-      }
-      if (this.closed) {
-        this.page.close();
-        throw new Error(staleView);
-      }
-      const reply = await operation(this.page);
-      if (this.closed) throw new Error(staleView);
-      return reply;
-    });
-    this.queue = pending.then(
-      () => {},
-      () => {},
-    );
-    return pending;
-  }
-
-  close() {
-    this.disposed = true;
-    this.page?.ended.removeEventListener("abort", this.onClosed);
-    this.page?.close();
-  }
-}
+import { IsolatedViews } from "./isolated-views";
+import { openTaskBrowser, browserPolicyKey } from "../execution/preferences";
 
 export function attachTaskBrowsers(core: DesktopSession) {
   core.taskBrowsers = new LiveTaskBrowsers(core);
 }
 
 export class LiveTaskBrowsers implements TaskBrowsers {
-  private readonly desktops = new Map<string, IsolatedDesktop>();
+  private readonly views: IsolatedViews;
   private readonly streams = new Map<string, BrowserStream>();
   private disposed = false;
   private controlGeneration = 0;
@@ -89,8 +27,14 @@ export class LiveTaskBrowsers implements TaskBrowsers {
   constructor(
     private readonly core: DesktopSession,
     private readonly launch = () => openTaskBrowser(core),
-    private readonly desktop = (target: string) => new IsolatedDesktop(target),
+    desktop = (target: string) => new IsolatedDesktop(target),
   ) {
+    this.views = new IsolatedViews(core, {
+      desktop,
+      canRunTask: (taskId) => this.canRun(taskId, true),
+      isDisposed: () => this.disposed,
+      announce: (taskId) => this.announce(taskId),
+    });
     core.on("change", this.closeFinished);
   }
 
@@ -108,33 +52,12 @@ export class LiveTaskBrowsers implements TaskBrowsers {
   }
 
   watchIsolated(taskId: string, target: string) {
-    if (!this.canWatch(taskId, target)) return;
-    const desktop = this.desktop(target);
-    this.desktops.get(taskId)?.close();
-    this.desktops.set(taskId, desktop);
-    this.announce(taskId);
-    return {
-      id: desktop.id,
-      close: () => {
-        if (this.desktops.get(taskId) !== desktop) return;
-        this.desktops.delete(taskId);
-        desktop.close();
-        this.announce(taskId);
-      },
-    };
-  }
-
-  private canWatch(taskId: string, target: string) {
-    const principal = this.core.main.id === taskId;
-    if (this.disposed || (principal ? !this.core.main.busy : !this.canRun(taskId, true))) return false;
-    const policy = executionPolicy(this.core);
-    if (principal && policy.mode !== "isolated") return false;
-    return policy.live && policy.remoteTargets.includes(target);
+    return this.views.watch(taskId, target);
   }
 
   isLive(taskId: string) {
-    const desktop = this.desktops.get(taskId);
-    if (desktop) return this.canWatch(taskId, desktop.target);
+    const desktop = this.views.get(taskId);
+    if (desktop) return this.views.canWatch(taskId, desktop.target);
     const stream = this.streams.get(taskId);
     return !!stream && !stream.closed && this.canRun(taskId) && stream.policyKey === browserPolicyKey(this.core);
   }
@@ -145,12 +68,7 @@ export class LiveTaskBrowsers implements TaskBrowsers {
   }
 
   private readonly closeFinished = () => {
-    for (const [taskId, desktop] of this.desktops) {
-      if (this.canWatch(taskId, desktop.target)) continue;
-      desktop.close();
-      this.desktops.delete(taskId);
-      if (taskId !== this.core.main.id) this.core.taskList.changes.mark(taskId);
-    }
+    this.views.closeFinished();
     for (const [taskId, stream] of this.streams) {
       if (this.isLive(taskId)) continue;
       stream.close();
@@ -181,6 +99,27 @@ export class LiveTaskBrowsers implements TaskBrowsers {
     return this.performInStream(taskId, stream, action);
   }
 
+  async preparePrivateField(taskId: string, origin: string, selector: string) {
+    const stream = this.streams.get(taskId);
+    if (!stream) throw new Error(staleView);
+    const assertAvailable = () => {
+      if (this.streams.get(taskId) !== stream || stream.controlled || !this.isLive(taskId) || this.views.has(taskId))
+        throw new Error(staleView);
+    };
+    const field = await stream.serialize(async page => {
+      assertAvailable();
+      if (page.remote || !page.prepareField) throw new Error(staleView);
+      return page.prepareField(origin, selector);
+    });
+    return {
+      dispose: field.dispose,
+      execute: (secret: string) => stream.serialize(async () => {
+        assertAvailable();
+        return field.execute(secret);
+      }),
+    };
+  }
+
   private dropClosedStream(taskId: string) {
     if (!this.streams.get(taskId)?.closed) return;
     this.streams.delete(taskId);
@@ -202,17 +141,15 @@ export class LiveTaskBrowsers implements TaskBrowsers {
   }
 
   async frame(request: FrameRequest): Promise<BrowserFrame> {
-    const desktop = this.desktops.get(request.taskId);
-    if (desktop) {
-      const visible = () => this.desktops.get(request.taskId) === desktop &&
-        this.core.conversation.id === request.conversationId && this.canWatch(request.taskId, desktop.target);
-      if (!visible()) return { state: "closed" };
-      const frame = await desktop.frame(request);
-      return visible() ? frame : { state: "closed" };
-    }
+    const desktop = this.views.get(request.taskId);
+    if (desktop) return this.views.frame(desktop, request);
     if (!this.matches(request)) return { state: "closed" };
     const stream = this.streams.get(request.taskId);
     if (!stream || !this.isLive(request.taskId)) return { state: "waiting" };
+    return this.streamFrame(stream, request);
+  }
+
+  private async streamFrame(stream: BrowserStream, request: FrameRequest): Promise<BrowserFrame> {
     const frame = await stream.serialize(async (page) => {
       const sameStream = request.streamId === stream.id;
       if (sameStream && stream.controlled) stream.setControl(true);

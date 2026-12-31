@@ -1,8 +1,8 @@
-use gpui_kit::component::input::Textarea;
+use crate::screens::whiteboard::scene::SvgOptions;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{Board, Drag, LoadState, StillLayer, Target, Tool, Typing};
+use super::{Board, Drag, LoadState, StillLayer, Tool};
 use crate::design::i18n::pick;
 use crate::design::raster::{Pixels as RasterPixels, render, tree};
 use crate::screens::previews::{button, measure};
@@ -111,22 +111,31 @@ impl Board {
             None => "none".into(),
         };
         let view = Area { x: self.origin.0, y: self.origin.1, width: f64::from(width) / self.zoom, height: f64::from(height) / self.zoom };
-        let edited_text_index = match &self.typing {
-            Some(Typing { target: Target::Existing(id), .. }) => self.scene.index_of(id),
-            _ => None,
-        };
         let svg = |background: &str, keep: &dyn Fn(usize) -> bool| {
-            self.scene.to_svg_where(view, f64::from(width), f64::from(height), dark, background, |index| Some(index) != edited_text_index && self.playback.as_ref().is_none_or(|playback| index < playback.element_index) && keep(index))
+            self.scene.to_svg_where(
+                view,
+                SvgOptions { width: f64::from(width), height: f64::from(height), dark, background },
+                |index| self.playback.as_ref().is_none_or(|playback| index < playback.element_index) && keep(index),
+            )
         };
-        let moving_indexes = self.history.last().filter(|_| self.live).map(|before| indexes_changed_by_drag(before, &self.scene.elements)).filter(|moving_indexes| !moving_indexes.is_empty());
-        match moving_indexes {
-            Some(moving_indexes) => {
-                let key = StillLayer { moving: moving_indexes, view, scale: self.dpr, background: background.clone() };
-                let base = (self.still.as_ref() != Some(&key)).then(|| svg(&background, &|index| !key.moving.contains(&index)));
-                (base, Some(svg("none", &|index| key.moving.contains(&index))), Some(key))
-            }
-            None => (Some(svg(&background, &|_| true)), None, None),
+        let moving = match &self.typing {
+            Some(typing) => typing.draft.hidden.clone(),
+            None if self.live => self.history.last().map(|before| indexes_changed_by_drag(before, &self.scene.elements)).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        if moving.is_empty() && self.typing.is_none() {
+            return (Some(svg(&background, &|_| true)), None, None);
         }
+        let key = StillLayer { moving, view, scale: self.dpr, background: background.clone(), dark };
+        let base = (self.still.as_ref() != Some(&key)).then(|| svg(&background, &|index| !key.moving.contains(&index)));
+        let foreground = match &self.typing {
+            Some(typing) => typing
+                .draft
+                .scene
+                .to_svg(view, SvgOptions { width: f64::from(width), height: f64::from(height), dark, background: "none" }),
+            None => svg("none", &|index| key.moving.contains(&index)),
+        };
+        (base, Some(foreground), Some(key))
     }
 
     fn finish_drawing_layers(
@@ -244,21 +253,6 @@ impl Board {
         }
     }
 
-    fn text_field(&self) -> Option<Div> {
-        self.typing.as_ref().map(|typing| {
-            let (x, y) = self.to_screen(typing.at.0, typing.at.1);
-            let size = (typing.size * self.zoom).clamp(10., 80.) as f32;
-            div()
-                .absolute()
-                .left(px(x - 9.))
-                .top(px(y - 5.))
-                .w(px((size * 14.).max(220.)))
-                .text_size(px(size))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(Textarea::new(&typing.field))
-        })
-    }
-
     fn overlay(&self, frame: Option<Frame>, handles: Vec<(Handle, ScenePoint)>, ink: Hsla, face: Hsla) -> impl IntoElement + use<> {
         let screen = |point: ScenePoint| {
             let (x, y) = self.to_screen(point.0, point.1);
@@ -326,7 +320,7 @@ impl Render for Board {
         let busy = matches!(self.drag, Some(Drag::Create(_) | Drag::Marquee { .. }));
         let overlay = (!busy && self.typing.is_none()).then(|| self.overlay(frame, handles, theme.info, theme.surface));
         let marquee = self.marquee_box(&theme);
-        let field = self.text_field();
+        let field = self.text_field(&theme, cx);
         let properties = self.properties(window, cx);
         let cursor = match self.tool {
             Tool::Hand => CursorStyle::OpenHand,

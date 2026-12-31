@@ -146,15 +146,16 @@ test("the page boots from the host over the remote link and names every agent fr
   expect(markup).toContain(agentManifest(snapshot.conversation.engine).name);
 });
 
-test("the selected remote tab and its panel point to each other", () => {
+test("the phone opens the computer conversation with a direct route back to sessions", () => {
   const markup = renderPage();
-  expect(markup).not.toContain("undefined-tab");
-  const panelId = markup.match(/aria-controls="([^"]+-tabpanel-sessions)"/)?.[1];
-  expect(panelId).toBeDefined();
-  expect(markup).toContain(`id="${panelId}"`);
-  const tabId = panelId!.replace("-tabpanel-", "-tab-");
-  expect(markup).toContain(`id="${tabId}"`);
-  expect(markup).toContain(`aria-labelledby="${tabId}"`);
+  expect(markup).toContain('data-phone="agent"');
+  expect(markup).toContain('<main class="remote-main" aria-labelledby="remote-title">');
+  expect(markup).toContain('id="remote-title"');
+  expect(markup).toContain(`aria-label="${t("remote.back")}"`);
+  expect(markup).toContain(`aria-label="${t("remote.more")}"`);
+  expect(markup).toContain(`aria-label="${t("remote.prompt")}"`);
+  expect(markup).not.toContain('role="tablist"');
+  expect(markup).not.toContain("remote-session-browser");
 });
 
 test("a prompt sent from the page runs on the host and its reply comes back in the transcript", async () => {
@@ -268,7 +269,7 @@ test("a failed session is visible in the remote header, session list and princip
 test("the remote link sends no unchanged rows and lets phones advance from different revisions", async () => {
   const { conversation, main, store: database } = host.core;
   for (let index = 0; index < principalTranscriptRowLimit; index++)
-    database.addMessage(conversation.id, main.id, "assistant", `Window row ${index}`);
+    database.addMessage(conversation.id, main.id, { role: "assistant", content: `Window row ${index}` });
 
   const initial = await readTranscriptState(null);
   expect(initial.transcript.rows).toHaveLength(principalTranscriptRowLimit);
@@ -286,8 +287,8 @@ test("the remote link sends no unchanged rows and lets phones advance from diffe
     expect.objectContaining({ id: streamedId, text: "Streaming first part" }),
   ]);
   database.updateMessage(streamedId, "Streaming final part");
-  const appendedId = database.addMessage(conversation.id, main.id, "assistant", "Appended row");
-  database.addMessage(conversation.id, "call:private", "assistant", "Private call");
+  const appendedId = database.addMessage(conversation.id, main.id, { role: "assistant", content: "Appended row" });
+  database.addMessage(conversation.id, "call:private", { role: "assistant", content: "Private call" });
   const expected = host.core.messages();
   for (const base of [initial, streamed]) {
     const next = await readTranscriptState(base.transcriptCursor);
@@ -324,7 +325,12 @@ test("changing sender.reply alone sends a delta and updates the phone transcript
   const { conversation, main, store: database } = host.core;
   const sender = { id: main.id, name: "Agent", engine: main.engine };
   const text = "Reply with stable text";
-  const messageId = database.addMessage(conversation.id, main.id, "assistant", text, main.engine, sender);
+  const messageId = database.addMessage(conversation.id, main.id, {
+    role: "assistant",
+    content: text,
+    engine: main.engine,
+    sender,
+  });
 
   function PhoneTranscript() {
     const message = store.useTranscript().find(({ id }) => id === messageId);
@@ -354,7 +360,7 @@ test("changing sender.reply alone sends a delta and updates the phone transcript
 
 test("a streaming phone receives only the Unicode suffix and restores the whole message locally", async () => {
   const { conversation, main, store: database } = host.core;
-  const messageId = database.addMessage(conversation.id, main.id, "assistant", "Olá 🧑");
+  const messageId = database.addMessage(conversation.id, main.id, { role: "assistant", content: "Olá 🧑" });
   await refreshPage();
   database.updateMessage(messageId, "Olá 🧑‍💻, mundo!");
   const answerAtOnce = answerPageRequest;
@@ -377,8 +383,8 @@ test("a streaming phone receives only the Unicode suffix and restores the whole 
 
 test("removing a row inside the current window resets phones on the old generation", async () => {
   const { conversation, main, store: database } = host.core;
-  const removedId = database.addMessage(conversation.id, main.id, "assistant", "Removed row");
-  database.addMessage(conversation.id, main.id, "assistant", "Retained row");
+  const removedId = database.addMessage(conversation.id, main.id, { role: "assistant", content: "Removed row" });
+  database.addMessage(conversation.id, main.id, { role: "assistant", content: "Retained row" });
   const initial = await readTranscriptState(null);
   const connection = new Database(database.path);
   try {
@@ -409,7 +415,7 @@ test("the phone accepts the full transcript response from a legacy host", async 
 test.each(["wrong base", "truncated JSON"])("the phone requests a full reset after %s", async (failure) => {
   await refreshPage();
   const { conversation, main, store: database } = host.core;
-  const messageId = database.addMessage(conversation.id, main.id, "assistant", "Recovered row");
+  const messageId = database.addMessage(conversation.id, main.id, { role: "assistant", content: "Recovered row" });
   const answerAtOnce = answerPageRequest;
   const requestedCursors: RemoteRequest["transcriptCursor"][] = [];
   answerPageRequest = async (input, init) => {
@@ -435,7 +441,7 @@ test.each(["wrong base", "truncated JSON"])("the phone requests a full reset aft
 
 test("a disconnect preserves the last applied cursor and a new conversation receives a reset", async () => {
   const { conversation, main, store: database } = host.core;
-  database.addMessage(conversation.id, main.id, "assistant", "Previous session row");
+  database.addMessage(conversation.id, main.id, { role: "assistant", content: "Previous session row" });
   const previous = await refreshPage() as RemoteState;
   expect(renderPage()).toContain("Previous session row");
   const answerAtOnce = answerPageRequest;

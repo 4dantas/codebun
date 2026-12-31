@@ -29,12 +29,13 @@ const maxFindings = 100;
 
 const boundedText = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() && value.length <= max ? value.trim() : undefined;
+const escapesRepository = (path: string) =>
+  /^([\\/]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes("..");
 const repositoryRelativePath = (value: unknown) =>
   typeof value === "string" &&
   value.length <= 500 &&
   !/[\u0000-\u001f]/.test(value) &&
-  !/^([\\/]|[a-z]:)/i.test(value) &&
-  !value.split(/[\\/]/).includes("..")
+  !escapesRepository(value)
     ? value.replace(/^(\.\/)+/, "")
     : undefined;
 

@@ -1,10 +1,9 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runExecutorPodman } from "./podman-platform";
 import type { run } from "../../../../src/adapters/process/process";
-import agent from "../../../executor/agent.mjs" with { type: "text" };
-import recipe from "../../../executor/Containerfile" with { type: "text" };
+import { writeImageSources } from "./image-sources";
 
 export const CODEX_IMAGE = "localhost/codebun-codex:1";
 const BUILD_TIMEOUT_MS = 10 * 60_000;
@@ -34,8 +33,7 @@ export async function buildCodexImage(execute: typeof run) {
     throw new Error("Could not check the local Codex image");
   const directory = await mkdtemp(join(tmpdir(), "codebun-codex-image-"));
   try {
-    await writeFile(join(directory, "Containerfile"), recipe);
-    await writeFile(join(directory, "agent.mjs"), agent);
+    await writeImageSources(directory);
     const build = await execute(
       ["podman", "build", "--tag", CODEX_IMAGE, "."],
       { cwd: directory, timeoutMs: BUILD_TIMEOUT_MS },

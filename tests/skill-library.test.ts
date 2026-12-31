@@ -6,6 +6,7 @@ import { SkillLibrary } from "../src/adapters/mcp/skill-library";
 import { writeSkill } from "./helpers";
 import {
   listManagedSkills,
+  normalizeSkillName,
   removeManagedSkill,
   toggleManagedSkill,
 } from "../src/adapters/mcp/skills";
@@ -99,4 +100,16 @@ test("imports a complete local folder, rejects symlinks and unsafe names", async
     await symlink(root, join(directory, "link"));
     await expect(skills.preview({ directory })).rejects.toThrow();
   }
+});
+
+test("block descriptions reach the skill list, including skills registered before without one", async () => {
+  await writeSkill("reviewer", "---\nname: reviewer\ndescription: >\n  Reviews code\n  before merging\n---\n");
+  const [skill] = await listManagedSkills();
+  expect(skill?.description).toBe("Reviews code before merging");
+  await writeFile(join(root, "skills.json"), JSON.stringify([{ ...skill, description: undefined }]));
+  expect((await listManagedSkills())[0]?.description).toBe("Reviews code before merging");
+});
+
+test("accents become plain letters in skill names", () => {
+  expect(["Revisão de código", "ação", "aço"].map(normalizeSkillName)).toEqual(["revisao-de-codigo", "acao", "aco"]);
 });

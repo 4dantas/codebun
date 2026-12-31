@@ -35,6 +35,8 @@ import {
   windowCommands,
 } from "./host-window-commands";
 
+import { secretCommands } from "./secret-commands";
+
 export type {
   HostCommandsContext,
   LocalCommands,
@@ -63,6 +65,7 @@ export function hostCommands<Session extends DesktopSession>(
     ...workspaceCommands(context),
     ...sidebarProjectCommands(context),
     ...spaceCommands(context),
+    ...secretCommands(context),
     ...githubCommands(context),
     ...context.workspaceFiles.handlers,
     ...voiceCommands(context),

@@ -1,3 +1,5 @@
+export { autopilotFeatureId } from "../../../../src/domain/autopilot/types";
+
 export interface LocalizedText {
   pt: string;
   en: string;

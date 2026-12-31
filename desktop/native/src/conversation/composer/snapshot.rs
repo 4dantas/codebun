@@ -27,6 +27,8 @@ pub(super) struct ComposerSnapshot {
     pub(super) first_queued_id: Option<String>,
     pub(super) has_active_turn: bool,
     pub(super) can_steer: bool,
+    pub(super) can_control_computer: bool,
+    pub(super) can_use_autopilot: bool,
     pub(super) cancelling: bool,
     pub(super) switching: bool,
     pub(super) dictation: Option<String>,
@@ -83,10 +85,24 @@ pub(super) fn read_snapshot(store: &Store, fetched: Option<&(String, Vec<Value>)
     let engine = text(target, "engine").unwrap_or_default();
     let conversation_engine = text(conversation, "engine");
     let is_switching_engine = conversation_engine.as_deref().unwrap_or_default() != engine;
-    let model = select_model(snapshot, fetched, &engine, is_switching_engine, text(conversation, "model"), text(target, "model"));
+    let model = select_model(
+        snapshot,
+        fetched,
+        ModelSwitch {
+            engine: &engine,
+            is_switching_engine,
+            current_model_id: text(conversation, "model"),
+            requested_model_id: text(target, "model"),
+        },
+    );
     let agents = list_agents(snapshot);
     let welcome = flag(snapshot, "/welcome");
-    let (toolkit, toolkit_stamp) = toolkit_scope(snapshot, conversation, &agents, conversation_engine.as_deref(), switching, store.busy());
+    let (toolkit, toolkit_stamp) = toolkit_scope(
+        snapshot,
+        conversation,
+        &agents,
+        EngineStatus { engine: conversation_engine.as_deref(), is_switching: switching, is_busy: store.busy() },
+    );
     let space_id = text(&snapshot["projectSpaces"], "currentId").unwrap_or_default();
     let space_projects = list(snapshot, "/projectSpaces/spaces").iter()
         .find(|space| space["id"] == space_id)
@@ -99,6 +115,8 @@ pub(super) fn read_snapshot(store: &Store, fetched: Option<&(String, Vec<Value>)
         root_id: store.workspace_scope().active_root_id().to_owned(),
         conversation: store.conversation_id().unwrap_or_default().to_owned(),
         connected: !welcome && agents.iter().any(|agent| agent.connected),
+        can_control_computer: !switching && flag(snapshot, "/canControlComputer"),
+        can_use_autopilot: !switching && flag(snapshot, "/canUseAutopilot"),
         welcome,
         is_principal_connected: agents
             .iter()
@@ -148,13 +166,17 @@ struct ModelSelection {
     supports_thinking: bool,
 }
 
-fn select_model(
-    snapshot: &Value,
-    fetched: Option<&(String, Vec<Value>)>,
-    engine: &str,
+struct ModelSwitch<'a> {
+    engine: &'a str,
     is_switching_engine: bool,
     current_model_id: Option<String>,
     requested_model_id: Option<String>,
+}
+
+fn select_model(
+    snapshot: &Value,
+    fetched: Option<&(String, Vec<Value>)>,
+    ModelSwitch { engine, is_switching_engine, current_model_id, requested_model_id }: ModelSwitch<'_>,
 ) -> ModelSelection {
     let is_changing_model = requested_model_id != current_model_id;
     let models: &[Value] =
@@ -232,7 +254,18 @@ fn list_agents(snapshot: &Value) -> Vec<Choice> {
         .collect()
 }
 
-fn toolkit_scope(snapshot: &Value, conversation: &Value, agents: &[Choice], engine: Option<&str>, is_switching: bool, is_busy: bool) -> (String, String) {
+struct EngineStatus<'a> {
+    engine: Option<&'a str>,
+    is_switching: bool,
+    is_busy: bool,
+}
+
+fn toolkit_scope(
+    snapshot: &Value,
+    conversation: &Value,
+    agents: &[Choice],
+    EngineStatus { engine, is_switching, is_busy }: EngineStatus<'_>,
+) -> (String, String) {
     let workspace = &conversation["workspace"];
     let field_or_empty = |record: &Value, key: &str| text(record, key).unwrap_or_default();
     let toolkit = [
@@ -271,9 +304,22 @@ mod account_tests {
             {"id": "opus", "name": "Opus", "efforts": []},
             {"id": "sonnet", "name": "Sonnet", "efforts": []}
         ]}});
-        let unchosen = select_model(&snapshot, None, "claude", false, None, None);
+        let unchosen = select_model(
+            &snapshot,
+            None,
+            super::ModelSwitch { engine: "claude", is_switching_engine: false, current_model_id: None, requested_model_id: None },
+        );
         assert_eq!((unchosen.name.as_deref(), unchosen.id.as_deref()), (Some("Opus"), Some("opus")));
-        let gone = select_model(&snapshot, None, "claude", false, Some("haiku".into()), Some("haiku".into()));
+        let gone = select_model(
+            &snapshot,
+            None,
+            super::ModelSwitch {
+                engine: "claude",
+                is_switching_engine: false,
+                current_model_id: Some("haiku".into()),
+                requested_model_id: Some("haiku".into()),
+            },
+        );
         assert_eq!(gone.name.as_deref(), Some("haiku"));
     }
 

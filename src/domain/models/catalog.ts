@@ -21,13 +21,16 @@ const claudeRelease56 = profileSource("Introducing Claude Opus 5.6 and Sonnet 5.
 const xaiModels = profileSource("xAI docs: Models and pricing", "https://docs.x.ai/docs/models");
 const metaPricing = profileSource("Meta Model API docs: Pricing and rate limits", "https://dev.meta.ai/docs/pricing-rate-limits");
 
+const seeingModel = (context: number, input: number, output: number) =>
+  ({ vision: true, context, price: { input, output } });
+
 export const profiles: ModelProfile[] = [
   {
     family: "claude-fable",
     checkedVersion: "5.2",
     tier: "strong",
     goodAt: ["implement", "frontend", "long", "research"],
-    facts: { vision: true, context: 1_000_000, price: { input: 8, output: 40 } },
+    facts: seeingModel(1_000_000, 8, 40),
     sources: [
       profileSource("Introducing Claude Fable 5.2 and Mythos 5.2", "https://www.anthropic.com/news/claude-fable-and-mythos-5-2"),
       claudeModels,
@@ -42,7 +45,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.6",
     tier: "strong",
     goodAt: ["implement", "review", "frontend", "long", "research"],
-    facts: { vision: true, context: 1_000_000, price: { input: 4, output: 20 } },
+    facts: seeingModel(1_000_000, 4, 20),
     sources: [claudeRelease56, claudeModels, arenaWebDev, claudePricing],
     status: "verified",
     note: "Use for complex implementations, migrations and reviews.",
@@ -52,7 +55,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.6",
     tier: "balanced",
     goodAt: ["implement", "debug", "review", "frontend", "docs", "long", "research"],
-    facts: { vision: true, context: 1_000_000, price: { input: 2, output: 10 } },
+    facts: seeingModel(1_000_000, 2, 10),
     sources: [claudeRelease56, claudeModels, arenaWebDev, claudePricing],
     status: "verified",
     note: "Use for scoped changes, bug fixes and reviews.",
@@ -62,7 +65,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.5",
     tier: "fast",
     goodAt: ["quick"],
-    facts: { vision: true, context: 1_000_000, price: { input: 0.1, output: 0.5 } },
+    facts: seeingModel(1_000_000, 0.1, 0.5),
     sources: [profileSource("Introducing Claude Haiku 5.5", "https://www.anthropic.com/claude-haiku-5-5"), claudeModels, claudePricing],
     status: "verified",
     note: "Cheap fast subagent for extraction and routing; not for complex agentic coding. Haiku 4.5 had 200K. Price: prompts up to 100K; longer prompts cost 5x.",
@@ -73,7 +76,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "6.3",
     tier: "strong",
     goodAt: ["implement", "debug", "review", "frontend", "docs", "long", "research"],
-    facts: { vision: true, context: 1_050_000, price: { input: 8, output: 40 } },
+    facts: seeingModel(1_050_000, 8, 40),
     sources: [profileSource("GPT-6 Astra", "https://openai.com/index/gpt-6-astra"), openaiModels, valsTerminalBench, openaiPricing],
     status: "verified",
     note: "The listed rates apply up to 272K input tokens. Longer requests double the input rate and multiply the output rate by 1.5.",
@@ -83,7 +86,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "6.2",
     tier: "strong",
     goodAt: ["implement", "debug", "long", "docs"],
-    facts: { vision: true, context: 1_050_000, price: { input: 2, output: 10 } },
+    facts: seeingModel(1_050_000, 2, 10),
     sources: [
       profileSource("Introducing GPT-6.1 Sol", "https://openai.com/index/introducing-gpt-6-1-sol/"),
       profileSource("OpenAI API docs: gpt-6.1-sol", "https://developers.openai.com/api/docs/models/gpt-6.1-sol"),
@@ -102,7 +105,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "6.1",
     tier: "balanced",
     goodAt: ["quick", "docs"],
-    facts: { vision: true, context: 1_050_000, price: { input: 1, output: 5 } },
+    facts: seeingModel(1_050_000, 1, 5),
     sources: [profileSource("Introducing GPT-6.1 Terra", "https://openai.com/index/introducing-gpt-6-1-terra"), openaiModels, valsTerminalBench, openaiPricing],
     status: "verified",
     note: "Fast mid tier with strong vision and writing; OpenAI points hard coding to Sol or Astra. Price: up to 272K input; above, input 2x and output 1.5x.",
@@ -112,7 +115,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "6",
     tier: "fast",
     goodAt: ["quick", "implement"],
-    facts: { vision: true, context: 1_050_000, price: { input: 0.1, output: 0.5 } },
+    facts: seeingModel(1_050_000, 0.1, 0.5),
     sources: [
       profileSource("Introducing GPT-6 Sol and Luna", "https://openai.com/index/introducing-gpt-6-sol-and-luna"),
       profileSource("OpenAI API docs: gpt-6-luna", "https://developers.openai.com/api/docs/models/gpt-6-luna"),
@@ -140,7 +143,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.5",
     tier: "balanced",
     goodAt: ["implement", "debug", "long", "research"],
-    facts: { vision: true, context: 1_050_000, price: { input: 5, output: 30 } },
+    facts: seeingModel(1_050_000, 5, 30),
     sources: [
       profileSource("Introducing GPT-5.5", "https://openai.com/index/introducing-gpt-5-5"),
       profileSource("OpenAI API docs: gpt-5.5", "https://developers.openai.com/api/docs/models/gpt-5.5"),
@@ -154,7 +157,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.3",
     tier: "balanced",
     goodAt: ["implement", "debug", "frontend", "long"],
-    facts: { vision: true, context: 400_000, price: { input: 1.75, output: 14 } },
+    facts: seeingModel(400_000, 1.75, 14),
     sources: [
       profileSource("Introducing GPT-5.3-Codex", "https://openai.com/index/introducing-gpt-5-3-codex"),
       profileSource("OpenAI API docs: gpt-5.3-codex", "https://developers.openai.com/api/docs/models/gpt-5.3-codex"),
@@ -168,7 +171,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.4",
     tier: "fast",
     goodAt: ["quick", "implement"],
-    facts: { vision: true, context: 400_000, price: { input: 0.75, output: 4.5 } },
+    facts: seeingModel(400_000, 0.75, 4.5),
     sources: [
       profileSource("Introducing GPT-5.4 mini and nano", "https://openai.com/index/introducing-gpt-5-4-mini-and-nano"),
       profileSource("OpenAI API docs: gpt-5.4-mini", "https://developers.openai.com/api/docs/models/gpt-5.4-mini"),
@@ -182,7 +185,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "5.4",
     tier: "fast",
     goodAt: ["quick"],
-    facts: { vision: true, context: 400_000, price: { input: 0.2, output: 1.25 } },
+    facts: seeingModel(400_000, 0.2, 1.25),
     sources: [
       profileSource("Introducing GPT-5.4 mini and nano", "https://openai.com/index/introducing-gpt-5-4-mini-and-nano"),
       profileSource("OpenAI API docs: gpt-5.4-nano", "https://developers.openai.com/api/docs/models/gpt-5.4-nano"),
@@ -210,7 +213,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4",
     tier: "strong",
     goodAt: ["implement", "debug", "frontend", "long", "research"],
-    facts: { vision: true, context: 1_048_576, price: { input: 4, output: 20 } },
+    facts: seeingModel(1_048_576, 4, 20),
     sources: [
       profileSource("Gemini 4 Carbon model card", "https://deepmind.google/models/model-cards/gemini-4-carbon/"),
       profileSource("Google AI Studio: gemini-4-carbon", "https://aistudio.google.com/docs/models/gemini-4-carbon"),
@@ -226,7 +229,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4",
     tier: "strong",
     goodAt: ["implement", "debug", "long", "research"],
-    facts: { vision: true, context: 1_048_576, price: { input: 3, output: 15 } },
+    facts: seeingModel(1_048_576, 3, 15),
     sources: [geminiPricing, modelsDev],
     status: "verified",
     note: "Use for complex implementations and debugging.",
@@ -236,7 +239,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4",
     tier: "balanced",
     goodAt: ["implement", "long"],
-    facts: { vision: true, context: 1_048_576, price: { input: 1.5, output: 7.5 } },
+    facts: seeingModel(1_048_576, 1.5, 7.5),
     sources: [geminiPricing, modelsDev],
     status: "verified",
     note: "Use for implementation and longer coding tasks.",
@@ -245,7 +248,7 @@ export const profiles: ModelProfile[] = [
     family: "gemini-helium",
     tier: "balanced",
     goodAt: ["quick", "research"],
-    facts: { vision: true, context: 1_048_576, price: { input: 1.5, output: 7.5 } },
+    facts: seeingModel(1_048_576, 1.5, 7.5),
     sources: [geminiPricing, modelsDev],
     status: "verified",
     note: "Use for quick tasks and information gathering.",
@@ -255,7 +258,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4",
     tier: "strong",
     goodAt: ["implement", "frontend", "long", "research"],
-    facts: { vision: true, context: 1_048_576, price: { input: 4, output: 20 } },
+    facts: seeingModel(1_048_576, 4, 20),
     sources: [
       profileSource("Gemini 4 Argon model card", "https://deepmind.google/models/model-cards/gemini-4-argon/"),
       profileSource("Google AI Studio: gemini-4-argon", "https://aistudio.google.com/docs/models/gemini-4-argon"),
@@ -270,7 +273,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "3.1",
     tier: "balanced",
     goodAt: ["implement", "long"],
-    facts: { vision: true, context: 1_048_576, price: { input: 2, output: 12 } },
+    facts: seeingModel(1_048_576, 2, 12),
     sources: [
       profileSource("Gemini 3.1 Pro model card", "https://deepmind.google/models/model-cards/gemini-3-1-pro/"),
       profileSource("Google AI Studio: gemini-3.1-pro", "https://aistudio.google.com/docs/models/gemini-3.1-pro"),
@@ -284,7 +287,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "3.8",
     tier: "fast",
     goodAt: ["quick", "implement", "long"],
-    facts: { vision: true, context: 1_048_576, price: { input: 1.5, output: 7.5 } },
+    facts: seeingModel(1_048_576, 1.5, 7.5),
     sources: [
       profileSource("Gemini 3.8 Flash model card", "https://deepmind.google/models/model-cards/gemini-3-8-flash/"),
       profileSource("Google AI Studio: gemini-3.8-flash", "https://aistudio.google.com/docs/models/gemini-3.8-flash"),
@@ -300,7 +303,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4.7",
     tier: "balanced",
     goodAt: ["implement", "long", "docs"],
-    facts: { vision: true, context: 500_000, price: { input: 2, output: 6 } },
+    facts: seeingModel(500_000, 2, 6),
     sources: [
       profileSource("xAI: Grok 4.7", "https://x.ai/news/grok-4-7"),
       profileSource("xAI docs: grok-4.7", "https://docs.x.ai/docs/models/grok-4.7"),
@@ -316,7 +319,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4.6",
     tier: "balanced",
     goodAt: ["implement", "long", "research"],
-    facts: { vision: true, context: 500_000, price: { input: 2, output: 6 } },
+    facts: seeingModel(500_000, 2, 6),
     sources: [
       profileSource("Cursor blog: Grok 4.6", "https://cursor.com/blog/grok-4-6"),
       profileSource("Cursor help: Grok 4.6", "https://cursor.com/help/models-and-usage/grok-4-6"),
@@ -347,7 +350,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "1.0",
     tier: "strong",
     goodAt: ["implement", "debug", "long", "research"],
-    facts: { vision: true, context: 1_048_576, price: { input: 4, output: 20 } },
+    facts: seeingModel(1_048_576, 4, 20),
     sources: [
       profileSource("Meta Model API docs: Models", "https://dev.meta.ai/docs/models.md"),
       profileSource("Muse Wonder model card", "https://research.meta.ai/static/muse-wonder-model-card"),
@@ -362,7 +365,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "1.3",
     tier: "balanced",
     goodAt: ["implement", "long"],
-    facts: { vision: true, context: 1_048_576, price: { input: 1.25, output: 4.25 } },
+    facts: seeingModel(1_048_576, 1.25, 4.25),
     sources: [
       profileSource("Meta Model API docs: Models", "https://dev.meta.ai/docs/models.md"),
       profileSource("Introducing Muse Spark 1.3", "https://research.meta.ai/blog/introducing-muse-spark-1-3"),
@@ -378,7 +381,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "3",
     tier: "strong",
     goodAt: ["implement", "frontend", "long", "research"],
-    facts: { vision: true, context: 1_048_576, price: { input: 3, output: 15 } },
+    facts: seeingModel(1_048_576, 3, 15),
     sources: [
       profileSource("Kimi API docs: Models", "https://platform.kimi.ai/docs/models"),
       profileSource("Kimi K3 blog", "https://www.kimi.com/blog/kimi-k3"),
@@ -393,7 +396,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "2.7",
     tier: "balanced",
     goodAt: ["implement", "long"],
-    facts: { vision: true, context: 262_144, price: { input: 0.95, output: 4 } },
+    facts: seeingModel(262_144, 0.95, 4),
     sources: [
       profileSource("Hugging Face: moonshotai/Kimi-K2.7-Code", "https://huggingface.co/moonshotai/Kimi-K2.7-Code"),
       profileSource("Kimi API docs: Models (deprecated list)", "https://platform.kimi.ai/docs/models"),
@@ -421,7 +424,7 @@ export const profiles: ModelProfile[] = [
     checkedVersion: "4.1",
     tier: "fast",
     goodAt: ["quick", "implement", "long"],
-    facts: { vision: true, context: 1_000_000, price: { input: 0.3, output: 1.2 } },
+    facts: seeingModel(1_000_000, 0.3, 1.2),
     sources: [
       profileSource("DeepSeek API docs: Models & pricing", "https://api-docs.deepseek.com/quick_start/pricing"),
       profileSource("DeepSeek news: V4.1-Flash-1017", "https://api-docs.deepseek.com/news/news261017"),

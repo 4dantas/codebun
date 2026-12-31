@@ -1,3 +1,10 @@
+mod permissions;
+mod agents;
+
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::orchestrator::parts::DisclosureLabel;
+use crate::screens::settings::ui::{SegmentSelection, SettingsRequest};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
@@ -91,8 +98,7 @@ impl ConfigureEnvironmentDialog {
         model: Entity<Model>,
         execution: WeakEntity<Execution>,
         target: EnvironmentTarget,
-        window: &mut Window,
-        cx: &mut App,
+        WindowScope { window, cx }: WindowScope<'_, App>,
     ) {
         let dialog_model = model.clone();
         let view = cx.new(|cx| Self::new(model, execution, target.clone(), cx));
@@ -140,12 +146,8 @@ impl ConfigureEnvironmentDialog {
     }
 
     pub(super) fn is_busy(&self) -> bool {
-        self.executor.is_pending
-            || self.executor.is_installing()
-            || self.machine_agents.is_busy()
-            || self.is_checking_machine
-            || self.is_archiving
-            || self.is_saving_policy
+        let is_executor_busy = self.executor.is_pending || self.executor.is_installing() || self.machine_agents.is_busy();
+        is_executor_busy || self.is_checking_machine || self.is_archiving || self.is_saving_policy
     }
 
     fn shows_machine_agents(&self, kind: EnvironmentKind) -> bool {
@@ -184,7 +186,7 @@ impl ConfigureEnvironmentDialog {
         }
         self.is_checking_machine = true;
         let report_key = machine_id.clone();
-        ui::request(&self.model, "checkMachine", json!({ "id": machine_id }), window, cx, move |dialog, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command: "checkMachine", input: json!({ "id": machine_id }) }, window, cx, move |dialog, answer, window, cx| {
             dialog.is_checking_machine = false;
             match answer {
                 Err(error) => {
@@ -194,67 +196,6 @@ impl ConfigureEnvironmentDialog {
                 Ok(report) => {
                     let _ = dialog.execution.update(cx, |view, cx| view.record_machine_report(&report_key, report.clone(), cx));
                     dialog.machine_report = Some(report);
-                }
-            }
-        });
-        cx.notify();
-    }
-
-    fn permission_scope(&self, settings: &Value, cx: &App) -> Option<&'static str> {
-        let execution = self.execution.upgrade()?;
-        let chosen = execution.read(cx).chosen_scope.as_deref()?;
-        let scope = scopes::available_scope(settings, chosen);
-        (chosen == scope).then_some(scope)
-    }
-
-    fn grant_permission(&mut self, field: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
-        let execution_snapshot = self.model.read(cx).store.snapshot["execution"].clone();
-        let Some(scope) = self.permission_scope(&execution_snapshot, cx) else { return };
-        if !local::automatic::can_grant_permission(&execution_snapshot, scope, field) {
-            return;
-        }
-        let input = policy_field_request(field, Some(json!(true)), scope, &execution_snapshot);
-        self.is_saving_policy = true;
-        ui::request(&self.model, "setExecutionSettings", input, window, cx, |dialog, answer, window, cx| {
-            dialog.is_saving_policy = false;
-            if let Err(error) = answer {
-                ui::toast_error(error, window, cx);
-            }
-        });
-        cx.notify();
-    }
-
-    fn install_environment(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.executor.install_request(restore) else { return };
-        self.request_executor("installEnvironment", input, window, cx);
-    }
-
-    fn start_login(&mut self, login: LoginRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let execution = self.execution.clone();
-        window.close_dialog(cx);
-        let _ = execution.update(cx, |view, cx| view.start_agent_login(login, window, cx));
-    }
-
-    fn archive_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(machine_id) = self.target.machine_id().map(str::to_owned) else { return };
-        if self.is_busy() {
-            return;
-        }
-        self.is_archiving = true;
-        let report_key = machine_id.clone();
-        ui::request(&self.model, "archiveMachine", json!({ "id": machine_id }), window, cx, move |dialog, answer, window, cx| {
-            dialog.is_archiving = false;
-            match answer {
-                Err(error) => ui::toast_error(error, window, cx),
-                Ok(report) => {
-                    let is_archived = report["status"] == "archived";
-                    let _ = dialog.execution.update(cx, |view, cx| view.record_machine_report(&report_key, report, cx));
-                    if is_archived {
-                        window.close_dialog(cx);
-                    }
                 }
             }
         });
@@ -271,7 +212,11 @@ impl ConfigureEnvironmentDialog {
             dialog.confirming_archive = false;
             cx.notify();
         });
-        div().flex().child(ui::segmented("configure-tab", options, self.tab.unwrap_or(AGENTS_TAB), show_tab, cx))
+        div().flex().child(ui::segmented(
+            SegmentSelection { id: "configure-tab", options, selected_key: self.tab.unwrap_or(AGENTS_TAB) },
+            show_tab,
+            cx,
+        ))
     }
 
     fn build_status_strip(&self, view: &DialogContext, cx: &mut Context<Self>) -> Div {
@@ -369,342 +314,6 @@ impl ConfigureEnvironmentDialog {
                             })),
                     )
                 }),
-        )
-    }
-
-    fn build_agents_section(&self, view: &DialogContext, cx: &mut Context<Self>) -> Option<Div> {
-        let status = self.executor.report["status"].as_str()?;
-        if !matches!(status, "missing" | "machine" | "image" | "ready") {
-            return None;
-        }
-        let engines = self.executor.report["agents"].as_array().filter(|list| !list.is_empty())?;
-        let selected_count = self.executor.selected_count();
-        let (locale, theme) = (view.locale, view.theme);
-        let selected_label = pick(locale, "{selected} de {total}", "{selected} of {total}")
-            .replace("{selected}", &selected_count.to_string())
-            .replace("{total}", &engines.len().to_string());
-        let rows = engines
-            .iter()
-            .filter_map(Value::as_str)
-            .enumerate()
-            .map(|(index, engine)| self.build_agent_row(index, engine, view, cx));
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_size(theme.text_sm.size).font_weight(FontWeight::MEDIUM).child(pick(locale, "Agentes", "Agents")))
-                        .child(ui::note(selected_label, theme)),
-                )
-                .child(
-                    div()
-                        .rounded(theme.radius_xl)
-                        .border_1()
-                        .border_color(theme.line)
-                        .bg(theme.surface)
-                        .overflow_hidden()
-                        .children(rows),
-                )
-                .when(selected_count == 0 && status != "missing", |section| {
-                    section.child(
-                        ui::note_with_icon(
-                            "Info",
-                            pick(locale, "Selecione pelo menos um agente para instalar.", "Select at least one agent to install."),
-                            theme.warning,
-                            theme,
-                        ),
-                    )
-                }),
-        )
-    }
-
-    fn build_agent_row(&self, index: usize, engine: &str, view: &DialogContext, cx: &mut Context<Self>) -> Div {
-        let (locale, theme) = (view.locale, view.theme);
-        let is_checked = self.executor.selected(engine);
-        let is_installed = self.executor.report["status"] == "ready" && self.executor.contains("installed", engine);
-        let is_busy = self.is_busy();
-        let agent_name = view.agents.product_label(engine);
-        let status_badge = self.build_agent_status_badge(engine, (is_checked, is_installed), locale, theme);
-        let toggled = engine.to_owned();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(14.))
-            .py(px(11.))
-            .when(index > 0, |row| row.border_t_1().border_color(theme.line_subtle))
-            .child(ui::engine(engine, AGENT_ICON_SIZE, theme))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(agent_name.clone()))
-                    .children(status_badge),
-            )
-            .when(is_installed && is_checked, |row| {
-                row.children(self.build_agent_login_button((index, engine), agent_name.to_string(), view, cx))
-            })
-            .child(
-                Switch::new(("configure-agent-switch", index))
-                    .checked(is_checked)
-                    .disabled(is_busy)
-                    .focus_ring(view.shows_focus_ring)
-                    .accessibility_label(agent_name)
-                    .on_click(cx.listener(move |dialog, checked: &bool, _, cx| {
-                        dialog.executor.select_agent(&toggled, *checked);
-                        cx.notify();
-                    })),
-            )
-    }
-
-    fn build_agent_login_button(
-        &self,
-        (index, engine): (usize, &str),
-        agent_name: String,
-        view: &DialogContext,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.executor.context["internet"] != true || self.executor.context["credentials"] != true {
-            return None;
-        }
-        let is_blocked = self.is_busy() || self.executor.selection_changed() || self.has_active_login(cx);
-        let is_signed_in = self.executor.contains("accounts", engine);
-        let login = LoginRequest {
-            target: self.target.clone(),
-            environment_name: view.environment_name.clone(),
-            agent_name,
-            engine: engine.to_owned(),
-            context: self.executor.context.clone(),
-            revision: self.executor.report["revision"].clone(),
-        };
-        let start_login = cx.listener(move |dialog, _, window, cx| dialog.start_login(login.clone(), window, cx));
-        if is_signed_in {
-            let label = pick(view.locale, "Trocar conta", "Switch account");
-            return Some(ui::icon_action(("configure-login", index), "ArrowRightLeft", label, is_blocked, view.theme, start_login).into_any_element());
-        }
-        Some(
-            ui::button_with_icon(("configure-login", index), "LogIn", pick(view.locale, "Entrar", "Sign in"))
-                .disabled(is_blocked)
-                .on_click(start_login)
-                .into_any_element(),
-        )
-    }
-
-    fn build_agent_status_badge(
-        &self,
-        engine: &str,
-        (is_checked, is_installed): (bool, bool),
-        locale: &str,
-        theme: &Theme,
-    ) -> Option<Div> {
-        if is_installed && is_checked {
-            return Some(if self.executor.contains("accounts", engine) {
-                ui::icon_badge("CheckCircle2", pick(locale, "Conta conectada", "Signed in"), theme.success, theme)
-            } else if self.executor.contains("keys", engine) {
-                ui::icon_badge("Lock", pick(locale, "Chave salva", "Saved key"), theme.success, theme)
-            } else {
-                ui::icon_badge("Check", pick(locale, "Instalado", "Installed"), theme.muted, theme)
-            });
-        }
-        if is_installed && !is_checked && self.executor.selected_count() > 0 {
-            return Some(ui::icon_badge("Minus", pick(locale, "Sai ao aplicar", "Removed on apply"), theme.warning, theme));
-        }
-        if !is_installed && self.executor.last_failure()["failedEngine"] == engine {
-            return Some(ui::icon_badge("TriangleAlert", pick(locale, "Falha no teste", "Test failed"), theme.warning, theme));
-        }
-        if !is_installed && is_checked {
-            return Some(ui::icon_badge("Plus", pick(locale, "Será instalado", "Will be installed"), theme.info, theme));
-        }
-        None
-    }
-
-    fn build_permissions_and_consent(&self, view: &DialogContext, cx: &mut Context<Self>) -> Div {
-        let mut column = div().flex().flex_col().gap(px(10.));
-        if self.is_busy() {
-            return column;
-        }
-        let status = self.executor.report["status"].as_str().unwrap_or_default();
-        if self.executor.context["internet"] != true {
-            column = column.child(self.build_permission_bar("internet", view, cx));
-        } else if status == "ready" && self.executor.context["credentials"] != true {
-            column = column.child(self.build_permission_bar("credentials", view, cx));
-        }
-        if self.executor.requires_consent() {
-            let label = pick(
-                view.locale,
-                "Permitir contêiner com o kernel Linux da máquina (crun)",
-                "Allow a container sharing the machine’s Linux kernel (crun)",
-            );
-            column = column.child(
-                Checkbox::new("configure-kernel-consent")
-                    .small()
-                    .label(label)
-                    .disabled(self.is_busy())
-                    .checked(self.executor.allow_shared_kernel)
-                    .on_click(cx.listener(|dialog, checked: &bool, _, cx| {
-                        dialog.executor.allow_shared_kernel = *checked;
-                        cx.notify();
-                    })),
-            );
-        }
-        column
-    }
-
-    fn build_permission_bar(&self, field: &'static str, view: &DialogContext, cx: &mut Context<Self>) -> Div {
-        let (settings, locale, theme) = (view.settings, view.locale, view.theme);
-        let scope = self.permission_scope(settings, cx);
-        let is_allowed = scope.is_some_and(|scope| local::automatic::can_grant_permission(settings, scope, field));
-        let explanation = if !is_allowed {
-            pick(locale, "A política atual bloqueia a permissão. Confira os limites de execução.", "The current policy blocks this permission. Check execution limits.")
-        } else if scope == Some(PROJECT) {
-            pick(locale, "A permissão vale para as tarefas isoladas deste projeto.", "This permission applies to isolated tasks in this project.")
-        } else if scope == Some(SPACE) {
-            pick(locale, "A permissão vale para os projetos deste espaço.", "This permission applies to projects in this space.")
-        } else {
-            pick(locale, "Ative esta permissão no padrão global para continuar.", "Enable this permission in global defaults to continue.")
-        };
-        let label = match (field, scope) {
-            ("internet", Some(PROJECT)) => pick(locale, "Permitir Internet no projeto", "Allow internet in project"),
-            ("internet", Some(SPACE)) => pick(locale, "Permitir Internet no espaço", "Allow internet in space"),
-            ("internet", _) => pick(locale, "Permitir Internet globalmente", "Allow internet globally"),
-            (_, Some(PROJECT)) => pick(locale, "Permitir credenciais no projeto", "Allow credentials in project"),
-            (_, Some(SPACE)) => pick(locale, "Permitir credenciais no espaço", "Allow credentials in space"),
-            _ => pick(locale, "Permitir credenciais globalmente", "Allow credentials globally"),
-        };
-        build_alert_box(theme.info, theme)
-            .child(ui::note(explanation, theme).flex_1().min_w(px(160.)))
-            .when(is_allowed, |row| {
-                row.child(
-                    ui::button_with_icon("configure-grant-permission", "ShieldCheck", label)
-                        .disabled(self.is_busy())
-                        .on_click(cx.listener(move |dialog, _, window, cx| dialog.grant_permission(field, window, cx))),
-                )
-            })
-    }
-
-    fn build_advanced_section(&self, view: &DialogContext, cx: &mut Context<Self>) -> Option<Div> {
-        let (settings, locale, theme) = (view.settings, view.locale, view.theme);
-        let status = self.executor.report["status"].as_str().unwrap_or_default();
-        let can_restore = self.executor.report["canRestore"] == true && !self.executor.selection_changed();
-        let can_customize_manual = matches!(view.kind, EnvironmentKind::LocalVirtual | EnvironmentKind::NamedVirtual)
-            && matches!(status, "missing" | "ready" | "image");
-        let has_archivable_kind = self.target.machine_id().is_some_and(|id| {
-            settings["machines"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|machine| machine["id"] == id)
-                .is_some_and(|machine| machine["kind"].is_string())
-        });
-        let is_in_use = self.target.machine_id().is_some_and(|id| is_machine_in_use(settings, id));
-        if !can_restore && !can_customize_manual && !has_archivable_kind {
-            return None;
-        }
-        let toggle = parts::disclosure(
-            "configure-advanced-toggle",
-            self.executor.is_open,
-            pick(locale, "Avançado", "Advanced"),
-            theme,
-            cx.listener(|dialog, _, window, cx| {
-                let is_open = !dialog.executor.is_open;
-                dialog.confirming_archive = false;
-                dialog.executor.set_advanced(is_open);
-                if !is_open && dialog.executor.context.is_object() {
-                    dialog.inspect_executor(window, cx);
-                }
-                cx.notify();
-            }),
-        )
-        .font_family(theme.sans.clone())
-        .text_size(theme.text_sm.size)
-        .font_weight(FontWeight::MEDIUM);
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(toggle)
-                .when(self.executor.is_open, |panel| {
-                    panel
-                        .when(can_restore, |col| col.child(self.build_restore_row(locale, theme, cx)))
-                        .when(can_customize_manual, |col| col.child(self.build_manual_settings(view.agents, locale, theme, cx)))
-                        .when(has_archivable_kind, |col| col.child(self.build_archive_row(is_in_use, view, cx)))
-                }),
-        )
-    }
-
-    fn build_restore_row(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let can_run_restore = !self.is_busy() && self.executor.install_request(true).is_some();
-        build_strip_box(theme)
-            .child(
-                ui::note(
-                    pick(locale, "Restaura a imagem testada anteriormente com os mesmos agentes.", "Restores the previously tested image with the same agents."),
-                    theme,
-                )
-                .flex_1(),
-            )
-            .child(
-                ui::button_with_icon("configure-restore-image", "History", pick(locale, "Voltar à imagem anterior", "Restore previous image"))
-                    .disabled(!can_run_restore)
-                    .on_click(cx.listener(|dialog, _, window, cx| dialog.install_environment(true, window, cx))),
-            )
-    }
-
-    fn build_archive_row(&self, is_in_use: bool, view: &DialogContext, cx: &mut Context<Self>) -> Div {
-        let (locale, theme, is_busy) = (view.locale, view.theme, self.is_busy());
-        let row = build_strip_box(theme);
-        if is_in_use {
-            return row.child(ui::note(
-                pick(locale, "Troque o ambiente em uso antes de arquivar.", "Switch the active environment before archiving."),
-                theme,
-            ));
-        }
-        if self.confirming_archive {
-            return row
-                .child(
-                    ui::note(
-                        pick(locale, "Arquivar este ambiente em todos os projetos?", "Archive this environment for all projects?"),
-                        theme,
-                    )
-                    .flex_1(),
-                )
-                .child(
-                    ui::button("configure-archive-cancel", pick(locale, "Cancelar", "Cancel"))
-                        .disabled(is_busy)
-                        .on_click(cx.listener(|dialog, _, _, cx| {
-                            dialog.confirming_archive = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    ui::button_with_icon("configure-archive-confirm", "Archive", pick(locale, "Arquivar", "Archive"))
-                        .disabled(is_busy)
-                        .on_click(cx.listener(|dialog, _, window, cx| dialog.archive_environment(window, cx))),
-                );
-        }
-        row.child(
-            ui::note(
-                pick(locale, "Move o perfil deste ambiente para a pasta de desconectados.", "Moves this environment profile into the disconnected folder."),
-                theme,
-            )
-            .flex_1(),
-        )
-        .child(
-            ui::button_with_icon("configure-archive", "Archive", pick(locale, "Arquivar", "Archive"))
-                .disabled(is_busy)
-                .on_click(cx.listener(|dialog, _, _, cx| {
-                    dialog.confirming_archive = true;
-                    cx.notify();
-                })),
         )
     }
 

@@ -59,9 +59,8 @@ fn active_turn(snapshot: &Value) -> Option<(String, u64)> {
 
 impl Composer {
     pub(super) fn can_interrupt_and_send(&self, draft: &str) -> bool {
-        self.priority_send.is_none() && self.view.has_active_turn && !self.view.cancelling
-            && super::queues_draft(&self.view, draft, &self.attachments)
-            && self.extras.pending.is_empty()
+        let can_prioritize = self.priority_send.is_none() && self.view.has_active_turn && !self.view.cancelling;
+        can_prioritize && super::queues_draft(&self.view, draft, &self.attachments) && self.extras.pending.is_empty()
     }
 
     pub(super) fn interrupt_and_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {

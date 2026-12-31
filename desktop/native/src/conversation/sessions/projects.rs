@@ -1,3 +1,10 @@
+mod tree;
+mod actions;
+use actions::project_actions_menu;
+mod expansion;
+
+use crate::conversation::sessions::SessionQuery;
+use crate::design::WindowScope;
 use crate::design::glyph::Glyph;
 use crate::shell::project_editor::{ProjectTarget, edit_project_label, locate_folder_label, missing_project_badge, missing_project_tooltip, open_project_editor};
 use super::*;
@@ -132,95 +139,19 @@ impl ProjectDrag {
     }
 }
 
+pub(crate) struct ProjectHeading {
+    pub(crate) name: SharedString,
+    pub(crate) path: Option<String>,
+    pub(crate) summary: FolderSummary,
+}
+
+struct SessionList<'a> {
+    home: &'a SessionHome,
+    search_name: &'a str,
+    running: &'a [&'a BackgroundSession],
+}
+
 impl SessionsView {
-    pub(super) fn sidebar_tree_rows(&self, current_session_rows: Vec<VirtualRow>, summary: FolderSummary, cx: &App) -> Vec<VirtualRow> {
-        let snapshot = &self.sidebar_snapshot;
-        let background: Vec<BackgroundSession> = snapshot.background.iter().chain(&self.finished_elsewhere).cloned().collect();
-        let folders = project_folders(&snapshot.projects, &background, &snapshot.workspace_id);
-        let mut rows = Vec::with_capacity(current_session_rows.len() + folders.listed.len() + 4);
-        let is_independent = snapshot.is_in_independent_workspace();
-        let mut project_sessions = Some(current_session_rows);
-        let independent_sessions = if is_independent { project_sessions.take() } else { None };
-        let append_sessions = |rows: &mut Vec<VirtualRow>| {
-            if let Some(sessions) = independent_sessions {
-                rows.extend(sessions);
-            } else {
-                self.push_listed_session_rows(rows, &SessionHome::independent(), "", &folders.independent_running, cx);
-            }
-        };
-        let append_projects = |rows: &mut Vec<VirtualRow>| {
-            if !is_independent && folders.current.is_none() && !snapshot.shows_another_space() && !snapshot.workspace_id.is_empty() {
-                self.push_current_project_rows(rows, None, project_sessions.take().unwrap_or_default(), summary);
-            }
-            for project in &folders.listed {
-                if folders.current.is_some_and(|current| std::ptr::eq(current, *project)) {
-                    self.push_current_project_rows(rows, Some(project), project_sessions.take().unwrap_or_default(), summary);
-                } else {
-                    self.push_project_folder_rows(rows, project, folders.running_in(&project.workspace_id), cx);
-                }
-            }
-            for group in &folders.unlisted_running {
-                rows.push(VirtualRow::UnlistedWorkspace(group[0].clone()));
-                rows.extend(group.iter().map(|session| VirtualRow::ElsewhereSession((*session).clone())));
-            }
-            if !folders.archived.is_empty() {
-                rows.push(VirtualRow::ArchivedProjectsToggle(folders.archived.len()));
-                if self.archived_projects_open {
-                    rows.extend(folders.archived.iter().map(|project| VirtualRow::ArchivedProject((*project).clone())));
-                }
-            }
-        };
-        self.sections.append_in_order(&mut rows, append_sessions, append_projects);
-        rows
-    }
-
-    fn push_current_project_rows(&self, rows: &mut Vec<VirtualRow>, current: Option<&ProjectSummary>, session_rows: Vec<VirtualRow>, summary: FolderSummary) {
-        let snapshot = &self.sidebar_snapshot;
-        rows.push(VirtualRow::CurrentProject {
-            summary,
-            name: current.map_or(snapshot.workspace_name.clone(), |project| project.name.clone()).into(),
-            path: current.map(|project| project.path.clone())
-                .or_else(|| snapshot.workspace_source.clone())
-                .or_else(|| snapshot.workspace_folders.first().map(|folder| folder.path.clone())),
-        });
-        if self.is_current_project_collapsed || current.is_some_and(|project| project.missing) {
-            return;
-        }
-        rows.extend(session_rows);
-    }
-
-    fn push_project_folder_rows(&self, rows: &mut Vec<VirtualRow>, project: &ProjectSummary, running: &[&BackgroundSession], cx: &App) {
-        let cached_sessions = self.model.read(cx).project_sessions(&project.path);
-        let summary = FolderSummary::from_background(running, cached_sessions.and_then(|sessions| sessions.as_deref().ok()));
-        rows.push(VirtualRow::ProjectFolder { project: project.clone(), summary });
-        if project.missing || !self.expanded_projects.contains(&project.path) {
-            return;
-        }
-        self.push_listed_session_rows(rows, &SessionHome::of_project(project), &project.name, running, cx);
-    }
-
-    fn push_listed_session_rows(&self, rows: &mut Vec<VirtualRow>, home: &SessionHome, search_name: &str, running: &[&BackgroundSession], cx: &App) {
-        let shows_running = !matches!(self.filter, SessionFilter::Archived | SessionFilter::Snoozed);
-        let background = if shows_running { running } else { &[] };
-        let sessions = self.model.read(cx).project_sessions(&home.path);
-        if let Some(Ok(sessions)) = sessions {
-            let limit = self.shown_session_limit(&home.workspace_id);
-            let project = ListedProject { home, history: sessions, background };
-            let page = listed_session_page(project, limit, |session| {
-                matches_session(session, &self.query, self.filter, search_name, &self.sidebar_snapshot.agents)
-            });
-            rows.extend(page.rows);
-            rows.extend(self.show_more_row(&home.workspace_id, page.shown_recents, page.hidden));
-            return;
-        }
-        rows.extend(background.iter().map(|session| VirtualRow::ElsewhereSession((*session).clone())));
-        if let Some(Err(error)) = sessions {
-            rows.push(VirtualRow::ProjectHint(error.clone().into()));
-        } else if home.workspace_id != Model::INDEPENDENT_WORKSPACE_ID {
-            rows.push(VirtualRow::ProjectHint(pick(&self.sidebar_snapshot.locale, "Carregando…", "Loading…").into()));
-        }
-    }
-
     pub(super) fn render_project_hint(&self, text: SharedString, cx: &App) -> Div {
         let theme = Theme::global(cx);
         tree_row(theme).child(
@@ -274,9 +205,13 @@ impl SessionsView {
             }))
     }
 
-    pub(super) fn render_current_project(&self, name: SharedString, path: Option<String>, summary: FolderSummary, window: &Window, cx: &mut Context<Self>) -> Div {
-        let current = self.sidebar_snapshot.projects.iter()
-            .find(|project| path.as_deref() == Some(project.path.as_str()));
+    pub(super) fn render_current_project(
+        &self,
+        ProjectHeading { name, path, summary }: ProjectHeading,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let current = self.sidebar_snapshot.projects.iter().find(|project| path.as_deref() == Some(project.path.as_str()));
         if let Some(project) = current.filter(|project| project.missing) {
             let row = self.render_missing_project(project, cx);
             return folder_header_frame(Theme::global(cx)).child(row);
@@ -576,63 +511,6 @@ impl SessionsView {
         tree_row(theme).child(row)
     }
 
-    pub(super) fn remember_project_expansion(&mut self) {
-        let snapshot = &self.sidebar_snapshot;
-        if let Some(project) = snapshot.projects.iter().find(|project| project.workspace_id == snapshot.workspace_id) {
-            if self.is_current_project_collapsed {
-                self.expanded_projects.remove(&project.path);
-            } else {
-                self.expanded_projects.insert(project.path.clone());
-            }
-        }
-        self.is_current_project_collapsed = false;
-    }
-
-    fn toggle_project(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.expanded_projects.remove(&path) {
-            self.rebuild_rows(cx);
-            cx.notify();
-            return;
-        }
-        self.expanded_projects.insert(path.clone());
-        self.model.update(cx, |model, cx| model.refresh_project_sessions(path, cx));
-        self.rebuild_rows(cx);
-        cx.notify();
-    }
-
-    pub(super) fn refresh_expanded_projects(&mut self, cx: &mut Context<Self>) {
-        let projects = &self.sidebar_snapshot.projects;
-        self.expanded_projects.retain(|path| projects.iter().any(|project| !project.missing && &project.path == path));
-        let is_independent = self.sidebar_snapshot.is_in_independent_workspace();
-        self.model.update(cx, |model, cx| {
-            model.forget_sessions_of_unlisted_projects();
-            if !is_independent {
-                model.refresh_project_sessions(Model::INDEPENDENT_SESSIONS_PATH.to_owned(), cx);
-            }
-            for path in &self.expanded_projects {
-                model.refresh_project_sessions(path.clone(), cx);
-            }
-        });
-    }
-
-    pub(super) fn ensure_independent_sessions(&self, cx: &mut Context<Self>) {
-        let snapshot = &self.sidebar_snapshot;
-        if !snapshot.workspace_id.is_empty() && !snapshot.is_in_independent_workspace() {
-            self.model.update(cx, |model, cx| model.ensure_project_sessions(Model::INDEPENDENT_SESSIONS_PATH.to_owned(), cx));
-        }
-    }
-
-    pub(super) fn ensure_background_projects(&self, cx: &mut Context<Self>) {
-        self.model.update(cx, |model, cx| {
-            for session in &self.sidebar_snapshot.background {
-                if session.workspace_id != self.sidebar_snapshot.workspace_id
-                    && let Some(path) = background_project_path(session, &model.store.snapshot).map(str::to_owned)
-                {
-                    model.ensure_project_sessions(path, cx);
-                }
-            }
-        });
-    }
 }
 
 fn background_status(state: SessionState, elapsed: String, theme: &Theme) -> AnyElement {
@@ -670,7 +548,7 @@ fn relative_time_label(label: String, theme: &Theme) -> impl IntoElement {
         .child(label)
 }
 
-pub(super) fn project_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+fn project_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
         .h(theme.control.sm)
@@ -682,107 +560,4 @@ pub(super) fn project_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<D
         .gap(px(8.0))
         .text_size(theme.text_sm.size)
         .line_height(theme.text_sm.line)
-}
-
-fn project_actions_menu(menu: PopupMenu, target: &ProjectMenuTarget, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let theme = &Theme::global(cx).clone();
-    let locale = &target.locale;
-    let edit_view = target.view.clone();
-    let project = project_target(&target.project);
-    let menu = if target.project.missing {
-        menu.item(PopupMenuItem::new(locate_folder_label(locale))
-            .icon(project_menu_icon("FolderOpen", theme))
-            .on_click(project_command_on_click(target, "projectRelocate", json!({ "path": target.project.path }))))
-    } else if target.project.current {
-        menu
-    } else {
-        menu.item(PopupMenuItem::new(pick(locale, "Abrir projeto", "Open project"))
-            .icon(project_menu_icon("FolderOpen", theme))
-            .on_click(project_command_on_click(target, "workspaceOpen", json!({ "path": target.project.path }))))
-    };
-    let menu = menu.item(
-        PopupMenuItem::new(edit_project_label(locale))
-            .icon(project_menu_icon("Pencil", theme))
-            .on_click(move |_, window, cx| {
-                if let Some(view) = edit_view.upgrade() {
-                    open_project_editor(view.read(cx).model.clone(), project.clone(), window, cx);
-                }
-            }),
-    );
-    let menu = append_archive_action(menu, target, target.project.archived, theme);
-    let menu = append_space_destinations(menu, target, window, cx);
-    append_removal_action(menu, target, theme)
-}
-
-fn append_space_destinations(menu: PopupMenu, target: &ProjectMenuTarget, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let Some(view) = target.view.upgrade() else { return menu };
-    let snapshot = &view.read(cx).sidebar_snapshot;
-    let spaces = snapshot.project_spaces.spaces.clone();
-    if spaces.len() < 2 { return menu; }
-    let label = pick(&target.locale, "Mover para espaço", "Move to space");
-    let icon = project_menu_icon("Layers", Theme::global(cx));
-    let target = target.clone();
-    menu.submenu_with_icon(Some(icon), label, window, cx, move |menu, _, cx| {
-        spaces.iter().fold(menu, |menu, space| {
-            let current = space.workspace_ids.contains(&target.project.workspace_id);
-            let input = json!({ "path": target.project.path, "spaceId": space.id });
-            let theme = Theme::global(cx);
-            let icon = if current { project_menu_icon("Check", theme) } else { space.menu_icon(theme) };
-            menu.item(PopupMenuItem::new(space.label(&target.locale))
-                .icon(icon).checked(current).disabled(current)
-                .on_click(project_command_on_click(&target, "projectMoveToSpace", input)))
-        })
-    })
-}
-
-fn append_archive_action(menu: PopupMenu, target: &ProjectMenuTarget, is_archived: bool, theme: &Theme) -> PopupMenu {
-    let locale = &target.locale;
-    let (archive_label, archive_icon) = if is_archived {
-        (pick(locale, "Desarquivar projeto", "Unarchive project"), "ArchiveRestore")
-    } else {
-        (pick(locale, "Arquivar projeto", "Archive project"), "Archive")
-    };
-    menu.item(
-        PopupMenuItem::new(archive_label)
-            .icon(project_menu_icon(archive_icon, theme))
-            .on_click(project_command_on_click(target, "projectArchive", json!({ "path": target.project.path, "workspaceId": target.project.workspace_id, "archived": !is_archived }))),
-    )
-}
-
-fn append_removal_action(menu: PopupMenu, target: &ProjectMenuTarget, theme: &Theme) -> PopupMenu {
-    let locale = &target.locale;
-    let removal = target.clone();
-    menu.item(PopupMenuItem::separator())
-    .item(
-        PopupMenuItem::new(pick(locale, "Remover projeto…", "Remove project…"))
-            .icon(project_menu_icon("Trash2", theme))
-            .on_click(move |_, window, cx| {
-                let view = removal.view.clone();
-                let input = json!({ "path": removal.project.path, "workspaceId": removal.project.workspace_id });
-                confirm_remove_project(&removal.project, &removal.locale, window, cx, move |window, cx| {
-                    if let Some(view) = view.upgrade() {
-                        view.update(cx, |this, cx| this.run_act("projectRemove", input.clone(), window, cx));
-                    }
-                });
-            }),
-    )
-}
-
-fn project_menu_icon(name: &str, theme: &Theme) -> Icon {
-    Icon::default().path(kit::icon_path(name)).with_size(theme.icon.md)
-}
-
-fn project_command_on_click(target: &ProjectMenuTarget, command: &'static str, input: Value) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-    let view = target.view.clone();
-    move |_, window, cx| {
-        if let Some(view) = view.upgrade() {
-            view.update(cx, |this, cx| {
-                if matches!(command, "projectRelocate" | "projectArchive") {
-                    this.run_act(command, input.clone(), window, cx);
-                } else {
-                    this.run_change(command, input.clone(), window, cx);
-                }
-            });
-        }
-    }
 }

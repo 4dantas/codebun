@@ -29,6 +29,4 @@ export async function ensureMachineDirectory(workspace: Workspace) {
   if (!(await lstat(path)).isDirectory()) throw new Error(t("core.folderUnavailable"));
 }
 
-export function terminalScope(workspace: Workspace) {
-  return workspace.id === MACHINE_WORKSPACE_ID ? workspace.activeRootId : workspace.id;
-}
+export { getWorkspaceScopeId as terminalScope } from "../../../../src/domain/workspace-scope";

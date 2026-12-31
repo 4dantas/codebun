@@ -5,38 +5,48 @@ import { projectSpace, readSpaces } from "./project-spaces";
 import { readAgentAccounts } from "./agent-accounts";
 import { isAccountEngine, isEngine } from "../domain/types";
 
-export function checkAvailability(value: unknown): Availability {
-  const uniqueValidIds = (list: unknown, valid: (id: string) => boolean) =>
-    Array.isArray(list) &&
+const invalidAvailability = () => new Error(t("core.availabilityInvalid"));
+
+function uniqueValidIds(list: unknown, isValid: (id: string) => boolean) {
+  return Array.isArray(list) &&
     list.length &&
-    list.every((id) => typeof id === "string" && valid(id))
-      ? [...new Set(list as string[])]
-      : undefined;
-  const requested = (value ?? {}) as Availability;
-  const checked: Availability = {};
-  if (typeof requested !== "object" || Array.isArray(requested))
-    throw new Error(t("core.availabilityInvalid"));
-  if (requested.agents !== undefined) {
-    checked.agents = uniqueValidIds(requested.agents, isEngine) as
-      EngineId[] | undefined;
-    if (!checked.agents) throw new Error(t("core.availabilityInvalid"));
+    list.every((id) => typeof id === "string" && isValid(id))
+    ? [...new Set(list as string[])]
+    : undefined;
+}
+
+function checkAgents(agents: unknown): EngineId[] {
+  const checked = uniqueValidIds(agents, isEngine) as EngineId[] | undefined;
+  if (!checked) throw invalidAvailability();
+  return checked;
+}
+
+function checkModelsByEngine(
+  modelsByEngine: unknown,
+  isEmptyListIgnored: boolean,
+): Availability["models"] {
+  if (typeof modelsByEngine !== "object" || !modelsByEngine || Array.isArray(modelsByEngine))
+    throw invalidAvailability();
+  let checked: Availability["models"];
+  for (const [engine, list] of Object.entries(modelsByEngine)) {
+    if (isEmptyListIgnored && !list?.length) continue;
+    const models = uniqueValidIds(list, (id) => !!id.trim());
+    if (!isEngine(engine) || !models) throw invalidAvailability();
+    (checked ??= {})[engine] = models;
   }
+  return checked;
+}
+
+export function checkAvailability(value: unknown): Availability {
+  const requested = (value ?? {}) as Availability;
+  if (typeof requested !== "object" || Array.isArray(requested))
+    throw invalidAvailability();
+  const checked: Availability = {};
+  if (requested.agents !== undefined) checked.agents = checkAgents(requested.agents);
   for (const field of ["models", "knownModels"] as const) {
-    const modelsByEngine = requested[field];
-    if (modelsByEngine === undefined) continue;
-    if (
-      typeof modelsByEngine !== "object" ||
-      !modelsByEngine ||
-      Array.isArray(modelsByEngine)
-    )
-      throw new Error(t("core.availabilityInvalid"));
-    for (const [engine, list] of Object.entries(modelsByEngine)) {
-      if (field === "knownModels" && !list?.length) continue;
-      const models = uniqueValidIds(list, (id) => !!id.trim());
-      if (!isEngine(engine) || !models)
-        throw new Error(t("core.availabilityInvalid"));
-      (checked[field] ??= {})[engine] = models;
-    }
+    if (requested[field] === undefined) continue;
+    const models = checkModelsByEngine(requested[field], field === "knownModels");
+    if (models) checked[field] = models;
   }
   return checked;
 }

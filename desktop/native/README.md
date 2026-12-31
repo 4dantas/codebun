@@ -14,6 +14,10 @@ scripts/        build, screenshot and measurement
 bench/          measurement fixtures (see bench/README.md)
 ```
 
+## Choosing a space, project or folder
+
+Every control that picks a settings level, space, project or folder uses `ScopeSelect` from `src/design/scope_select.rs`: a field with the icon, the level and its name, and a list that describes each choice. List levels from the widest to the narrowest: **Global**, **Space**, **Project**, **Session**. Names and the shared **Applies to** label come from `src/shell/scope_choices.rs`. The space switcher in the sidebar has extra commands in its menu and shares only the field (`select_trigger`).
+
 ## Build
 
 Run Cargo from `desktop/native` with Rust 1.100 or newer and the native toolchain for the target.

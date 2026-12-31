@@ -160,10 +160,14 @@ fn build_account_dot(theme: &Theme) -> Div {
     div().size(ACCOUNT_DOT_SIZE).flex_shrink_0().rounded_full().bg(theme.success)
 }
 
-fn build_host_agent_pill(
+struct AgentPill<'a> {
     card_index: usize,
-    agent: &Value,
-    card: &EnvironmentCard,
+    agent: &'a Value,
+    card: &'a EnvironmentCard,
+}
+
+fn build_host_agent_pill(
+    AgentPill { card_index, agent, card }: AgentPill<'_>,
     grid: &CardRenderContext,
     cx: &mut Context<Execution>,
 ) -> Option<Stateful<Div>> {
@@ -234,8 +238,9 @@ pub(super) fn build_host_agents(
         let unchecked = pick(locale, "Ainda não verificados. Teste a conexão.", "Not checked yet. Test the connection.");
         return Some(ui::note(unchecked, theme));
     }
-    let mut pills: Vec<Stateful<Div>> =
-        list_host_agents(machine).filter_map(|agent| build_host_agent_pill(card_index, agent, card, grid, cx)).collect();
+    let mut pills: Vec<Stateful<Div>> = list_host_agents(machine)
+        .filter_map(|agent| build_host_agent_pill(AgentPill { card_index, agent, card }, grid, cx))
+        .collect();
     pills.extend(build_rtk_pill(card_index, &inventory["rtk"], grid));
     if pills.is_empty() {
         let empty = pick(locale, "Nenhum instalado. Abra Configurar.", "None installed. Open Configure.");

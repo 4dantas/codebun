@@ -37,22 +37,6 @@ Each Git panel request uses the folder override, the project's current space, th
 - HTTPS uses a credential helper scoped to github.com. SSH keys, other hosts and credentials embedded in remote URLs remain under the system's configuration.
 - The local sessions option applies Git authorship and the HTTPS helper to newly started local agent processes and interactive terminals. Restart existing sessions to adopt changes. A separate opt-in exposes the selected account’s `GH_TOKEN` to those processes and their children, including shell commands and tools they launch. Only enable this for trusted projects. Without it, direct `gh` commands in those sessions use their existing authentication. Isolated executors manage their own authentication. Processes can still use the machine's existing credentials. Space preferences do not provide a security sandbox.
 
-## Optional desktop opening count
-
-The first ready window offers **Count once**. Clicking sends an empty HTTPS POST to the [opening counter](analytics/worker.ts). Closing or ignoring the notice sends nothing. The host offers it once per launch across all windows. It saves no choice, identifier, timestamp or retry queue and removes the old analytics consent preference. The local Dashboard operates independently.
-
-The [D1 table](analytics/schema.sql) holds one UTC date and a count of accepted openings per day. Multiple launches can contribute to the same total. The endpoint is public, so the totals are estimates and cannot measure distinct installations. Cloudflare receives network metadata. The Worker uses the connection address for rate limiting only, does not write it to D1 and does not forward requests to Google. Worker observability is disabled in [the configuration](analytics/wrangler.jsonc).
-
-The default endpoint is `https://codebun-desktop-analytics.brunomenesessousa-5d8.workers.dev/open`. Set `CODEBUN_ANALYTICS_URL` to another HTTPS endpoint or `off` to disable the prompt. Set the environment variable when running `bun run desktop:build` or `bun run desktop`. The bundled desktop uses the selection made at build time.
-
-Run these commands from `desktop/analytics` with the D1 database bound as `ANALYTICS`. To deploy your own counter, create the database with `bunx wrangler d1 create codebun-desktop-analytics` and set its database ID in the configuration before deployment.
-
-```sh
-bunx wrangler d1 execute codebun-desktop-analytics --remote --file schema.sql
-bunx wrangler deploy
-bunx wrangler d1 execute codebun-desktop-analytics --remote --command "SELECT day, openings FROM daily_openings ORDER BY day DESC LIMIT 30"
-```
-
 ## Running
 
 ```sh
@@ -315,8 +299,10 @@ A message without those fields does not borrow the current principal's configura
 local illustrations selected deterministically by agent id.
 
 A question from an agent (Claude's AskUserQuestion, Codex's request for input, an MCP elicitation)
-is a `Permission` with `questions`. The interface opens it as a dialog; "Answer later" leaves it as
-a card in the chat. Tool approvals stay cards. The Claude adapter passes `canUseTool` for this:
+is a `Permission` with `questions`. The interface opens it as a dialog with the context above the
+questions and a preview of the chosen option when the agent sends one
+([fields](../docs/reference.md#questions-with-context-and-previews)); "Answer later" leaves it as a
+card in the chat. Tool approvals stay cards. The Claude adapter passes `canUseTool` for this:
 without a permission prompter a headless Claude Code does not offer AskUserQuestion at all.
 
 ## Agent limit
@@ -359,8 +345,9 @@ and English. New manifests can also include `es`, `de` and `fr`.
 
 ## Contributing themes
 
-Add the theme ID and its definition to [the shared theme catalog](src/contracts/themes.ts). Use
-an existing light or dark theme as a starting point for interface, syntax and terminal colors.
+Register the theme ID, scheme and preview in [themes.ts](src/contracts/themes.ts).
+Add the metadata and palettes to [the shared theme catalog](src/contracts/theme-catalog.json).
+Use an existing light or dark theme as a starting point for interface, syntax and terminal colors.
 A theme with `builtin: false` appears in Extensions. Built-in themes appear in Appearance.
 Update the catalog expectations in [the desktop theme tests](tests/themes.test.ts) and run the
 shared [contrast and palette tests](src/contracts/themes.test.ts).

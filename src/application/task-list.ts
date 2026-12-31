@@ -3,6 +3,27 @@ import { ChangedKeys } from "../domain/changed-keys";
 import type { CoordinatorStore } from "../ports/persistence";
 import { terminalStates, type EventData, type Task } from "../domain/types";
 
+function forgetRecovery(task: Task) {
+  if (!terminalStates.includes(task.state) || task.state === "unknown" || !task.recoveryId) return;
+  delete task.recoveryId;
+  delete task.recoveryTarget;
+  delete task.recoveryDigest;
+}
+
+function hasHistoryChanged(task: Task) {
+  const lastEvent = task.history?.at(-1);
+  if (!lastEvent || lastEvent.state !== task.state || lastEvent.target !== task.executionTarget) return true;
+  return lastEvent.bytes !== task.transferBytes || lastEvent.reason !== task.placementReason;
+}
+
+function recordStateHistory(task: Task, at: string) {
+  if (!hasHistoryChanged(task)) return;
+  (task.history ??= []).push({
+    state: task.state, at, target: task.executionTarget,
+    reason: task.placementReason, bytes: task.transferBytes,
+  });
+}
+
 export class TaskList {
   changes = new ChangedKeys();
   private readonly tasks = new Map<string, Task>();
@@ -35,19 +56,8 @@ export class TaskList {
     if (task.state === "starting") task.startedAt ??= task.updatedAt;
     if (terminalStates.includes(task.state))
       task.completedAt ??= task.updatedAt;
-    if (terminalStates.includes(task.state) && task.state !== "unknown" && task.recoveryId) {
-      delete task.recoveryId;
-      delete task.recoveryTarget;
-      delete task.recoveryDigest;
-    }
-    const lastEvent = task.history?.at(-1);
-    if (!lastEvent || lastEvent.state !== task.state || lastEvent.target !== task.executionTarget ||
-        lastEvent.bytes !== task.transferBytes || lastEvent.reason !== task.placementReason) {
-      (task.history ??= []).push({
-        state: task.state, at: task.updatedAt, target: task.executionTarget,
-        reason: task.placementReason, bytes: task.transferBytes,
-      });
-    }
+    forgetRecovery(task);
+    recordStateHistory(task, task.updatedAt);
     const savedTask = store.saveTask(task);
     const metric = taskMetric(task);
     const signature = JSON.stringify(metric);

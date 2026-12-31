@@ -32,7 +32,7 @@ test("A → B → principal retains true authors for same-engine delegates and t
     expect(recordB.options.instructions).toContain("Your name is Lia");
     expect(recordA.prompts[0]).toContain("TASK Bento\n");
     expect(recordA.prompts[0]).not.toContain(bento.id);
-    const initial = harness.store.messages(harness.core.conversation.id, 400, undefined, bento.id).find((row) => row.role === "user")!;
+    const initial = harness.store.messages(harness.core.conversation.id, 400, { actorId: bento.id }).find((row) => row.role === "user")!;
     expect(initial.text).toBe(bento.prompt);
     expect(initial.text).not.toContain("Execution directory:");
     expect(recordA.prompts[0]).toContain(`Execution directory: ${harness.repo}`);
@@ -44,19 +44,19 @@ test("A → B → principal retains true authors for same-engine delegates and t
     harness.core.message(bento.id, "principal", "Outra observação");
     harness.core.message(harness.core.main.id, lia.id, "Continue a revisão");
 
-    const incoming = harness.store.messages(harness.core.conversation.id, 400, undefined, lia.id).find((row) => row.text === "Confira a hipótese")!;
+    const incoming = harness.store.messages(harness.core.conversation.id, 400, { actorId: lia.id }).find((row) => row.text === "Confira a hipótese")!;
     expect(incoming).toMatchObject({ actorId: lia.id, role: "assistant", engine: "claude", sender: authorA });
-    const outgoing = harness.store.messages(harness.core.conversation.id, 400, undefined, bento.id).find((row) => row.text === "Confira a hipótese")!;
+    const outgoing = harness.store.messages(harness.core.conversation.id, 400, { actorId: bento.id }).find((row) => row.text === "Confira a hipótese")!;
     expect(outgoing).toBeUndefined();
     expect(harness.core.messages().find((row) => row.text === "Hipótese conferida")).toMatchObject({
       actorId: harness.core.main.id, role: "assistant", engine: "claude", sender: authorB,
     });
     expect(harness.core.messages().find((row) => row.text === "Outra observação")!.sender).toEqual(authorA);
     expect(harness.core.messages().find((row) => row.text === "Andamento de A")).toBeUndefined();
-    const toB = harness.store.messages(harness.core.conversation.id, 400, undefined, lia.id).find((row) => row.text === "Continue a revisão")!;
+    const toB = harness.store.messages(harness.core.conversation.id, 400, { actorId: lia.id }).find((row) => row.text === "Continue a revisão")!;
     expect(toB.sender).toEqual({ id: harness.core.main.id, name: "Principal", engine: "codex" });
     for (const [id, name] of [[bento.id, "Bento"], [lia.id, "Lia"]])
-      expect(harness.store.messages(harness.core.conversation.id, 400, undefined, id).find((row) => row.text.startsWith("Andamento"))!.sender).toEqual({ id: id!, name: name!, engine: "claude" });
+      expect(harness.store.messages(harness.core.conversation.id, 400, { actorId: id }).find((row) => row.text.startsWith("Andamento"))!.sender).toEqual({ id: id!, name: name!, engine: "claude" });
     expect(harness.core.actor(lia.id).inbox[0]).toBe(`[Bento] (id=${bento.id}; engine=claude)\n"Confira a hipótese"`);
     expect(harness.core.main.inbox.join("\n")).toContain(`[Lia] (id=${lia.id}; engine=claude)\n"Hipótese conferida"`);
     expect(harness.core.messages().find((row) => row.text === "Outra observação")!.text).not.toContain(bento.id);
@@ -74,7 +74,7 @@ test("A → B → principal retains true authors for same-engine delegates and t
     recordB.wait!.resolve({ text: "Primeiro turno", status: "completed" });
     await until(() => recordB.prompts.length === 2 && !!recordB.wait);
     expect(recordB.prompts[1]).toContain(`[Bento] (id=${bento.id}; engine=claude)\n"Confira a hipótese"`);
-    const bUsers = harness.store.messages(harness.core.conversation.id, 400, undefined, lia.id).filter((row) => row.role === "user");
+    const bUsers = harness.store.messages(harness.core.conversation.id, 400, { actorId: lia.id }).filter((row) => row.role === "user");
     expect(bUsers).toHaveLength(1);
     expect(bUsers[0]!.text).not.toContain("Confira a hipótese");
     const events = harness.store.db.query("SELECT payload_json AS data FROM events WHERE actor_id=? AND kind='task'").all(bento.id) as { data: string }[];
@@ -92,10 +92,13 @@ test("human messages forwarded by the UI stay user-authored and delegates cannot
     const bento = await harness.core.spawn(harness.core.main.id, { engine: "claude", name: "Bento", prompt: "Review A" });
     const lia = await harness.core.spawn(harness.core.main.id, { engine: "claude", name: "Lia", prompt: "Review B" });
     await until(() => harness.adapters.claude.sessions.length === 2 && harness.adapters.claude.sessions.every((record) => !!record.wait));
-    harness.store.addMessage(harness.core.conversation.id, harness.core.main.id, "user", `/message ${lia.id} Confira main.txt`);
+    harness.store.addMessage(harness.core.conversation.id, harness.core.main.id, {
+      role: "user",
+      content: `/message ${lia.id} Confira main.txt`,
+    });
     const before = harness.core.messages();
     expect(harness.core.message(harness.core.main.id, lia.id, "Confira main.txt", "user")).toEqual({ queued: true });
-    const message = harness.store.messages(harness.core.conversation.id, 400, undefined, lia.id).find((row) => row.text === "Confira main.txt")!;
+    const message = harness.store.messages(harness.core.conversation.id, 400, { actorId: lia.id }).find((row) => row.text === "Confira main.txt")!;
     expect(message.role).toBe("user");
     expect(message.actorId).toBe(lia.id);
     expect(message.sender).toBeUndefined();
@@ -107,7 +110,7 @@ test("human messages forwarded by the UI stay user-authored and delegates cannot
     expect(harness.store.writes).toBe(writes);
     expect(harness.core.actor(lia.id).inbox).toHaveLength(1);
     harness.core.message(harness.core.main.id, lia.id, "Pedido do agente");
-    const agent = harness.store.messages(harness.core.conversation.id, 400, undefined, lia.id).find((row) => row.text === "Pedido do agente")!;
+    const agent = harness.store.messages(harness.core.conversation.id, 400, { actorId: lia.id }).find((row) => row.text === "Pedido do agente")!;
     expect(agent.role).toBe("assistant");
     expect(agent.sender).toEqual({ id: harness.core.main.id, name: "Principal", engine: "codex" });
   } finally {
@@ -132,14 +135,14 @@ test("delegate results reach a switched principal as clean messages and survive 
     const report = harness.core.messages().find((row) => row.text === "Resultado final limpo")!;
     expect(report).toMatchObject({ actorId: harness.core.main.id, sender: author, role: "assistant", engine: "antigravity" });
     expect(report.actorId).not.toBe(originalPrincipal);
-    expect(harness.store.messages(harness.core.conversation.id, 400, undefined, bento.id).find((row) => row.text === report.text)!.sender).toEqual(author);
+    expect(harness.store.messages(harness.core.conversation.id, 400, { actorId: bento.id }).find((row) => row.text === report.text)!.sender).toEqual(author);
     expect(harness.core.main.inbox[0]).toContain("[Bento]");
     expect(harness.core.main.inbox[0]).toContain(`id=${bento.id}; engine=antigravity`);
     expect(report.text).not.toContain(bento.id);
     expect((await harness.core.waitTask(harness.core.main.id, bento.id)).name).toBe("Bento");
     const conversation = harness.core.conversation.id;
     await harness.core.shutdown();
-    reopened = createCoordinator(new Store(harness.path), harness.workspace, fakeAdapters(), conversation);
+    reopened = createCoordinator(new Store(harness.path), harness.workspace, fakeAdapters(), { resumeId: conversation });
     expect(reopened.tasks[0]!.name).toBe("Bento");
     expect(reopened.messages().find((row) => row.id === report.id)).toEqual(report);
     expect(reopened.context(reopened.main)).toContain("assistant Bento] Resultado final limpo");
@@ -195,16 +198,16 @@ test("sender snapshots retain the author's actual model/effort across routes and
     expect(harness.core.tasks.find((task) => task.id === bento.id)).toMatchObject({ name: "Lia", model: "actual-a", effort: "medium" });
     const authorA = { id: bento.id, name: "Lia", engine: "claude" as const, model: "actual-a", effort: "medium" };
     const authorB = { id: lia.id, name: "Lia", engine: "claude" as const, model: "actual-b", effort: "low" };
-    const incoming = harness.store.messages(harness.core.conversation.id, 400, undefined, lia.id).find((row) => row.text === "Mensagem entre homônimos")!;
+    const incoming = harness.store.messages(harness.core.conversation.id, 400, { actorId: lia.id }).find((row) => row.text === "Mensagem entre homônimos")!;
     expect(incoming).toMatchObject({ actorId: lia.id, sender: authorA });
-    expect(harness.store.messages(harness.core.conversation.id, 400, undefined, bento.id).find((row) => row.text === "Progresso com autoria")!.sender).toEqual(authorA);
+    expect(harness.store.messages(harness.core.conversation.id, 400, { actorId: bento.id }).find((row) => row.text === "Progresso com autoria")!.sender).toEqual(authorA);
     const reply = harness.core.messages().find((row) => row.text === "Mensagem de B")!;
     expect(reply.sender).toEqual(authorB);
     expect(harness.core.actor(lia.id).inbox[0]).toBe(`[Lia · actual-a · medium] (id=${bento.id}; engine=claude)\n"Mensagem entre homônimos"`);
     expect(harness.core.context(harness.core.main)).toContain("assistant Lia · actual-b · low] Mensagem de B");
     Object.assign(recordA.session.capabilities, { selectedModel: "actual-a-next", effort: "high" });
     recordA.sink.emit({ type: "text", text: "Progresso após troca" });
-    const ownRows = harness.store.messages(harness.core.conversation.id, 400, undefined, bento.id).filter((row) => row.role === "assistant");
+    const ownRows = harness.store.messages(harness.core.conversation.id, 400, { actorId: bento.id }).filter((row) => row.role === "assistant");
     expect(ownRows.map((row) => row.text)).toEqual(["Progresso com autoria", "Progresso após troca"]);
     const latestAuthorA = { ...authorA, model: "actual-a-next", effort: "high" };
     expect(ownRows.map((row) => row.sender)).toEqual([authorA, latestAuthorA]);
@@ -214,10 +217,10 @@ test("sender snapshots retain the author's actual model/effort across routes and
     expect(harness.core.messages().find((row) => row.text === "Resultado de A")!.sender).toEqual(latestAuthorA);
     const conversation = harness.core.conversation.id;
     await harness.core.shutdown();
-    reopened = createCoordinator(new Store(harness.path), harness.workspace, fakeAdapters(), conversation);
+    reopened = createCoordinator(new Store(harness.path), harness.workspace, fakeAdapters(), { resumeId: conversation });
     expect(reopened.messages().find((row) => row.id === reply.id)!.sender).toEqual(authorB);
     expect(reopened.store.search(conversation, "Mensagem de B")[0]!.sender).toEqual(authorB);
-    expect(reopened.store.messages(conversation, 400, undefined, lia.id).find((row) => row.id === incoming.id)!.sender).toEqual(authorA);
+    expect(reopened.store.messages(conversation, 400, { actorId: lia.id }).find((row) => row.id === incoming.id)!.sender).toEqual(authorA);
   } finally {
     await reopened?.shutdown();
     await harness.core.shutdown();

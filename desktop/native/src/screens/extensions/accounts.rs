@@ -1,5 +1,6 @@
 mod form;
 
+use crate::screens::extensions::ui::{ButtonStyle, IconButtonLabel, IconButtonStyle};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
@@ -73,9 +74,13 @@ impl ExtensionsScreen {
     fn render_add_account(&self, provider: &str, theme: &Theme, cx: &mut Context<Self>) -> Button {
         let label = pick(&self.shown.locale, "Adicionar conta", "Add account");
         let button = |on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>| {
-            ui::button_icon("add-account", "Plus", label, Variant::Primary, self.agent_busy, theme, on_click)
-                .h(theme.control.md)
-                .text_size(theme.text_sm.size)
+            ui::button_icon(
+                "add-account",
+                IconButtonStyle { glyph: "Plus", label, variant: Variant::Primary, is_disabled: self.agent_busy, theme },
+                on_click,
+            )
+            .h(theme.control.md)
+            .text_size(theme.text_sm.size)
         };
         if !is_cli_missing(&self.shown.plugins, provider) {
             return button(Box::new(self.tag_editor(provider, true)));
@@ -104,10 +109,10 @@ impl ExtensionsScreen {
         ui::button(
             SharedString::from(format!("remove-{engine}")),
             label,
-            Variant::Ghost,
-            true,
-            self.agent_busy,
-            theme,
+            ButtonStyle { variant: Variant::Ghost,
+            is_small: true,
+            is_disabled: self.agent_busy,
+            theme },
             cx.listener(move |screen, _, window, cx| {
                 screen.confirm_account_removal(engine.clone(), name.clone(), window, cx)
             }),
@@ -170,10 +175,7 @@ impl ExtensionsScreen {
         };
         let edit = ui::icon_button(
             SharedString::from(format!("tag-{engine}")),
-            "Pencil",
-            tooltip,
-            self.agent_busy,
-            theme,
+            IconButtonLabel { name: "Pencil", label: tooltip, is_disabled: self.agent_busy, theme },
             self.tag_editor(&engine, false),
         );
         div()
@@ -243,10 +245,12 @@ impl ExtensionsScreen {
         let button = ui::button(
             SharedString::from(format!("connection-{engine}")),
             title,
-            Variant::Secondary,
-            true,
-            busy || (command == "login" && plugin["probe"]["available"] == false),
-            theme,
+            ButtonStyle {
+                variant: Variant::Secondary,
+                is_small: true,
+                is_disabled: busy || (command == "login" && plugin["probe"]["available"] == false),
+                theme,
+            },
             move |_, _, cx| {
                 let input = if command == "login" {
                     json!({"engine":engine})

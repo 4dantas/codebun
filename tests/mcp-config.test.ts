@@ -61,7 +61,7 @@ test("a missing MCP variable omits only that workspace server and emits a warnin
         working: { command: "fake-mcp", args: ["${CODEBUN_TEST_WORKSPACE_MCP_UNSET:-fallback}"] },
       },
     }));
-    const servers = await loadMcpSources([path], workspace, sandbox.repo, undefined, (warning) => warnings.push(warning));
+    const servers = await loadMcpSources([path], workspace, sandbox.repo, { onWarning: (warning) => warnings.push(warning) });
     expect(Object.keys(servers)).toEqual(["working"]);
     expect(servers.working?.args).toEqual(["fallback"]);
     expect(warnings).toEqual([

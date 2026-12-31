@@ -136,6 +136,14 @@ fn workspace_from_snapshot(store: &crate::host::store::Store) -> (String, Vec<Ro
     )
 }
 
+struct WorkspaceState {
+    workspace: String,
+    roots: Vec<RootFolder>,
+    active: Option<String>,
+    welcome: bool,
+    git: bool,
+}
+
 impl Explorer {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx));
@@ -190,7 +198,7 @@ impl Explorer {
         };
         let (workspace, roots, active, welcome) = workspace_from_snapshot(&model.read(cx).store);
         let git = git_on(&model.read(cx).store.snapshot);
-        this.adopt(workspace, roots, active, welcome, git, window, cx);
+        this.adopt(WorkspaceState { workspace, roots, active, welcome, git }, window, cx);
         this
     }
 
@@ -200,8 +208,13 @@ impl Explorer {
         {
             let (workspace, roots, active_root, is_welcome) = workspace_from_snapshot(&model.read(cx).store);
             let is_git_enabled = git_on(&model.read(cx).store.snapshot);
-            if workspace != self.workspace || roots != self.roots || active_root != self.active_root || is_welcome != self.welcome || is_git_enabled != self.git {
-                self.adopt(workspace, roots, active_root, is_welcome, is_git_enabled, window, cx);
+            let has_workspace_changed = workspace != self.workspace || roots != self.roots || active_root != self.active_root;
+            if has_workspace_changed || is_welcome != self.welcome || is_git_enabled != self.git {
+                self.adopt(
+                    WorkspaceState { workspace, roots, active: active_root, welcome: is_welcome, git: is_git_enabled },
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -216,11 +229,7 @@ impl Explorer {
 
     fn adopt(
         &mut self,
-        workspace: String,
-        roots: Vec<RootFolder>,
-        active: Option<String>,
-        welcome: bool,
-        git: bool,
+        WorkspaceState { workspace, roots, active, welcome, git }: WorkspaceState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

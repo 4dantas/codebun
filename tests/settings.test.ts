@@ -190,7 +190,9 @@ test("model and effort choices come from the native catalogue and are persisted 
       ultracode: true,
     });
     await settingsFixture.core.shutdown();
-    restored = createCoordinator(new Store(settingsFixture.path), settingsFixture.workspace, settingsFixture.adapters, conversationId);
+    restored = createCoordinator(new Store(settingsFixture.path), settingsFixture.workspace, settingsFixture.adapters, {
+      resumeId: conversationId,
+    });
     expect(restored.conversation).toMatchObject({
       model: "codex-deep",
       effort: "high",
@@ -308,7 +310,9 @@ test("switching agents after reopening restores each agent's own model and effor
     const conversationId = settingsFixture.core.conversation.id;
     await settingsFixture.core.shutdown();
 
-    resumed = createCoordinator(new Store(settingsFixture.path), settingsFixture.workspace, settingsFixture.adapters, conversationId);
+    resumed = createCoordinator(new Store(settingsFixture.path), settingsFixture.workspace, settingsFixture.adapters, {
+      resumeId: conversationId,
+    });
     expect(await resumed.send("Continue on Claude")).toBe(true);
     expect(settingsFixture.adapters.claude.sessions.at(-1)!.options).toMatchObject({ model: "claude-deep", effort: "medium" });
     await resumed.switch("codex");
@@ -353,7 +357,7 @@ test("a rejected saved switch falls back, while a rejected explicit switch leave
       if (options.model === "retired") throw new Error("Retired model");
       return openOriginalSession(options, sink);
     };
-    await expect(settingsFixture.core.switch("claude", "auto", "retired")).rejects.toThrow("Retired model");
+    await expect(settingsFixture.core.switch("claude", { mode: "auto", model: "retired" })).rejects.toThrow("Retired model");
     expect(settingsFixture.core.conversation.engine).toBe("codex");
     expect(settingsFixture.core.store.preference("engine-model-settings:claude")).toContain("retired");
 

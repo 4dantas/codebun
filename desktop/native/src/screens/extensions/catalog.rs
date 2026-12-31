@@ -1,3 +1,4 @@
+use crate::design::format::CompactSuffix;
 use serde_json::Value;
 
 use crate::design::i18n::pick;
@@ -72,8 +73,14 @@ pub struct Extension {
     pub mcp_server: Option<Value>,
 }
 
+pub(crate) struct ExtensionMetadata<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) publisher: &'a str,
+    pub(crate) description: &'a str,
+}
+
 impl Extension {
-    pub(super) fn new(id: String, kind: Kind, name: &str, publisher: &str, description: &str) -> Self {
+    pub(super) fn new(id: String, kind: Kind, ExtensionMetadata { name, publisher, description }: ExtensionMetadata<'_>) -> Self {
         Self {
             id,
             kind,
@@ -133,9 +140,11 @@ fn agent(plugin: &Value, locale: &str) -> Extension {
     let mut extension = Extension::new(
         id.clone(),
         Kind::Agent,
-        &text(plugin, "name").unwrap_or_else(|| engine.clone()),
-        &text(plugin, "vendor").unwrap_or_default(),
-        crate::design::agents::Agents::description(plugin, locale),
+        ExtensionMetadata {
+            name: &text(plugin, "name").unwrap_or_else(|| engine.clone()),
+            publisher: &text(plugin, "vendor").unwrap_or_default(),
+            description: crate::design::agents::Agents::description(plugin, locale),
+        },
     );
     let probe = plugin.get("probe").filter(|probe_status| probe_status.is_object());
     let is_connected = flag(plugin, "connected");
@@ -169,8 +178,20 @@ fn progress(status: &Value) -> (f64, Option<f64>) {
     (at("received").unwrap_or(0.), at("total").filter(|total| *total > 0.))
 }
 
-fn managed_tool(id: &str, name: &str, publisher: &str, homepage: &str, status: Option<&Value>, locale: &str) -> Extension {
-    let mut extension = Extension::new(id.into(), Kind::Tool, name, publisher, description(id, locale));
+struct ToolDetails<'a> {
+    id: &'a str,
+    name: &'a str,
+    publisher: &'a str,
+    homepage: &'a str,
+}
+
+fn managed_tool(
+    ToolDetails { id, name, publisher, homepage }: ToolDetails<'_>,
+    status: Option<&Value>,
+    locale: &str,
+) -> Extension {
+    let mut extension =
+        Extension::new(id.into(), Kind::Tool, ExtensionMetadata { name, publisher, description: description(id, locale) });
     extension.homepage = Some(homepage.into());
     let Some(status) = status else { return extension };
     let kind = text(status, "state").unwrap_or_else(|| match status["available"].as_bool() {
@@ -206,7 +227,11 @@ fn managed_tool(id: &str, name: &str, publisher: &str, homepage: &str, status: O
 }
 
 fn rtk_tool(rtk: Option<&Value>, locale: &str) -> Extension {
-    managed_tool("tool:rtk", "RTK", "rtk-ai", "https://www.rtk-ai.app/", rtk, locale)
+    managed_tool(
+        ToolDetails { id: "tool:rtk", name: "RTK", publisher: "rtk-ai", homepage: "https://www.rtk-ai.app/" },
+        rtk,
+        locale,
+    )
 }
 
 fn feature(manifest: &Value, features: &Value, locale: &str) -> Option<Extension> {
@@ -215,9 +240,14 @@ fn feature(manifest: &Value, features: &Value, locale: &str) -> Option<Extension
     let mut extension = Extension::new(
         format!("feature:{id}"),
         Kind::Feature,
-        manifest["name"][locale].as_str().or_else(|| manifest["name"]["en"].as_str()).unwrap_or(id),
-        manifest["publisher"].as_str().unwrap_or("CodeBun"),
-        manifest["description"][locale].as_str().or_else(|| manifest["description"]["en"].as_str()).unwrap_or_default(),
+        ExtensionMetadata {
+            name: manifest["name"][locale].as_str().or_else(|| manifest["name"]["en"].as_str()).unwrap_or(id),
+            publisher: manifest["publisher"].as_str().unwrap_or("CodeBun"),
+            description: manifest["description"][locale]
+                .as_str()
+                .or_else(|| manifest["description"]["en"].as_str())
+                .unwrap_or_default(),
+        },
     );
     extension.homepage = text(manifest, "homepage");
     extension.license = text(manifest, "license");
@@ -244,22 +274,26 @@ fn appearance(extension: &mut Extension, id: &str, snapshot: Option<&Value>) {
     extension.actions = Actions { install: !is_installed, uninstall: is_installed, enable: is_installed && !is_active, disable: is_active };
 }
 
+pub(crate) struct ManagedTools<'a> {
+    pub(crate) browser: Option<&'a Value>,
+    pub(crate) codegraph: Option<&'a Value>,
+}
+
 pub fn extensions(
     snapshot: &Value,
     catalog: &Value,
-    browser: Option<&Value>,
-    codegraph: Option<&Value>,
+    ManagedTools { browser, codegraph }: ManagedTools<'_>,
     locale: &str,
 ) -> Vec<Extension> {
     let mut list: Vec<Extension> = snapshot["plugins"].as_array().into_iter().flatten()
         .filter(|plugin| plugin["provider"].is_null() || plugin["provider"] == plugin["id"])
         .map(|plugin| agent(plugin, locale)).collect();
-    list.push(managed_tool("tool:lightpanda", "Lightpanda", "Lightpanda", "https://lightpanda.io/", browser, locale));
+    list.push(managed_tool(ToolDetails { id: "tool:lightpanda", name: "Lightpanda", publisher: "Lightpanda", homepage: "https://lightpanda.io/" }, browser, locale));
     list.push(managed_tool(
-        "tool:codegraph",
-        "CodeGraph",
-        "colbymchenry",
-        "https://github.com/colbymchenry/codegraph",
+        ToolDetails { id: "tool:codegraph",
+        name: "CodeGraph",
+        publisher: "colbymchenry",
+        homepage: "https://github.com/colbymchenry/codegraph" },
         codegraph,
         locale,
     ));
@@ -278,9 +312,11 @@ fn theme_extension(theme: &Value, appearance_snapshot: Option<&Value>, locale: &
     let mut extension = Extension::new(
         format!("theme:{id}"),
         Kind::Theme,
-        &text(theme, "name").unwrap_or_else(|| id.clone()),
-        &text(theme, "publisher").unwrap_or_default(),
-        &theme.get("description").and_then(|description| text(description, locale)).unwrap_or_default(),
+        ExtensionMetadata {
+            name: &text(theme, "name").unwrap_or_else(|| id.clone()),
+            publisher: &text(theme, "publisher").unwrap_or_default(),
+            description: &theme.get("description").and_then(|description| text(description, locale)).unwrap_or_default(),
+        },
     );
     appearance(&mut extension, &id, appearance_snapshot);
     extension.version = text(theme, "version");
@@ -291,7 +327,11 @@ fn theme_extension(theme: &Value, appearance_snapshot: Option<&Value>, locale: &
 }
 
 fn solar_icon_pack(icon_pack_snapshot: Option<&Value>, locale: &str) -> Extension {
-    let mut solar = Extension::new("icons:solar".into(), Kind::Icons, "Solar", "480 Design", description("icons:solar", locale));
+    let mut solar = Extension::new(
+        "icons:solar".into(),
+        Kind::Icons,
+        ExtensionMetadata { name: "Solar", publisher: "480 Design", description: description("icons:solar", locale) },
+    );
     solar.homepage = Some("https://www.figma.com/community/file/1166831539721848736".into());
     solar.license = Some("CC BY 4.0".into());
     appearance(&mut solar, "solar", icon_pack_snapshot);
@@ -368,7 +408,7 @@ pub fn compact_with_regular_spaces(value: f64, locale: &str) -> String {
     match compact_unit(value.abs(), 1., false) {
         Some((scale, english, portuguese)) => {
             let scaled = decimal_tenth(value / scale, locale);
-            format_compact_suffix(&scaled, locale, english, portuguese, ' ')
+            format_compact_suffix(&scaled, locale, CompactSuffix { english, portuguese, portuguese_space: ' ' })
         }
         None => decimal_tenth(value, locale),
     }
@@ -455,7 +495,7 @@ mod tests {
              "description": {"pt": "Tema", "en": "Theme"}, "preview": ["#000000"]},
         ]);
         let browser = json!({"state": "ready", "enabled": false, "source": "path", "version": "1"});
-        extensions(&snapshot(), &catalog, Some(&browser), None, "en")
+        extensions(&snapshot(), &catalog, super::ManagedTools { browser: Some(&browser), codegraph: None }, "en")
     }
 
     fn of<'a>(list: &'a [super::Extension], id: &str) -> &'a super::Extension {

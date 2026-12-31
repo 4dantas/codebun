@@ -1,3 +1,9 @@
+mod typography;
+use typography::typography_preview;
+
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::{SegmentSelection, SelectOptions, StepperValue};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,9 +15,11 @@ use super::ui;
 use crate::conversation::chat::prefs as chat_prefs;
 use crate::design::i18n::pick;
 use crate::design::kit;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::host::model::Model;
 use crate::host::store::Store;
 use crate::design::theme::{Theme, ThemeDefinition};
+use crate::shell::scope_choices::{applies_to_label, current_space_name};
 
 const SESSION_AUTO_ARCHIVE_DAY_CHOICES: [u64; 5] = [0, 7, 14, 30, 90];
 const DEFAULT_THEME: &str = "codebun";
@@ -62,6 +70,12 @@ pub struct Appearance {
     ui_custom_input: Entity<InputState>,
     code_custom_input: Entity<InputState>,
     _subscriptions: [Subscription; 5],
+}
+
+struct ThemeToolbar<'a> {
+    scope: &'a SharedString,
+    welcome: bool,
+    has_more_themes: bool,
 }
 
 impl Appearance {
@@ -134,15 +148,19 @@ impl Appearance {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
         if self.model.read(cx).store.snapshot.pointer("/themes/space").is_some() {
-            ui::run(&self.model, "setTheme", json!({"id": null, "scope": "space"}), window, cx);
+            ui::run(&self.model, "setTheme", json!({"id": null, "scope": "space"}), WindowScope { window, cx });
         }
-        ui::run(&self.model, "setTheme", json!({"id": DEFAULT_THEME, "scope": "global"}), window, cx);
+        ui::run(&self.model, "setTheme", json!({"id": DEFAULT_THEME, "scope": "global"}), WindowScope { window, cx });
     }
 
     fn theme_section(&self, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
         let selection = self.theme_selection(cx);
-        let toolbar = self.theme_toolbar(&selection.scope, selection.is_welcome, selection.has_more_themes, locale, cx);
+        let toolbar = self.theme_toolbar(
+            ThemeToolbar { scope: &selection.scope, welcome: selection.is_welcome, has_more_themes: selection.has_more_themes },
+            locale,
+            cx,
+        );
         let notice = self.space_theme_notice(&selection, locale, &theme, cx);
         let grid = self.theme_grid(selection, locale, &theme, cx);
 
@@ -183,7 +201,8 @@ impl Appearance {
         let all_themes = model.themes();
         let is_installed = |card: &ThemeDefinition| installed_theme_ids.contains(&card.id());
         let cards = all_themes.iter().filter(|card| {
-            card.builtin() || is_installed(card) || card.id() == active_theme_id || card.id() == global_theme_id
+            let is_available = card.builtin() || is_installed(card);
+            is_available || card.id() == active_theme_id || card.id() == global_theme_id
                 || space_theme_id.as_deref() == Some(card.id())
         }).filter(|card| {
             self.scheme_filter == "all" || (self.scheme_filter == "dark") == card.is_dark()
@@ -226,7 +245,7 @@ impl Appearance {
                 .when(can_clear_space_theme, |notice| notice.child(
                     ui::button("theme-use-global", pick(locale, "Usar tema global", "Use global theme"))
                         .on_click(cx.listener(|view, _, window, cx| {
-                            ui::run(&view.model, "setTheme", json!({"id": null, "scope": "space"}), window, cx)
+                            ui::run(&view.model, "setTheme", json!({"id": null, "scope": "space"}), WindowScope { window, cx })
                         })),
                 )),
         )
@@ -244,62 +263,74 @@ impl Appearance {
             };
             let (theme_id, scope) = (card.id().to_owned(), selection.scope.clone());
             let button = theme_card(&card, is_selected, label, theme).id(("theme-card", index));
-            kit::focusable_choice(button, card.name().to_owned(), is_selected, theme)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    ui::run(&view.model, "setTheme", json!({"id": theme_id, "scope": scope.as_ref()}), window, cx);
-                }))
+            kit::focusable_choice(button, card.name().to_owned(), is_selected, theme).on_click(cx.listener(
+                move |view, _, window, cx| {
+                    ui::run(
+                        &view.model,
+                        "setTheme",
+                        json!({"id": theme_id, "scope": scope.as_ref()}),
+                        WindowScope { window, cx },
+                    );
+                },
+            ))
         }))
     }
 
-    fn theme_toolbar(&self, scope: &SharedString, welcome: bool, has_more_themes: bool, locale: &str, cx: &mut Context<Self>) -> Div {
+    fn theme_toolbar(
+        &self,
+        ThemeToolbar { scope, welcome, has_more_themes }: ThemeToolbar<'_>,
+        locale: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = Theme::global(cx).clone();
         let option = |value: &str, portuguese, english| (SharedString::from(value.to_owned()), SharedString::from(pick(locale, portuguese, english)));
         let mut bar = div().flex().flex_wrap().items_center().gap(px(8.))
             .child(div().flex_1().min_w(px(80.)).font_weight(FontWeight::MEDIUM).child(pick(locale, "Tema", "Theme")));
         if !welcome {
-            bar = bar.child(ui::segmented("theme-scope", vec![option("global", "Global", "Global"), option("space", "Este espaço", "This space")], scope,
-                ui::pick_handler(|this: &mut Self, value, _, cx| { this.chosen_scope = Some(value); cx.notify(); }), cx));
+            bar = bar.child(self.theme_scope_select(scope, locale, &theme, cx));
         }
         if has_more_themes {
             bar = bar.child(ui::icon_action(
                 "theme-browse",
-                "LayoutGrid",
-                pick(locale, "Mais temas em Extensões", "More themes in Extensions"),
-                false,
-                &theme,
+                IconButtonLabel {
+                    name: "LayoutGrid",
+                    label: pick(locale, "Mais temas em Extensões", "More themes in Extensions"),
+                    is_disabled: false,
+                    theme: &theme,
+                },
                 cx.listener(|this, _, _, cx| this.model.update(cx, |model, cx| model.navigate("plugins", cx))),
             ));
         }
-        bar = bar.child(ui::segmented("theme-scheme", vec![option("all", "Todos", "All"), option("dark", "Escuro", "Dark"), option("light", "Claro", "Light")], &self.scheme_filter,
-            ui::pick_handler(|this: &mut Self, value, _, cx| { this.scheme_filter = value; cx.notify(); }), cx));
+        bar = bar.child(ui::segmented(
+            SegmentSelection {
+                id: "theme-scheme",
+                options: vec![option("all", "Todos", "All"), option("dark", "Escuro", "Dark"), option("light", "Claro", "Light")],
+                selected_key: &self.scheme_filter,
+            },
+            ui::pick_handler(|this: &mut Self, value, _, cx| {
+                this.scheme_filter = value;
+                cx.notify();
+            }),
+            cx,
+        ));
         bar
     }
 
-    fn font_picker(&self, code: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let (id, brand) = if code { ("code-font", "DM Mono") } else { ("ui-font", "DM Sans") };
-        let value = if code { self.prefs.code_font.clone() } else { self.prefs.ui_font.clone() };
-        let options = vec![
-            ("brand".into(), format!("{brand} · {}", pick(locale, "padrão", "default")).into()),
-            ("system".into(), pick(locale, "Do sistema", "System").into()),
-            ("custom".into(), pick(locale, "Personalizada…", "Custom…").into()),
-        ];
-        let on_pick = ui::pick_handler(move |this: &mut Self, value: SharedString, _, cx| {
-            this.edit_prefs(|prefs| *(if code { &mut prefs.code_font } else { &mut prefs.ui_font }) = value.to_string(), cx);
-        });
-        let input = if code { &self.code_custom_input } else { &self.ui_custom_input };
-        div().w(px(224.)).flex().flex_col().gap(px(4.))
-            .child(ui::select(id, options, &value, false, on_pick, cx))
-            .when(value == "custom", |column| column.child(Input::new(input)))
+    fn theme_scope_select(&self, scope: &SharedString, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let view = cx.weak_entity();
+        let space_name = current_space_name(&self.model.read(cx).store.snapshot, locale).to_owned();
+        ScopeSelect::new("theme-scope", applies_to_label(locale), vec![
+            ScopeChoice::global(SharedString::from("global"), locale),
+            ScopeChoice::space("space".into(), space_name, locale),
+        ], Some(scope.clone()))
+            .render(theme, move |scope, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.chosen_scope = Some(scope);
+                    cx.notify();
+                });
+            })
     }
 
-    fn size_stepper(&self, code: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let (id, value, range) = if code { ("code-size", self.prefs.code_size, CODE_SIZE_RANGE) } else { ("ui-size", self.prefs.ui_size, UI_SIZE_RANGE) };
-        let muted = Theme::global(cx).subtle;
-        let on_change: ui::Change<Self> = std::rc::Rc::new(move |this: &mut Self, next, _, cx| {
-            this.edit_prefs(|prefs| *(if code { &mut prefs.code_size } else { &mut prefs.ui_size }) = next, cx);
-        });
-        div().flex().items_center().gap(px(8.)).child(ui::stepper(id, value, range, locale, on_change, cx)).child(div().text_color(muted).child("px"))
-    }
 }
 
 fn theme_card(card: &ThemeDefinition, selected: bool, label: &'static str, current: &Theme) -> Div {
@@ -338,20 +369,26 @@ fn theme_card(card: &ThemeDefinition, selected: bool, label: &'static str, curre
 impl Appearance {
     fn session_auto_archive_picker(&self, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
-        let days = self.model.read(cx).store.snapshot["sessionAutoArchiveDays"].as_u64()
-            .filter(|days| SESSION_AUTO_ARCHIVE_DAY_CHOICES.contains(days)).unwrap_or_default();
-        let options = SESSION_AUTO_ARCHIVE_DAY_CHOICES.into_iter().map(|days| {
-            let label = if days == 0 {
-                pick(locale, "Nunca", "Never").to_owned()
-            } else {
-                pick(locale, "{days} dias", "{days} days").replace("{days}", &days.to_string())
-            };
-            (days.to_string().into(), label.into())
-        }).collect();
-        let select = ui::select("session-auto-archive-days", options, &days.to_string(), false,
+        let days = self.model.read(cx).store.snapshot["sessionAutoArchiveDays"]
+            .as_u64()
+            .filter(|days| SESSION_AUTO_ARCHIVE_DAY_CHOICES.contains(days))
+            .unwrap_or_default();
+        let options = SESSION_AUTO_ARCHIVE_DAY_CHOICES
+            .into_iter()
+            .map(|days| {
+                let label = if days == 0 {
+                    pick(locale, "Nunca", "Never").to_owned()
+                } else {
+                    pick(locale, "{days} dias", "{days} days").replace("{days}", &days.to_string())
+                };
+                (days.to_string().into(), label.into())
+            })
+            .collect();
+        let select = ui::select(
+            SelectOptions { id: "session-auto-archive-days", options, selected_key: &days.to_string(), is_disabled: false },
             ui::pick_handler(|this: &mut Self, choice, window, cx| {
                 if let Ok(days) = choice.parse::<u64>() {
-                    ui::run(&this.model, "setSessionAutoArchiveDays", json!({ "days": days }), window, cx);
+                    ui::run(&this.model, "setSessionAutoArchiveDays", json!({ "days": days }), WindowScope { window, cx });
                 }
             }), cx);
         let description = pick(locale,
@@ -366,27 +403,20 @@ impl Appearance {
         Switch::new("notifications")
             .checked(notifications_switch_is_checked(&self.model.read(cx).store))
             .on_click(cx.listener(|this, is_enabled: &bool, window, cx| {
-                ui::run(&this.model, "setNotificationsEnabled", json!({"enabled": *is_enabled}), window, cx);
+                ui::run(&this.model, "setNotificationsEnabled", json!({"enabled": *is_enabled}), WindowScope { window, cx });
             }))
     }
 
     fn style_picker(&self, locale_code: &str, cx: &mut Context<Self>) -> Div {
         let option = |value: &str, portuguese, english| (SharedString::from(value.to_owned()), SharedString::from(pick(locale_code, portuguese, english)));
         ui::segmented(
-            "style",
-            vec![option("default", "Padrão", "Default"), option("brutal", "Brutal", "Brutal"), option("glass", "Glass", "Glass")],
-            &self.prefs.style,
+            SegmentSelection { id: "style",
+            options: vec![option("default", "Padrão", "Default"), option("brutal", "Brutal", "Brutal"), option("glass", "Glass", "Glass")],
+            selected_key: &self.prefs.style },
             ui::pick_handler(|this: &mut Self, value: SharedString, _, cx| this.edit_prefs(|prefs| prefs.style = value.to_string(), cx)),
             cx,
         )
     }
-}
-
-fn typography_preview(locale_code: &str, theme: &Theme) -> Div {
-    div().px(px(12.)).py(px(8.)).flex().flex_col().gap(px(4.))
-        .child(ui::note(pick(locale_code, "Prévia", "Preview"), theme))
-        .child(div().truncate().child(pick(locale_code, "O agente leu 12 arquivos e propôs 3 mudanças.", "The agent read 12 files and proposed 3 changes.")))
-        .child(div().truncate().font_family(theme.mono.clone()).text_size(theme.text_code.size).child("const total = price * 1.08; // 0O 1lI"))
 }
 
 impl Render for Appearance {
@@ -422,7 +452,13 @@ impl Render for Appearance {
                 this.edit_prefs(|prefs| prefs.reduce_motion = on, cx);
             }));
         let reset = ui::icon_action(
-            "appearance-reset", "RotateCcw", pick(locale_code, "Restaurar padrões", "Restore defaults"), false, &theme,
+            "appearance-reset",
+            IconButtonLabel {
+                name: "RotateCcw",
+                label: pick(locale_code, "Restaurar padrões", "Restore defaults"),
+                is_disabled: false,
+                theme: &theme,
+            },
             cx.listener(|this, _, window, cx| this.reset(window, cx)),
         );
         ui::panel(&theme)

@@ -1,3 +1,4 @@
+use crate::design::ViewStyle;
 use std::sync::Arc;
 use crate::host::store::Message;
 use crate::design::glyph::Glyph;
@@ -71,7 +72,7 @@ impl ChatView {
         let theme = Theme::global(cx);
         let locale = self.locale;
         let open = self.extras.changes_open;
-        let head = self.render_changes_header(chat, files, open, locale, theme);
+        let head = self.render_changes_header(chat, files, open, ViewStyle { locale, theme });
         let rows = open.then(|| {
             div().flex().flex_col().gap(px(2.)).pb(px(4.)).children(
                 files.iter().enumerate().map(|(index, file)| self.render_changed_file(index, file, locale, theme)),
@@ -92,7 +93,13 @@ impl ChatView {
         )
     }
 
-    fn render_changes_header(&self, chat: &Entity<Self>, files: &[ChangedFile], open: bool, locale: &str, theme: &Theme) -> Div {
+    fn render_changes_header(
+        &self,
+        chat: &Entity<Self>,
+        files: &[ChangedFile],
+        open: bool,
+        ViewStyle { locale, theme }: ViewStyle<'_, '_>,
+    ) -> Div {
         let created = files.iter().filter(|file| file.created).count();
         let edited = files.len() - created;
         let heading = SharedString::from(match (files.len(), locale) {
@@ -136,10 +143,28 @@ impl ChatView {
                             .text_size(theme.text_xs.size)
                             .line_height(theme.text_xs.line)
                             .when(edited > 0, |element| {
-                                element.child(render_change_count("changes-edited", kit::icon("Pencil", theme.icon.xs, theme.warning), edited, theme.warning, pick(locale, "editado", "edited"), pick(locale, "editados", "edited")))
+                                element.child(render_change_count(
+                                    "changes-edited",
+                                    ChangeCount {
+                                        mark: kit::icon("Pencil", theme.icon.xs, theme.warning),
+                                        count: edited,
+                                        color: theme.warning,
+                                        singular: pick(locale, "editado", "edited"),
+                                        plural: pick(locale, "editados", "edited"),
+                                    },
+                                ))
                             })
                             .when(created > 0, |element| {
-                                element.child(render_change_count("changes-created", kit::icon("FilePlus", theme.icon.xs, theme.success), created, theme.success, pick(locale, "criado", "created"), pick(locale, "criados", "created")))
+                                element.child(render_change_count(
+                                    "changes-created",
+                                    ChangeCount {
+                                        mark: kit::icon("FilePlus", theme.icon.xs, theme.success),
+                                        count: created,
+                                        color: theme.success,
+                                        singular: pick(locale, "criado", "created"),
+                                        plural: pick(locale, "criados", "created"),
+                                    },
+                                ))
                             }),
                     )
                     .child(kit::icon(if open { "ChevronUp" } else { "ChevronDown" }, theme.icon.xs, theme.subtle))
@@ -280,7 +305,18 @@ impl ChatView {
     }
 }
 
-fn render_change_count(key: &'static str, mark: Glyph, count: usize, color: Hsla, singular: &str, plural: &str) -> Stateful<Div> {
+struct ChangeCount<'a> {
+    mark: Glyph,
+    count: usize,
+    color: Hsla,
+    singular: &'a str,
+    plural: &'a str,
+}
+
+fn render_change_count(
+    key: &'static str,
+    ChangeCount { mark, count, color, singular, plural }: ChangeCount<'_>,
+) -> Stateful<Div> {
     let hint = SharedString::from(format!("{count} {}", if count == 1 { singular } else { plural }));
     div()
         .id(key)

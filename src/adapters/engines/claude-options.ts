@@ -12,6 +12,21 @@ import { scopedClaudeSpawn } from "./claude-process";
 import { btwTools } from "../../application/btw";
 import { CODEBUN_SERVER } from "../../domain/mcp-tool-presentation";
 
+function markdownPreview(preview: unknown) {
+  if (typeof preview !== "string" || !preview.trim()) return undefined;
+  const content = preview.includes("```") ? preview : `\`\`\`\n${preview}\n\`\`\``;
+  return { kind: "markdown" as const, content };
+}
+
+function noteAnnotations(input: Record<string, any>, notes: Record<string, string> | undefined) {
+  if (!notes) return {};
+  const annotated = Object.entries(notes).map(([question, text]) => [
+    question,
+    { ...input.annotations?.[question], notes: text },
+  ]);
+  return { annotations: { ...input.annotations, ...Object.fromEntries(annotated) } };
+}
+
 function claudeQuestionAsker(sink: EventSink) {
   return async (input: Record<string, any>, toolUseID?: string) => {
     const questions = (input.questions || []).map((asked: any) => ({
@@ -20,6 +35,9 @@ function claudeQuestionAsker(sink: EventSink) {
       options: asked.options?.map((option: any) => option.label),
       descriptions: asked.options?.some((option: any) => option.description)
         ? asked.options.map((option: any) => option.description)
+        : undefined,
+      previews: asked.options?.some((option: any) => option.preview)
+        ? asked.options.map((option: any) => markdownPreview(option.preview))
         : undefined,
       multiple: asked.multiSelect === true || undefined,
       allowsOtherAnswer: true,
@@ -33,6 +51,7 @@ function claudeQuestionAsker(sink: EventSink) {
     return answer.allow
       ? {
           ...input,
+          ...noteAnnotations(input, answer.notes),
           answers:
             answer.answers ||
             Object.fromEntries(
@@ -123,7 +142,6 @@ export function claudeQueryOptions(
   options: SessionOptions,
   settings: ReturnType<typeof resolveSettings> | undefined,
   sink: EventSink,
-  environment?: NodeJS.ProcessEnv,
 ): Options {
   const askQuestion = claudeQuestionAsker(sink);
   return {
@@ -131,7 +149,6 @@ export function claudeQueryOptions(
     projectConfigRoot: options.originCwd,
     pathToClaudeCodeExecutable: executable,
     ...scopedClaudeSpawn(),
-    ...(environment ? { env: environment } : {}),
     model: options.model,
     ...(settings?.effort ? { effort: settings.effort as EffortLevel } : {}),
     ...(settings?.thinking

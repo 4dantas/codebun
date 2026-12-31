@@ -5,8 +5,11 @@ import type { WorkspaceDiscovery } from "../../ports/workspace-discovery";
 import type { Coordinator } from "../../application/coordinator";
 import { errorMessage, isEngine, type EngineId, type Message } from "../../domain/types";
 import { t } from "../../i18n/core";
-import { openMcp, runNativeShortcut, showNativeCommands, showPlugins, showSkills, useSkillFile } from "./command-resources";
-import { configureAgent, configureEffort, configureMode, configureModel, configureUltracode } from "./command-settings";
+import { runGoalCommand } from "./command-goal";
+import { configureEffort, configureModel, configureUltracode } from "./command-models";
+import { runNativeShortcut, showNativeCommands, useSkillFile } from "./command-native";
+import { openMcp, showPlugins, showSkills } from "./command-resources";
+import { configureAgent, configureMode } from "./command-settings";
 import { openConversation, selectWorkspace, showSessions } from "./command-workspaces";
 import { slashCommands, type DesktopSlashCommandName, type SlashCommandName } from "./slash-commands";
 
@@ -137,7 +140,7 @@ export async function command(
     ? commandHandlers[commandName as SlashCommandName]
     : undefined;
   if (handler) return handler(buildCommandInvocation(core, interfaceActions, commandName, argumentText));
-  return runNativeShortcut(core, line, commandName, argumentText, interfaceActions.workspaceDiscovery.inventory);
+  return runNativeShortcut({ core, line, commandName, argumentText, inventory: interfaceActions.workspaceDiscovery.inventory });
 }
 
 function buildCommandInvocation(
@@ -269,7 +272,7 @@ function showHistory({ core, argumentText, interfaceActions }: CommandInvocation
   const before = argumentText ? Number(argumentText) : Number.MAX_SAFE_INTEGER;
   if (!Number.isInteger(before) || before < 1)
     throw new Error(t("cmd.historyUsage"));
-  const rows = core.store.messages(core.conversation.id, 200, before);
+  const rows = core.store.messages(core.conversation.id, 200, { before });
   interfaceActions.modal({
     title: t("cmd.historyTitle"),
     text: rows.length
@@ -277,47 +280,5 @@ function showHistory({ core, argumentText, interfaceActions }: CommandInvocation
           .map((message) => transcriptEntry(core, message))
           .join("\n\n")
       : t("cmd.historyEmpty"),
-  });
-}
-
-async function runGoalCommand(
-  { core, interfaceActions, argumentText, runReportingErrors }: CommandInvocation,
-): Promise<void> {
-  if (argumentText === "remove" || argumentText === "clear") {
-    await core.removeGoal();
-    return;
-  }
-  if (argumentText === "pause") {
-    await core.pauseGoal();
-    return;
-  }
-  if (argumentText === "resume") {
-    await core.resumeGoal();
-    return;
-  }
-  if (argumentText && argumentText !== "status") throw new Error(t("cmd.goalUsage"));
-  const goal = core.goalStatus();
-  const status = {
-    active: t("cmd.goalActive"),
-    paused: t("cmd.goalPaused"),
-    complete: t("cmd.goalComplete"),
-    blocked: t("cmd.goalBlocked"),
-  };
-  interfaceActions.modal({
-    title: t("cmd.goalTitle"),
-    text: goal
-      ? `${t("cmd.goalSummary", { status: status[goal.status], turns: goal.turns })}\n${goal.objective}${goal.evidence ? `\n\n${goal.evidence}` : ""}`
-      : t("cmd.goalEmpty"),
-    choices: goal
-      ? [
-          ...(goal.status === "active"
-            ? [{ name: t("cmd.goalPause"), value: "pause" }]
-            : ["paused", "blocked"].includes(goal.status)
-              ? [{ name: t("cmd.goalResume"), value: "resume" }]
-              : []),
-          { name: t("cmd.goalRemove"), value: "remove" },
-        ]
-      : [],
-    choose: (value) => runReportingErrors(() => value === "pause" ? core.pauseGoal() : value === "resume" ? core.resumeGoal() : core.removeGoal()),
   });
 }

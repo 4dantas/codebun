@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
@@ -7,12 +8,16 @@ use crate::host::model::Model;
 use crate::host::model::ModelEvent;
 use crate::host::store::Store;
 
+pub(crate) struct SessionObserver<V, S> {
+    pub(crate) sessions: bool,
+    pub(crate) read: fn(&Store) -> S,
+    pub(crate) state: fn(&mut V) -> &mut S,
+}
+
 pub(crate) fn watch<V: 'static, S: PartialEq + 'static>(
     model: &Entity<Model>,
     cx: &mut Context<V>,
-    sessions: bool,
-    read: fn(&Store) -> S,
-    state: fn(&mut V) -> &mut S,
+    SessionObserver { sessions, read, state }: SessionObserver<V, S>,
 ) -> Subscription {
     cx.subscribe(model, move |view, model, event: &ModelEvent, cx| {
         let ModelEvent::Changed(changed) = event else { return };
@@ -47,14 +52,18 @@ pub(crate) fn working_agents(store: &Store) -> usize {
     active_tasks(store) + list(store, "nativeAgents").iter().filter(|agent| agent["state"] == "running").count()
 }
 
-pub(crate) fn run_command(model: &Entity<Model>, name: &str, input: Value, window: &mut Window, cx: &mut App) {
-    run_then(model, name, input, window, cx, |_, _| {});
+pub(crate) fn run_command(model: &Entity<Model>, name: &str, input: Value, WindowScope { window, cx }: WindowScope<'_, App>) {
+    run_then(ShellRequest { model, name, input }, window, cx, |_, _| {});
+}
+
+pub(crate) struct ShellRequest<'a> {
+    pub(crate) model: &'a Entity<Model>,
+    pub(crate) name: &'a str,
+    pub(crate) input: Value,
 }
 
 pub(super) fn run_then(
-    model: &Entity<Model>,
-    name: &str,
-    input: Value,
+    ShellRequest { model, name, input }: ShellRequest<'_>,
     window: &mut Window,
     cx: &mut App,
     done: impl FnOnce(&mut Window, &mut App) + 'static,
@@ -85,7 +94,10 @@ pub(crate) fn open_external(model: &Entity<Model>, url: &str, window: &mut Windo
 }
 
 pub(crate) fn run_view_command<V: 'static>(
-    model: &Entity<Model>, name: &str, input: Value, window: &mut Window, cx: &mut Context<V>,
+    model: &Entity<Model>,
+    name: &str,
+    input: Value,
+    WindowScope { window, cx }: WindowScope<'_, Context<'_, V>>,
 ) {
     let response = model.read(cx).call(name, input, cx);
     cx.spawn_in(window, async move |view, cx| {
@@ -117,12 +129,17 @@ pub(crate) fn navigate(model: &Entity<Model>, view: &str, cx: &mut App) {
 
 pub(crate) fn new_session(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let then = model.clone();
-    run_then(model, "sessionNew", json!({ "path": Model::INDEPENDENT_SESSIONS_PATH }), window, cx, move |_, cx| navigate(&then, "agent", cx));
+    run_then(
+        ShellRequest { model, name: "sessionNew", input: json!({ "path": Model::INDEPENDENT_SESSIONS_PATH }) },
+        window,
+        cx,
+        move |_, cx| navigate(&then, "agent", cx),
+    );
 }
 
 pub(crate) fn open_session(model: &Entity<Model>, id: &str, window: &mut Window, cx: &mut App) {
     let then = model.clone();
-    run_then(model, "sessionOpen", json!({ "id": id }), window, cx, move |_, cx| navigate(&then, "agent", cx));
+    run_then(ShellRequest { model, name: "sessionOpen", input: json!({ "id": id }) }, window, cx, move |_, cx| navigate(&then, "agent", cx));
 }
 
 pub(crate) fn toggle_inspector(model: &Entity<Model>, cx: &mut App) {
@@ -161,6 +178,7 @@ pub(crate) fn open_agent(model: &Entity<Model>, task: Option<String>, cx: &mut A
         model.set_ui(cx, |ui| {
             ui.view = "agent".into();
             ui.inspector = true;
+            ui.autopilot = None;
             ui.task_id = task;
         })
     });

@@ -34,39 +34,49 @@ export async function readActions(folder: string): Promise<ProjectActions> {
   return parseActions(await file.text());
 }
 
+function commandArguments(command: unknown) {
+  if (typeof command !== "string") return command;
+  return command.trim() ? ["sh", "-c", command] : [];
+}
+
+const isProgramArguments = (argv: unknown): argv is string[] =>
+  Array.isArray(argv) && argv.every((part) => typeof part === "string") && !!argv[0]?.trim();
+
+function describeAction(description: unknown, command: unknown, argv: string[]) {
+  if (typeof description === "string") return description;
+  return typeof command === "string" ? command : argv.join(" ");
+}
+
+function parseAction(name: string, actionDefinition: unknown): Action {
+  if (!validName(name)) throw new Error(t("actions.invalidName", { name: JSON.stringify(name) }));
+  const { command, description } = isObject(actionDefinition) ? actionDefinition : ({} as Record<string, unknown>);
+  const argv = commandArguments(command);
+  if (!isProgramArguments(argv)) throw new Error(t("actions.invalidCommand", { name }));
+  return { name, command: argv, description: describeAction(description, command, argv) };
+}
+
+function parseDeclaredActions(declaredActions: unknown) {
+  if (!isObject(declaredActions)) throw new Error(t("actions.listNotObject"));
+  return new Map(
+    Object.entries(declaredActions).map(([name, actionDefinition]) => [name, parseAction(name, actionDefinition)]),
+  );
+}
+
+function selectActions(names: unknown, key: string, actionsByName: Map<string, Action>) {
+  if (!Array.isArray(names)) throw new Error(t("actions.notNameList", { key }));
+  return names.map((name) => {
+    const action = actionsByName.get(name);
+    if (!action) throw new Error(t("actions.unknownAction", { key, name: JSON.stringify(name) }));
+    return action;
+  });
+}
+
 export function parseActions(text: string): ProjectActions {
   const actionManifest = parseJson(text);
   if (!isObject(actionManifest)) throw new Error(t("actions.notObject"));
-  const declaredActions = actionManifest.actions ?? {};
-  if (!isObject(declaredActions)) throw new Error(t("actions.listNotObject"));
-  const actionsByName = new Map<string, Action>();
-  for (const [name, actionDefinition] of Object.entries(declaredActions)) {
-    if (!validName(name)) throw new Error(t("actions.invalidName", { name: JSON.stringify(name) }));
-    const { command, description } = isObject(actionDefinition) ? actionDefinition : ({} as Record<string, unknown>);
-    const argv =
-      typeof command === "string" ? (command.trim() ? ["sh", "-c", command] : []) : command;
-    if (!Array.isArray(argv) || !argv.every((part) => typeof part === "string") || !argv[0]?.trim())
-      throw new Error(t("actions.invalidCommand", { name }));
-    actionsByName.set(name, {
-      name,
-      command: argv,
-      description:
-        typeof description === "string"
-          ? description
-          : typeof command === "string"
-            ? command
-            : argv.join(" "),
-    });
-  }
-  const readActionList = (key: "runOnWorktreeCreate" | "runOnFinish") => {
-    const names = actionManifest[key] ?? [];
-    if (!Array.isArray(names)) throw new Error(t("actions.notNameList", { key }));
-    return names.map((name) => {
-      const action = actionsByName.get(name);
-      if (!action) throw new Error(t("actions.unknownAction", { key, name: JSON.stringify(name) }));
-      return action;
-    });
-  };
+  const actionsByName = parseDeclaredActions(actionManifest.actions ?? {});
+  const readActionList = (key: "runOnWorktreeCreate" | "runOnFinish") =>
+    selectActions(actionManifest[key] ?? [], key, actionsByName);
   return {
     actions: [...actionsByName.values()],
     runOnWorktreeCreate: readActionList("runOnWorktreeCreate"),

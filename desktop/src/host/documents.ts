@@ -94,36 +94,65 @@ export async function readDocumentText(
   if (!isTextDocument(path))
     throw new Error(translate("documents.read.invalid"));
   const bytes = await documentBytes(path);
-  if (markdown.test(path)) {
-    if (bytes.includes(0)) throw new Error(translate("documents.read.invalid"));
-    let text: string;
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      throw new Error(translate("documents.read.invalid"));
-    }
-    return {
-      text: text.slice(0, maxDocumentText),
-      truncated: text.length > maxDocumentText,
-    };
+  if (markdown.test(path)) return readMarkdownText(bytes, translate);
+  return readPdfText(bytes, options, translate);
+}
+
+type Translate = ReturnType<typeof documentT>;
+
+function readMarkdownText(bytes: Awaited<ReturnType<typeof documentBytes>>, translate: Translate): DocumentText {
+  if (bytes.includes(0)) throw new Error(translate("documents.read.invalid"));
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(translate("documents.read.invalid"));
   }
+  return {
+    text: text.slice(0, maxDocumentText),
+    truncated: text.length > maxDocumentText,
+  };
+}
+
+async function pdfResource(
+  { kind, filename }: { kind: string; filename: string },
+  options: DocumentReaderOptions,
+  translate: Translate,
+) {
+  const directory =
+    kind === "cMapUrl"
+      ? "cmaps"
+      : kind === "standardFontDataUrl"
+        ? "standard_fonts"
+        : undefined;
+  if (!directory || !/^[\w-]+\.(bcmap|pfb|ttf)$/.test(filename))
+    throw new Error(translate("documents.read.invalid"));
+  const root = options.resourceDirectory ?? (await pdfResources());
+  return new Uint8Array(
+    await documentBytes(join(root, directory, filename), 2 * 1024 * 1024),
+  );
+}
+
+function pdfFailure(error: unknown, translate: Translate) {
+  const name = (error as { name?: string })?.name;
+  if (name === "PasswordException")
+    return new Error(translate("documents.pdf.password"));
+  if (name === "InvalidPDFException")
+    return new Error(translate("documents.pdf.invalid"));
+  return error;
+}
+
+async function readPdfText(
+  bytes: Awaited<ReturnType<typeof documentBytes>>,
+  options: DocumentReaderOptions,
+  translate: Translate,
+): Promise<DocumentText> {
   const { getDocument } = await pdfLibrary();
   let resourceFailed = false;
   class DocumentDataFactory {
-    async fetch({ kind, filename }: { kind: string; filename: string }) {
+    async fetch(request: { kind: string; filename: string }) {
       try {
-        const directory =
-          kind === "cMapUrl"
-            ? "cmaps"
-            : kind === "standardFontDataUrl"
-              ? "standard_fonts"
-              : undefined;
-        if (!directory || !/^[\w-]+\.(bcmap|pfb|ttf)$/.test(filename))
-          throw new Error(translate("documents.read.invalid"));
-        const root = options.resourceDirectory ?? (await pdfResources());
-        return new Uint8Array(
-          await documentBytes(join(root, directory, filename), 2 * 1024 * 1024),
-        );
+        return await pdfResource(request, options, translate);
       } catch (error) {
         resourceFailed = true;
         throw error;
@@ -149,12 +178,7 @@ export async function readDocumentText(
     return readResult;
   } catch (error) {
     if (resourceFailed) throw new Error(translate("documents.read.invalid"));
-    const name = (error as { name?: string })?.name;
-    if (name === "PasswordException")
-      throw new Error(translate("documents.pdf.password"));
-    if (name === "InvalidPDFException")
-      throw new Error(translate("documents.pdf.invalid"));
-    throw error;
+    throw pdfFailure(error, translate);
   } finally {
     await task.destroy();
   }
@@ -177,14 +201,16 @@ export async function documentAttachment(path: string): Promise<Attachment> {
   };
 }
 
+function isSavablePath(destination: string) {
+  return typeof destination === "string" && isAbsolute(destination) && !destination.includes("\0");
+}
+
+function isSavableText(text: string) {
+  return typeof text === "string" && Buffer.byteLength(text, "utf8") <= maxDocumentBytes;
+}
+
 export async function saveDocumentCopy(destination: string, text: string, { source, format }: { source?: string; format?: TextFormat } = {}) {
-  if (
-    typeof destination !== "string" ||
-    !isAbsolute(destination) ||
-    destination.includes("\0") ||
-    typeof text !== "string" ||
-    Buffer.byteLength(text, "utf8") > maxDocumentBytes
-  )
+  if (!isSavablePath(destination) || !isSavableText(text))
     throw new Error(documentT(coreLocale())("documents.draft.storage"));
   const bytes = encodeFileText(text, format ?? { encoding: "utf8", bom: false });
   const mode = source === undefined ? 0o600 : await stat(source).then(

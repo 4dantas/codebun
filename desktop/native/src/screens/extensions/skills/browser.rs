@@ -1,3 +1,6 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::catalog::ExtensionMetadata;
+use crate::screens::extensions::ui::{ButtonStyle, IconButtonLabel, SegmentSelection};
 use super::*;
 use crate::design::{format::compact, kit, theme::Theme};
 use gpui_kit::component::Sizable as _;
@@ -9,15 +12,18 @@ use ui::Variant;
 
 const SIDEBAR_WIDTH: Pixels = px(352.);
 
+struct SkillEntry<'a> {
+    index: usize,
+    entry: &'a Extension,
+    selected: &'a str,
+}
+
 impl ExtensionsScreen {
     pub(in crate::screens::extensions) fn explore_skills_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         ui::button(
             "explore-skills",
             pick(&self.shown.locale, "Explorar catálogo", "Explore catalog"),
-            Variant::Secondary,
-            true,
-            false,
-            theme,
+            ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: false, theme },
             cx.listener(|screen, _, window, cx| screen.change_kind(Some(Kind::Skill), window, cx)),
         )
         .into_any_element()
@@ -81,9 +87,11 @@ impl ExtensionsScreen {
         let locale = &self.shown.locale;
         let screen = cx.weak_entity();
         let tabs = ui::segmented(
-            "skill-source",
-            &[pick(locale, "Explorar", "Explore"), pick(locale, "Instaladas", "Installed")],
-            usize::from(self.skills.is_local),
+            SegmentSelection {
+                id: "skill-source",
+                labels: &[pick(locale, "Explorar", "Explore"), pick(locale, "Instaladas", "Installed")],
+                selected: usize::from(self.skills.is_local),
+            },
             theme,
             move |index, _, cx| {
                 let _ = screen.update(cx, |screen, cx| {
@@ -101,10 +109,12 @@ impl ExtensionsScreen {
             .child(self.skill_refresh_control(theme, cx))
             .child(ui::icon_button(
                 "import-skill",
-                "Plus",
-                pick(locale, "Importar pasta da skill", "Import skill folder"),
-                self.pending.is_some(),
-                theme,
+                IconButtonLabel {
+                    name: "Plus",
+                    label: pick(locale, "Importar pasta da skill", "Import skill folder"),
+                    is_disabled: self.pending.is_some(),
+                    theme,
+                },
                 cx.listener(|screen, _, window, cx| screen.choose_skill_folder(window, cx)),
             ))
     }
@@ -119,10 +129,12 @@ impl ExtensionsScreen {
         }
         ui::icon_button(
             "refresh-skills",
-            "RefreshCw",
-            pick(locale, "Atualizar lista", "Refresh list"),
-            self.skills.is_loading_list(),
-            theme,
+            IconButtonLabel {
+                name: "RefreshCw",
+                label: pick(locale, "Atualizar lista", "Refresh list"),
+                is_disabled: self.skills.is_loading_list(),
+                theme,
+            },
             cx.listener(|screen, _, _, cx| {
                 screen.request_repository(true, cx);
                 screen.reload_skills(cx);
@@ -131,7 +143,12 @@ impl ExtensionsScreen {
         ).into_any_element()
     }
 
-    fn skill_row(&self, index: usize, entry: &Extension, selected: &str, theme: &Theme, owner: WeakEntity<Self>) -> Stateful<Div> {
+    fn skill_row(
+        &self,
+        SkillEntry { index, entry, selected }: SkillEntry<'_>,
+        theme: &Theme,
+        owner: WeakEntity<Self>,
+    ) -> Stateful<Div> {
         let key = entry.id.clone();
         let active = key == selected;
 
@@ -186,7 +203,7 @@ impl ExtensionsScreen {
             range
                 .map(|index| {
                     let entry = &rows[index];
-                    screen.skill_row(index, entry, &selected, theme, owner.clone())
+                    screen.skill_row(SkillEntry { index, entry, selected: &selected }, theme, owner.clone())
                 })
                 .collect()
         })
@@ -234,10 +251,7 @@ impl ExtensionsScreen {
             return feedback.child(ui::line(error.clone(), theme.warning, theme)).child(ui::button(
                 "retry-catalog",
                 pick(locale, "Tentar novamente", "Try again"),
-                Variant::Secondary,
-                true,
-                false,
-                theme,
+                ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: false, theme },
                 cx.listener(|screen, _, _, cx| screen.load_skill_page(true, cx)),
             ));
         }
@@ -258,10 +272,7 @@ impl ExtensionsScreen {
             panel.child(ui::button(
                 "more-skills",
                 pick(locale, "Carregar mais", "Load more"),
-                Variant::Secondary,
-                true,
-                false,
-                theme,
+                ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: false, theme },
                 cx.listener(|screen, _, _, cx| screen.load_skill_page(false, cx)),
             ))
         })
@@ -274,7 +285,7 @@ impl ExtensionsScreen {
         } else {
             pick(&self.shown.locale, "Buscar no skills.sh", "Search skills.sh")
         };
-        ui::placeholder(&mut self.last_placeholder, &self.search, placeholder, window, cx);
+        ui::placeholder(&mut self.last_placeholder, &self.search, placeholder, WindowScope { window, cx });
         let mut rows = self.skills.listing(&self.query);
         self.repositories.fill_descriptions(&mut rows);
         let selected = rows.iter().find(|entry| entry.id == self.selected).or_else(|| rows.first());
@@ -282,7 +293,10 @@ impl ExtensionsScreen {
         let current = selected.map(|entry| entry.id.clone()).unwrap_or_default();
         let details = if let Some(path) = &self.skills.import_path {
             let name = self.skills.preview.content["name"].as_str().unwrap_or("SKILL.md");
-            Some(self.skill_details(&Extension::new("import".into(), Kind::Skill, name, path, ""), cx))
+            Some(self.skill_details(
+                &Extension::new("import".into(), Kind::Skill, ExtensionMetadata { name, publisher: path, description: "" }),
+                cx,
+            ))
         } else {
             selected.map(|entry| self.skill_details(entry, cx)).or_else(|| self.skills.is_loading_list().then(|| skeletons::details(&theme)))
         };

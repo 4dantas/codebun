@@ -41,7 +41,7 @@ Selecting an empty space opens a folder picker. Cancel to stay where you are. A 
 
 Each window remembers its last session in each space. Agents keep running when you switch. An alert in the selector indicates a pending request in another space. The sidebar, recent projects and session search follow the selected space. Choose **All projects** to search across spaces. Spaces share the local database.
 
-Select **Configure the orchestrator** in the space selector. It opens **This space**, where you can choose which agents can chat and receive tasks in the current project's space.
+Select **Configure the orchestrator** in the space selector. It opens **Applies to → Space**, where you can choose which agents can chat and receive tasks in the current project's space.
 
 Select **Sessions** or **Projects** in the sidebar to collapse or expand each section independently. Empty sections start collapsed. The **+** button stays available to start an independent session or add a project.
 
@@ -55,7 +55,7 @@ Open **Extensions → Claude Code or Codex → Settings → Add account**. Give 
 
 Each additional login has its own CLI configuration directory. The agent picker shows the tag beside the provider name. Switching between accounts of the same provider in a conversation with messages starts a new conversation. Reopen the previous conversation to return to its original login.
 
-An additional account starts in the current project's space. In **Orchestrator configuration → This space**, turn individual accounts on or off for chat and delegation. **This project** and **This session** can narrow the selection further. Disabling an account for a space leaves its login intact. **All projects** respects each project's space.
+An additional account starts in the current project's space. In **Orchestrator configuration**, set **Applies to** to **Space** and turn individual accounts on or off for chat and delegation. **Project** and **Session** can narrow the selection further. Disabling an account for a space leaves its login intact. **All projects** respects each project's space.
 
 ## Conversation
 
@@ -77,7 +77,7 @@ Choose **Annotate…** on a draft PNG or JPEG to draw on it in the whiteboard. *
 
 **Resources** collects files from replies, completed writes and edits, content presented with `show_in_panel` and sent attachments. Select a resource to reopen it. The paperclip in a file preview attaches it to the draft.
 
-**Create with chat** adds an editable request for a document, spreadsheet, presentation, chart or design to the selected agent's draft. Choosing the whiteboard opens a drawing surface. Each conversation in a window keeps its own drawing. **Attach to chat** adds a PNG and an editable `.excalidraw` copy of the visible elements to the draft. **Save** exports the editable drawing.
+**Create with chat** adds an editable request for a document, spreadsheet, presentation, chart or design to the selected agent's draft. Choosing the whiteboard opens a drawing surface. Each conversation keeps its own drawing, which stays saved after the app closes and is deleted with the session. **Attach to chat** adds a single PNG of the visible drawing to the draft. Attaching the drawing again updates that image and keeps other attachments. **Save** exports the editable `.excalidraw` file.
 
 ### Prompt suggestions
 
@@ -102,9 +102,17 @@ The browser starts installed Chrome or Chromium headlessly on first navigation. 
 
 For isolated work, open **Orchestrator → Monitor** to see the principal’s and delegates’ private displays. Use **Maximize** on a preview or in a delegate’s **Live** tab. These displays are view-only.
 
-When a desktop delegate uses `live_browser`, its card shows **Live**. Click the card or the delegate icon in chat to watch that browser in the inspector. **Take control** lets you click, scroll and type while the delegate's browser commands are blocked. **Return control** lets the delegate continue. The delegate can see the resulting page. Keep passwords and other secrets out of this browser.
+When a desktop delegate uses `live_browser`, its card shows **Live**. Click the card or the delegate icon in chat to watch that browser in the inspector. **Take control** lets you click, scroll and type while the delegate's browser commands are blocked. **Return control** lets the delegate continue. The delegate can see the resulting page. Keep secrets out of ordinary typing. Use the [private card](agent-extensions.md#private-actions) for a supported field on a trusted site.
 
 Each delegate starts a separate Chrome or Chromium profile on demand. [Live browser setup](live-browser.md) covers simultaneous previews and the optional remote browser worker. Switching away stops the feed and releases control. Closing the browser or ending the task discards the temporary profile. For standard delegates, the inspector shows the browser page only. Lightpanda, the **Browser** panel and system windows use separate sessions.
+
+### Copiloto
+
+Install [Copiloto](computer-control.md) in **Extensions**. In chat, select **Copiloto** from the `@` menu or type `@Copiloto` followed by a task. The first time, a floating panel asks for your permission. **Always allow** covers later uses. A bar shows what the agent is doing and offers **Pause** and **Stop**. You can keep using the computer while the agent works in your pauses. Its clicks and scrolling leave your mouse in place. For critical actions, use **Allow** once or open its arrow for [automatic mode or Bypass](computer-control.md#automatic-permissions). Bypass skips confirmation even for deleting, sending or paying.
+
+### Autopiloto
+
+Install [Autopiloto](autopilot.md) in **Extensions** to give agents a screen of their own on this computer. Ask for a task that needs a screen or type `@Autopiloto`. The conversation shows **Autopiloto on** with **View screen**, which opens the screen in **Orchestrator → Agents**. Select the back arrow to see all screens and agents in the conversation. Each screen has its own [automatic mode and Bypass options](autopilot.md#what-asks-for-permission) and controls to take over, pause or stop. Several screens can be on at once, and the conversation says which one waits for you and what to do. Your mouse and keyboard stay free.
 
 ### Context and review
 
@@ -136,13 +144,13 @@ Documents share the code editor's tabs and panes.
 | `.md`, `.mdx`, `.markdown` | Formatted Markdown with diagrams in `mermaid` or `mmd` blocks. MDX components never run. |
 | `.mmd`, `.mermaid` | Diagram with zoom, fit-to-width and fit-to-screen controls. |
 | `.pdf` | Pages, zoom, fit width or page, and text copying. No OCR. Protected PDFs require an unprotected copy. |
-| `.html`, `.htm`, `.xhtml` | Chrome or Chromium displays embedded styles, workspace CSS and `data:` images. The preview starts with scripts off. Without a browser, CodeBun shows a basic preview without CSS or JavaScript. |
+| `.html`, `.htm`, `.xhtml` | Chrome or Chromium runs JavaScript automatically and displays embedded styles, workspace CSS and `data:` images. Without a browser, CodeBun shows a basic preview without CSS or JavaScript. |
 | `.csv`, `.tsv` | Table with row filtering |
 | `.excalidraw` | Whiteboard |
 
 In Files, the toolbar icons switch between **Code**, **Split** and **Preview** for Markdown and HTML. The preview follows unsaved text. Hover over an icon to see its action.
 
-For a trusted HTML file, choose **Run JavaScript** to play animations and interact with the page. The preview accepts keyboard input immediately. If you move focus back to the editor, click the preview to use the arrow keys again. Inline scripts and workspace `.js` and `.mjs` files can run in the sandbox. External requests stay blocked. Choose **Stop JavaScript** to return to the static preview.
+HTML previews in Files and the conversation sidebar run inline scripts as soon as they open. HTML files in a workspace can also load local `.js` and `.mjs` files. The preview runs in a sandbox that blocks external requests. Click inside the preview to give it keyboard focus.
 
 In Files or the conversation panel, click a Markdown heading, paragraph, list item or table cell to edit it in place. The active field shows its inline Markdown. Click a task checkbox to toggle it. Choose **Save** to write your changes to the file. Both views share the same draft.
 
@@ -226,7 +234,9 @@ Discarding an untracked file moves it to the system trash. If the trash is unava
 
 Select the phone button in the title bar or **Control from your phone** in the palette to start the connection and display a QR code. Choose the network interface under **Settings → Phone**. Keep the desktop app open and the phone on the same network.
 
-The link also opens on a tablet or computer. Phones use tabs for Sessions, Agent, Orchestrator and Usage. Wider browsers keep chat open beside the session list. On medium screens, opening Orchestrator or Usage replaces the session list until you close the panel. Large screens fit both side panels. Use the sidebar button or `Ctrl+B` to toggle Sessions.
+The phone opens the conversation selected on the computer. Tap the back arrow to see **Sessions**, then select a conversation or tap **New session**. If the computer is on the welcome screen, the phone opens **Sessions** directly. In a conversation, open **More options** to start a session or view **Orchestrator** or **Usage**. Tap **×** to return to the conversation.
+
+The link also opens on a tablet or computer. Wider browsers keep chat open beside the session list. On medium screens, opening Orchestrator or Usage replaces the session list until you close the panel. Large screens fit both side panels. Use the sidebar button or `Ctrl+B` to toggle Sessions.
 
 Search the current project's sessions by title, folder, project or agent within the active, snoozed or archived list. Open or create a session and choose a workspace folder. Both devices share the selected session, agent, model, effort, mode and permissions. Each browser tab keeps a separate draft for each session. Reconnecting updates the conversation without resending the draft.
 

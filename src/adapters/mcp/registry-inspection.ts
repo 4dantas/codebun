@@ -1,3 +1,4 @@
+import { probePrivateServer } from "./private-relay";
 import { secretNamesInFile, mcpSecretPrefix } from "./secret-store";
 import type { McpRegistryTestResult } from "../../domain/mcp-registry";
 import { t } from "../../i18n/core";
@@ -33,5 +34,6 @@ export async function testManagedMcp(name: string, projectPath?: string): Promis
   if (!connection.config) {
     return { ok: false, tools: [], error: connection.warning?.message, missingVariables: connection.missingVariables };
   }
+  if (server.privateBinding) return probePrivateServer(name, connection.config, server.privateDirectory ?? cwd);
   return probeUpstreamMcp(name, connection.config, cwd, signIn === "signed-in");
 }

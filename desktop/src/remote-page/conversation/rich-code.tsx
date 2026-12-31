@@ -91,28 +91,49 @@ function JsonBranch({
   );
 }
 
+function matchesJsonSearch(key: string, child: JsonValue, needle: string) {
+  return key.toLowerCase().includes(needle) || (!isJsonContainer(child) && String(child).toLowerCase().includes(needle));
+}
+
+function jsonChildPath(current: JsonContainer, path: string, key: string) {
+  return path + "[" + (Array.isArray(current) ? key : JSON.stringify(key)) + "]";
+}
+
+type JsonSearchEntry = { path: string; current: JsonValue };
+
+function collectJsonChildren(
+  { path, current }: { path: string; current: JsonContainer },
+  needle: string,
+  matches: JsonSearchEntry[],
+  pending: JsonSearchEntry[],
+) {
+  for (const [key, child] of Object.entries(current)) {
+    const childPath = jsonChildPath(current, path, key);
+    if (matchesJsonSearch(key, child, needle)) {
+      matches.push({ path: childPath, current: child });
+      if (matches.length >= JSON_PAGE_SIZE) break;
+    }
+    if (isJsonContainer(child)) pending.push({ path: childPath, current: child });
+  }
+}
+
+function searchJson(entry: JsonContainer, needle: string) {
+  if (!needle) return [];
+  const pending = [{ path: "$", current: entry as JsonValue }];
+  const matches: { path: string; current: JsonValue }[] = [];
+  while (pending.length && matches.length < JSON_PAGE_SIZE) {
+    const { path, current } = pending.pop()!;
+    if (!isJsonContainer(current)) continue;
+    collectJsonChildren({ path, current }, needle, matches, pending);
+  }
+  return matches;
+}
+
 function JsonExplorer({ entry }: { entry: JsonContainer }) {
   const t = useT();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
-  const matches = useMemo(() => {
-    if (!needle) return [];
-    const pending = [{ path: "$", current: entry as JsonValue }];
-    const matches: { path: string; current: JsonValue }[] = [];
-    while (pending.length && matches.length < JSON_PAGE_SIZE) {
-      const { path, current } = pending.pop()!;
-      if (!isJsonContainer(current)) continue;
-      for (const [key, child] of Object.entries(current)) {
-        const childPath = Array.isArray(current) ? `${path}[${key}]` : `${path}[${JSON.stringify(key)}]`;
-        if (key.toLowerCase().includes(needle) || (!isJsonContainer(child) && String(child).toLowerCase().includes(needle))) {
-          matches.push({ path: childPath, current: child });
-          if (matches.length >= JSON_PAGE_SIZE) break;
-        }
-        if (isJsonContainer(child)) pending.push({ path: childPath, current: child });
-      }
-    }
-    return matches;
-  }, [entry, needle]);
+  const matches = useMemo(() => searchJson(entry, needle), [entry, needle]);
   return <details className={styles.details}>
     <summary>{t("rich.exploreJson")}</summary>
     <Input aria-label={t("rich.searchJson")} placeholder={t("rich.searchJson")}

@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::settings::ui::SettingsRequest;
 use super::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -24,7 +26,7 @@ fn normalize_directory(entered: &str) -> Option<String> {
     (is_absolute && !directory.chars().any(char::is_control)).then(|| directory.to_owned())
 }
 
-pub(super) fn open(model: Entity<Model>, target: String, scope: &'static str, window: &mut Window, cx: &mut App) {
+pub(super) fn open(model: Entity<Model>, target: String, scope: &'static str, WindowScope { window, cx }: WindowScope<'_, App>) {
     let store = &model.read(cx).store;
     let locale = store.locale().to_owned();
     let settings = &store.snapshot["execution"];
@@ -80,7 +82,7 @@ impl SshTask {
         let locale = self.model.read(cx).store.locale().to_owned();
         let sent = pick(&locale, "Tarefa enviada para {machine}. Acompanhe na conversa.", "Task sent to {machine}. Follow it in the conversation.")
             .replace("{machine}", &self.machine_name);
-        ui::request(&self.model, "runSshTask", self.request.clone(), window, cx, move |view, reply, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command: "runSshTask", input: self.request.clone() }, window, cx, move |view, reply, window, cx| {
             view.is_sending = false;
             match reply {
                 Ok(_) => {
@@ -100,13 +102,18 @@ impl SshTask {
         }
         let input = policy_field_request(field, Some(json!(true)), self.scope, &self.model.read(cx).store.snapshot["execution"]);
         self.is_granting = true;
-        ui::request(&self.model, "setExecutionSettings", input, window, cx, |view, answer, window, cx| {
-            view.is_granting = false;
-            if let Err(error) = answer {
-                ui::toast_error(error, window, cx);
-            }
-            cx.notify();
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "setExecutionSettings", input },
+            window,
+            cx,
+            |view, answer, window, cx| {
+                view.is_granting = false;
+                if let Err(error) = answer {
+                    ui::toast_error(error, window, cx);
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 

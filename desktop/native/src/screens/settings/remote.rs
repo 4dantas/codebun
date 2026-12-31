@@ -1,3 +1,5 @@
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::SelectOptions;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size as ControlSize, WindowExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
@@ -275,7 +277,12 @@ impl Remote {
             cx.notify();
         });
         let address = selected_address(self.preferred_address.as_deref(), &addresses);
-        ui::select("remote-address", addresses, &address, self.is_busy, on_pick, cx).into_any_element()
+        ui::select(
+            SelectOptions { id: "remote-address", options: addresses, selected_key: &address, is_disabled: self.is_busy },
+            on_pick,
+            cx,
+        )
+        .into_any_element()
     }
 
     fn is_loading(&self) -> bool {
@@ -302,8 +309,14 @@ impl Remote {
         if address.is_empty() {
             return Some(row.child(Button::new("remote-refresh").label(refresh).h(theme.control.sm).on_click(reload)));
         }
-        Some(row.child(ui::icon_action("remote-refresh", "RefreshCw", refresh, self.is_busy, &theme, reload))
-            .child(self.connection_toggle(ConnectionAction::Start(address), locale, cx)))
+        Some(
+            row.child(ui::icon_action(
+                "remote-refresh",
+                IconButtonLabel { name: "RefreshCw", label: refresh, is_disabled: self.is_busy, theme: &theme },
+                reload,
+            ))
+            .child(self.connection_toggle(ConnectionAction::Start(address), locale, cx)),
+        )
     }
 
     fn connection_toggle(&self, action: ConnectionAction, locale: &str, cx: &mut Context<Self>) -> Button {

@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use gpui_kit::*;
 
 use crate::design::{art, theme::Theme};
-use crate::screens::orchestrator::model::{self, NativeAgent, Task, seed_hash};
+use crate::design::format::seed_hash;
+use crate::screens::orchestrator::model::{self, NativeAgent, Task};
 
 const CHARACTER_COLUMNS: usize = 4;
 const BACKGROUNDS: [u32; 8] = [0xdce8d8, 0xd8e5f4, 0xf4ddd0, 0xe4def3, 0xffcfdf, 0xffe59a, 0x9ee5dc, 0xb2bffa];
@@ -21,7 +22,7 @@ enum Expression {
 }
 
 #[derive(Default)]
-pub(super) struct AvatarPalette {
+pub(crate) struct AvatarPalette {
     assignments: HashMap<String, usize>,
     color_counts: [usize; BACKGROUNDS.len()],
     character_counts: [[usize; BACKGROUNDS.len()]; CHARACTER_COLUMNS],
@@ -60,7 +61,7 @@ impl AvatarPalette {
         self.character_counts[column][color] += 1;
     }
 
-    pub(super) fn avatar(&self, agent_id: &str, state: &str) -> Avatar {
+    pub(crate) fn avatar(&self, agent_id: &str, state: &str) -> Avatar {
         let seed = seed_hash(agent_id) as usize;
         let color = self.assignments.get(agent_id).copied().unwrap_or(seed % BACKGROUNDS.len());
         Avatar {
@@ -72,7 +73,7 @@ impl AvatarPalette {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Avatar {
+pub(crate) struct Avatar {
     column: usize,
     background: u32,
     expression: Expression,
@@ -89,7 +90,7 @@ impl Expression {
 }
 
 impl Avatar {
-    pub(super) fn render(self, size: f32, engine: &str, theme: &Theme) -> Div {
+    pub(crate) fn render(self, size: f32, engine: &str, theme: &Theme) -> Div {
         let illustration = img("avatars/agents.svg")
             .absolute()
             .left(px(-(self.column as f32) * size))

@@ -4,6 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileHistory } from "./file-history";
 
+const revisionBytes = 256 * 1024;
+const historyBytes = 32 * 1024 * 1024;
+const revisionsPerBatch = 16;
+const batchCount = historyBytes / revisionBytes / revisionsPerBatch;
+
+function fillHistoryToCapacity(history: FileHistory) {
+  for (let batch = 0; batch < batchCount; batch++) {
+    const revisions = Array.from({ length: revisionsPerBatch }, (_, offset) => {
+      const savedAt = batch * revisionsPerBatch + offset + 1;
+      return { text: String(savedAt).padEnd(revisionBytes, "x"), savedAt };
+    });
+    history.record("other", `/file-${batch}`, revisions);
+  }
+}
+
 test("history is private, persistent, bounded and isolated by workspace and path", async () => {
   const dir = await mkdtemp(join(tmpdir(), "codebun-file-history-"));
   try {
@@ -25,14 +40,16 @@ test("history is private, persistent, bounded and isolated by workspace and path
       expect((await stat(join(state + ".file-history", "revisions.sqlite"))).mode & 0o777).toBe(0o600);
     }
 
-    const big = "x".repeat(256 * 1024);
+    const big = "x".repeat(revisionBytes);
     history.record("workspace", "/ignored", [{ text: big + "x", savedAt: 25 }, { text: "\0", savedAt: 26 }]);
     expect(reopened.list("workspace", "/ignored")).toEqual([]);
-    for (let i = 0; i <= 128; i++) history.record("other", `/file-${i}`, [{ text: big, savedAt: i }]);
+    history.record("other", "/oldest", [{ text: big, savedAt: 0 }]);
+    fillHistoryToCapacity(history);
     expect(reopened.list("workspace", "/file")).toEqual([]);
-    expect(reopened.list("other", "/file-0")).toEqual([]);
-    expect(reopened.list("other", "/file-1")).toHaveLength(1);
-    expect(reopened.list("other", "/file-128")).toHaveLength(1);
+    expect(reopened.list("other", "/oldest")).toEqual([]);
+    for (let batch = 0; batch < batchCount; batch++) {
+      expect(reopened.list("other", `/file-${batch}`)).toHaveLength(revisionsPerBatch);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -47,8 +64,8 @@ test("guarded saves serialize and reject a changed file even if its timestamp is
     await utimes(path, 1, 1);
     const mtime = (await stat(path)).mtimeMs;
     const outcomes = await Promise.allSettled([
-      history.save("workspace", path, "first", mtime, () => true),
-      history.save("workspace", path, "second", mtime, () => true),
+      history.save({ workspace: "workspace", path }, { text: "first", mtimeMs: mtime }, () => true),
+      history.save({ workspace: "workspace", path }, { text: "second", mtimeMs: mtime }, () => true),
     ]);
     expect(outcomes.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
     const saved = await Bun.file(path).text();
@@ -57,11 +74,11 @@ test("guarded saves serialize and reject a changed file even if its timestamp is
 
     await writeFile(path, "external");
     await utimes(path, 1, 1);
-    await expect(history.save("workspace", path, "original", mtime, () => true, { expectedText: saved })).rejects.toThrow();
+    await expect(history.save({ workspace: "workspace", path }, { text: "original", mtimeMs: mtime, expectedText: saved }, () => true)).rejects.toThrow();
     expect(await Bun.file(path).text()).toBe("external");
     expect(history.list("workspace", path)).toEqual(list);
 
-    await history.save("workspace", path, "original", mtime, () => true, { expectedText: "external" });
+    await history.save({ workspace: "workspace", path }, { text: "original", mtimeMs: mtime, expectedText: "external" }, () => true);
     expect(await Bun.file(path).text()).toBe("original");
     expect(history.list("workspace", path).slice(0, 2).map(({ id }) =>
       history.read("workspace", path, id))).toEqual(["original", "external"]);
@@ -79,9 +96,9 @@ test("history and guarded edits read decoded text without treating a BOM as an e
     await writeFile(path, original);
     const mtime = (await stat(path)).mtimeMs;
     const format = { encoding: "latin1", bom: true } as const;
-    const savedAt = await history.save("project", path, "plain", mtime, () => true, { expectedText: "\u0080ç", format });
+    const savedAt = await history.save({ workspace: "project", path }, { text: "plain", mtimeMs: mtime, expectedText: "\u0080ç", format }, () => true);
     expect(history.list("project", path).map(({ id }) => history.read("project", path, id))).toEqual(["plain", "\u0080ç"]);
-    await history.save("project", path, "\u0080ç", savedAt, () => true, { expectedText: "plain", format });
+    await history.save({ workspace: "project", path }, { text: "\u0080ç", mtimeMs: savedAt, expectedText: "plain", format }, () => true);
     expect(Buffer.from(await Bun.file(path).arrayBuffer())).toEqual(original);
   } finally {
     await rm(directory, { recursive: true, force: true });

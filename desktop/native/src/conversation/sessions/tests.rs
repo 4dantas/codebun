@@ -1,3 +1,4 @@
+use crate::conversation::sessions::{SessionGroups, SessionQuery, SessionTransition};
 use super::{
     BackgroundSession, CurrentSessionLive, ResolvedSession, SessionFilter, SessionFolder,
     SessionGrouping, SessionState, SidebarSnapshot, format_duration, format_iso_utc,
@@ -342,13 +343,21 @@ fn sidebar_groups_come_in_folder_order_and_leave_the_rest_in_the_flat_list() {
     let sessions = vec![filed("1", Some("a")), filed("2", None), filed("3", Some("a"))];
     let mut rows = Vec::new();
     let collapsed = std::collections::HashSet::new();
-    let ungrouped = super::push_group_rows(&mut rows, sessions.clone(), &folders, &collapsed, false, 0);
+    let ungrouped = super::push_group_rows(
+        &mut rows,
+        sessions.clone(),
+        super::GroupDisplay { folders: &folders, collapsed_groups: &collapsed, filtered: false, now_ms: 0 },
+    );
     assert_eq!(row_names(&rows), vec!["Beta (0)", "Alfa (2)", "1", "3"]);
     assert_eq!(ungrouped.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), vec!["2"]);
 
     let mut rows = Vec::new();
     let collapsed = std::collections::HashSet::from(["a".to_owned()]);
-    super::push_group_rows(&mut rows, sessions, &folders, &collapsed, true, 0);
+    super::push_group_rows(
+        &mut rows,
+        sessions,
+        super::GroupDisplay { folders: &folders, collapsed_groups: &collapsed, filtered: true, now_ms: 0 },
+    );
     assert_eq!(row_names(&rows), vec!["Alfa (2)"]);
 }
 
@@ -425,11 +434,13 @@ fn grouping_covers_folder_project_agent_and_date_buckets() {
 
     let by_folder = group_sessions(
         &resolved,
-        SessionGrouping::Folder,
-        &folders,
-        str::to_owned,
-        false,
-        0,
+        SessionGroups {
+            grouping: SessionGrouping::Folder,
+            folders: &folders,
+            agent_name: str::to_owned,
+            hide_empty: false,
+            now_ms: 0,
+        },
     );
     let folder_shape: Vec<(&str, Vec<&str>)> = by_folder
         .iter()
@@ -447,11 +458,13 @@ fn grouping_covers_folder_project_agent_and_date_buckets() {
 
     let filtered_folders = group_sessions(
         &resolved,
-        SessionGrouping::Folder,
-        &folders,
-        str::to_owned,
-        true,
-        0,
+        SessionGroups {
+            grouping: SessionGrouping::Folder,
+            folders: &folders,
+            agent_name: str::to_owned,
+            hide_empty: true,
+            now_ms: 0,
+        },
     );
     assert_eq!(
         filtered_folders
@@ -463,11 +476,13 @@ fn grouping_covers_folder_project_agent_and_date_buckets() {
 
     let by_agent = group_sessions(
         &resolved,
-        SessionGrouping::Agent,
-        &[],
-        |engine| engine.to_uppercase(),
-        false,
-        0,
+        SessionGroups {
+            grouping: SessionGrouping::Agent,
+            folders: &[],
+            agent_name: |engine: &str| engine.to_uppercase(),
+            hide_empty: false,
+            now_ms: 0,
+        },
     );
     assert_eq!(
         by_agent
@@ -479,11 +494,13 @@ fn grouping_covers_folder_project_agent_and_date_buckets() {
 
     let by_project = group_sessions(
         &resolved,
-        SessionGrouping::Project,
-        &[],
-        str::to_owned,
-        false,
-        0,
+        SessionGroups {
+            grouping: SessionGrouping::Project,
+            folders: &[],
+            agent_name: str::to_owned,
+            hide_empty: false,
+            now_ms: 0,
+        },
     );
     assert_eq!(
         by_project
@@ -496,11 +513,13 @@ fn grouping_covers_folder_project_agent_and_date_buckets() {
     let now = parse_iso_ms("2026-11-18T12:00:00Z").unwrap();
     let by_date = group_sessions(
         &resolved,
-        SessionGrouping::Date,
-        &[],
-        str::to_owned,
-        false,
-        now,
+        SessionGroups {
+            grouping: SessionGrouping::Date,
+            folders: &[],
+            agent_name: str::to_owned,
+            hide_empty: false,
+            now_ms: now,
+        },
     );
     assert_eq!(
         by_date.iter().map(|group| group.key.as_str()).collect::<Vec<_>>(),
@@ -523,7 +542,7 @@ fn archived_sessions_show_only_under_their_filter() {
     let mut archived = summary("old");
     archived.archived = Some(true);
     let resolved = merge_background_sessions(&[Arc::new(archived), Arc::new(summary("new"))], &[], None, None).here;
-    let shown = |filter| resolved.iter().filter(|session| matches_session(session, "", filter, "Loja", &Agents::default())).map(|session| session.id.as_str()).collect::<Vec<_>>();
+    let shown = |filter| resolved.iter().filter(|session| matches_session(session, SessionQuery { query: "", filter, workspace_name: "Loja" }, &Agents::default())).map(|session| session.id.as_str()).collect::<Vec<_>>();
     assert_eq!(shown(SessionFilter::All), vec!["new"]);
     assert_eq!(shown(SessionFilter::Finished), Vec::<&str>::new());
     assert_eq!(shown(SessionFilter::Archived), vec!["old"]);
@@ -534,7 +553,7 @@ fn snoozed_sessions_leave_the_main_list_and_show_under_their_filter() {
     let mut snoozed = summary("later");
     snoozed.snoozed = Some(true);
     let resolved = merge_background_sessions(&[Arc::new(snoozed), Arc::new(summary("now"))], &[], None, None).here;
-    let shown = |filter| resolved.iter().filter(|session| matches_session(session, "", filter, "Loja", &Agents::default())).map(|session| session.id.as_str()).collect::<Vec<_>>();
+    let shown = |filter| resolved.iter().filter(|session| matches_session(session, SessionQuery { query: "", filter, workspace_name: "Loja" }, &Agents::default())).map(|session| session.id.as_str()).collect::<Vec<_>>();
     assert_eq!(shown(SessionFilter::All), vec!["now"]);
     assert_eq!(shown(SessionFilter::Snoozed), vec!["later"]);
     assert_eq!(shown(SessionFilter::Archived), Vec::<&str>::new());
@@ -552,8 +571,16 @@ fn a_session_that_needs_you_shows_as_waiting_without_counting_as_working() {
     let agents = Agents::default();
     assert_eq!(resolved[0].state, SessionState::Waiting);
     assert!(!resolved[0].running);
-    assert!(matches_session(&resolved[0], "", SessionFilter::Waiting, "Loja", &agents));
-    assert!(!matches_session(&resolved[0], "", SessionFilter::Working, "Loja", &agents));
+    assert!(matches_session(
+        &resolved[0],
+        SessionQuery { query: "", filter: SessionFilter::Waiting, workspace_name: "Loja" },
+        &agents
+    ));
+    assert!(!matches_session(
+        &resolved[0],
+        SessionQuery { query: "", filter: SessionFilter::Working, workspace_name: "Loja" },
+        &agents
+    ));
     assert_eq!(resolved[1].state, SessionState::Running);
     assert!(!resolved[1].needs_you);
 }
@@ -570,20 +597,16 @@ fn search_and_filters_match_title_agent_project_and_live_state() {
 
     assert!(matches_session(
         item,
-        "  LOJA   checkout Claude ",
-        SessionFilter::All,
-        "Loja",
+        SessionQuery { query: "  LOJA   checkout Claude ", filter: SessionFilter::All, workspace_name: "Loja" },
         &agents,
     ));
     assert!(matches_session(
         item,
-        "Code",
-        SessionFilter::Working,
-        "Loja",
+        SessionQuery { query: "Code", filter: SessionFilter::Working, workspace_name: "Loja" },
         &agents,
     ));
-    assert!(!matches_session(item, "", SessionFilter::Waiting, "Loja", &agents));
-    assert!(!matches_session(item, "api", SessionFilter::All, "Loja", &agents));
+    assert!(!matches_session(item, SessionQuery { query: "", filter: SessionFilter::Waiting, workspace_name: "Loja" }, &agents));
+    assert!(!matches_session(item, SessionQuery { query: "api", filter: SessionFilter::All, workspace_name: "Loja" }, &agents));
 }
 
 #[test]
@@ -653,19 +676,55 @@ fn sidebar_snapshot_ignores_tool_activity_and_usage_churn() {
 fn finished_elsewhere_sessions_stay_until_opened_or_live_again() {
     let mut finished = Vec::new();
     let previous = [behind("a", true), behind("b", false)];
-    super::keep_finished_elsewhere(&mut finished, &previous, &[behind("b", false)], &Default::default(), None);
+    super::keep_finished_elsewhere(
+        &mut finished,
+        SessionTransition {
+            previous_background: &previous,
+            next_background: &[behind("b", false)],
+            failed_sessions: &Default::default(),
+        },
+        None,
+    );
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].id, "a");
     assert!(!finished[0].waiting && super::background_state(&finished[0]) == SessionState::Finished);
 
-    super::keep_finished_elsewhere(&mut finished, &[behind("b", false)], &[], &Default::default(), Some("b"));
+    super::keep_finished_elsewhere(
+        &mut finished,
+        SessionTransition {
+            previous_background: &[behind("b", false)],
+            next_background: &[],
+            failed_sessions: &Default::default(),
+        },
+        Some("b"),
+    );
     assert_eq!(finished.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["a"]);
 
-    super::keep_finished_elsewhere(&mut finished, &[], &[behind("a", false)], &Default::default(), None);
+    super::keep_finished_elsewhere(
+        &mut finished,
+        SessionTransition {
+            previous_background: &[],
+            next_background: &[behind("a", false)],
+            failed_sessions: &Default::default(),
+        },
+        None,
+    );
     assert!(finished.is_empty());
 
-    super::keep_finished_elsewhere(&mut finished, &[behind("a", false)], &[], &Default::default(), None);
-    super::keep_finished_elsewhere(&mut finished, &[], &[], &Default::default(), Some("a"));
+    super::keep_finished_elsewhere(
+        &mut finished,
+        SessionTransition {
+            previous_background: &[behind("a", false)],
+            next_background: &[],
+            failed_sessions: &Default::default(),
+        },
+        None,
+    );
+    super::keep_finished_elsewhere(
+        &mut finished,
+        SessionTransition { previous_background: &[], next_background: &[], failed_sessions: &Default::default() },
+        Some("a"),
+    );
     assert!(finished.is_empty());
 }
 
@@ -707,7 +766,11 @@ fn recorded_failure_wins_over_a_finished_mark_and_a_follow_up() {
     assert_eq!(resolved[0].state, SessionState::Failed);
     assert_eq!(resolved[1].state, SessionState::Failed);
     assert!(resolved[1].unseen);
-    assert!(!matches_session(&resolved[1], "", SessionFilter::Finished, "", &Agents::default()));
+    assert!(!matches_session(
+        &resolved[1],
+        SessionQuery { query: "", filter: SessionFilter::Finished, workspace_name: "" },
+        &Agents::default()
+    ));
 }
 
 #[test]
@@ -726,7 +789,15 @@ fn working_session_in_another_window_keeps_its_activity_and_lock() {
 #[test]
 fn parked_failure_in_another_workspace_retains_its_error_mark() {
     let mut finished = Vec::new();
-    super::keep_finished_elsewhere(&mut finished, &[behind("failed", false)], &[], &["failed".to_owned()].into(), None);
+    super::keep_finished_elsewhere(
+        &mut finished,
+        SessionTransition {
+            previous_background: &[behind("failed", false)],
+            next_background: &[],
+            failed_sessions: &["failed".to_owned()].into(),
+        },
+        None,
+    );
     assert_eq!(super::background_state(&finished[0]), SessionState::Failed);
 }
 

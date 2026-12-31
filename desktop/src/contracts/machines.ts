@@ -36,29 +36,33 @@ export interface MachineAgentsReport {
   readAt?: number;
 }
 
+type MachineConnectionStatus =
+  | "connected"
+  | "offline"
+  | "untrusted"
+  | "denied"
+  | "vaultUnavailable"
+  | "sshMissing"
+  | "bunMissing"
+  | "runtimeUnsupported"
+  | "runtimeDownloadFailed"
+  | "runtimeInstallFailed"
+  | "workerFailed"
+  | "timedOut"
+  | "refused"
+  | "unknownHost";
+
+type MachineRegistrationStatus =
+  | "invalid"
+  | "invalidClient"
+  | "duplicate"
+  | "inUse"
+  | "archived"
+  | "cancelled"
+  | "saveFailed";
+
 export interface MachineReport {
-  status:
-    | "connected"
-    | "offline"
-    | "untrusted"
-    | "denied"
-    | "vaultUnavailable"
-    | "sshMissing"
-    | "bunMissing"
-    | "runtimeUnsupported"
-    | "runtimeDownloadFailed"
-    | "runtimeInstallFailed"
-    | "workerFailed"
-    | "timedOut"
-    | "refused"
-    | "unknownHost"
-    | "invalid"
-    | "invalidClient"
-    | "duplicate"
-    | "inUse"
-    | "archived"
-    | "cancelled"
-    | "saveFailed";
+  status: MachineConnectionStatus | MachineRegistrationStatus;
   id?: string;
   browser?: boolean;
   executor?: boolean;

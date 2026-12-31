@@ -24,6 +24,17 @@ function enableComparison(compare: HTMLElement) {
   });
 }
 
+function updatePlaybackButton(playback: HTMLButtonElement, shouldPlay: boolean, isLast: boolean) {
+  const action = shouldPlay ? "pause" : isLast ? "restart" : "play";
+  playback.querySelector("span")!.textContent = playback.dataset[action]!;
+  playback
+    .querySelector("path")!
+    .setAttribute(
+      "d",
+      shouldPlay ? "M4 3H8V17H4ZM12 3H16V17H12Z" : "M5 3L17 10L5 17Z",
+    );
+}
+
 export function enableWalkthrough(walkthrough: HTMLElement) {
   const frames = Array.from(
     walkthrough.querySelectorAll<HTMLElement>(".frame"),
@@ -49,14 +60,7 @@ export function enableWalkthrough(walkthrough: HTMLElement) {
     timer = shouldPlay
       ? window.setTimeout(advancePlayback, STEP_DURATION_MS)
       : undefined;
-    const action = shouldPlay ? "pause" : active === last ? "restart" : "play";
-    playback.querySelector("span")!.textContent = playback.dataset[action]!;
-    playback
-      .querySelector("path")!
-      .setAttribute(
-        "d",
-        shouldPlay ? "M4 3H8V17H4ZM12 3H16V17H12Z" : "M5 3L17 10L5 17Z",
-      );
+    updatePlaybackButton(playback, shouldPlay, active === last);
   }
 
   function advancePlayback() {

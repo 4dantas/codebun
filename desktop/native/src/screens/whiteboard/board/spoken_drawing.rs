@@ -54,9 +54,8 @@ impl SpokenShape {
                 !self.label.trim().is_empty()
                     && scene.index_of(&self.id).is_some_and(|index| {
                         let element = &scene.elements[index];
-                        element["type"] == "text"
-                            && !deleted(element)
-                            && !locked(element)
+                        let is_editable_text = element["type"] == "text" && !deleted(element) && !locked(element);
+                        is_editable_text
                             && !element["containerId"]
                                 .as_str()
                                 .and_then(|owner| scene.index_of(owner))

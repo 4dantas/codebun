@@ -134,7 +134,7 @@ impl Page {
         }
         self.is_casting = is_casting;
         match is_casting {
-            true if matches!(self.preview_mode, Some(PreviewMode::Static | PreviewMode::Interactive)) => self.send("Page.startScreencast", json!({ "format": "png" })),
+            true if self.preview_mode == Some(PreviewMode::Interactive) => self.send("Page.startScreencast", json!({ "format": "png" })),
             true => self.send("Page.startScreencast", json!({ "format": "jpeg", "quality": SCREENCAST_QUALITY })),
             false => self.send("Page.stopScreencast", json!({})),
         };
@@ -185,10 +185,7 @@ impl Page {
 
     fn attached(&mut self, session: String) {
         self.chrome.send("Page.enable", json!({}), Some(&session));
-        if let Some(mode) = self.preview_mode {
-            if mode == PreviewMode::Static {
-                self.chrome.send("Emulation.setScriptExecutionDisabled", json!({ "value": true }), Some(&session));
-            }
+        if self.preview_mode.is_some() {
             self.chrome.send("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), Some(&session));
         } else {
             self.chrome.send("Page.addScriptToEvaluateOnNewDocument", json!({ "source": SAME_TAB_LINKS }), Some(&session));

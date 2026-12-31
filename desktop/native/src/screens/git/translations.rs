@@ -5,7 +5,7 @@ pub fn translate(ui_locale: &'static str, translation_key: &str) -> &'static str
         "submodule" => ("Submódulo", "Submodule"),
         "noRepository" => ("Esta pasta não é um repositório Git", "This folder is not a Git repository"),
         "initRepository" => ("Iniciar repositório", "Initialize repository"),
-        "repository" => ("Projeto", "Project"),
+        "repository" => ("Pasta", "Folder"),
         "changeCountOne" => ("{count} alteração", "{count} change"),
         "changeCount" => ("{count} alterações", "{count} changes"),
         "aiManage" => ("Gerenciar com IA", "Manage with AI"),

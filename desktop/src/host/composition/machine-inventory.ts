@@ -1,3 +1,4 @@
+import { preparePrivateSshCommand } from "../machines/private-command";
 import type { MachineInventory } from "../../../../src/ports/machine-inventory";
 import { terminalStates } from "../../../../src/domain/types";
 import { capacity } from "../execution/placement";
@@ -12,6 +13,7 @@ export function createMachineInventory(
   machines: typeof listMachines = listMachines,
 ): MachineInventory {
   return {
+    preparePrivateCommand: preparePrivateSshCommand,
     list() {
       const policy = executionPolicy(core);
       const active = slotHolders(core).filter(

@@ -1,3 +1,5 @@
+use crate::design::kit::SegmentOptions;
+use crate::screens::previews::chat_data::chart::ChartColumn;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -31,15 +33,16 @@ fn parse_number(text: &str, locale: &str) -> Option<f64> {
     let integer = text.split_once(decimal).map_or(text, |(integer, _)| integer);
     let mut groups = integer.trim_start_matches(['-', '+']).split(group);
     let first = groups.next()?;
-    let grouped = integer.contains(group) && (1..=3).contains(&first.len()) && first != "0"
-        && first.bytes().all(|digit| digit.is_ascii_digit())
-        && groups.all(|part| part.len() == 3 && part.bytes().all(|digit| digit.is_ascii_digit()));
-    let normalized = if grouped {
-        format!("{}{}", integer.replace(group, ""), &text[integer.len()..])
-    } else {
-        text.to_owned()
-    };
-    if !grouped && text.contains(group) && text.contains(decimal) { return None; }
+    let has_valid_leading_group = integer.contains(group)
+        && (1..=3).contains(&first.len())
+        && first != "0"
+        && first.bytes().all(|digit| digit.is_ascii_digit());
+    let grouped =
+        has_valid_leading_group && groups.all(|part| part.len() == 3 && part.bytes().all(|digit| digit.is_ascii_digit()));
+    let normalized = if grouped { format!("{}{}", integer.replace(group, ""), &text[integer.len()..]) } else { text.to_owned() };
+    if !grouped && text.contains(group) && text.contains(decimal) {
+        return None;
+    }
     normalized.replace(decimal, ".").parse::<f64>().ok().filter(|number| number.is_finite())
 }
 
@@ -101,7 +104,7 @@ impl TableRows {
             .zip(profiles)
             .enumerate()
             .map(|(column, (header, profile))| {
-                prepare_column(column, header, profile, &rows, locale)
+                prepare_column(ColumnSummary { column, header, profile }, &rows, locale)
             })
             .collect();
         let ordered: Vec<_> = (0..rows.len()).collect();
@@ -205,13 +208,13 @@ fn profile_columns(rows: &[Vec<Cell>], column_count: usize) -> Vec<ColumnProfile
     profiles
 }
 
-fn prepare_column(
+struct ColumnSummary {
     column: usize,
     header: String,
     profile: ColumnProfile,
-    rows: &[Vec<Cell>],
-    locale: &str,
-) -> ChatColumn {
+}
+
+fn prepare_column(ColumnSummary { column, header, profile }: ColumnSummary, rows: &[Vec<Cell>], locale: &str) -> ChatColumn {
     let title: SharedString = if header.trim().is_empty() {
         format!("{} {}", pick(locale, "Coluna", "Column"), column + 1).into()
     } else {
@@ -451,9 +454,7 @@ impl TableView {
             (Mode::Chart, pick(&self.locale, "Gráfico", "Chart")),
         ];
         kit::segmented(
-            "chat-data-mode",
-            &options,
-            Some(self.mode),
+            SegmentOptions { id: "chat-data-mode", options: &options, selected: Some(self.mode) },
             theme,
             move |mode, _, cx| {
                 let _ = view.update(cx, |view, cx| {
@@ -513,23 +514,14 @@ impl TableView {
     }
 
     fn render_chart(&self, theme: &Theme) -> impl IntoElement + use<> {
-        let empty = pick(
-            &self.locale,
-            "Nenhum valor numérico nas linhas filtradas",
-            "No numeric values in the filtered rows",
-        );
-        let content = self
-            .chart_column
-            .filter(|_| !self.bars.is_empty())
-            .map(|column| {
-                super::chart::render_bars(
-                    self.bars.clone(),
-                    column,
-                    self.table.clone(),
-                    &self.chart_scroll,
-                    theme,
-                )
-            });
+        let empty = pick(&self.locale, "Nenhum valor numérico nas linhas filtradas", "No numeric values in the filtered rows");
+        let content = self.chart_column.filter(|_| !self.bars.is_empty()).map(|column| {
+            super::chart::render_bars(
+                self.bars.clone(),
+                ChartColumn { column, table: self.table.clone(), scroll: &self.chart_scroll },
+                theme,
+            )
+        });
         div()
             .flex_1()
             .min_h_0()

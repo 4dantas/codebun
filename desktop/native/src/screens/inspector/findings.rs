@@ -1,3 +1,5 @@
+use crate::design::ViewStyle;
+use crate::screens::orchestrator::parts::{ButtonSpec, DisclosureLabel, HintIcon, HostRequest};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -49,6 +51,24 @@ fn state_style(finding: &Finding, locale: &str) -> (&'static str, Tone, &'static
     }
 }
 
+struct FindingLocation<'a> {
+    index: usize,
+    finding: &'a Finding,
+    place: String,
+}
+
+struct ReviewFinding<'a> {
+    index: usize,
+    finding: &'a Finding,
+    review: &'a model::Task,
+}
+
+struct ReviewSummary<'a> {
+    review: Option<&'a model::Task>,
+    has_no_findings: bool,
+    review_input: Option<Value>,
+}
+
 impl TaskDetail {
     pub(super) fn review_findings(&self, reviewed_id: &str, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let snapshot = &self.model.read(cx).store.snapshot;
@@ -57,15 +77,20 @@ impl TaskDetail {
         let mut findings = review.and_then(|task| task.review.clone()).unwrap_or_default().findings;
         findings.sort_by_key(Finding::settled);
         let review_input = self.review_request(reviewed_id, &tasks);
-        let header = self.review_header(review, findings.is_empty(), review_input, locale, theme, cx);
+        let header =
+            self.review_header(ReviewSummary { review, has_no_findings: findings.is_empty(), review_input }, locale, theme, cx);
         let mut list = col().gap(px(12.)).child(header);
         let Some(review) = review else { return list };
         if let Some(delta) = review.review.as_ref().and_then(|review| review.delta.as_ref()) {
             let label = pick(locale, "Desde a última revisão", "Since last review");
-            list = list.child(parts::disclosure("review-delta", self.is_delta_open, label, theme, cx.listener(|detail, _, _, cx| {
-                detail.is_delta_open = !detail.is_delta_open;
-                cx.notify();
-            })));
+            list = list.child(parts::disclosure(
+                DisclosureLabel { id: "review-delta", open: self.is_delta_open, title: label },
+                theme,
+                cx.listener(|detail, _, _, cx| {
+                    detail.is_delta_open = !detail.is_delta_open;
+                    cx.notify();
+                }),
+            ));
             if self.is_delta_open {
                 let patch = if delta.is_empty() { pick(locale, "Sem alterações", "No changes").to_owned() } else { delta.clone() };
                 list = list.child(mono_xs(theme).id("review-delta-patch").p(px(8.)).bg(theme.raised)
@@ -95,9 +120,7 @@ impl TaskDetail {
 
     fn review_header(
         &self,
-        review: Option<&model::Task>,
-        has_no_findings: bool,
-        review_input: Option<Value>,
+        ReviewSummary { review, has_no_findings, review_input }: ReviewSummary<'_>,
         locale: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -119,15 +142,16 @@ impl TaskDetail {
                     .children(note)
                     .children(reviewer.map(|reviewer| div().text_color(theme.subtle).child(reviewer))),
             )
-            .children(review_input.map(|review_input| self.start_review_button(review, review_input, locale, theme, cx)))
+            .children(
+                review_input.map(|review_input| self.start_review_button(review, review_input, ViewStyle { locale, theme }, cx)),
+            )
     }
 
     fn start_review_button(
         &self,
         review: Option<&model::Task>,
         review_input: Value,
-        locale: &str,
-        theme: &Theme,
+        ViewStyle { locale, theme }: ViewStyle<'_, '_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = match review {
@@ -144,10 +168,15 @@ impl TaskDetail {
                     return;
                 }
                 detail.is_starting_review = true;
-                parts::run(&detail.model, "reviewStart", review_input.clone(), window, cx, |detail, _, _, cx| {
-                    detail.is_starting_review = false;
-                    cx.notify();
-                });
+                parts::run(
+                    HostRequest { model: &detail.model, name: "reviewStart", input: review_input.clone() },
+                    window,
+                    cx,
+                    |detail, _, _, cx| {
+                        detail.is_starting_review = false;
+                        cx.notify();
+                    },
+                );
                 cx.notify();
             }),
         )
@@ -193,20 +222,37 @@ impl TaskDetail {
             .child(
                 row()
                     .flex_wrap()
-                    .child(parts::hint_icon(("severity", index), glyph, theme.icon.sm, parts::tone(tone, theme), label))
+                    .child(parts::hint_icon(HintIcon {
+                        id: ("severity", index),
+                        glyph,
+                        size: theme.icon.sm,
+                        color: parts::tone(tone, theme),
+                        label,
+                    }))
                     .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(finding.title.clone()))
-                    .child(parts::hint_icon(("finding-state", index), state_glyph, theme.icon.sm, parts::tone(state_tone, theme), state)),
+                    .child(parts::hint_icon(HintIcon {
+                        id: ("finding-state", index),
+                        glyph: state_glyph,
+                        size: theme.icon.sm,
+                        color: parts::tone(state_tone, theme),
+                        label: state,
+                    })),
             )
-            .children(source_location.map(|location| self.finding_place(index, finding, location, repository_path, theme)))
+            .children(source_location.map(|location| self.finding_place(FindingLocation { index, finding, place: location }, repository_path, theme)))
             .child(
                 text_sm(theme)
                     .text_color(if finding.settled() { theme.subtle } else { theme.muted })
                     .child(finding.explanation.clone()),
             )
-            .when(!finding.settled(), |card| card.child(self.finding_decisions(index, finding, review, locale, cx)))
+            .when(!finding.settled(), |card| card.child(self.finding_decisions(ReviewFinding { index, finding, review }, locale, cx)))
     }
 
-    fn finding_place(&self, index: usize, finding: &Finding, place: String, repository_path: Option<&str>, theme: &Theme) -> impl IntoElement {
+    fn finding_place(
+        &self,
+        FindingLocation { index, finding, place }: FindingLocation<'_>,
+        repository_path: Option<&str>,
+        theme: &Theme,
+    ) -> impl IntoElement {
         let hover = theme.fg;
         let model = self.model.clone();
         let file = finding.file.as_deref().and_then(|file| links::resolve_under(file, repository_path));
@@ -230,7 +276,12 @@ impl TaskDetail {
             .child(place)
     }
 
-    fn finding_decisions(&self, index: usize, finding: &Finding, review: &model::Task, locale: &str, cx: &mut Context<Self>) -> Div {
+    fn finding_decisions(
+        &self,
+        ReviewFinding { index, finding, review }: ReviewFinding<'_>,
+        locale: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let can_decide = model::terminal(&review.state) && !self.deciding_findings.contains(&finding.id);
         let decide = |action: &'static str| {
             let (review_id, finding_id) = (review.id.clone(), finding.id.clone());
@@ -238,30 +289,39 @@ impl TaskDetail {
                 detail.deciding_findings.insert(finding_id.clone());
                 let input = json!({ "id": review_id, "finding": finding_id, "action": action });
                 let pending_finding_id = finding_id.clone();
-                parts::run(&detail.model, "decideReviewFinding", input, window, cx, move |detail, _, _, cx| {
-                    detail.deciding_findings.remove(&pending_finding_id);
-                    cx.notify();
-                });
+                parts::run(
+                    HostRequest { model: &detail.model, name: "decideReviewFinding", input },
+                    window,
+                    cx,
+                    move |detail, _, _, cx| {
+                        detail.deciding_findings.remove(&pending_finding_id);
+                        cx.notify();
+                    },
+                );
                 cx.notify();
             }
         };
         row()
             .when(finding.state == "open", |actions| {
                 actions.child(parts::button(
-                    ("fix", index),
-                    None,
-                    pick(locale, "Corrigir", "Fix"),
-                    Variant::Secondary,
-                    can_decide,
+                    ButtonSpec {
+                        id: ("fix", index),
+                        glyph: None,
+                        label: pick(locale, "Corrigir", "Fix"),
+                        variant: Variant::Secondary,
+                        enabled: can_decide,
+                    },
                     cx.listener(decide("fix")),
                 ))
             })
             .child(parts::button(
-                ("invalidate", index),
-                None,
-                pick(locale, "Invalidar", "Invalidate"),
-                Variant::Ghost,
-                can_decide,
+                ButtonSpec {
+                    id: ("invalidate", index),
+                    glyph: None,
+                    label: pick(locale, "Invalidar", "Invalidate"),
+                    variant: Variant::Ghost,
+                    enabled: can_decide,
+                },
                 cx.listener(decide("invalidate")),
             ))
     }

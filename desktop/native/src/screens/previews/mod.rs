@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
@@ -51,8 +52,8 @@ pub fn document(path: &str, model: Entity<Model>, window: &mut Window, cx: &mut 
         Kind::Pdf => cx.new(|cx| pdf::PdfPreview::new(path, model, cx)).into(),
         Kind::Mermaid => cx.new(|cx| mermaid::MermaidPreview::new(path, model, cx)).into(),
         Kind::Html => cx.new(|cx| html::HtmlPreview::new(path, model, cx)).into(),
-        Kind::Table(separator) => cx.new(|cx| table::TablePreview::new(path, move |path| table::read_delimited(path, separator), model, window, cx)).into(),
-        Kind::Workbook => cx.new(|cx| table::TablePreview::new(path, workbook::read, model, window, cx)).into(),
+        Kind::Table(separator) => cx.new(|cx| table::TablePreview::new(path, move |path| table::read_delimited(path, separator), model, WindowScope { window, cx })).into(),
+        Kind::Workbook => cx.new(|cx| table::TablePreview::new(path, workbook::read, model, WindowScope { window, cx })).into(),
         Kind::Scene => super::whiteboard::file(path, model, window, cx),
     })
 }

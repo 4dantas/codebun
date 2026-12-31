@@ -1,3 +1,8 @@
+mod navigation;
+mod preview_mode;
+
+use crate::design::WindowScope;
+use crate::screens::files::test_gutter::TestDocument;
 use std::rc::Rc;
 use crate::conversation::media::{ImageViewer, Media};
 use std::time::Duration;
@@ -165,7 +170,12 @@ pub struct FileTab {
 }
 
 impl FileTab {
-    pub fn new(model: Entity<Model>, path: String, outside: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        path: String,
+        outside: bool,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) -> Self {
         let name = basename(&path).to_owned();
         let mode = if is_markdown(&name) || has_external_preview(&name) { Mode::Preview } else { Mode::Code };
         let preferences = cx.try_global::<EditorPreferences>().cloned().unwrap_or_default();
@@ -343,12 +353,13 @@ impl FileTab {
     fn watch_runnable_tests(&mut self, editor: &Entity<EditorState>, language: Option<&'static str>, cx: &mut Context<Self>) {
         let Some(language) = language else { return };
         let tab = cx.weak_entity();
-        self.test_gutter = Some(cx.new(|cx| TestGutter::new(tab, self.model.clone(), self.path.clone(), language, editor.clone(), cx)));
+        self.test_gutter = Some(cx.new(|cx| TestGutter::new(tab, self.model.clone(), TestDocument { path: self.path.clone(), language, editor: editor.clone() }, cx)));
     }
 
     pub(super) fn can_test_saved_file(&self, path: &str) -> bool {
-        self.path == path && !self.dirty && !self.saving && !self.missing && self.conflict.is_none() && self.recovery.is_none()
-            && matches!(self.load, Load::Text { truncated: false, .. })
+        let is_clean_copy = self.path == path && !self.dirty && !self.saving;
+        let is_available = !self.missing && self.conflict.is_none() && self.recovery.is_none();
+        is_clean_copy && is_available && matches!(self.load, Load::Text { truncated: false, .. })
     }
 
     fn fold(&mut self, folded: bool, cx: &mut Context<Self>) {
@@ -500,96 +511,6 @@ impl FileTab {
         match self.editor.as_ref().filter(|_| self.mode != Mode::Preview && matches!(self.load, Load::Text { .. })) {
             Some(editor) => editor.read(cx).focus_handle(cx).focus(window, cx),
             None => self.focus_handle.focus(window, cx),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn diagnostic_count(&self, cx: &App) -> usize {
-        self.editor.as_ref().and_then(|editor| editor.read(cx).diagnostics().map(|set| set.len())).unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    pub fn cursor_line(&self, cx: &App) -> Option<u32> {
-        Some(self.editor.as_ref()?.read(cx).cursor_position().line + 1)
-    }
-
-    pub fn caret_report(&self, cx: &App) -> Option<super::editor_state_report::CaretReport> {
-        let (line, column) = self.cursor_location(cx)?;
-        let editor = self.editor.as_ref()?.read(cx);
-        let selection = super::editor_state_report::selection_report(editor.text(), editor.selected_range(), &self.path);
-        Some(super::editor_state_report::CaretReport { line, column, selection })
-    }
-
-    pub fn cursor_location(&self, cx: &App) -> Option<(u32, u32)> {
-        let editor = self.editor.as_ref().filter(|_| !self.is_jump_pending && matches!(self.load, Load::Text { .. }))?;
-        let cursor = editor.read(cx).cursor_position();
-        Some((cursor.line + 1, cursor.character + 1))
-    }
-
-    pub fn go_to(&mut self, line: u32, column: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Preview {
-            self.mode = Mode::Code;
-        }
-        if let Some(editor) = &self.editor {
-            editor.update(cx, |editor, cx| {
-                editor.set_cursor_position(Position::new(line.saturating_sub(1), column.saturating_sub(1)), window, cx)
-            });
-        }
-        cx.notify();
-    }
-
-    pub fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.is_none() {
-            return;
-        }
-        let ui_locale = self.ui_locale(cx);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(text::goto_placeholder(ui_locale)));
-        let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                if let Some((line, column)) = parse_line(&input.read(cx).value()) {
-                    this.go_to_line_input = None;
-                    this.go_to(line, column, window, cx);
-                }
-            }
-            InputEvent::Blur => {
-                this.go_to_line_input = None;
-                cx.notify();
-            }
-            _ => {}
-        });
-        self._subscriptions.push(subscription);
-        input.read(cx).focus_handle(cx).focus(window, cx);
-        self.go_to_line_input = Some(input);
-        cx.notify();
-    }
-
-    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.previewable() {
-            let mode = if self.mode == Mode::Preview { Mode::Code } else { Mode::Preview };
-            self.set_mode(mode, window, cx);
-        }
-    }
-
-    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = mode;
-        self.refresh_preview(cx);
-        self.focus(window, cx);
-        cx.notify();
-    }
-
-    fn previewable(&self) -> bool {
-        (is_markdown(&self.name) || has_external_preview(&self.name)) && matches!(self.load, Load::Text { .. })
-    }
-
-    pub(crate) fn refresh_preview(&mut self, cx: &mut Context<Self>) {
-        if !is_markdown(&self.name) || (self.mode == Mode::Code && self.model.read(cx).store.ui.view != "agent") {
-            return;
-        }
-        let Some(editor) = &self.editor else { return };
-        let text = editor.read(cx).value();
-        match &self.preview {
-            Some(view) => view.update(cx, |view, cx| view.set_text(&text, cx)),
-            None => self.preview = Some(MarkdownDocument::open(&self.path, editor.clone(), &self.model, cx)),
         }
     }
 

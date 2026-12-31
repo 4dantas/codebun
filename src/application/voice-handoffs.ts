@@ -4,7 +4,7 @@ import type { Actor } from "./actor";
 import type { LoginConnection } from "../domain/authentication";
 import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { CoordinatorStore } from "../ports/persistence";
-import type { SessionSettings } from "./session-opening";
+import type { SessionTarget } from "./session-opening";
 import type {
   Conversation,
   EngineId,
@@ -60,9 +60,7 @@ export interface VoiceHandoffsContext {
   open: (
     actor: Actor,
     mode: Mode,
-    model?: string,
-    rootId?: string,
-    settings?: SessionSettings,
+    target?: SessionTarget,
   ) => Promise<SessionOptions>;
   readonly engineProfile: EngineProfileLookup;
   requestLogin: (engine: EngineId, connection?: LoginConnection) => void;
@@ -74,7 +72,6 @@ export interface VoiceHandoffsContext {
     text: string,
     role?: "system" | "user" | "tool" | "assistant",
     engine?: EngineId,
-    sender?: Message["sender"],
   ) => void;
   readonly flush: () => Promise<void>;
   context: (
@@ -115,9 +112,7 @@ export function handoff(
       row: coordinator.store.addMessage(
         coordinator.conversation.id,
         actor.id,
-        "tool",
-        text,
-        actor.engine,
+        { role: "tool", content: text, engine: actor.engine },
       ),
     });
   }
@@ -130,12 +125,16 @@ export function tellCall(coordinator: VoiceHandoffsContext, text: string): void 
   coordinator.emit("callNotice");
 }
 
+export interface AskSettlement {
+  id: string;
+  state: string;
+  outcome?: string;
+  respondent?: string;
+}
+
 export function settleAsk(
   coordinator: VoiceHandoffsContext,
-  id: string,
-  state: string,
-  outcome = "",
-  respondent = "The main session",
+  { id, state, outcome = "", respondent = "The main session" }: AskSettlement,
 ): void {
   const title = coordinator.handoffs.get(id)?.step.title ?? "";
   if (!handoff(coordinator, id, state)) return;
@@ -167,7 +166,7 @@ export function askPrincipal(
   coordinator.attendant!.forwardedQuestionCount = (coordinator.attendant!.forwardedQuestionCount ?? 0) + 1;
   handoff(coordinator, id, "queued", { title: request, target: "principal" });
   const settleRejectedRequest = (error?: unknown) =>
-    settleAsk(coordinator, id, "failed", error ? errorMessage(error) : coordinator.notice);
+    settleAsk(coordinator, { id, state: "failed", outcome: error ? errorMessage(error) : coordinator.notice });
   coordinator
     .submitMessage(`${t("call.request")}\n${request}`, { questionId: id })
     .then((accepted) => {

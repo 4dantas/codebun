@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 import re
-import select
 import shutil
 import signal
 import socket
@@ -11,16 +10,14 @@ import tempfile
 import time
 from xml.sax.saxutils import escape
 
+from display_services import DisplayUnavailable, read_service_line, stop_service
+
 _active_backend = None
 _SESSION_KEYS = (
     "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "GDK_BACKEND", "GDK_DISPLAY",
     "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
     "DBUS_STARTER_BUS_TYPE", "AT_SPI_BUS_ADDRESS", "XDG_SESSION_TYPE",
 )
-
-
-class DisplayUnavailable(RuntimeError):
-    pass
 
 
 def _environment(runtime):
@@ -30,36 +27,6 @@ def _environment(runtime):
                GSETTINGS_BACKEND="memory", XDG_CONFIG_HOME=f"{runtime}/config",
                XDG_CACHE_HOME=f"{runtime}/cache", XDG_DATA_HOME=f"{runtime}/data")
     return env
-
-
-def _line(stream, process, timeout=8):
-    deadline = time.monotonic() + timeout
-    data = b""
-    while time.monotonic() < deadline:
-        if select.select([stream], [], [], max(0, deadline - time.monotonic()))[0]:
-            chunk = os.read(stream.fileno(), 256)
-            if not chunk:
-                break
-            data += chunk
-            if b"\n" in data:
-                return data.split(b"\n", 1)[0].decode().strip()
-        if process.poll() is not None:
-            break
-    raise DisplayUnavailable("virtual display service did not become ready")
-
-
-def _stop(process):
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    finally:
-        process.wait()
 
 
 class VirtualDisplay:
@@ -83,66 +50,79 @@ class VirtualDisplay:
         self.processes.append(process)
         return process
 
+    def _start_session_bus(self):
+        config = Path(self.directory.name, "bus.conf")
+        config.write_text(
+            "<busconfig><type>session</type><auth>EXTERNAL</auth><listen>unix:path="
+            + escape(str(Path(self.directory.name, "bus")))
+            + "</listen><policy context='default'><allow send_destination='*'/>"
+            "<allow receive_sender='*'/><allow own='*'/></policy></busconfig>"
+        )
+        bus = self.spawn(["dbus-daemon", f"--config-file={config}", "--nofork", "--print-address=1"],
+                         stdout=subprocess.PIPE, stderr=self.log)
+        try:
+            self.env["DBUS_SESSION_BUS_ADDRESS"] = read_service_line(bus.stdout, bus)
+        finally:
+            bus.stdout.close()
+        return bus
+
+    def _start_xvfb(self):
+        width, height = self.size
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as ready:
+            try:
+                display = self.spawn(["Xvfb", "-displayfd", str(write_fd), "-screen", "0",
+                                      f"{width}x{height}x24", "-nolisten", "tcp", "-noreset"],
+                                     pass_fds=(write_fd,), stdout=self.log, stderr=self.log)
+            finally:
+                os.close(write_fd)
+            number = read_service_line(ready, display)
+            if not number.isdigit():
+                raise DisplayUnavailable("Xvfb returned an invalid display number")
+        self.env.update(DISPLAY=f":{number}", GDK_BACKEND="x11", XDG_SESSION_TYPE="x11")
+        return display
+
+    def _start_mutter(self):
+        width, height = self.size
+        name = "wayland-codebun"
+        display = self.spawn(["mutter", "--headless", "--wayland",
+                              *([] if self.xwayland else ["--no-x11"]),
+                              "--virtual-monitor", f"{width}x{height}", "--wayland-display", name],
+                             stdout=self.log, stderr=self.log)
+        path = Path(self.directory.name, name)
+        deadline = time.monotonic() + 8
+        while not path.is_socket():
+            if display.poll() is not None or time.monotonic() > deadline:
+                raise DisplayUnavailable("mutter headless did not publish its private Wayland socket")
+            time.sleep(0.05)
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(1)
+            probe.connect(str(path))
+        self.env.update(WAYLAND_DISPLAY=name, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
+        if self.xwayland:
+            self._connect_xwayland(display)
+        return display
+
+    def _connect_xwayland(self, display):
+        deadline = time.monotonic() + 8
+        while True:
+            self.log.seek(0)
+            x11 = re.search(rb"Using public X11 display (:\d+)", self.log.read())
+            authority = next(Path(self.directory.name).glob(".mutter-Xwaylandauth.*"), None)
+            if x11 and authority:
+                break
+            if display.poll() is not None or time.monotonic() > deadline:
+                raise DisplayUnavailable("mutter did not publish a private XWayland display and cookie")
+            time.sleep(0.05)
+        self.env.update(DISPLAY=x11[1].decode(), XAUTHORITY=str(authority), GDK_BACKEND="x11")
+
     def __enter__(self):
         self.directory = tempfile.TemporaryDirectory(prefix="codebun-display-")
         self.env = _environment(self.directory.name)
         self.log = tempfile.TemporaryFile()
         try:
-            config = Path(self.directory.name, "bus.conf")
-            config.write_text(
-                "<busconfig><type>session</type><auth>EXTERNAL</auth><listen>unix:path="
-                + escape(str(Path(self.directory.name, "bus")))
-                + "</listen><policy context='default'><allow send_destination='*'/>"
-                "<allow receive_sender='*'/><allow own='*'/></policy></busconfig>"
-            )
-            bus = self.spawn(["dbus-daemon", f"--config-file={config}", "--nofork", "--print-address=1"],
-                             stdout=subprocess.PIPE, stderr=self.log)
-            try:
-                self.env["DBUS_SESSION_BUS_ADDRESS"] = _line(bus.stdout, bus)
-            finally:
-                bus.stdout.close()
-            width, height = self.size
-            if self.backend == "xvfb":
-                read_fd, write_fd = os.pipe()
-                with os.fdopen(read_fd, "rb") as ready:
-                    try:
-                        display = self.spawn(["Xvfb", "-displayfd", str(write_fd), "-screen", "0",
-                                              f"{width}x{height}x24", "-nolisten", "tcp", "-noreset"],
-                                             pass_fds=(write_fd,), stdout=self.log, stderr=self.log)
-                    finally:
-                        os.close(write_fd)
-                    number = _line(ready, display)
-                    if not number.isdigit():
-                        raise DisplayUnavailable("Xvfb returned an invalid display number")
-                self.env.update(DISPLAY=f":{number}", GDK_BACKEND="x11", XDG_SESSION_TYPE="x11")
-            else:
-                name = "wayland-codebun"
-                display = self.spawn(["mutter", "--headless", "--wayland",
-                                      *([] if self.xwayland else ["--no-x11"]),
-                                      "--virtual-monitor", f"{width}x{height}", "--wayland-display", name],
-                                     stdout=self.log, stderr=self.log)
-                path = Path(self.directory.name, name)
-                deadline = time.monotonic() + 8
-                while not path.is_socket():
-                    if display.poll() is not None or time.monotonic() > deadline:
-                        raise DisplayUnavailable("mutter headless did not publish its private Wayland socket")
-                    time.sleep(0.05)
-                with socket.socket(socket.AF_UNIX) as probe:
-                    probe.settimeout(1)
-                    probe.connect(str(path))
-                self.env.update(WAYLAND_DISPLAY=name, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
-                if self.xwayland:
-                    deadline = time.monotonic() + 8
-                    while True:
-                        self.log.seek(0)
-                        x11 = re.search(rb"Using public X11 display (:\d+)", self.log.read())
-                        authority = next(Path(self.directory.name).glob(".mutter-Xwaylandauth.*"), None)
-                        if x11 and authority:
-                            break
-                        if display.poll() is not None or time.monotonic() > deadline:
-                            raise DisplayUnavailable("mutter did not publish a private XWayland display and cookie")
-                        time.sleep(0.05)
-                    self.env.update(DISPLAY=x11[1].decode(), XAUTHORITY=str(authority), GDK_BACKEND="x11")
+            bus = self._start_session_bus()
+            display = self._start_xvfb() if self.backend == "xvfb" else self._start_mutter()
             if display.poll() is not None or bus.poll() is not None:
                 raise DisplayUnavailable("virtual display service exited during startup")
             print(f"[virtual-display] {self.backend} in private runtime {self.directory.name}", file=sys.stderr, flush=True)
@@ -158,7 +138,7 @@ class VirtualDisplay:
 
     def __exit__(self, *_):
         for process in reversed(self.processes):
-            _stop(process)
+            stop_service(process)
         self.processes.clear()
         if self.directory:
             self.directory.cleanup()

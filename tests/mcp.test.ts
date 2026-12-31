@@ -43,7 +43,10 @@ test("MCP bridge reaches the same coordinator and rejects superseded-principal a
     expect(new RegExp(engineSchema.anyOf[2].pattern).test("claude@" + "a".repeat(32))).toBe(true);
     const contextTool = tools.find((tool) => tool.name === "get_context")!;
     expect(contextTool.inputSchema.properties!.after_message_id).toMatchObject({ type: "number" });
-    const recordMessage = (text: string) => core.store.addMessage(core.conversation.id, core.main.id, "user", text);
+    const recordMessage = (text: string) => core.store.addMessage(core.conversation.id, core.main.id, {
+      role: "user",
+      content: text,
+    });
     const firstMessage = recordMessage("MESSAGE_BEFORE_CURSOR");
     recordMessage("MESSAGE_AFTER_CURSOR");
     for (const args of [
@@ -278,7 +281,7 @@ test("a delegate cannot interrupt a sibling, and multibyte prompts survive socke
     expect(await controlRequest("send_message", { target: second.id, message: "Confira a autoria" })).toEqual({ queued: true });
     expect(await controlRequest("send_message", { target: "principal", message: "Atualização MCP" })).toEqual({ queued: true });
     const sender = { id: first.id, name: "Bento", engine: "claude" as const, model: "author-model", effort: "high" };
-    expect(core.store.messages(core.conversation.id, 400, undefined, second.id).find((message) => message.text === "Confira a autoria")!.sender).toEqual(sender);
+    expect(core.store.messages(core.conversation.id, 400, { actorId: second.id }).find((message) => message.text === "Confira a autoria")!.sender).toEqual(sender);
     expect(core.messages().find((message) => message.text === "Atualização MCP")).toMatchObject({
       actorId: core.main.id, role: "assistant", sender,
     });
@@ -293,11 +296,16 @@ test("a delegate cannot interrupt a sibling, and multibyte prompts survive socke
     expect((await controlRequest("list_agents", {})).tasks.find((task: any) => task.id === first.id)).toMatchObject({ name: "Bento", model: "author-model", effort: "high" });
     expect((await controlRequest("wait_agent", { task_id: first.id, timeout_ms: 0 })).name).toBe("Bento");
     expect(core.store.tasks(core.conversation.id).find((task) => task.id === first.id)!.name).toBe("Bento da Silva");
-    const historyId = core.store.addMessage(core.conversation.id, core.main.id, "assistant", "Mensagem legada MCP", "claude", { ...sender, name: "Bento Lima" });
+    const historyId = core.store.addMessage(core.conversation.id, core.main.id, {
+      role: "assistant",
+      content: "Mensagem legada MCP",
+      engine: "claude",
+      sender: { ...sender, name: "Bento Lima" },
+    });
     expect((await controlRequest("search_history", { query: "Mensagem legada MCP" }))[0].sender).toEqual(sender);
     expect(core.messages().find((row) => row.id === historyId)!.sender!.name).toBe("Bento Lima");
     await controlRequest("send_message", { target: second.id, message: "Pedido do principal via MCP", origin: "user" });
-    expect(core.store.messages(core.conversation.id, 400, undefined, second.id).find((message) => message.text === "Pedido do principal via MCP")).toMatchObject({
+    expect(core.store.messages(core.conversation.id, 400, { actorId: second.id }).find((message) => message.text === "Pedido do principal via MCP")).toMatchObject({
       role: "assistant", sender: { id: core.main.id, name: "Principal", engine: "codex" },
     });
     expect((await controlRequest("search_history", { query: "Atualização MCP" }))[0].sender).toEqual(sender);

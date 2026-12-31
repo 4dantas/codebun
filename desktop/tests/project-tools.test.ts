@@ -50,15 +50,21 @@ test("Discovers valid package scripts with the declared package manager without 
   ]);
   expect(await Bun.file(join(root.path, "build")).exists()).toBe(false);
 });
-test("Lists workspace actions before package scripts and keeps the scripts when actions JSON is invalid", async () => {
+test("Lists commands in source order and keeps later sources when actions JSON is invalid", async () => {
   const root = await createProjectRoot();
   await Bun.write(join(root.path, "package.json"), '{"scripts":{"build":"x"}}');
+  await Bun.write(
+    join(root.path, "pyproject.toml"),
+    '[project.scripts]\nserve = "app:main"\n[tool.poe.tasks]\ncheck = "ruff check"\n',
+  );
   const file = join(root.path, ".codebun/actions.json");
   await Bun.write(file, '{"actions":{"dev":{"command":"bun run dev"}}}');
   const project = await discoverCommands(root);
   expect(project.commands.map((projectCommand) => projectCommand.id)).toEqual([
     ".codebun/actions.json:dev",
     "package.json:build",
+    "pyproject.toml:serve",
+    "poe:check",
   ]);
   expect(project.commands[0]?.command).toEqual(["sh", "-c", "bun run dev"]);
   await Bun.write(file, "broken");
@@ -70,7 +76,28 @@ test("Lists workspace actions before package scripts and keeps the scripts when 
     projectWithInvalidActions.commands.map(
       (projectCommand) => projectCommand.id,
     ),
-  ).toEqual(["package.json:build"]);
+  ).toEqual(["package.json:build", "pyproject.toml:serve", "poe:check"]);
+});
+test("Reports errors in source order with the requested locale and keeps earlier commands", async () => {
+  const root = await createProjectRoot();
+  await Bun.write(
+    join(root.path, ".codebun/actions.json"),
+    '{"actions":{"dev":{"command":"bun run dev"}}}',
+  );
+  await Bun.write(join(root.path, "bun.lock"), "");
+  await Bun.write(
+    join(root.path, "package.json"),
+    '{"packageManager":"deno@2","scripts":{"build":"x"}}',
+  );
+  await Bun.write(join(root.path, "pyproject.toml"), " ".repeat(1_000_001));
+
+  const project = await discoverCommands(root, "en");
+  expect(project.error).toBe(
+    "package.json: packageManager: deno\npyproject.toml: File too large.",
+  );
+  expect(project.commands.map((projectCommand) => projectCommand.id)).toEqual([
+    ".codebun/actions.json:dev",
+  ]);
 });
 test("detects lockfiles, Python entry points and named Poe tasks per project", async () => {
   const javascriptRoot = await createProjectRoot(),

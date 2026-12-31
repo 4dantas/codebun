@@ -167,7 +167,11 @@ test("credentials only go to https or to plain http on this machine", async () =
 test("a signed-in server reaches sessions as the stdio relay and never carries the token", async () => {
   await signIn();
   const warnings: McpWarning[] = [];
-  const sessionServers = await activeManagedMcps(registryDirectory, (warning) => warnings.push(warning), registryDirectory, CODEBUN);
+  const sessionServers = await activeManagedMcps(registryDirectory, {
+    onWarning: (warning) => warnings.push(warning),
+    projectPath: registryDirectory,
+    codebun: CODEBUN,
+  });
   expect(sessionServers[SERVER_NAME]).toEqual({
     type: "stdio",
     command: CODEBUN.command,
@@ -181,7 +185,11 @@ test("a signed-in server reaches sessions as the stdio relay and never carries t
 test("a server that needs sign-in is left out of the session with one warning", async () => {
   await writeServers([{ url: `${provider.origin}/mcp`, oauth: {} }]);
   const warnings: McpWarning[] = [];
-  expect(await activeManagedMcps(registryDirectory, (warning) => warnings.push(warning), registryDirectory, CODEBUN)).toEqual({});
+  expect(await activeManagedMcps(registryDirectory, {
+    onWarning: (warning) => warnings.push(warning),
+    projectPath: registryDirectory,
+    codebun: CODEBUN,
+  })).toEqual({});
   expect(warnings.map((warning) => warning.message)).toEqual([
     t("mcp.signInRequired", { name: SERVER_NAME }),
   ]);
@@ -199,7 +207,7 @@ test.if(process.platform === "linux")("a relay inherits only the registry and de
   const previous = Object.keys(environment).map((key) => [key, process.env[key]] as const);
   try {
     Object.assign(process.env, environment);
-    const configs = await activeManagedMcps(registryDirectory, undefined, registryDirectory, CODEBUN);
+    const configs = await activeManagedMcps(registryDirectory, { projectPath: registryDirectory, codebun: CODEBUN });
     expect(configs[SERVER_NAME]?.env).toEqual(settings);
   } finally {
     for (const [key, setting] of previous) {
@@ -213,7 +221,7 @@ test("a fresh stdio relay finds the saved login with a filtered agent environmen
   await signIn();
   const command = process.execPath;
   const args = [join(import.meta.dir, "../desktop/src/host/bridge.ts")];
-  const configs = await activeManagedMcps(registryDirectory, undefined, registryDirectory, { command, args });
+  const configs = await activeManagedMcps(registryDirectory, { projectPath: registryDirectory, codebun: { command, args } });
   const relay = configs[SERVER_NAME]!;
   for (const session of ["first", "resumed"]) {
     const agent = new Client({ name: session, version: "1" });
@@ -310,7 +318,7 @@ test("signing out removes the stored tokens", async () => {
   await signIn();
   await signOutMcpOAuth(SERVER_NAME);
   expect(await readOAuthCredentials(SERVER_NAME)).toEqual({});
-  expect(await activeManagedMcps(registryDirectory, undefined, registryDirectory, CODEBUN)).toEqual({});
+  expect(await activeManagedMcps(registryDirectory, { projectPath: registryDirectory, codebun: CODEBUN })).toEqual({});
 });
 
 test("signing out stops a relay that is already running", async () => {
@@ -327,7 +335,11 @@ test("an expired access token without a refresh token needs sign-in again", asyn
   await writeServers([{ url: `${provider.origin}/mcp`, oauth: {} }]);
   await writeOAuthCredentials(SERVER_NAME, { accessToken: "stale", expiresAt: String(Date.now() - 1000) });
   const warnings: McpWarning[] = [];
-  expect(await activeManagedMcps(registryDirectory, (warning) => warnings.push(warning), registryDirectory, CODEBUN)).toEqual({});
+  expect(await activeManagedMcps(registryDirectory, {
+    onWarning: (warning) => warnings.push(warning),
+    projectPath: registryDirectory,
+    codebun: CODEBUN,
+  })).toEqual({});
   expect(warnings.map((warning) => warning.message)).toEqual([t("mcp.signInRequired", { name: SERVER_NAME })]);
 });
 

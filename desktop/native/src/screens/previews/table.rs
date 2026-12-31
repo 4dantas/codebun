@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::design::kit::SegmentOptions;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -110,8 +112,7 @@ impl TablePreview {
         path: std::path::PathBuf,
         read_sheets: impl FnOnce(&std::path::Path) -> Result<Vec<Sheet>, String> + Send + 'static,
         model: Entity<Model>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
     ) -> Self {
         let locale = model.read(cx).store.locale().to_owned();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(pick(&locale, "Filtrar linhas", "Filter rows")));
@@ -167,14 +168,34 @@ impl TablePreview {
     fn render_sheet_tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let options: Vec<_> = self.sheets.iter().enumerate().map(|(index, sheet)| (index, sheet.name.clone())).collect();
         let view = cx.entity().downgrade();
-        let tabs = kit::segmented("sheet-tab", &options, Some(self.active_sheet), theme, move |index, _, cx| {
-            let _ = view.update(cx, |this, cx| this.select_sheet(index, cx));
-        });
-        div().id("sheet-tabs").flex_shrink_0().flex().px(px(12.)).py(px(6.)).border_t_1().border_color(theme.line_subtle).overflow_x_scroll().child(tabs)
+        let tabs = kit::segmented(
+            SegmentOptions { id: "sheet-tab", options: &options, selected: Some(self.active_sheet) },
+            theme,
+            move |index, _, cx| {
+                let _ = view.update(cx, |this, cx| this.select_sheet(index, cx));
+            },
+        );
+        div()
+            .id("sheet-tabs")
+            .flex_shrink_0()
+            .flex()
+            .px(px(12.))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(theme.line_subtle)
+            .overflow_x_scroll()
+            .child(tabs)
     }
 }
 
-fn render_count(id: &'static str, icon_name: &str, count: usize, label: &'static str, theme: &Theme) -> impl IntoElement {
+struct CountLabel<'a> {
+    id: &'static str,
+    icon_name: &'a str,
+    count: usize,
+    label: &'static str,
+}
+
+fn render_count(CountLabel { id, icon_name, count, label }: CountLabel<'_>, theme: &Theme) -> impl IntoElement {
     div()
         .id(id)
         .flex()
@@ -196,8 +217,19 @@ impl Render for TablePreview {
         let sheet_tabs = (self.sheets.len() > 1).then(|| self.render_sheet_tabs(&theme, cx));
         let header = super::bar(&theme)
             .child(kit::icon("Table", theme.icon.sm, theme.muted))
-            .child(render_count("table-rows", "Rows3", rows, pick(locale, "Linhas", "Rows"), &theme))
-            .child(render_count("table-columns", "Columns3", columns, pick(locale, "Colunas", "Columns"), &theme))
+            .child(render_count(
+                CountLabel { id: "table-rows", icon_name: "Rows3", count: rows, label: pick(locale, "Linhas", "Rows") },
+                &theme,
+            ))
+            .child(render_count(
+                CountLabel {
+                    id: "table-columns",
+                    icon_name: "Columns3",
+                    count: columns,
+                    label: pick(locale, "Colunas", "Columns"),
+                },
+                &theme,
+            ))
             .child(div().flex_1())
             .child(div().w(px(240.)).child(kit::search_input(&self.filter, &theme)));
         div()

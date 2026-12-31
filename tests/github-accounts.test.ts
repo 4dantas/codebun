@@ -6,11 +6,13 @@ import {
   fetchGitHubProfile,
   githubGitEnvironment,
   githubLoginTerminal,
+  listGitHubLogins,
   parseGitHubLogins,
   restoreActiveGitHubLogin,
 } from "../src/adapters/github/account";
 import { sessionEnvironment } from "../src/adapters/engines/session-environment";
 import { run } from "../src/adapters/process/process";
+import { t } from "../src/i18n/core";
 import { githubPreferenceKey, resolveGitHubChoice, sessionGitHubAccount } from "../src/application/github-accounts";
 import { spacesKey } from "../src/application/project-spaces";
 import { validateGitHubChoice, type GitHubAccount } from "../src/domain/github-account";
@@ -46,10 +48,17 @@ test("existing spaces inherit the system until configured and root exceptions st
 test("only login names from valid GitHub.com sessions reach the selector", () => {
   const session = { login: "company", token: "sensitive", state: "success" };
   expect(parseGitHubLogins(JSON.stringify({ hosts: {
-    "github.com": [session, { ...session, login: "expired", state: "error", active: true }, { ...session, login: "a;echo" }],
+    "github.com": [session, { ...session, login: "expired", state: "error", error: "HTTP 401", active: true }, { ...session, login: "a;echo" }],
     "other.example": [session],
   } }))).toEqual({ accounts: ["company"], active: "expired" });
-  expect(parseGitHubLogins("broken")).toEqual({ accounts: [] });
+  expect(parseGitHubLogins("broken")).toEqual({ accounts: [], problem: "unreachable" });
+  expect(parseGitHubLogins('{"hosts":{}}')).toEqual({ accounts: [] });
+  expect(parseGitHubLogins('{"hosts":{"github.com":[{"login":"company","state":"error"}]}}'))
+    .toEqual({ accounts: ["company"], problem: "unreachable" });
+  const offline = [{ ...session, state: "timeout" }, { ...session, login: "ana", state: "error", error: "dial tcp: no route to host" },
+    { ...session, login: "gone", state: "error", error: "HTTP 401: Bad credentials" }];
+  expect(parseGitHubLogins(JSON.stringify({ hosts: { "github.com": offline } })))
+    .toEqual({ accounts: ["company", "ana"], active: undefined, problem: "unreachable" });
   expect(validateGitHubChoice({ ...account("company"), ...session })).toEqual(account("company"));
   expect(() => validateGitHubChoice(account("bad;echo"))).toThrow();
   expect(() => validateGitHubChoice({ ...account("company"), author: { name: "Name", email: "bad" } })).toThrow();
@@ -144,6 +153,20 @@ esac
     expect(await fetchGitHubProfile("company")).toEqual({
       login: "company", name: "company", email: "7+company@users.noreply.github.com", avatar: undefined,
     });
+    const failWith = (command: string, reason: string) =>
+      writeFile(join(directory, "gh"), `#!/bin/sh\ntest "$1 $2" = "auth token" && echo fixture && exit 0\ntest "$1" = ${command} && echo "${reason}" >&2\nexit 1\n`, { mode: 0o755 });
+    for (const [reason, message] of [
+      ["gh: Bad credentials (HTTP 401)", t("github.loginRequired", { login: "company" })],
+      ["error connecting to api.github.com", t("github.unreachable")],
+      ["gh: API rate limit exceeded (HTTP 403)", t("github.rateLimited")],
+    ] as const) {
+      await failWith("api", reason);
+      await expect(fetchGitHubProfile("company")).rejects.toThrow(message);
+    }
+    await failWith("auth", "unknown flag: --json");
+    expect(await listGitHubLogins()).toEqual({ accounts: [], problem: "outdated" });
+    await failWith("auth", "context deadline exceeded");
+    expect(await listGitHubLogins()).toEqual({ accounts: [], problem: "unreachable" });
   } finally {
     process.env.PATH = originalPath;
     fetchSpy.mockRestore();

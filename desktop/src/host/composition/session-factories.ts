@@ -55,11 +55,11 @@ export class SessionFactories {
         store,
         workspace,
         adapters,
-        conversationId,
-        undefined,
-        undefined,
-        initial,
-        Object.values<ManagedToolEntry>(this.managedTools).map((entry) => entry.getTool(store)),
+        {
+          resumeId: conversationId,
+          initialConversation: initial,
+          sessionTools: Object.values<ManagedToolEntry>(this.managedTools).map((entry) => entry.getTool(store)),
+        },
       );
       core.on("panelShow", (target) =>
         this.guarded("panel show", () => {

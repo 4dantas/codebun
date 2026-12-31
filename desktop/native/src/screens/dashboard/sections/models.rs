@@ -1,3 +1,5 @@
+use crate::screens::dashboard::IconFigure;
+use crate::screens::dashboard::sections::rows::LabelStyle;
 use super::super::*;
 use super::super::model::{ModelRow, Models};
 
@@ -56,25 +58,33 @@ impl DashboardPainter<'_> {
         let sessions = format!("{} · {}", format_integer(row.sessions as f64, locale), format_percent(row.share * 100.));
         let label = self.translate("Sessões", "Sessions");
         let id = format!("model-{index}-sessions");
-        let mut figures = div().flex().items_center().gap(px(12.)).child(self.icon_figure(
+        let mut figures = div().flex().items_center().gap(px(12.)).child(self.icon_figure(IconFigure {
             id,
-            "MessagesSquare",
+            name: "MessagesSquare",
             label,
-            sessions,
-            theme.subtle,
-        ));
+            value: sessions,
+            color: theme.subtle,
+        }));
         if row.total_tokens > 0. {
             let id = format!("model-{index}-tokens");
             let tokens = compact_through_trillions(row.total_tokens, locale);
-            figures = figures.child(self.icon_figure(id, "Hash", "Tokens", tokens, theme.subtle));
+            figures = figures.child(self.icon_figure(IconFigure {
+                id,
+                name: "Hash",
+                label: "Tokens",
+                value: tokens,
+                color: theme.subtle,
+            }));
         }
         self.breakdown_row(
             self.row_label(
                 Some(&row.engine),
                 self.model_option_label(row.model.as_deref()).to_owned(),
-                Some(self.model_option_label(row.effort.as_deref()).to_owned()),
-                row.approximate,
-                true,
+                LabelStyle {
+                    chip: Some(self.model_option_label(row.effort.as_deref()).to_owned()),
+                    approximate: row.approximate,
+                    mono: true,
+                },
             ),
             figures,
             self.segmented_bar(6., [(row.ratio.max(0.01), engine_color(&row.engine, theme))]),

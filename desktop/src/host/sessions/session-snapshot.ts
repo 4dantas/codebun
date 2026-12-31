@@ -1,3 +1,5 @@
+import { autopilotFeatureId } from "../../../../src/domain/autopilot/types";
+import { autopilotController } from "../composition/autopilot-vms";
 import { visiblePrompt } from "./message-mentions";
 import { readGitHubChoice } from "../../../../src/application/github-accounts";
 import { terminalScope } from "../sessions/machine-workspace";
@@ -50,7 +52,9 @@ export function buildSessionSnapshot<Session extends DesktopSession>(
     execution: executionSnapshot(core),
     conversation: core.conversation,
     principal: snapshotPrincipal(core, principalIdentity),
-    sessionState: resolveSessionWorkState(store, conversationId, core),
+    sessionState: resolveSessionWorkState(store, conversationId, core, {
+      hasFinished: context.finishedConversations.has(conversationId),
+    }),
     failedBackgroundSessions: [...context.parked.values()]
       .filter(({ core }) => includesSession(core) && !working(core) && readPrincipalFailure(core.store, core.conversation.id))
       .map(({ core }) => core.conversation.id),
@@ -239,9 +243,15 @@ function snapshotDesktopServices<Session extends DesktopSession>(
       probe: context.probes.find((plugin) => plugin.id === engine)?.probe,
     };
   });
+  const features = context.features.map();
+  const cores = [context.core, ...[...context.parked.values()].map((parked) => parked.core)];
   return {
     plugins: plugins.sort((left, right) => ids.indexOf(providerEngine(left.id)) - ids.indexOf(providerEngine(right.id))),
-    features: context.features.map(),
+    features,
+    canUseAutopilot: !context.isWelcomeScreen && !!context.core.autopilot?.canUse(context.core.main.id),
+    autopilotSetup: features[autopilotFeatureId] ? autopilotController.setup() : undefined,
+    autopilotScreens: features[autopilotFeatureId] ? cores.flatMap((core) => core.autopilot?.states() ?? []) : [],
+    canControlComputer: !context.isWelcomeScreen && !!context.core.computerControl?.canUse(context.core.main.id),
     featureManifests: context.features.listCatalogManifests(),
     themes: themeSnapshot(
       context.core.store,
@@ -254,6 +264,9 @@ function snapshotDesktopServices<Session extends DesktopSession>(
     terminals: context.terminals.list(terminalScope(context.core.conversation.workspace)),
     voice: context.voice.state(),
     sideConversation: context.btw.state(),
+    computerControl: cores
+      .map((core) => core.computerControl?.state())
+      .find((state) => !!state),
   };
 }
 

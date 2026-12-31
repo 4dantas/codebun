@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isGitHubLogin, type GitHubAccount, type GitHubProfile } from "../../domain/github-account";
+import { GitHubAccessError, isGitHubLogin, type GitHubAccount, type GitHubAccountsProblem, type GitHubProfile } from "../../domain/github-account";
 import { t } from "../../i18n/core";
 import { run } from "../process/process";
 import { fetchUserAvatar } from "./repository";
@@ -9,7 +9,7 @@ const storedAccounts = { GH_DEBUG: "", GH_TOKEN: "", GITHUB_TOKEN: "", GH_HOST: 
 
 const statusSchema = z.object({
   hosts: z.object({
-    "github.com": z.array(z.object({ login: z.string(), state: z.string(), active: z.boolean().optional() })),
+    "github.com": z.array(z.object({ login: z.string(), state: z.string(), active: z.boolean().optional(), error: z.string().optional() })).default([]),
   }),
 });
 const viewerSchema = z.object({
@@ -22,14 +22,25 @@ const viewerSchema = z.object({
 interface GitHubLogins {
   accounts: string[];
   active?: string;
+  problem?: GitHubAccountsProblem;
 }
+
+type GitHubSession = z.infer<typeof statusSchema>["hosts"]["github.com"][number];
 
 export async function listGitHubLogins(): Promise<GitHubLogins> {
   const status = await run(["gh", "auth", "status", "--hostname", "github.com", "--json", "hosts"], {
     env: storedAccounts, timeoutMs: githubTimeoutMs,
   }).catch(() => undefined);
-  if (!status || status.code !== 0) return { accounts: [] };
+  if (!status) return { accounts: [], problem: "unreachable" };
+  if (status.code !== 0)
+    return { accounts: [], problem: status.stderr.includes("unknown flag") ? "outdated" : "unreachable" };
   return parseGitHubLogins(status.stdout.toString());
+}
+
+const isRejectedCredential = (reason: string) => /HTTP 401|bad credentials/i.test(reason);
+
+function isUnverified({ state, error }: GitHubSession) {
+  return state === "timeout" || (state === "error" && !isRejectedCredential(error ?? ""));
 }
 
 export function parseGitHubLogins(output: string): GitHubLogins {
@@ -37,11 +48,14 @@ export function parseGitHubLogins(output: string): GitHubLogins {
     const sessions = statusSchema.parse(JSON.parse(output)).hosts["github.com"]
       .filter((session) => isGitHubLogin(session.login));
     return {
-      accounts: sessions.filter((session) => session.state === "success").map((session) => session.login),
+      accounts: sessions
+        .filter((session) => session.state === "success" || isUnverified(session))
+        .map((session) => session.login),
       active: sessions.find((session) => session.active)?.login,
+      ...(sessions.some(isUnverified) ? { problem: "unreachable" as const } : {}),
     };
   } catch {
-    return { accounts: [] };
+    return { accounts: [], problem: "unreachable" };
   }
 }
 
@@ -51,14 +65,20 @@ async function tokenEnvironment(login: string) {
     env: storedAccounts, timeoutMs: githubTimeoutMs,
   });
   const token = credential.stdout.toString().trim();
-  if (credential.code || !token) throw new Error(t("github.loginRequired", { login }));
+  if (credential.code || !token) throw new GitHubAccessError(t("github.loginRequired", { login }));
   return { ...storedAccounts, GH_TOKEN: token, GH_REPO: "" };
+}
+
+function viewerFailure(login: string, reason: string) {
+  if (isRejectedCredential(reason)) return new GitHubAccessError(t("github.loginRequired", { login }));
+  return new GitHubAccessError(t(/rate limit|HTTP 429/i.test(reason) ? "github.rateLimited" : "github.unreachable"));
 }
 
 async function readViewer(login: string, env: Record<string, string>) {
   const response = await run(["gh", "api", "--hostname", "github.com", "user"], { env, timeoutMs: githubTimeoutMs });
-  const viewer = response.code ? undefined : viewerSchema.safeParse(JSON.parse(response.stdout.toString())).data;
-  if (viewer?.login.toLowerCase() !== login.toLowerCase()) throw new Error(t("github.loginRequired", { login }));
+  if (response.code) throw viewerFailure(login, response.stderr);
+  const viewer = viewerSchema.safeParse(JSON.parse(response.stdout.toString())).data;
+  if (viewer?.login.toLowerCase() !== login.toLowerCase()) throw new GitHubAccessError(t("github.loginRequired", { login }));
   return viewer;
 }
 

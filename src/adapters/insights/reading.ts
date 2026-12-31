@@ -63,14 +63,8 @@ export function parseReading(
       : undefined;
   const kind = truncatedText(answer?.kind, 60);
   const rewrite = truncatedText(answer?.rewrite, 4000);
-  if (
-    !size ||
-    !readingSizes.includes(size) ||
-    !kind ||
-    !rewrite ||
-    !Array.isArray(answer.impacts)
-  )
-    return;
+  if (!size || !readingSizes.includes(size)) return;
+  if (!kind || !rewrite || !Array.isArray(answer.impacts)) return;
   const known = new Set(report.problems.map((problem) => problem.id));
   const impacts = answer.impacts
     .map((claimed: any) => ({

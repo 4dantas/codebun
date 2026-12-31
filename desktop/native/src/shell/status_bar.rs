@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::shell::{IconColors, MenuAnchor, MenuLabel, SessionObserver};
 use gpui_kit::*;
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -174,7 +176,8 @@ pub struct StatusBar {
 
 impl StatusBar {
     pub fn new(model: Entity<Model>, open_branches: fn(&Entity<Model>, &mut App), cx: &mut Context<Self>) -> Self {
-        let _changes = watch(&model, cx, false, status_state, |view: &mut Self| &mut view.state);
+        let _changes =
+            watch(&model, cx, SessionObserver { sessions: false, read: status_state, state: |view: &mut Self| &mut view.state });
         let _plugins = cx.subscribe(&model, |view, model, event: &ModelEvent, cx| match event {
             ModelEvent::Changed(changed) if changed.snapshot => view.ask_greetings(&model, cx),
             ModelEvent::Other(name, _) if name == "$ready" => view.confirm_reload(cx),
@@ -221,7 +224,7 @@ impl StatusBar {
     fn background_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.state.ui_locale;
         let (model, sessions) = (self.model.clone(), self.state.background.clone());
-        toggle_menu(self, |view| &mut view.open, "background", window, cx, |mut menu, _, cx| {
+        toggle_menu(MenuAnchor { view: self, slot: |view| &mut view.open, id: "background" }, window, cx, |mut menu, _, cx| {
             let icon_size = Theme::global(cx).icon.md;
             for (waiting, title) in [
                 (true, pick(locale, "Aguardando você", "Waiting for you")),
@@ -237,7 +240,11 @@ impl StatusBar {
                         true => pick(locale, "Sem título", "Untitled").to_owned(),
                         false => title,
                     };
-                    menu = menu.item(entry_with_icon_size(icon_size, title, workspace, None, move |window, cx| open_session(&model, &id, window, cx)));
+                    menu = menu.item(entry_with_icon_size(
+                        icon_size,
+                        MenuLabel { label: title, hint: workspace, icon: None },
+                        move |window, cx| open_session(&model, &id, window, cx),
+                    ));
                 }
             }
             menu
@@ -247,17 +254,17 @@ impl StatusBar {
     fn updates_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.state.ui_locale;
         let (model, updates, app_update) = (self.model.clone(), self.state.updates.clone(), self.state.app_update.clone());
-        toggle_menu(self, |view| &mut view.open, "updates", window, cx, |mut menu, _, cx| {
+        toggle_menu(MenuAnchor { view: self, slot: |view| &mut view.open, id: "updates" }, window, cx, |mut menu, _, cx| {
             let icon_size = Theme::global(cx).icon.md;
             menu = menu.item(PopupMenuItem::label(updates_menu_title(locale, app_update.is_some())));
             if let Some((current, latest)) = app_update {
                 let model = model.clone();
                 menu = menu.item(entry_with_icon_size(
                     icon_size,
-                    pick(locale, "Atualizar CodeBun", "Update CodeBun"),
-                    format!("{current} → {latest}"),
-                    Some("ArrowUp"),
-                    move |window, cx| run_command(&model, "appUpdate", serde_json::json!({ "version": latest }), window, cx),
+                    MenuLabel { label: pick(locale, "Atualizar CodeBun", "Update CodeBun"),
+                    hint: format!("{current} → {latest}"),
+                    icon: Some("ArrowUp") },
+                    move |window, cx| run_command(&model, "appUpdate", serde_json::json!({ "version": latest }), WindowScope { window, cx }),
                 ));
             }
             let many = updates.len() > 1;
@@ -265,16 +272,18 @@ impl StatusBar {
                 let model = model.clone();
                 menu = menu.item(entry_with_icon_size(
                     icon_size,
-                    format!("{} {}", pick(locale, "Atualizar", "Update"), Theme::global(cx).agents.name(&engine)),
-                    format!("{current} → {latest}"),
-                    Some("ArrowUp"),
-                    move |window, cx| run_command(&model, "agentUpdate", json!({ "engine": engine }), window, cx),
+                    MenuLabel {
+                        label: format!("{} {}", pick(locale, "Atualizar", "Update"), Theme::global(cx).agents.name(&engine)),
+                        hint: format!("{current} → {latest}"),
+                        icon: Some("ArrowUp"),
+                    },
+                    move |window, cx| run_command(&model, "agentUpdate", json!({ "engine": engine }), WindowScope { window, cx }),
                 ));
             }
             if many {
                 let model = model.clone();
-                menu = menu.separator().item(entry_with_icon_size(icon_size, pick(locale, "Atualizar todos", "Update all"), "", None, move |window, cx| {
-                    run_command(&model, "agentUpdate", Value::Null, window, cx)
+                menu = menu.separator().item(entry_with_icon_size(icon_size, MenuLabel { label: pick(locale, "Atualizar todos", "Update all"), hint: "", icon: None }, move |window, cx| {
+                    run_command(&model, "agentUpdate", Value::Null, WindowScope { window, cx })
                 }));
             }
             menu
@@ -331,7 +340,12 @@ impl StatusBar {
             .aria_label(label.clone())
             .tooltip(tooltip_with_shortcut(label.into(), Some("F5".into())))
             .on_click(move |_, _, cx| toggle_inspector(&model, cx))
-            .child(badged(icon("Orchestrator", false, theme.icon.sm, color, hover), self.state.delegates + self.state.native, (4.8, 0.6), theme))
+            .child(badged(
+                icon("Orchestrator", false, theme.icon.sm, IconColors { color, hover }),
+                self.state.delegates + self.state.native,
+                (4.8, 0.6),
+                theme,
+            ))
     }
 
     fn queued_indicator(&self, theme: &Theme) -> Stateful<Div> {
@@ -359,7 +373,7 @@ impl StatusBar {
         let waiting = self.state.background.iter().filter(|session| session.3).count();
         let control = focus_control(chip("background", theme), theme)
             .child(dot(if waiting > 0 { theme.warning } else { theme.info }))
-            .child(icon("MessagesSquare", false, theme.icon.xs, muted, fg))
+            .child(icon("MessagesSquare", false, theme.icon.xs, IconColors { color: muted, hover: fg }))
             .child(count.to_string())
             .when(waiting > 0, |this| {
                 this.child(kit::icon("CircleHelp", theme.icon.xs, theme.warning))
@@ -410,11 +424,19 @@ impl StatusBar {
             .gap(px(2.))
             .when(self.state.git, |this| {
                 this.child(
-                    focus_control(square_button("status-scm", theme.control.xs.min(theme.status_bar_height), is_open, theme), theme)
-                        .aria_label(self.state.scm_label.clone())
-                        .tooltip(tooltip_with_shortcut(self.state.scm_label.clone(), None))
-                        .on_click(move |_, _, cx| navigate(&model, if is_open { "agent" } else { "git" }, cx))
-                        .child(icon(self.state.scm_icon.as_str(), is_open, theme.icon.sm, color, hover)),
+                    focus_control(
+                        square_button("status-scm", theme.control.xs.min(theme.status_bar_height), is_open, theme),
+                        theme,
+                    )
+                    .aria_label(self.state.scm_label.clone())
+                    .tooltip(tooltip_with_shortcut(self.state.scm_label.clone(), None))
+                    .on_click(move |_, _, cx| navigate(&model, if is_open { "agent" } else { "git" }, cx))
+                    .child(icon(
+                        self.state.scm_icon.as_str(),
+                        is_open,
+                        theme.icon.sm,
+                        IconColors { color, hover },
+                    )),
                 )
             })
             .children(self.plugin_chips(theme))
@@ -423,7 +445,7 @@ impl StatusBar {
     fn agent_updates(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let control = focus_control(chip("updates", theme), theme)
             .text_color(theme.accent)
-            .child(icon("ArrowUp", false, theme.icon.sm, theme.accent, theme.fg))
+            .child(icon("ArrowUp", false, theme.icon.sm, IconColors { color: theme.accent, hover: theme.fg }))
             .child(updates_count(&self.state).to_string());
         let label = updates_menu_title(self.locale(), self.state.app_update.is_some());
         let status = cx.entity();
@@ -483,7 +505,7 @@ impl StatusBar {
             .when(!is_pending, |button| button.cursor_pointer().on_click(cx.listener(|bar, _, window, cx| bar.start_reload(window, cx))));
         let glyph = if self.reload_feedback == ReloadFeedback::Confirmed { "Check" } else { "RefreshCw" };
         let hover = if self.reload_feedback == ReloadFeedback::Idle { theme.fg } else { color };
-        let icon = icon(glyph, false, theme.icon.sm, color, hover);
+        let icon = icon(glyph, false, theme.icon.sm, IconColors { color, hover });
         let button = if is_pending && !cx.reduce_motion() {
             button.child(icon.with_animation("reload-rotation", Animation::new(RELOAD_ROTATION).repeat(), |icon, phase| {
                 icon.with_transformation(Transformation::rotate(radians(phase * std::f32::consts::TAU)))

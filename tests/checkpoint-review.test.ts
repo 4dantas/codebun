@@ -63,10 +63,22 @@ test("the last restore stays undoable from the checkpoints kept in git", async (
     await writeFile(join(sandbox.repo, "main.txt"), "before\n");
     const checkpoint = await createCheckpoint(sandbox.repo, "undo-chat");
     await writeFile(join(sandbox.repo, "main.txt"), "after\n");
-    await restoreCheckpoint(sandbox.repo, "undo-chat", checkpoint.ref, store, "restore-1");
+    await restoreCheckpoint({
+      repository: sandbox.repo,
+      conversationId: "undo-chat",
+      ref: checkpoint.ref,
+      store,
+      operationId: "restore-1",
+    });
     const undo = (await listCheckpoints(sandbox.repo, "undo-chat")).filter((listed) => listed.undoesRestore);
     expect(undo).toHaveLength(1);
-    await restoreCheckpoint(sandbox.repo, "undo-chat", undo[0]!.ref, store, "restore-2");
+    await restoreCheckpoint({
+      repository: sandbox.repo,
+      conversationId: "undo-chat",
+      ref: undo[0]!.ref,
+      store,
+      operationId: "restore-2",
+    });
     expect(await Bun.file(join(sandbox.repo, "main.txt")).text()).toBe("after\n");
     expect((await listCheckpoints(sandbox.repo, "undo-chat")).some((listed) => listed.undoesRestore)).toBe(false);
   } finally {
@@ -99,14 +111,32 @@ test("a failed undo marker never leaves an older restore offered for undo", asyn
     await writeFile(path, "first\n");
     const first = await createCheckpoint(sandbox.repo, conversation);
     await writeFile(path, "second\n");
-    const earlier = await restoreCheckpoint(sandbox.repo, conversation, first.ref, store, "restore-first");
+    const earlier = await restoreCheckpoint({
+      repository: sandbox.repo,
+      conversationId: conversation,
+      ref: first.ref,
+      store,
+      operationId: "restore-first",
+    });
     expect(await offeredUndo()).toBe(earlier.backup.ref);
     await writeFile(path, "third\n");
     await writeFile(`${marker}.lock`, "");
-    await expect(restoreCheckpoint(sandbox.repo, conversation, first.ref, store, "restore-again")).rejects.toThrow();
+    await expect(restoreCheckpoint({
+      repository: sandbox.repo,
+      conversationId: conversation,
+      ref: first.ref,
+      store,
+      operationId: "restore-again",
+    })).rejects.toThrow();
     expect(await Bun.file(path).text()).toBe("third\n");
     await rm(`${marker}.lock`);
-    const later = await restoreCheckpoint(sandbox.repo, conversation, first.ref, store, "restore-later");
+    const later = await restoreCheckpoint({
+      repository: sandbox.repo,
+      conversationId: conversation,
+      ref: first.ref,
+      store,
+      operationId: "restore-later",
+    });
     expect(await offeredUndo()).toBe(later.backup.ref);
   } finally {
     store.close();
@@ -122,7 +152,13 @@ test("files already restored are reported as applied when the undo marker cannot
     const checkpoint = await createCheckpoint(sandbox.repo, "locked-chat");
     await writeFile(join(sandbox.repo, "main.txt"), "after\n");
     await writeFile(join(sandbox.repo, ".git/refs/codebun/checkpoints/locked-chat/restored.lock"), "");
-    const restoration = await restoreCheckpoint(sandbox.repo, "locked-chat", checkpoint.ref, store, "restore-locked");
+    const restoration = await restoreCheckpoint({
+      repository: sandbox.repo,
+      conversationId: "locked-chat",
+      ref: checkpoint.ref,
+      store,
+      operationId: "restore-locked",
+    });
     expect(restoration.status).toBe("applied");
     expect(restoration.warning).toContain(restoration.backup.ref);
     expect(await Bun.file(join(sandbox.repo, "main.txt")).text()).toBe("before\n");

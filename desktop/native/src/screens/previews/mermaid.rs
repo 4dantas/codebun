@@ -1,3 +1,4 @@
+use crate::shell::preview_controls::ToolbarTool;
 use std::sync::Arc;
 
 use gpui_kit::component::text::TextView;
@@ -166,29 +167,43 @@ fn fence_mermaid_source(source: &str) -> String {
     format!("{fence}mermaid\n{}\n{fence}", source.trim_end())
 }
 
+struct PreviewState {
+    scale: f32,
+    has_diagram: bool,
+    is_showing_source: bool,
+}
+
 impl MermaidPreview {
-    fn toolbar(&self, scale: f32, has_diagram: bool, is_showing_source: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn toolbar(
+        &self,
+        PreviewState { scale, has_diagram, is_showing_source }: PreviewState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let locale = self.locale.as_str();
+        let zoom_button = |id, name, label, target| {
+            let is_active = !matches!(id, "mmd-out" | "mmd-in") && self.zoom == target;
+            let is_enabled = has_diagram && !is_showing_source;
+            tool(ToolbarTool { id, name, label, is_active, is_enabled }, theme)
+                .on_click(cx.listener(move |this, _, _, cx| this.zoom(target, cx)))
+        };
+        let smaller = Zoom::Scale((scale / ZOOM_FACTOR).max(MIN_MANUAL_SCALE));
+        let larger = Zoom::Scale((scale * ZOOM_FACTOR).min(MAX_MANUAL_SCALE));
         bar(theme)
             .child(kit::icon("Network", theme.icon.sm, theme.muted))
             .child(div().flex_1())
-            .child(tool("mmd-out", "ZoomOut", pick(locale, "Diminuir zoom", "Zoom out"), false, has_diagram && !is_showing_source, theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.zoom(Zoom::Scale((scale / ZOOM_FACTOR).max(MIN_MANUAL_SCALE)), cx))))
+            .child(zoom_button("mmd-out", "ZoomOut", pick(locale, "Diminuir zoom", "Zoom out"), smaller))
             .child(div().font_family(theme.mono.clone()).text_color(theme.fg).child(format!("{}%", (scale * 100.).round())))
-            .child(tool("mmd-in", "ZoomIn", pick(locale, "Aumentar zoom", "Zoom in"), false, has_diagram && !is_showing_source, theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.zoom(Zoom::Scale((scale * ZOOM_FACTOR).min(MAX_MANUAL_SCALE)), cx))))
-            .child(tool("mmd-fit", "Expand", pick(locale, "Ajustar à tela", "Fit to screen"), self.zoom == Zoom::Page, has_diagram && !is_showing_source, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.zoom(Zoom::Page, cx))))
-            .child(tool("mmd-width", "FitWidth", pick(locale, "Ajustar à largura", "Fit width"), self.zoom == Zoom::Width, has_diagram && !is_showing_source, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.zoom(Zoom::Width, cx))))
-            .child(tool("mmd-reset", "RotateCcw", pick(locale, "Redefinir zoom", "Reset zoom"), self.zoom == Zoom::Scale(1.), has_diagram && !is_showing_source, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.zoom(Zoom::Scale(1.), cx))))
+            .child(zoom_button("mmd-in", "ZoomIn", pick(locale, "Aumentar zoom", "Zoom in"), larger))
+            .child(zoom_button("mmd-fit", "Expand", pick(locale, "Ajustar à tela", "Fit to screen"), Zoom::Page))
+            .child(zoom_button("mmd-width", "FitWidth", pick(locale, "Ajustar à largura", "Fit width"), Zoom::Width))
+            .child(zoom_button("mmd-reset", "RotateCcw", pick(locale, "Redefinir zoom", "Reset zoom"), Zoom::Scale(1.)))
             .child(tool(
-                "mmd-code",
-                if self.is_showing_source { "Network" } else { "Code2" },
-                if self.is_showing_source { pick(locale, "Ver diagrama", "Show diagram") } else { pick(locale, "Ver código", "Show source") },
-                false,
-                has_diagram,
+                ToolbarTool { id: "mmd-code",
+                name: if self.is_showing_source { "Network" } else { "Code2" },
+                label: if self.is_showing_source { pick(locale, "Ver diagrama", "Show diagram") } else { pick(locale, "Ver código", "Show source") },
+                is_active: false,
+                is_enabled: has_diagram },
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -196,11 +211,11 @@ impl MermaidPreview {
                 cx.notify();
             })))
             .child(tool(
-                "mmd-copy",
-                if self.is_copy_confirmation_visible { "Check" } else { "Copy" },
-                if self.is_copy_confirmation_visible { pick(locale, "Copiado", "Copied") } else { pick(locale, "Copiar código", "Copy source") },
-                false,
-                self.source.is_some(),
+                ToolbarTool { id: "mmd-copy",
+                name: if self.is_copy_confirmation_visible { "Check" } else { "Copy" },
+                label: if self.is_copy_confirmation_visible { pick(locale, "Copiado", "Copied") } else { pick(locale, "Copiar código", "Copy source") },
+                is_active: false,
+                is_enabled: self.source.is_some() },
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| this.copy_source(cx))))
@@ -269,7 +284,7 @@ impl Render for MermaidPreview {
         let should_show_source = self.is_showing_source || self.error.is_some();
         let entity = cx.entity().downgrade();
 
-        let toolbar = self.toolbar(scale, has_diagram, should_show_source, &theme, cx);
+        let toolbar = self.toolbar(PreviewState { scale, has_diagram, is_showing_source: should_show_source }, &theme, cx);
         let body = if should_show_source {
             let fence = fence_mermaid_source(self.source.as_deref().unwrap_or_default());
             div()

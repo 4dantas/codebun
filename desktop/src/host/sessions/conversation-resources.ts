@@ -78,6 +78,24 @@ function messageResources(message: Message): MessageResource[] {
   return files;
 }
 
+function groupResources(
+  root: string | undefined,
+  shown: ConversationResource[],
+  byMessage: Map<number, MessageResource[]>,
+) {
+  const outputs = new Map<string, ConversationResource>();
+  const attachments = new Map<string, ConversationResource>();
+  const add = (group: Map<string, ConversationResource>, resource: ConversationResource) => {
+    const key = root && resource.kind === "file" ? resolve(root, resource.target) : resource.target;
+    if (!group.has(key)) group.set(key, resource);
+  };
+  for (const resource of shown) add(outputs, resource);
+  for (const [, resources] of [...byMessage].sort(([first], [second]) => second - first)) {
+    for (const { group, ...resource } of resources) add(group === "outputs" ? outputs : attachments, resource);
+  }
+  return { outputs: [...outputs.values()], attachments: [...attachments.values()] };
+}
+
 export class ConversationResources {
   private store?: DesktopSession["store"];
   private conversationId?: string;
@@ -87,6 +105,12 @@ export class ConversationResources {
   read(session: DesktopSession, conversationId: string) {
     const { conversation, store } = session;
     if (conversationId !== conversation.id) return { outputs: [], attachments: [] };
+    this.indexMessages(store, conversationId);
+    const root = conversation.workspace.folders.find(folder => folder.id === conversation.workspace.activeRootId)?.path;
+    return groupResources(root, readShownResources(store, conversationId), this.byMessage);
+  }
+
+  private indexMessages(store: DesktopSession["store"], conversationId: string) {
     const touched = this.store === store && this.conversationId === conversationId
       ? store.touchedSince(this.writes) : undefined;
     if (!touched) this.byMessage.clear();
@@ -99,17 +123,5 @@ export class ConversationResources {
     this.store = store;
     this.conversationId = conversationId;
     this.writes = store.writes;
-    const root = conversation.workspace.folders.find(folder => folder.id === conversation.workspace.activeRootId)?.path;
-    const outputs = new Map<string, ConversationResource>();
-    const attachments = new Map<string, ConversationResource>();
-    const add = (group: Map<string, ConversationResource>, resource: ConversationResource) => {
-      const key = root && resource.kind === "file" ? resolve(root, resource.target) : resource.target;
-      if (!group.has(key)) group.set(key, resource);
-    };
-    for (const resource of readShownResources(store, conversationId)) add(outputs, resource);
-    for (const [, resources] of [...this.byMessage].sort(([first], [second]) => second - first)) {
-      for (const { group, ...resource } of resources) add(group === "outputs" ? outputs : attachments, resource);
-    }
-    return { outputs: [...outputs.values()], attachments: [...attachments.values()] };
   }
 }

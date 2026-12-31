@@ -1,3 +1,4 @@
+use crate::screens::orchestrator::parts::{ButtonSpec, DisclosureLabel, HintIcon};
 use super::*;
 use crate::design::art::{self, Art};
 use crate::screens::orchestrator::parts::{self, Variant, col, row, text_xs};
@@ -21,21 +22,19 @@ impl ExecutionPage<'_> {
         );
         let header = row()
             .child(parts::disclosure(
-                "recipe",
-                open,
-                title,
+                DisclosureLabel { id: "recipe", open, title },
                 theme,
                 cx.listener(move |view, _, _, cx| {
                     view.preview_fingerprint = (!open).then(|| preview_id.clone());
                     cx.notify();
                 }),
             ))
-            .child(parts::hint_icon(
-                "recipe-hint",
-                "FileCog",
-                theme.icon.sm,
-                if enabled { theme.success } else { theme.subtle },
-                explanation,
+            .child(parts::hint_icon(HintIcon {
+                id: "recipe-hint",
+                glyph: "FileCog",
+                size: theme.icon.sm,
+                color: if enabled { theme.success } else { theme.subtle },
+                label: explanation },
             ))
             .when(enabled, |header| {
                 header.child(ui::badge(pick(locale, "Ativa", "Enabled"), theme.success, theme))
@@ -75,22 +74,26 @@ impl ExecutionPage<'_> {
                         .justify_end()
                         .when(recipe["changed"] == true, |actions| {
                             actions.child(parts::button(
-                                "revoke-recipe",
-                                Some("Ban"),
-                                pick(locale, "Desativar", "Disable"),
-                                Variant::Secondary,
-                                !self.is_saving,
+                                ButtonSpec {
+                                    id: "revoke-recipe",
+                                    glyph: Some("Ban"),
+                                    label: pick(locale, "Desativar", "Disable"),
+                                    variant: Variant::Secondary,
+                                    enabled: !self.is_saving,
+                                },
                                 cx.listener(move |view, _, window, cx| {
                                     view.save_settings(PROJECT, Change::Recipe(String::new()), window, cx);
                                 }),
                             ))
                         })
                         .child(parts::button(
-                            "enable-recipe",
-                            Some("ShieldCheck"),
-                            action,
-                            if enabled { Variant::Secondary } else { Variant::Primary },
-                            can_change,
+                            ButtonSpec {
+                                id: "enable-recipe",
+                                glyph: Some("ShieldCheck"),
+                                label: action,
+                                variant: if enabled { Variant::Secondary } else { Variant::Primary },
+                                enabled: can_change,
+                            },
                             cx.listener(move |view, _, window, cx| {
                                 let approval = if enabled { String::new() } else { fingerprint.clone() };
                                 view.save_settings(PROJECT, Change::Recipe(approval), window, cx);

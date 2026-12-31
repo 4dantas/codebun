@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -248,8 +249,7 @@ impl Search {
         &mut self,
         name: &'static str,
         input: Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
         on_reply: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if self.busy {
@@ -289,7 +289,7 @@ impl Search {
             "regex": self.regex,
             "matchCase": self.match_case,
         });
-        self.run_replacement_request("replacePreview", input, window, cx, move |this, answer, window, cx| {
+        self.run_replacement_request("replacePreview", input, WindowScope { window, cx }, move |this, answer, window, cx| {
             let Ok(replacement_reply) = answer else { return };
             if this.plan_choices_key(cx) != choices {
                 return;
@@ -313,18 +313,26 @@ impl Search {
             return cx.notify();
         }
         let id = root.id.clone();
-        self.run_replacement_request("replaceApply", json!({ "rootId": root.id, "id": plan.id }), window, cx, move |this, answer, window, cx| {
-            let Ok(replacement_reply) = answer else { return };
-            if this.root.as_ref().map(|root| &root.id) == Some(&id) {
-                this.receipt = serde_json::from_value(replacement_reply.clone()).ok();
-                this.review = None;
-                window.close_dialog(cx);
-            }
-            let count = |key: &str| replacement_reply[key].as_u64().unwrap_or(0);
-            window.push_notification(Notification::info(text::occurrences_in_files(count("replaced"), count("files"), ui_locale)), cx);
-            cx.emit(Replaced);
-            this.search(cx);
-        });
+        self.run_replacement_request(
+            "replaceApply",
+            json!({ "rootId": root.id, "id": plan.id }),
+            WindowScope { window, cx },
+            move |this, answer, window, cx| {
+                let Ok(replacement_reply) = answer else { return };
+                if this.root.as_ref().map(|root| &root.id) == Some(&id) {
+                    this.receipt = serde_json::from_value(replacement_reply.clone()).ok();
+                    this.review = None;
+                    window.close_dialog(cx);
+                }
+                let count = |key: &str| replacement_reply[key].as_u64().unwrap_or(0);
+                window.push_notification(
+                    Notification::info(text::occurrences_in_files(count("replaced"), count("files"), ui_locale)),
+                    cx,
+                );
+                cx.emit(Replaced);
+                this.search(cx);
+            },
+        );
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -334,15 +342,20 @@ impl Search {
             self.error = Some(text::search_dirty(ui_locale).into());
             return cx.notify();
         }
-        self.run_replacement_request("replaceUndo", json!({ "rootId": root.id, "id": receipt.id }), window, cx, move |this, answer, window, cx| {
-            if answer.is_err() {
-                return this.load_last_replacement(cx);
-            }
-            this.receipt = None;
-            window.push_notification(Notification::info(text::search_undone(ui_locale)), cx);
-            cx.emit(Replaced);
-            this.search(cx);
-        });
+        self.run_replacement_request(
+            "replaceUndo",
+            json!({ "rootId": root.id, "id": receipt.id }),
+            WindowScope { window, cx },
+            move |this, answer, window, cx| {
+                if answer.is_err() {
+                    return this.load_last_replacement(cx);
+                }
+                this.receipt = None;
+                window.push_notification(Notification::info(text::search_undone(ui_locale)), cx);
+                cx.emit(Replaced);
+                this.search(cx);
+            },
+        );
     }
 
 }

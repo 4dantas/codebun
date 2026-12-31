@@ -13,11 +13,11 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 
+use self::text_editing::Typing;
 use super::geometry::{self, Frame, Handle, ScenePoint};
 use super::ops::{Order, locked};
 use super::scene::{Area, Scene};
@@ -91,7 +91,7 @@ fn defaults() -> Map<String, Value> {
     let Value::Object(map) = json!({
         "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "fillStyle": "solid",
         "strokeWidth": 2, "strokeStyle": "solid", "roughness": 1, "opacity": 100,
-        "fontSize": 20, "fontFamily": 5,
+        "fontSize": 20, "fontFamily": 6,
     }) else {
         unreachable!()
     };
@@ -109,20 +109,6 @@ enum Drag {
     Erase(bool),
 }
 
-struct Typing {
-    field: Entity<TextareaState>,
-    target: Target,
-    at: ScenePoint,
-    size: f64,
-    _subscription: Subscription,
-}
-
-enum Target {
-    Existing(String),
-    Free,
-    Inside(String),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardEvent {
     Changed,
@@ -136,6 +122,7 @@ struct StillLayer {
     view: Area,
     scale: f32,
     background: String,
+    dark: bool,
 }
 
 enum LoadState {
@@ -271,6 +258,14 @@ impl Board {
         &self.scene
     }
 
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn attachment_revision(&self) -> Option<u64> {
+        self.typing.is_none().then_some(self.revision)
+    }
+
     pub(super) fn remember(&mut self) {
         self.history.push(self.scene.elements.clone());
         if self.history.len() > 100 {
@@ -302,6 +297,7 @@ impl Board {
     }
 
     fn step_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.commit_text(cx);
         self.drag = None;
         self.live = false;
         self.adjusting_opacity = false;
@@ -433,9 +429,9 @@ impl Board {
         let pointer = self.pointer;
         let pasted_indexes = self.scene.paste(&clipboard, |area| (pointer.0 - area.x - area.width / 2., pointer.1 - area.y - area.height / 2.));
         self.selection = pasted_indexes.unwrap_or_else(|| {
-            let index = self.scene.add_text(pointer.0, pointer.1, &clipboard, "#1e1e1e");
+            let index = self.scene.create_text(pointer.0, pointer.1, &clipboard, "#1e1e1e");
             self.scene.apply_style(index, &self.style);
-            self.scene.layout_text(index);
+            self.scene.layout_edited_text(index);
             vec![index]
         });
         self.tool = Tool::Select;
@@ -463,55 +459,11 @@ impl Board {
             ([element], _) if geometry::endpoints(element).is_some() => {
                 (None, if can_resize { geometry::endpoints(element).map(Vec::from).unwrap_or_default() } else { Vec::new() })
             }
+            ([element], Some(frame)) if can_resize && element["type"] == "text" => (Some(frame), geometry::resize_handles(frame, self.zoom, true)),
             (_, Some(frame)) => (Some(frame), if can_resize { geometry::handles(frame, self.zoom) } else { Vec::new() }),
             _ => (None, Vec::new()),
         }
     }
-
-    pub(super) fn commit_text(&mut self, cx: &mut Context<Self>) {
-        let Some(typing) = self.typing.take() else { return };
-        let content = typing.field.read(cx).value().trim_end().to_string();
-        let is_empty = content.trim().is_empty();
-        let target = match &typing.target {
-            Target::Existing(id) => self.scene.index_of(id),
-            Target::Inside(id) => self.scene.index_of(id),
-            Target::Free => None,
-        };
-        let index = match (&typing.target, target) {
-            (Target::Existing(_), Some(index)) if self.scene.elements[index]["originalText"].as_str().or(self.scene.elements[index]["text"].as_str()) != Some(&content) => {
-                self.remember();
-                self.scene.set_text(index, &content);
-                Some(index)
-            }
-            (Target::Inside(_), Some(owner)) if !is_empty => {
-                self.remember();
-                Some(self.scene.add_bound_text(owner, &content, &self.style))
-            }
-            (Target::Free, _) if !is_empty => {
-                self.remember();
-                let index = self.scene.add_text(typing.at.0, typing.at.1, &content, "#1e1e1e");
-                self.scene.apply_style(index, &self.style);
-                self.scene.layout_text(index);
-                Some(index)
-            }
-            _ => None,
-        };
-        self.tool = Tool::Select;
-        match index {
-            Some(index) => {
-                if !is_empty {
-                    self.selection = vec![index];
-                }
-                self.changed(cx);
-            }
-            None => {
-                cx.emit(BoardEvent::Changed);
-                self.draw(cx);
-            }
-        }
-        cx.notify();
-    }
-
 }
 
 fn bounds_origin(element: &Value) -> (f64, f64) {

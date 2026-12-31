@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "codebun-autopilot-guest"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.22"
+jpeg-encoder = "0.7"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+x11rb = { version = "0.13", features = ["damage", "res", "shm", "xfixes", "xtest"] }
+
+[profile.release]
+strip = true
+lto = "thin"

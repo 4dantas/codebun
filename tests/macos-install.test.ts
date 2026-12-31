@@ -25,6 +25,7 @@ async function createMacArchive(directory: string) {
     await Bun.write(path, "new release");
     await chmod(path, 0o755);
   }
+  await Bun.write(join(directory, "CodeBun.app/Contents/Resources/app/bun/native.js"), "host");
   expect(Bun.spawnSync(["zip", "-qr", archive, "CodeBun.app"], { cwd: directory }).exitCode).toBe(0);
   const digest = new Bun.CryptoHasher("sha256").update(await Bun.file(join(directory, archive)).arrayBuffer()).digest("hex");
   await writeFile(join(directory, "SHA256SUMS"), `${digest}  ${archive}\n`);
@@ -50,7 +51,7 @@ test.if(process.platform === "linux")("the Mac installer only replaces the previ
     await Bun.write(join(directory, archive), verified);
     expect(install().exitCode).toBe(0);
     expect(await readFile(installed, "utf8")).toBe("new release");
-    expect(await readFile(join(home, ".local/bin/cbun"), "utf8")).toContain(installed);
+    expect(await readFile(join(home, ".local/bin/cbun"), "utf8")).toContain('$HOME/Applications/' + launcher);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

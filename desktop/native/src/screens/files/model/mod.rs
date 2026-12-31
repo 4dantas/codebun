@@ -23,8 +23,7 @@ pub fn dirname(path: &str) -> &str {
 
 fn absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
-    path.starts_with(['/', '\\'])
-        || bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
+    path.starts_with(['/', '\\']) || matches!(bytes, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
 }
 
 pub fn resolve(path: &str, root: &str) -> String {
@@ -56,7 +55,7 @@ pub fn path_after_move(path: &str, from: &str, to: &str) -> String {
 }
 
 pub fn is_valid_entry_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']) && name == name.trim()
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0']) && name == name.trim()
 }
 
 pub fn breadcrumbs(path: &str) -> Vec<(String, String)> {

@@ -23,48 +23,62 @@ function readRepairableChoice(store: SpaceReader, scope: GitHubScope) {
   }
 }
 
+function requireScope<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+  scope: GitHubScope,
+) {
+  const { store, conversation } = context.core;
+  const available = "spaceId" in scope
+    ? readSpaces(store, true).spaces.some((space) => space.id === scope.spaceId)
+    : isOpenFolder(conversation.workspace, scope);
+  if (!available) throw new Error(textIn(context.locale, "host.spaceUnavailable"));
+}
+
+function isOpenFolder(
+  workspace: DesktopSession["conversation"]["workspace"],
+  { workspaceId, rootId }: Extract<GitHubScope, { workspaceId: string }>,
+) {
+  return (
+    workspace.id === workspaceId &&
+    workspace.folders.some((folder) => folder.available && folder.id === rootId)
+  );
+}
+
+async function connectAccount<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+) {
+  const openLogin = context.terminals.list()
+    .find((terminal) => terminal.title === loginTitle && terminal.exitCode === undefined);
+  if (openLogin) return openLogin;
+  if (!Bun.which("gh", { PATH: process.env.PATH })) throw new Error(textIn(context.locale, "auth.notInstalled", { name: "GitHub CLI" }));
+  const { active } = await listGitHubLogins();
+  const { terminal, exited } = context.terminals.open({
+    ...githubLoginTerminal(), cwd: homedir(), title: loginTitle, kind: "login",
+  });
+  context.guarded("github login", async () => {
+    const exitCode = await exited;
+    const connected = await restoreActiveGitHubLogin(active);
+    if (exitCode === 0) context.toast("info", textIn(context.locale, "host.loginDone", { name: connected ? `@${connected}` : "GitHub" }));
+  });
+  return terminal;
+}
+
 export function githubCommands<Session extends DesktopSession>(context: HostCommandsContext<Session>) {
-  function requireScope(scope: GitHubScope) {
-    const { store, conversation } = context.core;
-    const available = "spaceId" in scope
-      ? readSpaces(store, true).spaces.some((space) => space.id === scope.spaceId)
-      : conversation.workspace.id === scope.workspaceId &&
-        conversation.workspace.folders.some((folder) => folder.available && folder.id === scope.rootId);
-    if (!available) throw new Error(textIn(context.locale, "host.spaceUnavailable"));
-  }
-
-  async function connectAccount() {
-    const openLogin = context.terminals.list()
-      .find((terminal) => terminal.title === loginTitle && terminal.exitCode === undefined);
-    if (openLogin) return openLogin;
-    if (!Bun.which("gh")) throw new Error(textIn(context.locale, "auth.notInstalled", { name: "GitHub CLI" }));
-    const { active } = await listGitHubLogins();
-    const { terminal, exited } = context.terminals.open({
-      ...githubLoginTerminal(), cwd: homedir(), title: loginTitle, kind: "login",
-    });
-    context.guarded("github login", async () => {
-      const exitCode = await exited;
-      const connected = await restoreActiveGitHubLogin(active);
-      if (exitCode === 0) context.toast("info", textIn(context.locale, "host.loginDone", { name: connected ? `@${connected}` : "GitHub" }));
-    });
-    return terminal;
-  }
-
   return {
     githubSettings: async ({ scopes }) => {
-      scopes.forEach(requireScope);
-      const { accounts } = await listGitHubLogins();
-      scopes.forEach(requireScope);
-      return { accounts, choices: scopes.map((scope) => readRepairableChoice(context.core.store, scope)) };
+      scopes.forEach((scope) => requireScope(context, scope));
+      const { accounts, problem } = await listGitHubLogins();
+      scopes.forEach((scope) => requireScope(context, scope));
+      return { accounts, problem, choices: scopes.map((scope) => readRepairableChoice(context.core.store, scope)) };
     },
     githubProfiles: async ({ logins }) => {
       const profiles = await Promise.allSettled(logins.map(fetchGitHubProfile));
       return profiles.flatMap((profile) => profile.status === "fulfilled" ? [profile.value] : []);
     },
-    githubLogin: connectAccount,
+    githubLogin: () => connectAccount(context),
     githubSave: ({ changes }) => {
       const validChanges = changes.map(({ scope, choice }) => {
-        requireScope(scope);
+        requireScope(context, scope);
         return { key: githubPreferenceKey(scope), choice: choice && validateGitHubChoice(choice) };
       });
       const { store } = context.core;

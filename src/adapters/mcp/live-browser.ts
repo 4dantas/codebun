@@ -37,26 +37,44 @@ export const browserActionSchema = z
   })
   .strict();
 
+type BrowserRequest = z.infer<typeof browserActionSchema>;
+
+function openAction({ url }: BrowserRequest): BrowserAction | undefined {
+  if (!url) return;
+  const address = new URL(url);
+  if (address.username || address.password) throw new Error(t("mcp.invalidToolInput"));
+  return { type: "open", url };
+}
+
+function clickAction({ x, y }: BrowserRequest): BrowserAction | undefined {
+  if (x !== undefined && y !== undefined) return { type: "click", x, y };
+}
+
+function scrollAction({ x, y, deltaX, deltaY }: BrowserRequest): BrowserAction | undefined {
+  if (!deltaX && !deltaY) return;
+  return {
+    type: "scroll",
+    x: x ?? liveViewport.width / 2,
+    y: y ?? liveViewport.height / 2,
+    deltaX: deltaX ?? 0,
+    deltaY: deltaY ?? 0,
+  };
+}
+
+const browserActions: Record<BrowserRequest["type"], (request: BrowserRequest) => BrowserAction | undefined> = {
+  open: openAction,
+  view: () => ({ type: "view" }),
+  close: () => ({ type: "close" }),
+  text: ({ text }) => (text ? { type: "text", text } : undefined),
+  key: ({ key }) => (key ? { type: "key", key } : undefined),
+  click: clickAction,
+  scroll: scrollAction,
+};
+
 export function parseBrowserAction(request: unknown): BrowserAction {
   const parsed = browserActionSchema.safeParse(request);
   if (!parsed.success) throw new Error(t("mcp.invalidToolInput"));
-  const { type, url, x, y, key, text, deltaX, deltaY } = parsed.data;
-  if (type === "open" && url) {
-    const address = new URL(url);
-    if (address.username || address.password) throw new Error(t("mcp.invalidToolInput"));
-    return { type, url };
-  }
-  if (type === "view" || type === "close") return { type };
-  if (type === "text" && text) return { type, text };
-  if (type === "key" && key) return { type, key };
-  if (type === "click" && x !== undefined && y !== undefined) return { type, x, y };
-  if (type === "scroll" && (deltaX || deltaY))
-    return {
-      type,
-      x: x ?? liveViewport.width / 2,
-      y: y ?? liveViewport.height / 2,
-      deltaX: deltaX ?? 0,
-      deltaY: deltaY ?? 0,
-    };
-  throw new Error(t("mcp.invalidToolInput"));
+  const action = browserActions[parsed.data.type](parsed.data);
+  if (!action) throw new Error(t("mcp.invalidToolInput"));
+  return action;
 }

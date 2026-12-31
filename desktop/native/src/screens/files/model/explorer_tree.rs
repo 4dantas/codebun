@@ -46,14 +46,13 @@ pub fn tree_rows(
     expanded: &HashSet<String>,
     visible: &dyn Fn(&str) -> bool,
 ) -> Vec<Row> {
-    fn walk(
-        path: &str,
-        depth: usize,
-        children: &HashMap<String, Vec<FileEntry>>,
-        expanded: &HashSet<String>,
-        visible: &dyn Fn(&str) -> bool,
-        rows: &mut Vec<Row>,
-    ) {
+    struct FileTree<'a> {
+        children: &'a HashMap<String, Vec<FileEntry>>,
+        expanded: &'a HashSet<String>,
+        visible: &'a dyn Fn(&str) -> bool,
+    }
+
+    fn walk(path: &str, depth: usize, FileTree { children, expanded, visible }: FileTree<'_>, rows: &mut Vec<Row>) {
         for child in children.get(path).map_or(&[][..], Vec::as_slice) {
             if !visible(&child.path) {
                 continue;
@@ -67,7 +66,7 @@ pub fn tree_rows(
                 root: None,
             });
             if child.directory && expanded.contains(&child.path) {
-                walk(&child.path, depth + 1, children, expanded, visible, rows);
+                walk(&child.path, depth + 1, FileTree { children, expanded, visible }, rows);
             }
         }
     }
@@ -82,7 +81,7 @@ pub fn tree_rows(
             root: Some(index),
         });
         if root.available && expanded.contains(&root.path) {
-            walk(&root.path, 1, children, expanded, visible, &mut rows);
+            walk(&root.path, 1, FileTree { children, expanded, visible }, &mut rows);
         }
     }
     rows

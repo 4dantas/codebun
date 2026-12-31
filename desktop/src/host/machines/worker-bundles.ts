@@ -10,26 +10,21 @@ type WorkerName =
   | "ssh-agents-worker";
 const bundles = new Map<WorkerName, Promise<string>>();
 
+const WORKER_NAMES: Partial<Record<MachineRequest["action"], WorkerName>> = {
+  probe: "ssh-probe-worker",
+  prepare: "ssh-probe-worker",
+  workInDirectory: "ssh-directory-worker",
+  recover: "ssh-receipt-worker",
+  cancel: "ssh-receipt-worker",
+  agents: "ssh-agents-worker",
+  installAgent: "ssh-agents-worker",
+  installRtk: "ssh-agents-worker",
+  browser: "ssh-browser-worker",
+  display: "ssh-browser-worker",
+};
+
 function workerName(action: MachineRequest["action"]): WorkerName {
-  switch (action) {
-    case "probe":
-    case "prepare":
-      return "ssh-probe-worker";
-    case "workInDirectory":
-      return "ssh-directory-worker";
-    case "recover":
-    case "cancel":
-      return "ssh-receipt-worker";
-    case "agents":
-    case "installAgent":
-    case "installRtk":
-      return "ssh-agents-worker";
-    case "browser":
-    case "display":
-      return "ssh-browser-worker";
-    default:
-      return "ssh-worker";
-  }
+  return WORKER_NAMES[action] ?? "ssh-worker";
 }
 
 async function workerSource(name: WorkerName) {

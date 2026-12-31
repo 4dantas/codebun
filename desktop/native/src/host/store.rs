@@ -1,3 +1,5 @@
+mod transcript;
+
 use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::{Map, Value};
@@ -159,12 +161,27 @@ pub struct Store {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AutopilotPanel {
+    pub screen_id: String,
+    pub maximized: bool,
+}
+
+pub(crate) fn list_autopilot_screens<'snapshot>(snapshot: &'snapshot Value, conversation_id: &'snapshot str) -> impl Iterator<Item = &'snapshot Value> {
+    snapshot["autopilotScreens"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |screen| !conversation_id.is_empty() && screen["conversationId"] == conversation_id)
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ui {
     pub view: String,
     pub orchestrator_tab: Option<String>,
     pub settings_section: Option<String>,
     pub sidebar: bool,
     pub inspector: bool,
+    pub autopilot: Option<AutopilotPanel>,
     pub panel: bool,
     pub panel_tab: Option<String>,
     pub task_id: Option<String>,
@@ -173,12 +190,21 @@ pub struct Ui {
 }
 
 impl Ui {
-    fn has_project_panel_state(&self) -> bool {
-        match self.panel_tab.as_deref() {
+    fn close_project_panels(&mut self) -> bool {
+        let should_close_bottom_panel = match self.panel_tab.as_deref() {
             None => self.panel,
             Some("commands" | "containers") => true,
             Some(_) => false,
+        };
+        let has_changes = self.inspector || self.task_id.is_some() || should_close_bottom_panel;
+        self.inspector = false;
+        self.autopilot = None;
+        self.task_id = None;
+        if should_close_bottom_panel {
+            self.panel = false;
+            self.panel_tab = None;
         }
+        has_changes
     }
 }
 
@@ -194,6 +220,7 @@ impl Default for Ui {
             orchestrator_tab: env("CODEBUN_UI_ORCHESTRATOR").or_else(|| redirects_to_execution.then(|| "execution".into())),
             settings_section: if redirects_to_execution { None } else { raw_settings },
             sidebar: true,
+            autopilot: None,
             inspector: env("CODEBUN_UI_INSPECTOR").is_some(),
             panel: panel.is_some(),
             panel_tab: panel.filter(|tab| tab != "terminal"),
@@ -298,7 +325,7 @@ impl Store {
         }
         let workspace_id = |snapshot: &Value| snapshot.pointer("/conversation/workspace/id").cloned();
         let previous_workspace_id = workspace_id(&self.snapshot);
-        let previous_panel_scope = self.ui.has_project_panel_state()
+        let previous_panel_scope = (should_replace_snapshot || delta.contains_key("conversation"))
             .then(|| self.workspace_scope().terminal_scope().to_owned());
         let previous_conversation = self.conversation_id().map(str::to_owned);
         if should_replace_snapshot || changes_feature_catalog(&delta, &self.snapshot) {
@@ -333,98 +360,22 @@ impl Store {
         }
         let mut changed = Changed { snapshot: true, ..Changed::default() };
         if previous_panel_scope.is_some_and(|scope| !scope.is_empty() && scope != self.workspace_scope().terminal_scope()) {
-            self.ui.panel = false;
-            self.ui.panel_tab = None;
-            changed.ui = true;
+            changed.ui = self.ui.close_project_panels();
+        }
+        if let Some(panel) = &self.ui.autopilot {
+            let conversation = self.conversation_id().unwrap_or_default();
+            let is_open = list_autopilot_screens(&self.snapshot, conversation)
+                .any(|screen| screen["id"] == panel.screen_id);
+            if !is_open {
+                self.ui.autopilot = None;
+                changed.ui = true;
+            }
         }
         if previous_conversation.as_deref().is_some_and(|id| Some(id) != self.conversation_id()) ||
             (previous_workspace_id.is_some() && previous_workspace_id != workspace_id(&self.snapshot)) {
             self.rows.clear();
             self.has_earlier_messages = false;
             changed.transcript = true;
-        }
-        changed
-    }
-
-    fn apply_transcript(&mut self, delta: TranscriptDelta) -> Changed {
-        if self.conversation_id().is_some_and(|id| id != delta.conversation_id) {
-            return Changed::default();
-        }
-        if let Some(sequence) = delta.sequence {
-            if self.transcript_sequence.is_some_and(|previous| sequence <= previous) {
-                return Changed::default();
-            }
-            if !delta.reset && (self.is_transcript_resync_pending ||
-                self.transcript_sequence.and_then(|previous| previous.checked_add(1)) != Some(sequence)) {
-                return self.request_transcript_resync();
-            }
-        }
-        if !self.can_apply_transcript_appends(&delta) {
-            return self.request_transcript_resync();
-        }
-        Changed { transcript: self.merge_transcript(delta), ..Changed::default() }
-    }
-
-    fn request_transcript_resync(&mut self) -> Changed {
-        let transcript_resync = !self.is_transcript_resync_pending;
-        self.is_transcript_resync_pending = true;
-        Changed { transcript_resync, ..Changed::default() }
-    }
-
-    fn can_apply_transcript_appends(&self, delta: &TranscriptDelta) -> bool {
-        if delta.appends.is_empty() {
-            return true;
-        }
-        let first_visible_id = delta.first_visible_message_id.unwrap_or(i64::MIN);
-        !delta.reset && delta.sequence.is_some() &&
-            delta.appends.windows(2).all(|pair| pair[0].id < pair[1].id) &&
-            delta.appends.iter().all(|append| {
-                let row_index = self.rows.partition_point(|row| row.id < append.id);
-                self.rows.get(row_index).is_some_and(|row| {
-                    row.id == append.id && row.id >= first_visible_id &&
-                        row.conversation_id == delta.conversation_id &&
-                        matches!(row.role.as_str(), "assistant" | "reasoning")
-                }) && !append.text.is_empty() && !delta.rows.iter().any(|row| row.id == append.id)
-            })
-    }
-
-    fn merge_transcript(&mut self, delta: TranscriptDelta) -> bool {
-        self.transcript_sequence = delta.sequence;
-        let first_visible_id = delta.first_visible_message_id.unwrap_or(i64::MIN);
-        let mut changed = false;
-        if let Some(has_earlier) = delta.has_earlier.or(delta.reset.then_some(false))
-            && has_earlier != self.has_earlier_messages
-        {
-            self.has_earlier_messages = has_earlier;
-            changed = true;
-        }
-        if delta.reset {
-            self.is_transcript_resync_pending = false;
-            changed |= !self.rows.is_empty();
-            self.rows.clear();
-        } else {
-            let expired_count = self.rows.partition_point(|row| row.id < first_visible_id);
-            if expired_count > 0 {
-                self.rows.drain(..expired_count);
-                changed = true;
-            }
-        }
-        for row in delta.rows {
-            if row.id < first_visible_id {
-                continue;
-            }
-            let row_index = self.rows.partition_point(|existing_row| existing_row.id < row.id);
-            match self.rows.get(row_index) {
-                Some(existing_row) if **existing_row == row => continue,
-                Some(existing_row) if existing_row.id == row.id => self.rows[row_index] = Arc::new(row),
-                _ => self.rows.insert(row_index, Arc::new(row)),
-            }
-            changed = true;
-        }
-        for append in delta.appends {
-            let row_index = self.rows.partition_point(|row| row.id < append.id);
-            Arc::make_mut(&mut self.rows[row_index]).text.push_str(&append.text);
-            changed = true;
         }
         changed
     }
@@ -506,204 +457,49 @@ pub(crate) fn project_path(snapshot: &Value) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::{Value, json};
-
-    fn row(id: i64, text: &str) -> Value {
-        json!({"id": id, "conversationId": "c1", "actorId": "main", "role": "assistant", "text": text, "recordedAt": "2026-12-02T00:00:00Z"})
-    }
-
-    #[test]
-    fn agent_display_follows_plugin_updates_and_reuses_the_cache_for_other_deltas() {
-        let mut store = Store::default();
-        store.ready(json!({"snapshot": {"plugins": [
-            {"id": "first", "name": "First"},
-            {"id": "new-agent", "name": "New Agent", "display": {
-                "brandColor": {"light": 0x123456, "dark": 0xabcdef},
-                "icon": "new.svg", "preservesIconColors": true, "dashboardOrder": 0,
-            }},
-        ]}})).unwrap();
-        let initial = store.agents.clone();
-        assert_eq!(initial.ids(), ["first", "new-agent"]);
-        assert_eq!(initial.dashboard_ids(), ["new-agent", "first"]);
-        assert_eq!(initial.name("new-agent"), "New Agent");
-        assert_eq!(initial.name("unknown"), "unknown");
-        assert!(initial.icon("first").is_none());
-        let icon = initial.icon("new-agent").unwrap();
-        assert_eq!(icon.path, "providers/new.svg");
-        assert!(icon.preserves_colors);
-        assert_eq!(initial.color("new-agent", false), Some(gpui_kit::rgb(0x123456).into()));
-        assert_eq!(initial.color("new-agent", true), Some(gpui_kit::rgb(0xabcdef).into()));
-
-        store.event("snapshot", json!({"principal": {"busy": true}})).unwrap();
-        assert!(Arc::ptr_eq(&store.agents, &initial));
-        store.event("snapshot", json!({"plugins": [{"id": "new-agent", "name": "Renamed"}]})).unwrap();
-        assert_eq!(store.agents.name("new-agent"), "Renamed");
-        assert_eq!(store.agents.name("first"), "first");
-        store.event("snapshot", json!({"plugins": null})).unwrap();
-        assert!(store.agents.ids().is_empty());
-    }
-
-    #[test]
-    fn feature_catalog_revision_moves_only_when_manifests_flags_or_locale_change() {
-        let mut store = Store::default();
-        store.ready(json!({"snapshot": {"locale": "pt", "features": {"git": true}, "featureManifests": [{"id": "git"}]}})).unwrap();
-        let after_ready = store.feature_catalog_revision;
-        store.event("snapshot", json!({"principal": {"busy": true}, "features": {"git": true}, "locale": "pt"})).unwrap();
-        assert_eq!(store.feature_catalog_revision, after_ready);
-        store.event("snapshot", json!({"features": {"git": false}})).unwrap();
-        assert_eq!(store.feature_catalog_revision, after_ready + 1);
-        store.event("snapshot", json!({"locale": "en"})).unwrap();
-        assert_eq!(store.feature_catalog_revision, after_ready + 2);
-        store.event("snapshot", json!({"featureManifests": [{"id": "git"}, {"id": "lsp"}]})).unwrap();
-        assert_eq!(store.feature_catalog_revision, after_ready + 3);
-    }
-
-    #[test]
-    fn snapshot_merges_like_the_webview() {
-        let mut store = Store::default();
-        assert_eq!(store.apply_snapshot(json!({"notice": "x"}).as_object().unwrap().clone(), false), Changed::default());
-        store.ready(json!({
-            "snapshot": {"version": "1", "conversation": {"id": "c1", "workspace": {"id": "w1"}}, "principal": {"busy": false},
-                         "tasks": [{"id": "a", "v": 1}, {"id": "b", "v": 1}], "usage": {"main": 1, "a": 2}, "notice": "old"},
-            "transcript": {"conversationId": "c1", "reset": true, "rows": [row(1, "hi")]}
-        })).unwrap();
-        assert_eq!(store.rows.len(), 1);
-        store.event("snapshot", json!({"principal": {"busy": true}, "notice": null, "taskUpdates": [{"id": "a", "v": 2}], "usageUpdates": {"a": null, "b": 3}})).unwrap();
-        assert!(store.busy());
-        assert_eq!(store.snapshot.get("notice"), None);
-        assert_eq!(store.snapshot["tasks"], json!([{"id": "b", "v": 1}, {"id": "a", "v": 2}]));
-        assert_eq!(store.snapshot["usage"], json!({"main": 1, "b": 3}));
-        store.event("snapshot", json!({"tasks": [{"id": "c"}], "conversation": {"id": "c2", "workspace": {"id": "w2"}}})).unwrap();
-        assert_eq!(store.snapshot["tasks"], json!([{"id": "c"}]));
-        assert!(store.rows.is_empty());
-    }
-
-    #[test]
-    fn a_failed_reload_keeps_the_previous_conversation_and_transcript() {
-        let mut store = Store::default();
-        store.ready(json!({
-            "snapshot": {"conversation": {"id": "c1"}},
-            "transcript": {"conversationId": "c1", "reset": true, "rows": [row(1, "original")]}
-        })).unwrap();
-        for invalid_reply in [
-            json!({"snapshot": {"conversation": {"id": "c2"}}, "sessions": false}),
-            json!({"snapshot": {"conversation": {"id": "c2"}}, "transcript": false}),
-            json!({"snapshot": {"conversation": {"id": "c2"}},
-                "transcript": {"conversationId": "c1", "reset": true, "rows": []}}),
-            json!({"snapshot": {"conversation": {"id": "c2"}},
-                "transcript": {"conversationId": "c2", "reset": true, "rows": [],
-                    "sequence": 3, "appends": [{"id": 1, "text": "partial"}]}}),
-            json!({"snapshot": null}),
-        ] {
-            assert!(store.ready(invalid_reply).is_err());
-            assert_eq!(store.conversation_id(), Some("c1"));
-            assert_eq!(store.rows[0].text, "original");
-        }
-    }
-
-    #[test]
-    fn sequenced_appends_keep_unicode_and_preserve_shared_rows() {
-        let mut store = Store::default();
-        let mut reasoning = row(2, "cafe");
-        reasoning["role"] = json!("reasoning");
-        store.ready(json!({"snapshot": {"conversation": {"id": "c1"}},
-            "transcript": {"conversationId": "c1", "reset": true, "sequence": 1,
-                "rows": [row(1, "Olá 🧑"), reasoning, row(3, "unchanged")]}})).unwrap();
-        let previous_reply = store.rows[0].clone();
-        let unchanged = store.rows[2].clone();
-        let delta = json!({"conversationId": "c1", "reset": false, "sequence": 2, "rows": [],
-            "appends": [{"id": 1, "text": "‍💻 世界"}, {"id": 2, "text": "\u{301}"}]});
-        assert!(store.event("transcript", delta.clone()).unwrap().transcript);
-        assert_eq!(store.rows[0].text, "Olá 🧑‍💻 世界");
-        assert_eq!(store.rows[1].text, "cafe\u{301}");
-        assert_eq!(previous_reply.text, "Olá 🧑");
-        assert!(Arc::ptr_eq(&unchanged, &store.rows[2]));
-        assert_eq!(store.event("transcript", delta).unwrap(), Changed::default());
-    }
-
-    #[test]
-    fn a_gap_keeps_the_previous_transcript_until_a_full_reset() {
-        let mut store = Store::default();
-        store.ready(json!({"snapshot": {"conversation": {"id": "c1"}},
-            "transcript": {"conversationId": "c1", "reset": true, "sequence": 1,
-                "rows": [row(1, "old"), row(2, "trim me")]}})).unwrap();
-        let gap = json!({"conversationId": "c1", "reset": false, "sequence": 3, "firstVisibleMessageId": 2,
-            "rows": [row(4, "new")], "appends": [{"id": 2, "text": " suffix"}]});
-        let change = store.event("transcript", gap.clone()).unwrap();
-        assert!(change.transcript_resync);
-        assert!(!change.transcript);
-        assert_eq!(store.event("transcript", gap).unwrap(), Changed::default());
-        assert_eq!(store.rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["old", "trim me"]);
-        store.event("transcript", json!({"conversationId": "c1", "reset": true, "sequence": 4,
-            "rows": [row(2, "edited in the missing event suffix"), row(3, "also missed"), row(4, "new")]})).unwrap();
-        assert_eq!(store.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [2, 3, 4]);
-        assert!(!store.is_transcript_resync_pending);
-        let change = store.event("transcript", json!({"conversationId": "c1", "reset": false, "sequence": 5,
-            "firstVisibleMessageId": 3, "rows": [row(3, "shorter")], "appends": [{"id": 4, "text": " ✅"}]})).unwrap();
-        assert!(change.transcript);
-        assert_eq!(store.rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["shorter", "new ✅"]);
-    }
-
-    #[test]
-    fn a_session_change_rejects_old_rows_and_unavailable_append_bases() {
-        let mut store = Store::default();
-        store.ready(json!({"snapshot": {"conversation": {"id": "c1", "workspace": {"id": "w"}}},
-            "transcript": {"conversationId": "c1", "reset": true, "sequence": 1, "rows": [row(1, "before")]}})).unwrap();
-        store.event("snapshot", json!({"conversation": {"id": "c2", "workspace": {"id": "w"}}})).unwrap();
-        assert!(store.rows.is_empty());
-        let stale = json!({"conversationId": "c1", "reset": false, "sequence": 2,
-            "rows": [], "appends": [{"id": 1, "text": " stale"}]});
-        assert_eq!(store.event("transcript", stale).unwrap(), Changed::default());
-        let unavailable = json!({"conversationId": "c2", "reset": false, "sequence": 2,
-            "rows": [], "appends": [{"id": 1, "text": " without a base"}]});
-        assert!(store.event("transcript", unavailable).unwrap().transcript_resync);
-        let mut new_row = row(1, "other");
-        new_row["conversationId"] = json!("c2");
-        store.event("transcript", json!({"conversationId": "c2", "reset": true, "sequence": 3, "rows": [new_row]})).unwrap();
-        assert_eq!(store.rows[0].text, "other");
-    }
-
-    #[test]
-    fn transcript_patches_rows_in_place() {
-        let mut store = Store::default();
-        store.ready(json!({"snapshot": {"version": "1", "conversation": {"id": "c1", "workspace": {"id": "w"}}},
-                           "transcript": {"conversationId": "c1", "reset": true, "rows": [row(1, "a"), row(3, "c")]}})).unwrap();
-        let kept = store.rows[0].clone();
-        assert!(store.event("transcript", json!({"conversationId": "c1", "reset": false, "rows": [row(1, "a"), row(3, "cd"), row(2, "b")]})).unwrap().transcript);
-        assert!(std::sync::Arc::ptr_eq(&kept, &store.rows[0]));
-        assert_eq!(store.rows.iter().map(|row| (row.id, row.text.as_str())).collect::<Vec<_>>(), [(1, "a"), (2, "b"), (3, "cd")]);
-        assert!(!store.event("transcript", json!({"conversationId": "c1", "reset": false, "rows": [row(3, "cd")]})).unwrap().transcript);
-        assert!(!store.event("transcript", json!({"conversationId": "other", "reset": false, "rows": [row(9, "x")]})).unwrap().transcript);
-        store.event("transcript", json!({"conversationId": "c1", "reset": false, "firstVisibleMessageId": 2, "rows": [row(4, "d")]})).unwrap();
-        assert_eq!(store.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [2, 3, 4]);
-    }
-
-    #[test]
-    fn sessions_follow_ids_and_reset() {
-        let row = |id: &str, title: &str| json!({"id": id, "title": title, "engine": "codex", "createdAt": "t", "current": false, "heldElsewhere": false});
-        let mut store = Store::default();
-        store.event("sessions", json!({"workspaceId": "w", "reset": true, "ids": ["a", "b"], "rows": [row("a", "A"), row("b", "B")]})).unwrap();
-        let untouched = store.sessions.as_ref().unwrap().list[1].clone();
-        store.event("sessions", json!({"workspaceId": "w", "reset": false, "ids": ["b", "a"], "rows": [row("a", "A2")]})).unwrap();
-        let list = &store.sessions.as_ref().unwrap().list;
-        assert_eq!(list.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["B", "A2"]);
-        assert!(std::sync::Arc::ptr_eq(&untouched, &list[0]));
-        store.event("sessions", json!({"workspaceId": "w", "reset": false, "ids": ["a"], "rows": []})).unwrap();
-        assert_eq!(store.sessions.as_ref().unwrap().list.len(), 1);
-        assert_eq!(store.sessions.as_ref().unwrap().rows_by_id.len(), 1);
-        store.ready(json!({"snapshot": {"version": 1, "conversation": {"id": "c", "workspace": {"id": "w"}}}})).unwrap();
-        assert_eq!(store.sessions_here().map(|sessions| sessions.list.len()), Some(1));
-        store.event("snapshot", json!({"conversation": {"id": "d", "workspace": {"id": "v"}}})).unwrap();
-        assert!(store.sessions_here().is_none());
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod workspace_scope_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn orchestrator_stays_open_within_a_project_and_closes_when_leaving_it() {
+        let mut store = Store::default();
+        store.ui.inspector = true;
+        let first = json!({"conversation":{"id":"one","workspace":{"id":"project","activeRootId":"first"}}});
+        store.ready(json!({"snapshot":first})).unwrap();
+        assert!(store.ui.inspector);
+        let second = json!({"conversation":{"id":"two","workspace":{"id":"project","activeRootId":"second"}}});
+        assert!(!store.event("snapshot", second).unwrap().ui);
+        assert!(store.ui.inspector);
+
+        let other = json!({"conversation":{"id":"three","workspace":{"id":"other"}}});
+        assert!(store.event("snapshot", other).unwrap().ui);
+        assert!(!store.ui.inspector);
+        assert!(!store.ready(json!({"snapshot":first})).unwrap().ui);
+        assert!(!store.ui.inspector);
+    }
+
+    #[test]
+    fn switching_projects_clears_orchestrator_selection_and_preserves_extension_panels() {
+        for is_open in [true, false] {
+            let mut store = Store::default();
+            store.ready(json!({"snapshot":{"conversation":{"workspace":{"id":"first"}}}})).unwrap();
+            store.ui.inspector = is_open;
+            store.ui.task_id = Some("selected".into());
+            store.ui.panel = true;
+            store.ui.panel_tab = Some("lsp".into());
+
+            let other = json!({"conversation":{"workspace":{"id":"other"}}});
+            assert!(store.ready(json!({"snapshot":other})).unwrap().ui);
+            assert!(!store.ui.inspector);
+            assert_eq!(store.ui.task_id, None);
+            assert!(store.ui.panel);
+            assert_eq!(store.ui.panel_tab.as_deref(), Some("lsp"));
+        }
+    }
 
     #[test]
     fn terminal_visibility_follows_the_project_across_snapshot_updates() {
@@ -756,15 +552,17 @@ mod workspace_scope_tests {
     }
 
     #[test]
-    fn independent_sessions_have_separate_terminal_scopes() {
+    fn independent_sessions_have_separate_panel_scopes() {
         let mut store = Store::default();
         let session = |root: &str| json!({"snapshot":{"conversation":{
             "id":root, "workspace":{"id":"machine","activeRootId":root}
         }}});
         store.ready(session("first")).unwrap();
+        store.ui.inspector = true;
         store.ui.panel = true;
         store.ui.panel_tab = None;
         assert!(store.ready(session("second")).unwrap().ui);
+        assert!(!store.ui.inspector);
         assert!(!store.ui.panel);
     }
 

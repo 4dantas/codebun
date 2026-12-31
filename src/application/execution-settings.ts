@@ -1,95 +1,37 @@
 import {
   checkExecutionSettings,
   executionScopes,
-  isRemoteTarget,
   machineListFields,
   resolveExecutionSettings,
   type ExecutionScope,
   type ExecutionSettings,
   type ExecutionSnapshot,
   type ExecutionUpdate,
-  type StoredExecutionLevel,
 } from "../domain/execution-settings";
 import type { Preferences } from "../ports/persistence";
 import { MACHINE_WORKSPACE_ID } from "../domain/workspace-scope";
 import { projectSpace, readSpaces } from "./project-spaces";
+import {
+  adoptLegacyTargets,
+  executionSettingsKey,
+  projectPolicyKey,
+  readLevel,
+  PROJECT_ONLY_POLICY,
+  SPACE_AND_PROJECT_POLICY,
+} from "./execution-settings-levels";
 
-const PROJECT_ONLY_POLICY = "1";
-const SPACE_AND_PROJECT_POLICY = "space";
-
-type ExecutionOwners = Pick<
-  ExecutionSnapshot,
-  "spaceId" | "projectId" | "conversationId"
->;
-
-function executionSettingsKey(
-  scope: StoredExecutionLevel,
-  owners: ExecutionOwners,
-) {
-  const ownerIdByScope = {
-    global: "",
-    space: owners.spaceId,
-    project: owners.projectId,
-    conversation: owners.conversationId,
-  };
-  return `execution-settings:${scope}:${ownerIdByScope[scope]}`;
+interface ExecutionInventory {
+  machines: ExecutionSnapshot["machines"];
+  local?: ExecutionSnapshot["local"];
 }
 
-function readBrowserSettings({ browserTarget, ...fields }: Record<string, unknown>) {
-  return checkExecutionSettings({ ...fields, target: browserTarget ?? undefined });
-}
-
-type StoredLevel = { settings: ExecutionSettings; hasLegacyTarget: boolean };
-
-function readLevel(
-  store: Preferences,
-  scope: StoredExecutionLevel,
-  owners: ExecutionOwners,
-): StoredLevel {
-  const saved = store.preference(executionSettingsKey(scope, owners));
-  if (saved === undefined) return { settings: {}, hasLegacyTarget: false };
-  try {
-    const stored = JSON.parse(saved);
-    const hasBrowserTarget = stored && Object.hasOwn(stored, "browserTarget");
-    return {
-      settings: hasBrowserTarget ? readBrowserSettings(stored) : checkExecutionSettings(stored),
-      hasLegacyTarget: !hasBrowserTarget,
-    };
-  } catch (cause) {
-    throw new Error(`Corrupted execution settings at ${scope} level`, {
-      cause,
-    });
-  }
-}
-
-function adoptLegacyTargets(levels: StoredLevel[]) {
-  let legacyMode: ExecutionSettings["mode"] = "standard";
-  let legacyTarget: string | undefined;
-  for (const { settings, hasLegacyTarget } of levels) {
-    if (hasLegacyTarget) {
-      const choosesPlacement = settings.mode !== undefined || settings.target !== undefined;
-      if (legacyMode !== "isolated") legacyMode = settings.mode ?? legacyMode;
-      legacyTarget = settings.target ?? legacyTarget;
-      if (choosesPlacement && legacyMode !== "standard")
-        settings.remoteTargets ??= isRemoteTarget(legacyTarget) ? [legacyTarget] : [];
-    }
-    if (settings.mode !== "standard") continue;
-    settings.mode = "auto";
-    delete settings.isolateDelegates;
-    settings.remoteTargets ??= [];
-  }
-}
-
-export function projectPolicyKey(projectId: string) {
-  return `execution-project-policy:${projectId}`;
-}
+export { projectPolicyKey } from "./execution-settings-levels";
 
 export function readExecutionSettings(
   store: Preferences,
   projectId: string,
   conversationId: string,
-  machines: ExecutionSnapshot["machines"],
-  local?: ExecutionSnapshot["local"],
+  { machines, local }: ExecutionInventory,
 ): ExecutionSnapshot {
   const policy = store.preference(projectPolicyKey(projectId));
   const ignoresSpaceRules = policy === PROJECT_ONLY_POLICY;
@@ -154,52 +96,74 @@ export function saveExecutionSettings(
   current: ExecutionSnapshot,
   request: ExecutionUpdate,
 ) {
-  if (
-    !executionScopes.includes(request.scope) ||
-    (request.scope !== "global" && !current.projectId) ||
-    (request.scope === "space" &&
-      (!current.spaceId || current.projectId === MACHINE_WORKSPACE_ID))
-  )
-    throw new Error("Invalid execution scope");
-  for (const ownerField of ["spaceId", "projectId", "conversationId"] as const)
-    if (request[ownerField] !== current[ownerField])
-      throw new Error(`Execution settings target another ${ownerField}`);
+  checkUpdateOwners(current, request);
   const supplied = checkExecutionSettings(request.settings);
-  const { field } = request;
   if (request.useProjectPolicy === true || request.useSpacePolicy === true) {
-    if (
-      request.scope !== "project" ||
-      (request.useProjectPolicy === true && request.useSpacePolicy === true) ||
-      field !== undefined ||
-      Object.keys(supplied).length
-    )
-      throw new Error("Invalid execution policy change");
-    store.setPreference(
-      projectPolicyKey(current.projectId),
-      request.useSpacePolicy ? SPACE_AND_PROJECT_POLICY : PROJECT_ONLY_POLICY,
-    );
+    saveProjectPolicy(store, current, request, supplied);
     return;
   }
-  if (field !== undefined && !Object.hasOwn(current.effective, field))
-    throw new Error("Invalid execution field");
-  const settings =
-    field === undefined
-      ? supplied
-      : checkExecutionSettings({
-          ...current[request.scope],
-          [field]: supplied[field],
-        });
-  const registered = current.machines.filter((machine) => machine.kind !== "virtual");
-  for (const listField of machineListFields)
-    if (settings[listField]?.some((target) =>
-      !registered.some((machine) => machine.id === target) &&
-      !current[request.scope][listField]?.includes(target)
-    )) throw new Error(`Invalid execution setting: ${listField}`);
-  if (!canSelectTarget(settings, current, request.scope))
-    throw new Error("Invalid execution setting: target");
+  const settings = mergeSettings(current, request, supplied);
+  checkMachineSettings(settings, current, request.scope);
   const { target, ...fields } = settings;
   store.setPreference(
     executionSettingsKey(request.scope, current),
     JSON.stringify({ ...fields, browserTarget: target ?? null }),
   );
+}
+
+function isScopeAvailable(current: ExecutionSnapshot, scope: ExecutionScope) {
+  if (!executionScopes.includes(scope)) return false;
+  if (scope !== "global" && !current.projectId) return false;
+  return scope !== "space" ||
+    (!!current.spaceId && current.projectId !== MACHINE_WORKSPACE_ID);
+}
+
+function checkUpdateOwners(current: ExecutionSnapshot, request: ExecutionUpdate) {
+  if (!isScopeAvailable(current, request.scope))
+    throw new Error("Invalid execution scope");
+  for (const ownerField of ["spaceId", "projectId", "conversationId"] as const)
+    if (request[ownerField] !== current[ownerField])
+      throw new Error(`Execution settings target another ${ownerField}`);
+}
+
+function saveProjectPolicy(
+  store: Preferences,
+  current: ExecutionSnapshot,
+  request: ExecutionUpdate,
+  supplied: ExecutionSettings,
+) {
+  const asksBothPolicies = request.useProjectPolicy === true && request.useSpacePolicy === true;
+  const changesSettings = request.field !== undefined || Object.keys(supplied).length > 0;
+  if (request.scope !== "project" || asksBothPolicies || changesSettings)
+    throw new Error("Invalid execution policy change");
+  store.setPreference(
+    projectPolicyKey(current.projectId),
+    request.useSpacePolicy ? SPACE_AND_PROJECT_POLICY : PROJECT_ONLY_POLICY,
+  );
+}
+
+function mergeSettings(
+  current: ExecutionSnapshot,
+  { scope, field }: ExecutionUpdate,
+  supplied: ExecutionSettings,
+): ExecutionSettings {
+  if (field === undefined) return supplied;
+  if (!Object.hasOwn(current.effective, field)) throw new Error("Invalid execution field");
+  return checkExecutionSettings({ ...current[scope], [field]: supplied[field] });
+}
+
+function checkMachineSettings(
+  settings: ExecutionSettings,
+  current: ExecutionSnapshot,
+  scope: ExecutionScope,
+) {
+  const registered = current.machines.filter((machine) => machine.kind !== "virtual");
+  const isUnknownTarget = (listField: (typeof machineListFields)[number], target: string) =>
+    !registered.some((machine) => machine.id === target) &&
+    !current[scope][listField]?.includes(target);
+  for (const listField of machineListFields)
+    if (settings[listField]?.some((target) => isUnknownTarget(listField, target)))
+      throw new Error(`Invalid execution setting: ${listField}`);
+  if (!canSelectTarget(settings, current, scope))
+    throw new Error("Invalid execution setting: target");
 }

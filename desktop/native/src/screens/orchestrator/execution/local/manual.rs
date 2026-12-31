@@ -1,3 +1,4 @@
+use crate::screens::settings::ui::{SelectOptions, SettingsRequest};
 use super::*;
 use crate::design::agents::Agents;
 
@@ -57,19 +58,24 @@ impl ConfigureEnvironmentDialog {
         if let Some(target) = self.executor.context.get("target") {
             input["target"] = target.clone();
         }
-        ui::request(&self.model, "prepareCodexImage", input, window, cx, move |dialog, answer, window, cx| {
-            if dialog.executor.revision != revision {
-                return;
-            }
-            dialog.executor.is_pending = false;
-            dialog.executor.is_building = false;
-            dialog.executor.build_failed = answer.is_err();
-            if let Err(error) = answer {
-                ui::toast_error(error, window, cx);
-            } else {
-                dialog.inspect_manual(window, cx);
-            }
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "prepareCodexImage", input },
+            window,
+            cx,
+            move |dialog, answer, window, cx| {
+                if dialog.executor.revision != revision {
+                    return;
+                }
+                dialog.executor.is_pending = false;
+                dialog.executor.is_building = false;
+                dialog.executor.build_failed = answer.is_err();
+                if let Err(error) = answer {
+                    ui::toast_error(error, window, cx);
+                } else {
+                    dialog.inspect_manual(window, cx);
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -114,7 +120,16 @@ impl ConfigureEnvironmentDialog {
                     .px(px(12.))
                     .py(px(10.))
                     .child(div().font_weight(FontWeight::MEDIUM).text_size(theme.text_sm.size).child(title))
-                    .child(ui::select("manual-image-agent", options, &self.executor.manual_engine, is_pending, select, cx)),
+                    .child(ui::select(
+                        SelectOptions {
+                            id: "manual-image-agent",
+                            options,
+                            selected_key: &self.executor.manual_engine,
+                            is_disabled: is_pending,
+                        },
+                        select,
+                        cx,
+                    )),
             )
             .when(!is_pending && status == "missing", |section| {
                 section.child(self.build_manual_form(locale, theme, cx))
@@ -193,7 +208,11 @@ impl ConfigureEnvironmentDialog {
         if options.len() == 1 {
             return row.child(ui::note(pick(locale, "Sem opções", "No options available"), theme).text_color(theme.warning));
         }
-        row.child(ui::select(key, options, selected, self.executor.is_pending, on_pick, cx))
+        row.child(ui::select(
+            SelectOptions { id: key, options, selected_key: selected, is_disabled: self.executor.is_pending },
+            on_pick,
+            cx,
+        ))
     }
 
     fn build_prepare_image(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -266,9 +285,8 @@ impl ExecutorSetup {
 
     pub(in crate::screens::orchestrator::execution) fn can_save(&self) -> bool {
         let fields = self.fields();
-        !self.is_pending
-            && self.manual_report["status"] == "missing"
-            && !self.needs_permissions()
+        let can_configure_manually = !self.is_pending && self.manual_report["status"] == "missing" && !self.needs_permissions();
+        can_configure_manually
             && !fields.is_empty()
             && fields.iter().all(|field| self.options(field).any(|option| self.choices[field] == option))
     }

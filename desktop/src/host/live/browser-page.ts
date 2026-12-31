@@ -1,3 +1,4 @@
+import { preparePrivateField } from "./private-field";
 import { createHash } from "node:crypto";
 import type { BrowserInput, BrowserAction } from "../../../../src/ports/live-browser";
 import { liveViewport } from "../../../../src/ports/live-browser";
@@ -28,6 +29,20 @@ export class BrowserPage {
   readonly remote: boolean = false;
   private lastDigest?: string;
   private sequence = 0;
+  private isPrivate = false;
+
+  async prepareField(origin: string, selector: string) {
+    if (this.isPrivate) throw new Error("Private browser");
+    const field = await preparePrivateField(this.chrome, origin, selector);
+    return {
+      dispose: field.dispose,
+      execute: (secret: string) => {
+        if (this.isPrivate) throw new Error("Private browser");
+        this.isPrivate = true;
+        return field.write(secret);
+      },
+    };
+  }
 
   constructor(private readonly chrome: BrowserConnection) {}
 
@@ -44,6 +59,7 @@ export class BrowserPage {
   }
 
   async act(action: Exclude<BrowserAction, { type: "close" }>) {
+    if (this.isPrivate) throw new Error("Private browser. Close this page to resume agent control.");
     if (action.type === "open") await this.navigate(action.url);
     else if (action.type !== "view") await this.dispatch(action);
     return this.afterAction();
@@ -89,6 +105,7 @@ export class BrowserPage {
   }
 
   async screenshot() {
+    if (this.isPrivate) throw new Error("Private browser");
     const image = await this.chrome.command("Page.captureScreenshot", {
       format: "jpeg",
       quality: screenshotQuality,
@@ -106,6 +123,7 @@ export class BrowserPage {
   }
 
   async frame(after?: number) {
+    if (this.isPrivate) return { ...liveViewport, sequence: this.sequence, jpeg: undefined };
     const jpeg = await this.screenshot();
     const digest = createHash("sha256").update(jpeg).digest("hex");
     if (digest !== this.lastDigest) {
@@ -119,4 +137,4 @@ export class BrowserPage {
 export type BrowserEndpoint = Pick<
   BrowserPage,
   "act" | "frame" | "dispatch" | "closed" | "close" | "remote" | "ended"
->;
+> & Partial<Pick<BrowserPage, "prepareField">>;

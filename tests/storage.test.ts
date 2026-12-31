@@ -119,9 +119,14 @@ test("schema v1 migrates without rewriting history and preserves authors/names a
 
     const bento = { id: legacy.id, name: fallback.name!, engine: "claude" as const };
     const lia = { id: "named-delegate", name: "Lia Lima", engine: "claude" as const, model: "author-model", effort: "high" };
-    const receivedMessageId = store.addMessage("c", "principal:new", "assistant", "Clean reply", "claude", bento);
-    store.addMessage("c", "principal:new", "assistant", "Another reply", "claude", lia);
-    store.addMessage("c", legacy.id, "assistant", "Private delegate text", "claude", bento);
+    const receivedMessageId = store.addMessage("c", "principal:new", {
+      role: "assistant",
+      content: "Clean reply",
+      engine: "claude",
+      sender: bento,
+    });
+    store.addMessage("c", "principal:new", { role: "assistant", content: "Another reply", engine: "claude", sender: lia });
+    store.addMessage("c", legacy.id, { role: "assistant", content: "Private delegate text", engine: "claude", sender: bento });
     store.updateMessage(receivedMessageId, "Clean reply updated");
     expect(receivedMessageId).toBe(9);
     store.close();
@@ -133,7 +138,7 @@ test("schema v1 migrates without rewriting history and preserves authors/names a
         actorId: "principal:new", text: "Clean reply updated", engine: "claude", sender: bento,
       });
       expect(store.transcript("c").slice(-2).map((message) => message.sender)).toEqual([bento, lia]);
-      expect(store.messages("c", 1, receivedMessageId + 1, "principal:new")[0]!.sender).toEqual(bento);
+      expect(store.messages("c", 1, { before: receivedMessageId + 1, actorId: "principal:new" })[0]!.sender).toEqual(bento);
       expect(store.search("c", "reply").map((message) => message.sender)).toEqual([lia, bento]);
       expect(store.search("c", "Private", legacy.id)[0]!.sender).toEqual(bento);
       expect(store.tasks("c").map((task) => task.name)).toEqual([fallback.name, "Lia Lima"]);
@@ -263,7 +268,7 @@ test("schema v2 migrates legacy records and preference keys without losing data"
     verifyMigration(store);
     expect(store.sessionsVersion("workspace")).toBe(12);
     expect(store.db.query("SELECT last_user_message_at FROM session_activity").get()).toEqual({ last_user_message_at: timestamp });
-    const messageId = store.addMessage("c", "principal", "user", "New message");
+    const messageId = store.addMessage("c", "principal", { role: "user", content: "New message" });
     expect(store.sessionsVersion("workspace")).toBe(13);
     expect(store.db.query("SELECT last_user_message_at FROM session_activity").get()).toEqual({
       last_user_message_at: store.messages("c").find((message) => message.id === messageId)!.recordedAt,
@@ -355,10 +360,10 @@ test("the store remembers which messages each write touched, and says when it fo
   const repositoryFixture = await fixture();
   const store = new Store(join(repositoryFixture.directory, "state/db"));
   try {
-    const userMessageId = store.addMessage("c", "principal:c", "user", "a");
-    const replyMessageId = store.addMessage("c", "principal:c", "assistant", "b");
-    const other = store.addMessage("d", "principal:d", "user", "elsewhere");
-    store.addMessage("c", "call:x", "assistant", "said on a call");
+    const userMessageId = store.addMessage("c", "principal:c", { role: "user", content: "a" });
+    const replyMessageId = store.addMessage("c", "principal:c", { role: "assistant", content: "b" });
+    const other = store.addMessage("d", "principal:d", { role: "user", content: "elsewhere" });
+    store.addMessage("c", "call:x", { role: "assistant", content: "said on a call" });
     const initialWriteCount = store.writes;
     store.updateMessage(userMessageId, "a2");
     store.flushMessages([{ id: replyMessageId, text: "b2" }, { id: other, text: "x" }], true);
@@ -393,7 +398,7 @@ test("the session revision moves per workspace on row writes, not on messages, a
     store.saveConversation(conversation("b", "two"));
     const firstWorkspaceRevision = store.sessionsVersion("one");
     const secondWorkspaceRevision = store.sessionsVersion("two");
-    store.addMessage("a", "main", "assistant", "streaming");
+    store.addMessage("a", "main", { role: "assistant", content: "streaming" });
     store.setPreference("draft:a", "typing");
     expect(store.sessionsVersion("one")).toBe(firstWorkspaceRevision);
     store.setSessionStar("a", true);
@@ -425,7 +430,7 @@ test("a session rises when written to, never when opened or saved, also on an ol
   const older = new Store(path);
   older.saveConversation(conversation("a", "2026-01-01T00:00:00.000Z"));
   older.saveConversation(conversation("b", "2026-01-02T00:00:00.000Z"));
-  older.addMessage("a", "main", "user", "first");
+  older.addMessage("a", "main", { role: "user", content: "first" });
   older.db.exec("DROP TRIGGER session_rev_user_message; DROP TABLE session_activity;");
   older.close();
   const store = new Store(path);
@@ -433,10 +438,10 @@ test("a session rises when written to, never when opened or saved, also on an ol
   try {
     expect(sessionOrder()).toEqual(["a", "b"]);
     store.saveConversation(conversation("b", "2026-01-02T00:00:00.000Z"));
-    store.addMessage("b", "main", "assistant", "reply");
+    store.addMessage("b", "main", { role: "assistant", content: "reply" });
     expect(sessionOrder()).toEqual(["a", "b"]);
     const before = store.sessionsVersion("one");
-    store.addMessage("b", "main", "user", "again");
+    store.addMessage("b", "main", { role: "user", content: "again" });
     expect(store.sessionsVersion("one")).toBe(before + 1);
     expect(sessionOrder()).toEqual(["b", "a"]);
     store.saveConversation(conversation("c", new Date(Date.now() + 1000).toISOString()));
@@ -469,7 +474,7 @@ test("archiving keeps a session out of the list and deleting removes all of it, 
     store.setSessionArchived("a", false);
     expect(store.isSessionArchived("a")).toBe(false);
 
-    store.addMessage("a", "main", "assistant", "hello");
+    store.addMessage("a", "main", { role: "assistant", content: "hello" });
     store.setSessionStar("a", true);
     store.setSessionArchived("a", true);
     store.setPreference("draft:a", "typing");
@@ -521,17 +526,17 @@ test("a session needs follow-up until the user opens it or answers", async () =>
   const needsFollowUp = (id: string) => store.sessionRows("one").find((row) => row.id === id)?.needsFollowUp;
   try {
     store.saveConversation(conversation("a"));
-    store.addMessage("a", "main", "user", "apply it");
+    store.addMessage("a", "main", { role: "user", content: "apply it" });
     expect(needsFollowUp("a")).toBe(false);
-    store.addMessage("a", "main", "assistant", "Applied.\n\nWant me to do module X too?");
+    store.addMessage("a", "main", { role: "assistant", content: "Applied.\n\nWant me to do module X too?" });
     expect(needsFollowUp("a")).toBe(true);
     store.acknowledgeFollowUp("a");
     expect(needsFollowUp("a")).toBe(false);
-    store.addMessage("a", "main", "assistant", "Anything else?");
+    store.addMessage("a", "main", { role: "assistant", content: "Anything else?" });
     expect(needsFollowUp("a")).toBe(true);
-    store.addMessage("a", "main", "user", "no");
+    store.addMessage("a", "main", { role: "user", content: "no" });
     expect(needsFollowUp("a")).toBe(false);
-    store.addMessage("a", "main", "assistant", "Sure?");
+    store.addMessage("a", "main", { role: "assistant", content: "Sure?" });
     store.deleteConversation("a");
     expect(store.preference("followUpSeen:a")).toBeUndefined();
   } finally {

@@ -27,24 +27,16 @@ test("the compact goal identifies the active or blocked step and drops stale pro
   expect(render("paused")).not.toContain("Testar");
 });
 
-test("the work list keeps outstanding deliveries and only the newest unresolved findings", () => {
+test("the work list shows the agents still working and no finished delivery", () => {
   const tasks = [
     { id: "edit", state: "completed", name: "Lia", changeSet: { status: "pending", linesAdded: 3, linesRemoved: 1 } },
-    { id: "old", createdAt: "1", review: { reviewTarget: "edit", findings: [] } },
-    { id: "new", createdAt: "2", review: { reviewTarget: "edit", findings: [
-      { id: "bug", state: "open", title: "Sem validação", file: "cart.ts", line: 7 },
-      { id: "fixed", state: "fixed", title: "Corrigido" },
-    ] } },
-    { id: "done", state: "completed", changeSet: { status: "applied" } },
-    { id: "none", state: "completed", changeSet: { status: "pending", filesChanged: 0 } },
+    { id: "review", createdAt: "2", review: { reviewTarget: "edit", findings: [{ id: "bug", state: "open", title: "Sem validação" }] } },
     { id: "run", name: "Bento", state: "running", changeSet: { status: "pending" } },
   ] as unknown as Task[];
   const work = summarizeWork({ tasks, activity: { run: { title: "Testando", state: "running", at: 0 } }, nativeAgents: [] });
-  expect(work.deliveries.map(({ task }) => task.id)).toEqual(["edit"]);
   const markup = renderToStaticMarkup(<WorkDetails {...work} />);
-  for (const label of ["Lia", "Bento", "Testando", "Sem validação", "cart.ts:7", "+3", "−1"])
-    expect(markup).toContain(label);
-  expect(markup).not.toContain("Corrigido");
+  for (const label of ["Bento", "Testando"]) expect(markup).toContain(label);
+  for (const label of ["Lia", "Sem validação", "+3"]) expect(markup).not.toContain(label);
 });
 
 test("permission fields only show supplied metadata, escaping command text", () => {

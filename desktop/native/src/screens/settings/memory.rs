@@ -1,3 +1,7 @@
+use crate::design::{ViewStyle, WindowScope};
+use crate::design::art::EmptyState;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::SettingsRequest;
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogButtonProps, DialogFooter};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -10,7 +14,9 @@ use serde_json::{Value, json};
 use super::ui;
 use crate::design::art::{self, Art};
 use crate::design::i18n::pick;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::host::model::{Model, ModelEvent};
+use crate::shell::scope_choices::{applies_to_label, current_project_name};
 use crate::shell::text_at;
 use crate::design::theme::Theme;
 
@@ -70,13 +76,19 @@ impl Memory {
         self.request_generation += 1;
         self.memory_list = None;
         self.is_busy = false;
-        self.send_memory_request("memoryList", json!({"scope": self.scope.as_ref()}), None, window, cx);
+        self.send_memory_request("memoryList", json!({"scope": self.scope.as_ref()}), None, WindowScope { window, cx });
     }
 
-    fn send_memory_request(&mut self, command: &str, input: Value, saved_notice: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_memory_request(
+        &mut self,
+        command: &str,
+        input: Value,
+        saved_notice: Option<&'static str>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         let generation = self.request_generation;
         self.error = None;
-        ui::request(&self.model, command, input, window, cx, move |this, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command, input }, window, cx, move |this, answer, window, cx| {
             if this.request_generation != generation {
                 return;
             }
@@ -101,11 +113,17 @@ impl Memory {
         cx.notify();
     }
 
-    fn mutate_if_idle(&mut self, command: &str, input: Value, saved_notice: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn mutate_if_idle(
+        &mut self,
+        command: &str,
+        input: Value,
+        saved_notice: Option<&'static str>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         if self.is_busy {
             return;
         }
-        self.send_memory_request(command, input, saved_notice, window, cx);
+        self.send_memory_request(command, input, saved_notice, WindowScope { window, cx });
         self.is_busy = true;
     }
 
@@ -135,7 +153,7 @@ impl Memory {
             let submit = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let input = memory_save_input(&scope, note.as_ref(), &summary_field.read(cx).value(), &body_field.read(cx).value());
                 let Some(input) = input else { return false };
-                let _ = view.update(cx, |this, cx| this.mutate_if_idle("memorySave", input, Some(saved_notice), window, cx));
+                let _ = view.update(cx, |this, cx| this.mutate_if_idle("memorySave", input, Some(saved_notice), WindowScope { window, cx }));
                 false
             };
             let is_summary_empty = summary.read(cx).value().trim().is_empty();
@@ -172,7 +190,7 @@ impl Memory {
                 .ok_text(delete)
                 .ok_variant(ButtonVariant::Danger)
                 .on_ok(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.mutate_if_idle("memoryForget", input.clone(), None, window, cx));
+                    let _ = view.update(cx, |this, cx| this.mutate_if_idle("memoryForget", input.clone(), None, WindowScope { window, cx }));
                     true
                 });
             dialog.width(px(360.)).title(title).description(summary.clone()).button_props(buttons)
@@ -180,13 +198,26 @@ impl Memory {
     }
 }
 
+struct NoteOrigin<'a> {
+    index: usize,
+    note: &'a Value,
+    date: String,
+}
+
 impl Memory {
     fn consolidation_panel(&self, data: &Value, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_busy = self.is_busy;
         let scope = self.scope.clone();
-        let daily = Switch::new("memory-daily").checked(data["daily"] == true).disabled(is_busy).on_click(cx.listener(move |this, on: &bool, window, cx| {
-            this.mutate_if_idle("memoryDaily", json!({"scope": scope.as_ref(), "enabled": on}), None, window, cx)
-        }));
+        let daily = Switch::new("memory-daily").checked(data["daily"] == true).disabled(is_busy).on_click(cx.listener(
+            move |this, on: &bool, window, cx| {
+                this.mutate_if_idle(
+                    "memoryDaily",
+                    json!({"scope": scope.as_ref(), "enabled": on}),
+                    None,
+                    WindowScope { window, cx },
+                )
+            },
+        ));
         let mut consolidate = ui::panel_header(pick(locale_code, "Consolidar diariamente", "Consolidate daily"), None, theme)
             .border_b_0()
             .child(ui::info_hint("memory-hint", pick(locale_code,
@@ -194,14 +225,20 @@ impl Memory {
                 "Applies to user memory and every project: once a day, while CodeBun is open, merges duplicates and removes old unused notes."), theme));
         if data["canUndo"] == true {
             consolidate = consolidate.child(ui::icon_action(
-                "memory-undo", "Undo2", pick(locale_code, "Desfazer consolidação", "Undo consolidation"), is_busy, theme,
-                cx.listener(|this, _, window, cx| this.mutate_if_idle("memoryUndo", json!({"scope": this.scope.as_ref()}), None, window, cx)),
+                "memory-undo", IconButtonLabel { name: "Undo2", label: pick(locale_code, "Desfazer consolidação", "Undo consolidation"), is_disabled: is_busy, theme },
+                cx.listener(|this, _, window, cx| this.mutate_if_idle("memoryUndo", json!({"scope": this.scope.as_ref()}), None, WindowScope { window, cx })),
             ));
         }
         ui::panel(theme).child(consolidate.child(daily))
     }
 
-    fn note_origin(&self, index: usize, note: &Value, date: String, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn note_origin(
+        &self,
+        NoteOrigin { index, note, date }: NoteOrigin<'_>,
+        locale_code: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let line = div().flex().flex_wrap().gap(px(4.)).child(ui::mono(date, theme));
         let Some(title) = note["sessionTitle"].as_str() else {
             return line;
@@ -220,47 +257,72 @@ impl Memory {
         line.child(link)
     }
 
-    fn note_panel(&self, index: usize, note: Value, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn note_panel(
+        &self,
+        index: usize,
+        note: Value,
+        ViewStyle { locale: locale_code, theme }: ViewStyle<'_, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let is_busy = self.is_busy;
         let text = |key: &str| note[key].as_str().unwrap_or_default().to_owned();
         let date: String = text("createdAt").chars().take(10).collect();
         let (summary, body) = (text("summary"), text("body"));
         let (edit, remove) = (note.clone(), note.clone());
         let edit = ui::icon_action(
-            ("memory-edit", index), "Pencil", pick(locale_code, "Editar", "Edit"), is_busy, theme,
+            ("memory-edit", index),
+            IconButtonLabel { name: "Pencil", label: pick(locale_code, "Editar", "Edit"), is_disabled: is_busy, theme },
             cx.listener(move |this, _, window, cx| this.open_note_dialog(Some(edit.clone()), window, cx)),
         );
         let remove = ui::icon_action(
-            ("memory-delete", index), "Trash2", pick(locale_code, "Excluir", "Delete"), is_busy, theme,
+            ("memory-delete", index),
+            IconButtonLabel { name: "Trash2", label: pick(locale_code, "Excluir", "Delete"), is_disabled: is_busy, theme },
             cx.listener(move |this, _, window, cx| this.confirm_note_removal(remove.clone(), window, cx)),
         );
-        ui::panel(theme)
-            .child(ui::panel_header(summary, None, theme).child(edit).child(remove))
-            .child(div().p(px(12.)).flex().flex_col().gap(px(8.)).child(body).child(self.note_origin(index, &note, date, locale_code, theme, cx)))
+        ui::panel(theme).child(ui::panel_header(summary, None, theme).child(edit).child(remove)).child(
+            div().p(px(12.)).flex().flex_col().gap(px(8.)).child(body).child(self.note_origin(
+                NoteOrigin { index, note: &note, date },
+                locale_code,
+                theme,
+                cx,
+            )),
+        )
     }
 }
 
 impl Memory {
     fn memory_toolbar(&self, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_busy = self.is_busy;
-        let scopes = vec![
-            ("project".into(), pick(locale_code, "Este projeto", "This project").into()),
-            ("user".into(), pick(locale_code, "Todos os projetos", "All projects").into()),
-        ];
-        let on_scope = ui::pick_handler(|this: &mut Self, scope, window, cx| {
-            this.scope = scope;
-            this.refresh(window, cx);
-        });
+        let view = cx.weak_entity();
+        let project_name = current_project_name(&self.model.read(cx).store.snapshot).to_owned();
+        let scope = ScopeSelect::new("memory-scope", applies_to_label(locale_code), vec![
+            ScopeChoice::global(SharedString::from("user"), locale_code),
+            ScopeChoice::project("project".into(), project_name, locale_code),
+        ], Some(self.scope.clone()))
+            .disabled(is_busy)
+            .render(theme, move |scope, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.scope = scope;
+                    this.refresh(window, cx);
+                });
+            });
         let refresh = ui::icon_action(
-            "memory-refresh", "RefreshCw", pick(locale_code, "Atualizar", "Refresh"), is_busy, theme,
+            "memory-refresh",
+            IconButtonLabel { name: "RefreshCw", label: pick(locale_code, "Atualizar", "Refresh"), is_disabled: is_busy, theme },
             cx.listener(|this, _, window, cx| this.refresh(window, cx)),
         );
         let add = ui::icon_action(
-            "memory-add", "Plus", pick(locale_code, "Nova nota", "New note"), is_busy || self.memory_list.is_none(), theme,
+            "memory-add",
+            IconButtonLabel {
+                name: "Plus",
+                label: pick(locale_code, "Nova nota", "New note"),
+                is_disabled: is_busy || self.memory_list.is_none(),
+                theme,
+            },
             cx.listener(|this, _, window, cx| this.open_note_dialog(None, window, cx)),
         );
         div().flex().flex_wrap().items_center().justify_between().gap(px(8.))
-            .child(ui::select("memory-scope", scopes, &self.scope, is_busy, on_scope, cx))
+            .child(scope)
             .child(div().flex().gap(px(8.)).child(refresh).child(add))
     }
 }
@@ -285,10 +347,21 @@ impl Render for Memory {
         column = column.child(self.consolidation_panel(data, locale_code, &theme, cx));
         let notes = data["notes"].as_array().cloned().unwrap_or_default();
         if notes.is_empty() {
-            column = column.child(art::empty_state(Art::Conversation, pick(locale_code, "Nenhuma nota salva.", "No saved notes."), None, false, &theme).h_auto());
+            column = column.child(
+                art::empty_state(
+                    EmptyState {
+                        art: Art::Conversation,
+                        title: pick(locale_code, "Nenhuma nota salva.", "No saved notes."),
+                        text: None,
+                        is_compact: false,
+                    },
+                    &theme,
+                )
+                .h_auto(),
+            );
         }
         for (index, note) in notes.into_iter().enumerate() {
-            column = column.child(self.note_panel(index, note, locale_code, &theme, cx));
+            column = column.child(self.note_panel(index, note, ViewStyle { locale: locale_code, theme: &theme }, cx));
         }
         column
     }

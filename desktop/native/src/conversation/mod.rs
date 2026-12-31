@@ -1,3 +1,4 @@
+pub(crate) mod autopilot_notice;
 pub(crate) mod media;
 pub(crate) mod session_analysis;
 pub mod agent;
@@ -6,4 +7,5 @@ pub mod chat;
 pub mod composer;
 pub mod header;
 mod motion;
+mod draft_preview;
 pub mod sessions;

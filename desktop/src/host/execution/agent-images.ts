@@ -3,8 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { run } from "../../../../src/adapters/process/process";
-import agent from "../../../executor/agent.mjs" with { type: "text" };
-import recipe from "../../../executor/Containerfile" with { type: "text" };
+import { imageSources, writeImageSources } from "./image-sources";
 
 export const supportedImageEngines: readonly string[] = [
   "codex",
@@ -22,7 +21,7 @@ export function selectedImageEngines(selection: unknown) {
 
 function hashImageRecipe(engines: readonly string[]) {
   return createHash("sha256")
-    .update(JSON.stringify([engines, recipe, agent]))
+    .update(JSON.stringify([engines, imageSources]))
     .digest("hex");
 }
 
@@ -118,8 +117,7 @@ async function buildAgentImage(
   try {
     await mkdir(context);
     await Promise.all([
-      writeFile(join(context, "Containerfile"), recipe),
-      writeFile(join(context, "agent.mjs"), agent),
+      writeImageSources(context),
       writeFile(authPath, '{"auths":{}}', { mode: 0o600 }),
     ]);
     const build = await execute(

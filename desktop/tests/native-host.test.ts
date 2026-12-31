@@ -50,7 +50,11 @@ async function nativeWindow(env: Record<string, string> = {}, command?: string[]
   await window.dispose();
   const frame = new Store(statePath);
   cleanup.push(async () => frame.close());
-  return { seen: command ? undefined : JSON.parse(readFileSync(interfaceReportPath, "utf8")), picked, frame: frame.preference(nativeFrameKey) };
+  return {
+    seen: command ? undefined : JSON.parse(readFileSync(interfaceReportPath, "utf8")),
+    picked,
+    frame: frame.preference(nativeFrameKey),
+  };
 }
 
 test("the native interface reaches the real host over its stdin and stdout", async () => {
@@ -96,8 +100,15 @@ test.skipIf(process.platform === "win32")("the bundled host finds the interface 
   writeFileSync(interfaceScript, `
     import { appendFileSync } from "node:fs";
     const launch = { hostPid: process.ppid, assets: process.env.CODEBUN_UI_ASSETS };
-    appendFileSync(process.env.CODEBUN_TEST_REPORT, JSON.stringify(launch) + "\\n");
-    setInterval(() => {}, 1000);
+    process.stdout.write(JSON.stringify({ id: 1, command: "ready" }) + "\\n");
+    for await (const line of console) {
+      const message = JSON.parse(line);
+      if (message.id !== 1) continue;
+      const { featureManifests, features } = message.result.snapshot;
+      launch.hasAutopilot = featureManifests.some(({ id }) => id === "autopilot");
+      launch.autopilotEnabled = features.autopilot;
+      appendFileSync(process.env.CODEBUN_TEST_REPORT, JSON.stringify(launch) + "\\n");
+    }
   `);
   const env = {
     ...process.env,
@@ -123,7 +134,12 @@ test.skipIf(process.platform === "win32")("the bundled host finds the interface 
   cleanup.push(async () => { forwarded.kill(); await forwarded.exited; });
   expect(await forwarded.exited).toBe(0);
   await until(() => readLaunches().length === 2);
-  expect(readLaunches()).toEqual(Array(2).fill({ hostPid: owner.pid, assets }));
+  expect(readLaunches()).toEqual(Array(2).fill({
+    hostPid: owner.pid,
+    assets,
+    hasAutopilot: true,
+    autopilotEnabled: false,
+  }));
   owner.kill();
   expect(await owner.exited).toBe(0);
 }, 60_000);

@@ -138,7 +138,7 @@
     height: var(--viewport-height, 100dvh);
     position: relative;
     top: var(--viewport-top, 0);
-    max-width: 44rem;
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
     margin-inline: auto;
     background: var(--color-app);
     font-size: var(--text-lg);
@@ -191,9 +191,7 @@
     width: auto;
     margin: calc(var(--spacing) * 3) calc(var(--spacing) * 4) calc(var(--spacing) * 2);
   }
-  .remote-views,
-  .remote-main,
-  .remote-client .remote-views .tabs__panel {
+  .remote-main {
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -203,9 +201,6 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-  }
-  .remote-client .remote-views .tabs__panel:is([inert], [data-inert]) {
-    display: none;
   }
   .remote-scroll {
     display: flex;
@@ -648,50 +643,6 @@
     line-height: var(--text-xl--line-height);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .remote-nav {
-    order: 1;
-    flex-shrink: 0;
-    padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3) max(calc(var(--spacing) * 2), env(safe-area-inset-bottom));
-    border-top: var(--border-width) solid var(--color-line-subtle);
-  }
-  .remote-nav .tabs__list {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    width: 100%;
-    min-width: 0;
-    padding: calc(var(--spacing) * 1);
-    border: var(--border-width) solid var(--color-line-subtle);
-    border-radius: var(--radius-xl);
-    background: var(--color-surface);
-  }
-  .remote-nav .tabs__tab {
-    flex-direction: column;
-    gap: calc(var(--spacing) * 0.5);
-    height: calc(var(--touch-target) + var(--spacing) * 2);
-    padding: 0;
-    border-radius: var(--radius-md);
-    font-size: var(--text-sm);
-    line-height: var(--text-sm--line-height);
-  }
-  .remote-nav .tabs__tab svg {
-    width: var(--icon-lg);
-    height: var(--icon-lg);
-  }
-  .remote-nav .tabs__indicator {
-    border: var(--border-width) solid var(--color-line);
-    border-radius: inherit;
-  }
-  @media (hover: hover) {
-    .remote-nav .tabs__tab[data-hovered="true"]:not([data-selected="true"], [data-disabled="true"]) {
-      background: var(--color-hover);
-      color: var(--color-fg);
-      opacity: 1;
-    }
-  }
-  .remote-nav .tabs__tab[data-pressed="true"]:not([data-disabled="true"]) {
-    background: var(--color-active);
   }
 }
 

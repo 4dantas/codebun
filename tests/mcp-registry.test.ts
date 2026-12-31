@@ -105,7 +105,7 @@ test("missing managed variables omit just that server and appear in list and tes
   });
 
   const warnings: McpWarning[] = [];
-  const configs = await activeManagedMcps(home, (warning) => warnings.push(warning));
+  const configs = await activeManagedMcps(home, { onWarning: (warning) => warnings.push(warning) });
   expect(configs).toEqual({
     ready: { type: "stdio", command: "available", args: [home, "fallback"], env: { TOKEN: "available" } },
   });
@@ -121,7 +121,7 @@ test("opening a session publishes managed and workspace MCP warnings as system m
   const adapters = fakeAdapters();
   const store = new Store(join(home, "state", "db"));
   const workspace = await loadWorkspace(home);
-  const coordinator = createCoordinator(store, workspace, adapters, undefined, undefined, undefined, undefined, []);
+  const coordinator = createCoordinator(store, workspace, adapters, { sessionTools: [] });
   const mcpSource = join(home, "mcp.json");
   await writeFile(mcpSource, JSON.stringify({ mcpServers: {
     workspaceMissing: { command: "${CODEBUN_TEST_MCP_MISSING_VARIABLE}" },
@@ -156,7 +156,7 @@ test("project overrides use the project root while references use the worktree",
   await writeSkill("review", "Review the change.\n");
   await toggleManagedMcp("global", false, `${projectPath}/nested/..`);
   await toggleManagedSkill("review", false, `${projectPath}/nested/..`);
-  expect(Object.keys(await activeManagedMcps(worktree, undefined, projectPath))).toEqual(["local"]);
+  expect(Object.keys(await activeManagedMcps(worktree, { projectPath }))).toEqual(["local"]);
   expect((await activeManagedMcps(otherPath)).global?.args).toEqual([otherPath]);
   expect(await activeManagedSkills(projectPath)).toEqual([]);
   await expect(readManagedSkill("review", projectPath)).rejects.toThrow();
@@ -165,7 +165,7 @@ test("project overrides use the project root while references use the worktree",
 
   await toggleManagedMcp("global", true, projectPath);
   await toggleManagedSkill("review", true, projectPath);
-  expect((await activeManagedMcps(worktree, undefined, projectPath)).global?.args).toEqual([worktree]);
+  expect((await activeManagedMcps(worktree, { projectPath })).global?.args).toEqual([worktree]);
   expect(await activeManagedSkills(projectPath)).toHaveLength(1);
 });
 

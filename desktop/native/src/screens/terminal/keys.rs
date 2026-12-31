@@ -91,7 +91,15 @@ fn control_byte(key: &str) -> Option<char> {
     Some(code as char)
 }
 
-pub fn mouse_report(button: u8, col: usize, row: usize, pressed: bool, mods: Mods, sgr: bool) -> Option<String> {
+pub(crate) struct MouseInput {
+    pub(crate) button: u8,
+    pub(crate) col: usize,
+    pub(crate) row: usize,
+    pub(crate) pressed: bool,
+    pub(crate) mods: Mods,
+}
+
+pub fn mouse_report(MouseInput { button, col, row, pressed, mods }: MouseInput, sgr: bool) -> Option<String> {
     let code = button + 4 * mods.shift as u8 + 8 * mods.alt as u8 + 16 * mods.ctrl as u8;
     if sgr {
         let end = if pressed { 'M' } else { 'm' };
@@ -180,12 +188,27 @@ mod tests {
 
     #[test]
     fn mouse_reports_follow_the_protocol_asked_for() {
-        assert_eq!(mouse_report(0, 0, 0, true, NONE, true).as_deref(), Some("\x1b[<0;1;1M"));
-        assert_eq!(mouse_report(2, 9, 4, false, CTRL, true).as_deref(), Some("\x1b[<18;10;5m"));
-        assert_eq!(mouse_report(64, 2, 3, true, NONE, true).as_deref(), Some("\x1b[<64;3;4M"));
-        assert_eq!(mouse_report(0, 0, 0, true, NONE, false).as_deref(), Some("\x1b[M !!"));
-        assert_eq!(mouse_report(0, 0, 0, false, NONE, false).as_deref(), Some("\x1b[M#!!"));
-        assert_eq!(mouse_report(0, 200, 0, true, NONE, false), None);
+        assert_eq!(
+            mouse_report(super::MouseInput { button: 0, col: 0, row: 0, pressed: true, mods: NONE }, true).as_deref(),
+            Some("\x1b[<0;1;1M")
+        );
+        assert_eq!(
+            mouse_report(super::MouseInput { button: 2, col: 9, row: 4, pressed: false, mods: CTRL }, true).as_deref(),
+            Some("\x1b[<18;10;5m")
+        );
+        assert_eq!(
+            mouse_report(super::MouseInput { button: 64, col: 2, row: 3, pressed: true, mods: NONE }, true).as_deref(),
+            Some("\x1b[<64;3;4M")
+        );
+        assert_eq!(
+            mouse_report(super::MouseInput { button: 0, col: 0, row: 0, pressed: true, mods: NONE }, false).as_deref(),
+            Some("\x1b[M !!")
+        );
+        assert_eq!(
+            mouse_report(super::MouseInput { button: 0, col: 0, row: 0, pressed: false, mods: NONE }, false).as_deref(),
+            Some("\x1b[M#!!")
+        );
+        assert_eq!(mouse_report(super::MouseInput { button: 0, col: 200, row: 0, pressed: true, mods: NONE }, false), None);
     }
 
     #[test]

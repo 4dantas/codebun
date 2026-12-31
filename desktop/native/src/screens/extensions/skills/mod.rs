@@ -2,6 +2,7 @@ mod actions;
 mod browser;
 mod details;
 
+use crate::screens::extensions::catalog::ExtensionMetadata;
 use super::catalog::{Extension, Kind, State};
 use super::hub_components::{items, text};
 use super::{ExtensionsScreen, skeletons, ui};
@@ -57,7 +58,11 @@ fn catalog_ref(url: &str) -> Option<Value> {
 fn local_extension(record: &Value) -> Extension {
     let name = text(record, "name");
     let publisher = catalog_ref(&text(record, "source")).map(|reference| text(&reference, "source")).unwrap_or_default();
-    let mut extension = Extension::new(format!("skill:{name}"), Kind::Skill, &name, &publisher, &text(record, "description"));
+    let mut extension = Extension::new(
+        format!("skill:{name}"),
+        Kind::Skill,
+        ExtensionMetadata { name: &name, publisher: &publisher, description: &text(record, "description") },
+    );
     if !publisher.is_empty() {
         extension.homepage = Some(text(record, "source"));
     }
@@ -108,7 +113,11 @@ impl Skills {
             .iter()
             .map(|entry| {
                 let key = catalog_url(entry);
-                let mut extension = Extension::new(key.clone(), Kind::Skill, &text(entry, "name"), &text(entry, "source"), "");
+                let mut extension = Extension::new(
+                    key.clone(),
+                    Kind::Skill,
+                    ExtensionMetadata { name: &text(entry, "name"), publisher: &text(entry, "source"), description: "" },
+                );
                 extension.state = match sources.get(key.as_str()) {
                     Some(true) => State::Enabled,
                     Some(false) => State::Disabled,

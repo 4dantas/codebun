@@ -1,6 +1,11 @@
+mod requests;
+mod results;
+
 #[cfg(test)]
 mod chat_effect_tests;
 mod commands;
+use crate::design::WindowScope;
+use crate::screens::palette::commands::RecentCommands;
 use commands::ago;
 pub(crate) use commands::theme_toggle;
 mod files;
@@ -128,7 +133,12 @@ impl Palette {
         let shortcuts_subscription = Self::intercept_palette_keys(window, cx);
         let recent_only = Self::take_launch_flag::<RecentOnly>(cx);
         let native_model = model.read(cx);
-        let commands = commands(&native_model.store, &native_model.slash_commands, &[], recent_only, &terminal::active_tab_and_count(&model, cx));
+        let commands = commands(
+            &native_model.store,
+            &native_model.slash_commands,
+            RecentCommands { recent: &[], recent_only },
+            &terminal::active_tab_and_count(&model, cx),
+        );
         let files_first = Self::take_launch_flag::<FilesFirst>(cx);
         let files = Found::stored(&model.read(cx).store.snapshot);
         let symbols_first = Self::take_launch_flag::<SymbolsFirst>(cx);
@@ -238,117 +248,15 @@ impl Palette {
     fn rebuild(&mut self, cx: &App) {
         let terminals = terminal::active_tab_and_count(&self.model, cx);
         let native_model = self.model.read(cx);
-        self.commands = commands(&native_model.store, &native_model.slash_commands, &self.recent, self.recent_only, &terminals);
+        self.commands = commands(
+            &native_model.store,
+            &native_model.slash_commands,
+            RecentCommands { recent: &self.recent, recent_only: self.recent_only },
+            &terminals,
+        );
         if !self.recent_only {
             self.commands.extend(project_rows(&self.projects, native_model.store.locale()));
         }
-    }
-
-    fn ask_projects(&mut self, cx: &mut Context<Self>) {
-        let answer = self.model.read(cx).call("projectCommands", Value::Null, cx);
-        cx.spawn(async move |this, cx| {
-            let Ok(value) = answer.await else { return };
-            let Ok(projects) = serde_json::from_value(value) else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.projects = projects;
-                this.rebuild(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn ask_files(&mut self, cx: &mut Context<Self>) {
-        let (scope, text) = match self.read_query() {
-            Query::Search(scope, text) => (scope.or(self.only), text.to_owned()),
-            _ => return,
-        };
-        if scope == Some(Scope::Symbols) {
-            return self.ask_symbols(text, cx);
-        }
-        let name = file_query(&text).0.to_owned();
-        let files = scope == Some(Scope::Files) || scope.is_none() && (!name.is_empty() || self.files_first);
-        let lines = scope.is_none_or(|scope| scope == Scope::Text) && text.chars().count() >= 2;
-        if !files {
-            self.files.paths = (name.clone(), Vec::new());
-        }
-        if !lines {
-            self.files.text = (text.clone(), Vec::new());
-        }
-        let wanted = [files.then(|| ("fileSearch", name)), lines.then(|| ("searchText", text))];
-        for (slot, wanted) in wanted.into_iter().enumerate() {
-            let model = self.model.clone();
-            self.asking_files[slot] = wanted.map(|(command, query)| {
-                cx.spawn(async move |this, cx| {
-                    if !query.is_empty() {
-                        cx.background_executor().timer(Duration::from_millis(120)).await;
-                    }
-                    let answer = cx.update(|cx| model.read(cx).call(command, json!({ "query": query }), cx));
-                    let found = answer.await.unwrap_or_default();
-                    let _ = this.update(cx, |this, cx| {
-                        match command {
-                            "fileSearch" => this.files.paths = (query, serde_json::from_value(found).unwrap_or_default()),
-                            _ => this.files.text = (query, serde_json::from_value(found).unwrap_or_default()),
-                        }
-                        cx.notify();
-                    });
-                })
-            });
-        }
-    }
-
-    fn ask_recent(&mut self, cx: &mut Context<Self>) {
-        let answer = self.model.read(cx).call("workspaces", Value::Null, cx);
-        cx.spawn(async move |this, cx| {
-            let Ok(value) = answer.await else { return };
-            let Ok(recent) = serde_json::from_value::<Vec<String>>(value) else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.recent = recent;
-                this.rebuild(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn ask_sessions(&mut self, cx: &mut Context<Self>) {
-        if self.branches.is_some() {
-            return;
-        }
-        self.ask_files(cx);
-        let text = match self.read_query() {
-            Query::Search(None | Some(Scope::Sessions), text) => text.to_owned(),
-            _ => return,
-        };
-        self.request_session_page(text, 0, cx);
-    }
-
-    fn request_session_page(&mut self, text: String, offset: usize, cx: &mut Context<Self>) {
-        let model = self.model.clone();
-        self.asking = Some(cx.spawn(async move |this, cx| {
-            if !text.is_empty() && offset == 0 {
-                cx.background_executor().timer(Duration::from_millis(120)).await;
-            }
-            let search = text.chars().count() >= 2;
-            let answer = cx.update(|cx| match search {
-                true => model.read(cx).call("searchSessions", json!({ "query": text, "offset": offset }), cx),
-                false => model.read(cx).call("sessions", Value::Null, cx),
-            });
-            let Ok(found) = answer.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                let locale = this.model.read(cx).store.locale();
-                let page = if search { &found["results"] } else { &found };
-                let results = read_sessions(page, search, &text, now(), locale);
-                let total = found.get("total").and_then(Value::as_u64).map_or(results.len(), |count| count as usize);
-                if offset == 0 {
-                    this.sessions = SessionMatches { query: text, results, total };
-                } else if this.sessions.query == text && this.sessions.results.len() == offset {
-                    this.sessions.results.extend(results);
-                    this.sessions.total = total;
-                }
-                cx.notify();
-            });
-        }));
     }
 
     fn read_query(&self) -> Query<'_> {
@@ -474,7 +382,7 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
             })
         }),
         RowAction::OpenExecution => crate::screens::orchestrator::show_execution(&model, cx),
-        RowAction::Call(name, input) => run_command(&model, name, input, window, cx),
+        RowAction::Call(name, input) => run_command(&model, name, input, WindowScope { window, cx }),
         RowAction::EditProject(project) => open_project_editor(model, project, window, cx),
         RowAction::NewSession => new_session(&model, window, cx),
         RowAction::OpenSession(id) => match model.read(cx).store.conversation_id() == Some(id.as_str()) {
@@ -503,7 +411,7 @@ fn run_action(action: RowAction, model: Entity<Model>, window: &mut Window, cx: 
         RowAction::ClearTestRuns => run_in_editor(EditorCommand::ClearTestRuns, &model, cx),
         RowAction::Remote => crate::screens::settings::open_remote(&model, window, cx),
         RowAction::Zoom(step) => crate::screens::settings::zoom(&model, step, cx),
-        RowAction::RunCommand(root_id, id) => terminal::run_project_command(&model, root_id, id, window, cx),
+        RowAction::RunCommand(root_id, id) => terminal::run_project_command(&model, root_id, id, WindowScope { window, cx }),
         RowAction::Recent(places) => crate::screens::files::show_recent(places, &model, cx),
         RowAction::Type(_) | RowAction::Narrow(_) | RowAction::ShowRecent | RowAction::Files | RowAction::MoreSessions => {}
     }
@@ -513,7 +421,12 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-fn read_sessions(found: &Value, search: bool, text: &str, now: i64, locale: &str) -> Vec<Session> {
+struct SessionSearch<'a> {
+    search: bool,
+    text: &'a str,
+}
+
+fn read_sessions(found: &Value, SessionSearch { search, text }: SessionSearch<'_>, now: i64, locale: &str) -> Vec<Session> {
     let field = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
     found
         .as_array()
@@ -535,176 +448,9 @@ fn highlighted_matches(text: &str, query: &str, loose: bool, theme: &Theme) -> S
     StyledText::new(text.to_owned()).with_highlights(ranges)
 }
 
-impl Palette {
-    fn section_heading(title: String, theme: &Theme) -> Div {
-        div()
-            .flex_shrink_0()
-            .px(px(8.))
-            .pt(HEADING_TOP_PADDING)
-            .pb(HEADING_BOTTOM_PADDING)
-            .truncate()
-            .text_size(theme.text_xs.size)
-            .line_height(theme.text_xs.line)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted)
-            .child(title)
-    }
-
-    fn result_row(&self, here: usize, selected: bool, row: &Row, text: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = Theme::global(cx);
-        let more = matches!(row.act, RowAction::Narrow(_));
-        let color = if selected { theme.fg } else { theme.muted };
-        div()
-                .id(("palette-row", here))
-                .h(theme.control.md)
-                .flex_shrink_0()
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .rounded(theme.radius_md)
-                .when(selected, |el| el.bg(theme.hover))
-                .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.index != here {
-                        this.index = here;
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(here, window, cx)))
-                .child(kit::icon(&row.icon, theme.icon.md, color))
-                .child(
-                    div()
-                        .truncate()
-                        .map(|el| match !row.detail.is_empty() && row.hint.is_empty() {
-                            true => el.min_w_0().flex_1(),
-                            false => el.flex_shrink_0().max_w(px(430.)),
-                        })
-                        .when(row.mono, |el| el.font_family(theme.mono.clone()).text_size(theme.text_sm.size))
-                        .when(more, |el| el.text_color(theme.muted))
-                        .child(highlighted_matches(&row.title, &text, row.loose, theme)),
-                )
-                .when(!row.hint.is_empty() || row.detail.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_color(theme.muted)
-                            .text_size(theme.text_sm.size)
-                            .child(highlighted_matches(&row.hint.replace('\n', " "), &text, false, theme)),
-                    )
-                })
-                .when(!row.detail.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(250.))
-                            .truncate()
-                            .when(row.mono, |el| el.font_family(theme.mono.clone()))
-                            .text_size(theme.text_xs.size)
-                            .text_color(theme.muted)
-                            .child(row.detail.clone()),
-                    )
-                })
-                .when_some(row.shortcut.as_deref(), |el, shortcut| el.child(keys(shortcut, theme)))
-    }
-
-    fn result_list(&mut self, sections: &[Section], text: &str, locale: &str, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<Pixels>) {
-        let theme = Theme::global(cx).clone();
-        let heading_height = HEADING_TOP_PADDING + HEADING_BOTTOM_PADDING + theme.text_xs.line;
-        let mut content_height = px(0.);
-        let mut row_bottoms = Vec::new();
-        let count: usize = sections.iter().map(|section| section.rows.len()).sum();
-        let active = self.index.min(count.saturating_sub(1));
-        let mut children: Vec<AnyElement> = Vec::new();
-        let mut places = Vec::with_capacity(count);
-        let mut position = 0;
-        for section in sections {
-            if section.labelled && section.rows.first().is_some_and(|row| row.heading.is_empty()) {
-                children.push(Self::section_heading(label(section.scope, locale).to_owned(), &theme).into_any_element());
-                content_height += heading_height;
-            }
-            let mut last = "";
-            for row in &section.rows {
-                if !row.heading.is_empty() && row.heading != last {
-                    children.push(Self::section_heading(row.heading.clone(), &theme).into_any_element());
-                    content_height += heading_height;
-                }
-                last = &row.heading;
-                places.push(children.len());
-                children.push(self.result_row(position, position == active, row, text, cx).into_any_element());
-                content_height += theme.control.md;
-                row_bottoms.push(content_height);
-                position += 1;
-            }
-        }
-        self.places = places;
-        (children, row_bottoms)
-    }
-
-    fn empty_message(&self, text: &str, locale: &str) -> String {
-        match text.is_empty() {
-            _ if matches!(self.read_query(), Query::Line(_)) => match self.files.active {
-                Some(_) => pick(locale, "Digite o número da linha.", "Type the line number.").to_owned(),
-                None => pick(locale, "Nenhum arquivo aberto.", "No file open.").to_owned(),
-            },
-            _ if matches!(self.read_query(), Query::Search(Some(Scope::Text), _)) && text.chars().count() < 2 => {
-                pick(locale, "Digite pelo menos 2 caracteres.", "Type at least 2 characters.").to_owned()
-            }
-            true if self.recent_only => pick(locale, "Nenhum projeto recente.", "No recent projects.").to_owned(),
-            true => pick(locale, "Nada para mostrar.", "Nothing to show.").to_owned(),
-            false => format!("{} “{text}”.", pick(locale, "Nada encontrado para", "Nothing found for")),
-        }
-    }
-
-    fn narrowed_chip(&self, scope: Scope, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("palette-narrowed")
-            .h(theme.control.xs)
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .rounded(theme.radius_pill)
-            .bg(theme.hover)
-            .text_size(theme.text_xs.size)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.widen(cx);
-                cx.notify();
-            }))
-            .child(label(scope, locale))
-            .child(kit::icon("X", theme.icon.xs, theme.muted))
-    }
-
-    fn input_row(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let narrowed = match self.read_query() {
-            Query::Search(None, _) => self.only,
-            _ => None,
-        };
-        let input = Styled::h(kit::search_input(&self.field, theme).appearance(false), theme.control.lg);
-        let input = input.when_some(narrowed, |input, scope| {
-            input.prefix(
-                div().flex().items_center().gap(px(10.))
-                    .child(kit::icon("Search", theme.icon.md, theme.subtle))
-                    .child(self.narrowed_chip(scope, locale, theme, cx)),
-            )
-        });
-        div()
-            .min_h(theme.control.lg)
-            .py(INPUT_ROW_VERTICAL_PADDING)
-            .flex_shrink_0()
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .border_b_1()
-            .border_color(theme.line_subtle)
-            .child(
-                div().flex_1().min_w_0().text_size(theme.text_md.size).child(input),
-            )
-    }
+struct ResultFocus {
+    here: usize,
+    selected: bool,
 }
 
 fn panel_top(viewport_height: Pixels) -> Pixels {

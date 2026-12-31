@@ -1,3 +1,4 @@
+use crate::shell::{ButtonLabel, IconColors, MenuAnchor};
 use super::*;
 
 const WORKSPACE_MENU_ID: &str = "workspace-menu";
@@ -38,14 +39,24 @@ impl SessionsView {
 
     pub fn toggle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace_menu.is_some() {
-            return crate::shell::toggle_menu(self, |view| &mut view.workspace_menu, WORKSPACE_MENU_ID, window, cx, |menu, _, _| menu);
+            return crate::shell::toggle_menu(
+                MenuAnchor { view: self, slot: |view| &mut view.workspace_menu, id: WORKSPACE_MENU_ID },
+                window,
+                cx,
+                |menu, _, _| menu,
+            );
         }
         let answer = self.model.read(cx).call("workspaces", Value::Null, cx);
         cx.spawn_in(window, async move |this, cx| {
             let recent_paths = answer.await.ok().and_then(|paths| serde_json::from_value::<Vec<String>>(paths).ok()).unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 let build = crate::shell::build_workspace_menu(&this.model, &recent_paths, cx);
-                crate::shell::toggle_menu(this, |view| &mut view.workspace_menu, WORKSPACE_MENU_ID, window, cx, build);
+                crate::shell::toggle_menu(
+                    MenuAnchor { view: this, slot: |view| &mut view.workspace_menu, id: WORKSPACE_MENU_ID },
+                    window,
+                    cx,
+                    build,
+                );
             });
         })
         .detach();
@@ -114,9 +125,9 @@ fn search_toggle_button(is_open: bool, label: &'static str, theme: &Theme) -> St
         return kit::icon_button("sessions-search-toggle", "Search", label, theme);
     }
     let (hover, pressed) = (theme.hover, theme.active);
-    crate::shell::ghost_button("sessions-search-toggle", theme.control.xs, true, label, theme)
+    crate::shell::ghost_button("sessions-search-toggle", theme.control.xs, ButtonLabel { active: true, label }, theme)
         .rounded(theme.radius_md)
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
-        .child(crate::shell::icon("Search", true, theme.icon.sm, theme.accent, theme.fg))
+        .child(crate::shell::icon("Search", true, theme.icon.sm, IconColors { color: theme.accent, hover: theme.fg }))
 }

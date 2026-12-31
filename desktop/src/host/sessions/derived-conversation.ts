@@ -36,48 +36,37 @@ const isAttachment = (candidate: unknown): candidate is Attachment => {
   );
 };
 
-export function createDerivedConversation(
-  store: Store,
-  source: Conversation,
+function findCutoffMessage(
+  history: Message[],
   input: DeriveInput,
-  locale: Locale,
-  shouldDuplicate = false,
-): Conversation {
-  const translate = (key: CoreKey, vars?: Vars) => textIn(locale, key, vars);
-  if (source.id !== input.conversationId)
-    throw new Error(translate("derived.stale"));
+  { locale, shouldDuplicate }: { locale: Locale; shouldDuplicate: boolean },
+) {
+  const missing = () => new Error(textIn(locale, "derived.missing"));
+  if (shouldDuplicate) return history.findLast(visibleText) ?? { id: 0 };
+  if (!Number.isSafeInteger(input.messageId) || input.messageId <= 0)
+    throw missing();
+  const cutoffMessage = history.find((row) => row.id === input.messageId);
+  if (!cutoffMessage || !visibleText(cutoffMessage)) throw missing();
+  return cutoffMessage;
+}
+
+function requireValidDraft({ draft }: DeriveInput, locale: Locale) {
   if (
-    !shouldDuplicate &&
-    (!Number.isSafeInteger(input.messageId) || input.messageId <= 0)
+    draft &&
+    (typeof draft.text !== "string" ||
+      !Array.isArray(draft.attachments) ||
+      !draft.attachments.every(isAttachment))
   )
-    throw new Error(translate("derived.missing"));
-  const history = store.transcript(source.id, -1);
-  const cutoffMessage = shouldDuplicate
-    ? (history.findLast(visibleText) ?? { id: 0 })
-    : history.find((row) => row.id === input.messageId);
-  if (
-    !cutoffMessage ||
-    (!shouldDuplicate && !visibleText(cutoffMessage as Message))
-  )
-    throw new Error(translate("derived.missing"));
-  if (
-    input.draft &&
-    (typeof input.draft.text !== "string" ||
-      !Array.isArray(input.draft.attachments) ||
-      !input.draft.attachments.every(isAttachment))
-  )
-    throw new Error(translate("derived.invalidDraft"));
-  const messages = history.filter(
-    (row) => row.id <= cutoffMessage.id && visibleText(row),
-  );
-  const conversation: Conversation = {
+    throw new Error(textIn(locale, "derived.invalidDraft"));
+}
+
+function deriveFrom(store: Store, source: Conversation, title: string): Conversation {
+  return {
     id: randomUUID(),
     workspace: source.workspace.id === MACHINE_WORKSPACE_ID
       ? machineWorkspace(store.path)
       : structuredClone(source.workspace),
-    title: translate(shouldDuplicate ? "derived.copyTitle" : "derived.title", {
-      title: source.title,
-    }),
+    title,
     engine: source.engine,
     mode: source.mode,
     model: source.model,
@@ -87,48 +76,90 @@ export function createDerivedConversation(
     generation: 0,
     createdAt: new Date().toISOString(),
   };
-  const historyAttachment: Attachment = {
+}
+
+function historyContext(
+  messages: Message[],
+  { name, header }: { name: string; header: string },
+): Attachment {
+  const transcript = messages.map(({ id, role, text, sender, recordedAt }) => ({
+    id,
+    role,
+    text,
+    sender,
+    at: recordedAt,
+  }));
+  return {
     id: randomUUID(),
     kind: "text",
-    name: translate("derived.context", { title: source.title }),
-    text: `${translate("derived.header", { id: source.id, messageId: cutoffMessage.id })}\n\n${JSON.stringify(
-      messages.map(({ id, role, text, sender, recordedAt }) => ({
-        id,
-        role,
-        text,
-        sender,
-        at: recordedAt,
-      })),
-      null,
-      2,
-    )}`,
+    name,
+    text: `${header}\n\n${JSON.stringify(transcript, null, 2)}`,
   };
+}
+
+interface DerivedRecords {
+  source: Conversation;
+  conversation: Conversation;
+  historyAttachment: Attachment;
+}
+
+function copyModelPins(store: Store, source: Conversation, conversation: Conversation) {
+  for (const modelKey of [automaticModelKey, exactModelKey]) {
+    const pinned = store.preference(modelKey(source.id));
+    if (pinned && pinned === source.model)
+      store.setPreference(modelKey(conversation.id), pinned);
+  }
+}
+
+function saveDerivedConversation(
+  store: Store,
+  { source, conversation, historyAttachment }: DerivedRecords,
+  { input, shouldDuplicate }: { input: DeriveInput; shouldDuplicate: boolean },
+) {
+  const folder = shouldDuplicate
+    ? store.folderOf(source.workspace.id).get(source.id)
+    : undefined;
+  if (input.draft) {
+    store.setPreference(`draft:${source.id}`, input.draft.text);
+    store.setPreference(
+      `attachments:${source.id}`,
+      JSON.stringify(input.draft.attachments),
+    );
+  }
+  store.saveConversation(conversation);
+  copyModelPins(store, source, conversation);
+  if (folder) store.moveSession(conversation.id, folder);
+  store.setPreference(`draft:${conversation.id}`, "");
+  store.setPreference(
+    `attachments:${conversation.id}`,
+    JSON.stringify([historyAttachment]),
+  );
+}
+
+export function createDerivedConversation(
+  store: Store,
+  source: Conversation,
+  input: DeriveInput,
+  { locale, shouldDuplicate = false }: { locale: Locale; shouldDuplicate?: boolean },
+): Conversation {
+  const translate = (key: CoreKey, vars?: Vars) => textIn(locale, key, vars);
+  if (source.id !== input.conversationId)
+    throw new Error(translate("derived.stale"));
+  const history = store.transcript(source.id, -1);
+  const cutoffMessage = findCutoffMessage(history, input, { locale, shouldDuplicate });
+  requireValidDraft(input, locale);
+  const messages = history.filter(
+    (row) => row.id <= cutoffMessage.id && visibleText(row),
+  );
+  const conversation = deriveFrom(store, source, translate(shouldDuplicate ? "derived.copyTitle" : "derived.title", {
+    title: source.title,
+  }));
+  const historyAttachment = historyContext(messages, {
+    name: translate("derived.context", { title: source.title }),
+    header: translate("derived.header", { id: source.id, messageId: cutoffMessage.id }),
+  });
   store.db
-    .transaction(() => {
-      const folder = shouldDuplicate
-        ? store.folderOf(source.workspace.id).get(source.id)
-        : undefined;
-      if (input.draft) {
-        store.setPreference(`draft:${source.id}`, input.draft.text);
-        store.setPreference(
-          `attachments:${source.id}`,
-          JSON.stringify(input.draft.attachments),
-        );
-      }
-      store.saveConversation(conversation);
-      const automatic = store.preference(automaticModelKey(source.id));
-      if (automatic && automatic === source.model)
-        store.setPreference(automaticModelKey(conversation.id), automatic);
-      const exact = store.preference(exactModelKey(source.id));
-      if (exact && exact === source.model)
-        store.setPreference(exactModelKey(conversation.id), exact);
-      if (folder) store.moveSession(conversation.id, folder);
-      store.setPreference(`draft:${conversation.id}`, "");
-      store.setPreference(
-        `attachments:${conversation.id}`,
-        JSON.stringify([historyAttachment]),
-      );
-    })
+    .transaction(() => saveDerivedConversation(store, { source, conversation, historyAttachment }, { input, shouldDuplicate }))
     .immediate();
   return conversation;
 }

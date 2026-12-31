@@ -35,12 +35,16 @@ export async function readModels(rpc: RpcProcess): Promise<ModelOption[]> {
     .filter((model) => typeof model.id === "string");
 }
 
+export interface AppServerClient {
+  executable: string;
+  cwd: string;
+  clientName: string;
+  environment?: NodeJS.ProcessEnv;
+}
+
 export async function withInitializedAppServer<T>(
-  executable: string,
-  cwd: string,
-  clientName: string,
+  { executable, cwd, clientName, environment }: AppServerClient,
   use: (rpc: RpcProcess) => Promise<T>,
-  environment?: NodeJS.ProcessEnv,
 ): Promise<T> {
   const rpc = new RpcProcess(executable, codexAppServerArgs, cwd, environment);
   try {

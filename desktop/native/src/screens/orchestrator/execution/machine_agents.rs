@@ -1,3 +1,8 @@
+mod inventory;
+use inventory::{read_agent_state, list_agents, choose_default_agents, can_set_up_rtk, describe_inventory, describe_failure};
+
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::SettingsRequest;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, FocusableExt as _, Icon, WindowExt as _};
@@ -33,84 +38,6 @@ enum AgentState {
     Current,
     Unverified,
     Outdated,
-}
-
-fn read_agent_state(agent: &Value) -> AgentState {
-    if agent["installed"] != true {
-        return if agent["requiresNpm"] == true { AgentState::RequiresNpm } else { AgentState::Missing };
-    }
-    if agent["latest"].is_string() {
-        AgentState::Outdated
-    } else if agent["hasCheckedLatest"] == true {
-        AgentState::Current
-    } else {
-        AgentState::Unverified
-    }
-}
-
-fn list_agents(report: &Value) -> impl Iterator<Item = &Value> {
-    report["agents"].as_array().into_iter().flatten()
-}
-
-fn choose_default_agents(report: &Value, principal_engine: Option<&str>) -> Vec<String> {
-    let mut chosen: Vec<String> = list_agents(report)
-        .filter(|agent| match read_agent_state(agent) {
-            AgentState::Outdated => true,
-            AgentState::Missing => agent["isConnectedHere"] == true || agent["engine"].as_str() == principal_engine,
-            AgentState::Current | AgentState::Unverified | AgentState::RequiresNpm => false,
-        })
-        .filter_map(|agent| agent["engine"].as_str().map(str::to_owned))
-        .collect();
-    if card_agents::is_rtk_pending(&report["rtk"]) {
-        chosen.push(RTK_ITEM.to_owned());
-    }
-    chosen
-}
-
-fn can_set_up_rtk(rtk: &Value) -> bool {
-    rtk.is_object() && (rtk["installed"] != true || rtk["pendingEngines"].as_array().is_some_and(|engines| !engines.is_empty()))
-}
-
-fn describe_inventory(report: &Value, locale: &str) -> String {
-    let installed_count = list_agents(report).filter(|agent| agent["installed"] == true).count();
-    let outdated_count = list_agents(report).filter(|agent| read_agent_state(agent) == AgentState::Outdated).count();
-    if installed_count == 0 {
-        return pick(locale, "Nenhum agente instalado nesta máquina.", "No agent is installed on this machine.").to_owned();
-    }
-    let has_unverified = list_agents(report).any(|agent| read_agent_state(agent) == AgentState::Unverified);
-    if outdated_count == 0 && has_unverified {
-        return pick(locale, "Instalados: {installed}", "Installed: {installed}").replace("{installed}", &installed_count.to_string());
-    }
-    if outdated_count == 0 {
-        return pick(locale, "Instalados: {installed} · Em dia", "Installed: {installed} · Up to date")
-            .replace("{installed}", &installed_count.to_string());
-    }
-    pick(locale, "Instalados: {installed} · Com atualização: {outdated}", "Installed: {installed} · Update available: {outdated}")
-        .replace("{installed}", &installed_count.to_string())
-        .replace("{outdated}", &outdated_count.to_string())
-}
-
-fn describe_failure(status: &str, locale: &str) -> &'static str {
-    match status {
-        "installFailed" => pick(locale, "O comando de instalação falhou na máquina.", "The installation command failed on the machine."),
-        "installTimedOut" => pick(locale, "A instalação passou de 10 minutos e foi interrompida.", "The installation ran past 10 minutes and was stopped."),
-        "updateUnchanged" => pick(
-            locale,
-            "A atualização terminou, mas a versão continua a mesma. Atualize o agente pelo terminal da máquina.",
-            "The update finished, but the version is still the same. Update the agent from a terminal on the machine.",
-        ),
-        "agentNotFound" => pick(
-            locale,
-            "A instalação terminou, mas o comando não apareceu no PATH do usuário SSH.",
-            "The installation finished, but the command did not show up on the SSH user’s PATH.",
-        ),
-        "rtkFailed" => pick(
-            locale,
-            "A máquina não conseguiu baixar ou ativar o RTK. Confira o acesso dela ao GitHub e tente de novo.",
-            "The machine could not download or switch on RTK. Check its access to GitHub and try again.",
-        ),
-        _ => messages::guidance(status, locale),
-    }
 }
 
 impl MachineAgents {
@@ -203,7 +130,7 @@ impl ConfigureEnvironmentDialog {
         }
         self.machine_agents.is_pending = true;
         self.machine_agents.has_inspected = true;
-        ui::request(&self.model, "inspectMachineAgents", json!({ "id": machine_id }), window, cx, |dialog, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command: "inspectMachineAgents", input: json!({ "id": machine_id }) }, window, cx, |dialog, answer, window, cx| {
             dialog.machine_agents.is_pending = false;
             match answer {
                 Err(error) => {
@@ -229,14 +156,19 @@ impl ConfigureEnvironmentDialog {
         }
         let request = json!({ "id": machine_id, "engines": engines, "installsRtk": installs_rtk });
         self.machine_agents.is_pending = true;
-        ui::request(&self.model, "installMachineAgents", request, window, cx, |dialog, answer, window, cx| {
-            dialog.machine_agents.is_pending = false;
-            match answer {
-                Err(error) => ui::toast_error(error, window, cx),
-                Ok(report) if report["status"] == "ready" => dialog.apply_machine_agents(report, cx),
-                Ok(_) => dialog.inspect_machine_agents(window, cx),
-            }
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "installMachineAgents", input: request },
+            window,
+            cx,
+            |dialog, answer, window, cx| {
+                dialog.machine_agents.is_pending = false;
+                match answer {
+                    Err(error) => ui::toast_error(error, window, cx),
+                    Ok(report) if report["status"] == "ready" => dialog.apply_machine_agents(report, cx),
+                    Ok(_) => dialog.inspect_machine_agents(window, cx),
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -403,7 +335,14 @@ impl ConfigureEnvironmentDialog {
         let start_login = cx.listener(move |dialog, _, window, cx| dialog.start_host_login(login.clone(), window, cx));
         if agent["isSignedIn"] == true {
             let label = pick(view.locale, "Trocar conta", "Switch account");
-            return Some(ui::icon_action(("configure-host-login", index), "ArrowRightLeft", label, is_blocked, view.theme, start_login).into_any_element());
+            return Some(
+                ui::icon_action(
+                    ("configure-host-login", index),
+                    IconButtonLabel { name: "ArrowRightLeft", label, is_disabled: is_blocked, theme: view.theme },
+                    start_login,
+                )
+                .into_any_element(),
+            );
         }
         Some(
             ui::button_with_icon(("configure-host-login", index), "LogIn", pick(view.locale, "Entrar", "Sign in"))

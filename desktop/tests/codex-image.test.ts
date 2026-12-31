@@ -24,11 +24,9 @@ test("building the Codex image uses only the bundled recipe and entrypoint", asy
     if (argv[1] === "image") return podmanResponse(1);
     expect(argv).toEqual(["podman", "build", "--tag", CODEX_IMAGE, "."]);
     contextPath = options!.cwd!;
-    expect((await readdir(contextPath)).sort()).toEqual([
-      "Containerfile",
-      "agent.mjs",
-    ]);
-    for (const name of ["Containerfile", "agent.mjs"]) {
+    const expectedSources = ["Containerfile", "accounts.mjs", "agent.mjs", "commands.mjs", "desktop.mjs", "engines.mjs", "gateway.mjs", "project.mjs"];
+    expect((await readdir(contextPath)).sort()).toEqual(expectedSources);
+    for (const name of expectedSources) {
       const original = await readFile(
         join(import.meta.dir, "../executor", name),
         "utf8",

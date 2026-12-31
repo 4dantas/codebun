@@ -1,3 +1,4 @@
+import { createRegistryWriteQueue } from "./registry-write-queue";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -27,18 +28,4 @@ export async function writeJson(file: string, content: unknown) {
   await writePrivateFile(file, JSON.stringify(content, null, 2) + "\n");
 }
 
-const pendingWrites = new Map<string, Promise<void>>();
-
-export async function withRegistryFile<Outcome>(
-  file: string,
-  operation: () => Promise<Outcome>,
-): Promise<Outcome> {
-  const pending = (pendingWrites.get(file) ?? Promise.resolve()).then(operation);
-  const write = pending.then(() => {}, () => {});
-  pendingWrites.set(file, write);
-  try {
-    return await pending;
-  } finally {
-    if (pendingWrites.get(file) === write) pendingWrites.delete(file);
-  }
-}
+export const withRegistryFile = createRegistryWriteQueue();

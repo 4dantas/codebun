@@ -1,5 +1,18 @@
+mod navigation;
+
+mod documents;
 mod draft;
+mod frame;
+mod inline;
+mod options;
+mod previews;
 mod render;
+pub(super) use render::{QuestionLayout, SubmitState, QueueStatus};
+mod steps;
+mod private_use;
+use crate::shell::dialogs::questions::previews::PreviewContent;
+use private_use::{PrivateUse, SecretMode, SecretStorage};
+pub(crate) use private_use::{describe_scope as describe_secret_scope, normalize_secret_name, readable_destination};
 
 #[cfg(test)]
 mod tests;
@@ -9,19 +22,19 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Dialogs, Windows};
+use super::{Dialogs, QuestionPreview};
 use crate::design::i18n::pick;
 
-use draft::{QuestionAnswer, render_answer_value};
+use draft::{QuestionAnswer, collect_notes, render_answer_value};
+pub(crate) use documents::DocumentViews;
 pub use draft::{Advance, Drafts, QuestionDraft, edit, forget, saved};
 pub(super) use draft::keep;
+use frame::Frame;
+pub(crate) use options::{OptionTitle, option_marker, option_titles};
+use previews::{OptionPreview, PreviewItem, StepPreview};
 
 pub fn reopen(id: &str, window: &mut Window, cx: &mut App) {
-    let view = cx
-        .try_global::<Windows>()
-        .and_then(|windows| windows.0.get(&window.window_handle().window_id()))
-        .and_then(WeakEntity::upgrade);
-    if let Some(view) = view {
+    if let Some(view) = Dialogs::in_window(window, cx) {
         view.update(cx, |this, cx| this.reopen(id, window, cx));
     }
 }
@@ -37,6 +50,8 @@ pub(super) struct Request {
     #[serde(default)]
     pub questions: Vec<Question>,
     kind: Option<String>,
+    #[serde(rename = "privateUse")]
+    private_use: Option<PrivateUse>,
     #[serde(skip)]
     engine: String,
     #[serde(skip)]
@@ -44,6 +59,10 @@ pub(super) struct Request {
 }
 
 impl Request {
+    pub(super) fn is_visual(&self) -> bool {
+        !self.is_secret() && self.questions.iter().any(|question| question.previews.iter().any(Option::is_some))
+    }
+
     pub fn is_secret(&self) -> bool {
         self.kind.as_deref() == Some("secret")
     }
@@ -56,8 +75,13 @@ pub struct Question {
     header: Option<String>,
     #[serde(default)]
     options: Vec<String>,
+    suggest_first_option: Option<bool>,
     #[serde(default)]
     descriptions: Vec<Option<String>>,
+    #[serde(default)]
+    previews: Vec<Option<OptionPreview>>,
+    #[serde(default)]
+    preview_items: Vec<PreviewItem>,
     #[serde(default)]
     multiple: bool,
     allows_other_answer: Option<bool>,
@@ -150,6 +174,9 @@ fn answer(request: &Request, answers: &[QuestionAnswer]) -> Option<Value> {
     {
         payload["answer"]["text"] = Value::String(answer.text.trim().to_owned());
     }
+    if let Some(notes) = collect_notes(&request.questions, answers) {
+        payload["answer"]["notes"] = notes;
+    }
     Some(payload)
 }
 
@@ -182,10 +209,15 @@ struct StepControls {
 
 pub(super) struct QuestionDialog {
     pub request: Request,
+    context: Option<AnyView>,
+    previews: Vec<Option<StepPreview>>,
+    is_context_open: bool,
     answers: Vec<QuestionAnswer>,
     controls: Vec<StepControls>,
     step: usize,
     quiet: bool,
+    secret_mode: SecretMode,
+    secret_storage: SecretStorage,
     body: FocusHandle,
     later: FocusHandle,
     back: FocusHandle,
@@ -193,15 +225,28 @@ pub(super) struct QuestionDialog {
     _subscriptions: Vec<Subscription>,
 }
 
+pub(super) struct QuestionRequest<'a> {
+    pub(super) request: Request,
+    pub(super) quiet: bool,
+    pub(super) locale: &'a str,
+}
+
 impl QuestionDialog {
     pub fn new(
-        request: Request,
-        quiet: bool,
-        locale: &str,
+        QuestionRequest { request, quiet, locale }: QuestionRequest<'_>,
+        documents: &DocumentViews,
         window: &mut Window,
         cx: &mut Context<Dialogs>,
     ) -> Self {
         let mut subscriptions = Vec::new();
+        let previews = request
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| build_step_preview((index, question), PreviewResources { locale, documents, subscriptions: &mut subscriptions }, window, cx))
+            .collect::<Vec<_>>();
+        let context = open_context(&request, documents, cx);
+        let answers = vec![QuestionAnswer::default(); request.questions.len()];
         let controls = request
             .questions
             .iter()
@@ -213,13 +258,9 @@ impl QuestionDialog {
                             .masked(true)
                             .placeholder(pick(locale, "Digite o segredo…", "Enter the secret…"))
                     });
-                    subscriptions.push(cx.subscribe_in(
-                        &input,
-                        window,
-                        move |this, input, event: &InputEvent, window, cx| {
-                            update_input(this, index, event, input.read(cx).value(), window, cx);
-                        },
-                    ));
+                    subscriptions.push(cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                        update_input(this, InputChange { index, event, value: input.read(cx).value() }, window, cx);
+                    }));
                     Field::Secret(input)
                 } else if question.options.is_empty() {
                     let input = cx.new(|cx| {
@@ -228,13 +269,9 @@ impl QuestionDialog {
                             .rows(FREEFORM_ANSWER_ROWS)
                             .submit_on_enter(true)
                     });
-                    subscriptions.push(cx.subscribe_in(
-                        &input,
-                        window,
-                        move |this, input, event: &InputEvent, window, cx| {
-                            update_input(this, index, event, input.read(cx).value(), window, cx);
-                        },
-                    ));
+                    subscriptions.push(cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                        update_input(this, InputChange { index, event, value: input.read(cx).value() }, window, cx);
+                    }));
                     Field::Free(input)
                 } else if question.accepts_other() {
                     let input = cx.new(|cx| {
@@ -248,7 +285,7 @@ impl QuestionDialog {
                         &input,
                         window,
                         move |this, input, event: &InputEvent, window, cx| {
-                            update_input(this, index, event, input.read(cx).value(), window, cx);
+                            update_input(this, InputChange { index, event, value: input.read(cx).value() }, window, cx);
                         },
                     ));
                     Field::Other(input)
@@ -262,12 +299,28 @@ impl QuestionDialog {
                 }
             })
             .collect();
+        let secret_name = request.private_use.as_ref().and_then(|target| target.suggested_name()).map(|suggested| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(suggested.to_owned()));
+            subscriptions.push(cx.subscribe_in(&input, window, |this, input, _: &InputEvent, window, cx| {
+                if let Some(question) = &mut this.question {
+                    question.secret_storage.name = input.read(cx).value().to_string();
+                    window.refresh();
+                }
+            }));
+            input
+        });
+        let (secret_mode, secret_storage) = SecretStorage::new(&request, secret_name);
         Self {
-            answers: request.questions.iter().map(|_| QuestionAnswer::default()).collect(),
+            answers,
+            context,
+            previews,
+            is_context_open: false,
             request,
             controls,
             step: 0,
             quiet,
+            secret_mode,
+            secret_storage,
             body: cx.focus_handle(),
             later: cx.focus_handle(),
             back: cx.focus_handle(),
@@ -293,30 +346,43 @@ impl QuestionDialog {
                 Field::None | Field::Secret(_) => {}
             }
         }
+        for step in 0..self.answers.len() {
+            self.show_note_of_choice(step, window, cx);
+        }
+    }
+
+    pub(super) fn replace_request(&mut self, request: Request, documents: &DocumentViews, cx: &mut App) {
+        if request.detail != self.request.detail {
+            self.context = open_context(&request, documents, cx);
+        }
+        self.request = request;
     }
 
     pub fn initial_focus(&self, cx: &App) -> FocusHandle {
         let step = &self.controls[self.step];
         if self.quiet {
             self.body.clone()
-        } else if self.controls.len() > 1 {
-            step.chip.clone()
         } else {
-            step.options
-                .first()
-                .cloned()
+            self.chosen_option(self.step)
+                .or_else(|| step.options.first().cloned())
                 .or_else(|| step.field.focus_handle(cx))
                 .unwrap_or_else(|| self.later.clone())
         }
     }
 
     pub fn answer(&self) -> Option<Value> {
+        if self.request.is_secret() && self.request.private_use.is_some() {
+            return self.private_answer();
+        }
         answer(&self.request, &self.answers)
     }
 
     fn answered(&self, index: usize) -> bool {
         if self.request.is_secret() {
-            return has_secret(&self.answers[index]);
+            return match self.request.private_use {
+                Some(_) => self.private_answer().is_some(),
+                None => has_secret(&self.answers[index]),
+            };
         }
         render_answer_value(&self.request.questions[index], &self.answers[index]).is_some()
     }
@@ -325,53 +391,17 @@ impl QuestionDialog {
         (0..self.answers.len()).all(|index| self.answered(index))
     }
 
-    fn go(&mut self, step: usize, window: &mut Window, cx: &mut App) {
-        if step != self.step && step < self.answers.len() {
-            let previous = &self.controls[self.step];
-            let focus_was_in_step = previous
-                .options
-                .iter()
-                .any(|focus| focus.is_focused(window))
-                || previous
-                    .field
-                    .focus_handle(cx)
-                    .is_some_and(|focus| focus.is_focused(window));
-            let nav_focus_will_be_lost = (step == 0 && self.back.is_focused(window))
-                || (step + 1 == self.answers.len() && self.next.is_focused(window));
-            self.step = step;
-            if focus_was_in_step || nav_focus_will_be_lost {
-                let current = &self.controls[step];
-                current
-                    .options
-                    .first()
-                    .cloned()
-                    .or_else(|| current.field.focus_handle(cx))
-                    .unwrap_or_else(|| current.chip.clone())
-                    .focus(window, cx);
-            }
-            window.refresh();
-        }
-    }
+}
 
-    fn select(&mut self, index: usize, window: &mut Window, cx: &mut App) {
-        let question = &self.request.questions[self.step];
-        let Some(option) = question.options.get(index) else {
-            return;
-        };
-        self.answers[self.step].pick(option, question.multiple);
-        if !question.multiple && self.step + 1 < self.answers.len() {
-            let next = (self.step + 1..self.answers.len()).find(|index| !self.answered(*index));
-            self.go(next.unwrap_or(self.step + 1), window, cx);
-        }
-        window.refresh();
-    }
+struct InputChange<'a> {
+    index: usize,
+    event: &'a InputEvent,
+    value: SharedString,
 }
 
 fn update_input(
     presenter: &mut Dialogs,
-    index: usize,
-    event: &InputEvent,
-    value: SharedString,
+    InputChange { index, event, value }: InputChange<'_>,
     window: &mut Window,
     cx: &mut Context<Dialogs>,
 ) {
@@ -389,15 +419,63 @@ fn update_input(
             let answer = &mut question.answers[index];
             answer.answer_freely();
             answer.text = value.to_string();
+            cx.notify();
             window.refresh();
         }
         InputEvent::PressEnter { shift: false, .. } => {
-            if question.complete() {
-                presenter.submit(window, cx);
-            } else if question.answered(index) {
-                question.go(index + 1, window, cx);
-            }
+            presenter.confirm_step(window, cx);
         }
         _ => {}
     }
+}
+
+pub(super) fn change_question(
+    view: &WeakEntity<Dialogs>,
+    window: &mut Window,
+    cx: &mut App,
+    change: impl FnOnce(&mut QuestionDialog, &mut Window, &mut Context<Dialogs>),
+) {
+    let _ = view.update(cx, |this, cx| {
+        if let Some(question) = &mut this.question {
+            change(question, window, cx);
+            cx.notify();
+        }
+    });
+    window.refresh();
+}
+
+fn open_context(request: &Request, documents: &DocumentViews, cx: &mut App) -> Option<AnyView> {
+    (!request.is_secret() && !request.detail.is_empty()).then(|| documents.markdown(&request.detail, cx))
+}
+
+struct PreviewResources<'a> {
+    locale: &'a str,
+    documents: &'a DocumentViews,
+    subscriptions: &'a mut Vec<Subscription>,
+}
+
+fn build_step_preview(
+    (step, question): (usize, &Question),
+    PreviewResources { locale, documents, subscriptions }: PreviewResources<'_>,
+    window: &mut Window,
+    cx: &mut Context<Dialogs>,
+) -> Option<StepPreview> {
+    if !question.previews.iter().any(Option::is_some) {
+        return None;
+    }
+    let placeholder = pick(locale, "Descreva o ajuste que você quer nesta opção…", "Describe the change you want in this option…");
+    let note = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    subscriptions.push(cx.subscribe_in(&note, window, move |this, note, event: &InputEvent, window, cx| {
+        match event {
+            InputEvent::Change => {
+                let Some(question) = &mut this.question else { return };
+                let Some(choice) = question.chosen_index(step) else { return };
+                let option = question.request.questions[step].options[choice].clone();
+                question.answers[step].notes.insert(option, note.read(cx).value().to_string());
+            }
+            InputEvent::PressEnter { shift: false, .. } => this.confirm_step(window, cx),
+            _ => {}
+        }
+    }));
+    Some(StepPreview::new(PreviewContent { previews: &question.previews, items: &question.preview_items }, note, documents, cx))
 }

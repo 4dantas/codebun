@@ -1,6 +1,6 @@
 {
   "name": "@codebun/cli",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit",
     "website:check": "astro check --root website",
     "website:build": "bun scripts/build-website.ts",
+    "quality": "qlty smells --no-cloud-config --no-upgrade-check --no-snippets",
+    "quality:metrics": "qlty metrics --no-cloud-config --no-upgrade-check --all --exclude-tests --sort complexity --limit 20",
     "build": "bun scripts/build.ts",
     "release:version": "bun scripts/release-version.ts",
     "install:local": "bun scripts/install.ts",

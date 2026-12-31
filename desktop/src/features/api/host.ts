@@ -1,3 +1,8 @@
+export { loginPreference, readAutopilotSettings } from "../../../../src/domain/autopilot/settings";
+export { getWorkspaceScopeId } from "../../../../src/domain/workspace-scope";
+export { autopilotIdleMinutes, autopilotMemoryLimits, type AutopilotSettings } from "../../../../src/domain/autopilot/types";
+
+import type { ComputerControlMode } from "../../../../src/domain/computer-control/types";
 import type {
   DelegateBucket,
   Metrics,
@@ -20,7 +25,16 @@ import type {
 } from "../../contracts/protocol";
 import type { EventMap, RequestMap } from "./manifest";
 
+export {
+  isComputerControlSupported,
+  readComputerControlMode,
+  isDesktopShared,
+} from "../../../../src/domain/computer-control/settings";
+
+export { GitHubAccessError } from "../../../../src/domain/github-account";
+
 export type {
+  ComputerControlMode,
   Conversation,
   DelegateBucket,
   EngineId,

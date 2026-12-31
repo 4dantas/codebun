@@ -5,6 +5,8 @@ mod execution;
 pub mod model;
 pub mod parts;
 
+use crate::design::ViewStyle;
+use crate::screens::orchestrator::parts::{ButtonSpec, HintIcon, HostRequest};
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -186,15 +188,20 @@ impl Configuration {
 
     fn worktree_command(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let cleaning = name == "cleanWorktrees";
-        parts::run(&self.model.clone(), name, json!({}), window, cx, move |this: &mut Self, answer, _, cx| {
-            if cleaning {
-                this.cleaning = false;
-            }
-            if let Some(usage) = answer.ok().as_ref().and_then(usage_pair) {
-                this.worktrees = Some(usage);
-            }
-            cx.notify();
-        });
+        parts::run(
+            HostRequest { model: &self.model.clone(), name, input: json!({}) },
+            window,
+            cx,
+            move |this: &mut Self, answer, _, cx| {
+                if cleaning {
+                    this.cleaning = false;
+                }
+                if let Some(usage) = answer.ok().as_ref().and_then(usage_pair) {
+                    this.worktrees = Some(usage);
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn capacity(&self, locale: &str, theme: &Theme, cx: &App) -> Div {
@@ -223,7 +230,7 @@ impl Configuration {
                     .border_b_1()
                     .border_color(theme.line_subtle)
                     .child(pick(locale, "Limite de agentes", "Agent limit"))
-                    .child(parts::limit_stepper(&self.model, "maxActors", locale, theme, cx)),
+                    .child(parts::limit_stepper(&self.model, "maxActors", ViewStyle { locale, theme }, cx)),
             )
             .child(
                 line()
@@ -236,7 +243,7 @@ impl Configuration {
                         ),
                         theme,
                     ))
-                    .child(parts::limit_stepper(&self.model, "maxDepth", locale, theme, cx)),
+                    .child(parts::limit_stepper(&self.model, "maxDepth", ViewStyle { locale, theme }, cx)),
             )
             .children(off.map(|text| {
                 text_sm(theme)
@@ -270,11 +277,13 @@ impl Configuration {
                     )
                     .child(div().flex_1())
                     .child(parts::button(
-                        "clean-worktrees",
-                        None,
-                        pick(locale, "Limpar agora", "Clean now"),
-                        Variant::Secondary,
-                        !self.cleaning,
+                        ButtonSpec {
+                            id: "clean-worktrees",
+                            glyph: None,
+                            label: pick(locale, "Limpar agora", "Clean now"),
+                            variant: Variant::Secondary,
+                            enabled: !self.cleaning,
+                        },
                         cx.listener(|this, _, window, cx| {
                             this.cleaning = true;
                             this.worktree_command("cleanWorktrees", window, cx);
@@ -286,9 +295,10 @@ impl Configuration {
 }
 
 fn about(title: &'static str, text: &'static str, theme: &Theme) -> Div {
-    row().flex_1().min_w_0().gap(px(6.))
-        .child(div().min_w_0().child(title))
-        .child(parts::hint_icon(title, "Info", theme.icon.sm, theme.subtle, text).flex_shrink_0())
+    row().flex_1().min_w_0().gap(px(6.)).child(div().min_w_0().child(title)).child(
+        parts::hint_icon(HintIcon { id: title, glyph: "Info", size: theme.icon.sm, color: theme.subtle, label: text })
+            .flex_shrink_0(),
+    )
 }
 
 fn panel(theme: &Theme) -> Div {

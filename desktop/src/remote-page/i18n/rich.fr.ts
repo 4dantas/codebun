@@ -1,26 +1,4 @@
 import type { pt } from "./rich.pt";
+import messages from "./rich.fr.json";
 
-export const fr: Record<keyof typeof pt, string> = {
-  "rich.searchJson": "Rechercher des clés et des valeurs",
-  "rich.noMatches": "Aucun résultat",
-  "rich.firstMatches": "Affichage des {count} premiers résultats",
-  "rich.diagram": "Diagramme Mermaid",
-  "rich.task": "Tâche",
-  "rich.newTab": "s’ouvre dans un nouvel onglet",
-  "rich.code": "Code",
-  "rich.copyCode": "Copier le code",
-  "rich.copied": "Code copié",
-  "rich.copyFailed": "Impossible de copier le code",
-  "rich.filterTable": "Filtrer le tableau",
-  "rich.table": "Tableau du message",
-  "rich.column": "Colonne {column}",
-  "rich.tableRow": "{visible} ligne sur {total}",
-  "rich.tableRows": "{visible} lignes sur {total}",
-  "rich.tableEmpty": "Aucune ligne trouvée",
-  "rich.sortColumn": "Trier par {column}",
-  "rich.tableChart": "Afficher le graphique à barres",
-  "rich.exploreJson": "Explorer le JSON",
-  "rich.jsonEntry": "{count} élément",
-  "rich.jsonEntries": "{count} éléments",
-  "rich.showMoreJson": "Afficher plus d’éléments",
-};
+export const fr: Record<keyof typeof pt, string> = messages;

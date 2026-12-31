@@ -1,3 +1,4 @@
+use crate::screens::orchestrator::model::ModelChange;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -269,7 +270,7 @@ fn availability_edits_keep_the_last_one_on_and_the_catalogue_order() {
     assert_eq!(with_agent(&json!({"agents": others}), "claude", true, &catalogue), json!({}));
     assert_eq!(with_agent(&json!({"agents": ["codex"]}), "codex", false, &catalogue), json!({"agents": ["codex"]}));
     let shown: Vec<String> = ["opus", "sonnet", "haiku"].map(str::to_owned).into();
-    let edit = |value: &Value, id, on| with_model(value, "claude", &shown, id, on);
+    let edit = |value: &Value, id, on| with_model(value, ModelChange { engine: "claude", shown: &shown, id, on });
     let narrowed = edit(&json!({}), None, false);
     assert_eq!(narrowed, json!({"models": {"claude": shown}}));
     let two = edit(&edit(&narrowed, Some("opus"), false), Some("opus"), true);
@@ -285,9 +286,15 @@ fn availability_edits_keep_the_last_one_on_and_the_catalogue_order() {
 fn picking_a_model_after_clearing_them_all_keeps_only_that_model() {
     let shown: Vec<String> = ["opus", "sonnet", "haiku"].map(str::to_owned).into();
     let workspace = json!({"agents": ["claude"], "models": {"codex": ["sol"]}});
-    let picked = with_model(&with_no_models(&workspace, "claude"), "claude", &shown, Some("sonnet"), true);
+    let picked = with_model(
+        &with_no_models(&workspace, "claude"),
+        ModelChange { engine: "claude", shown: &shown, id: Some("sonnet"), on: true },
+    );
     assert_eq!(picked, json!({"agents": ["claude"], "models": {"codex": ["sol"], "claude": ["sonnet"]}}));
-    let from_nothing = with_model(&with_no_models(&json!({}), "claude"), "claude", &shown, Some("haiku"), true);
+    let from_nothing = with_model(
+        &with_no_models(&json!({}), "claude"),
+        ModelChange { engine: "claude", shown: &shown, id: Some("haiku"), on: true },
+    );
     assert_eq!(from_nothing, json!({"models": {"claude": ["haiku"]}}));
 }
 

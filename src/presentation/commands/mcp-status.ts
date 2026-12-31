@@ -1,15 +1,17 @@
 import type { McpSessionState } from "../../domain/mcp-status";
-import { t } from "../../i18n/core";
+import { t, type CoreKey } from "../../i18n/core";
+
+const statusLabels = {
+  connected: "mcp.connected",
+  tools: "mcp.toolsAvailable",
+  pending: "mcp.connecting",
+  failed: "mcp.connectionFailed",
+  "needs-auth": "mcp.loginRequired",
+  disabled: "mcp.disabled",
+  unknown: "mcp.unconfirmed",
+  reload: "mcp.reloadPending",
+} as const satisfies Record<McpSessionState, CoreKey>;
 
 export function mcpStatusLabel(state: McpSessionState) {
-  switch (state) {
-    case "connected": return t("mcp.connected");
-    case "tools": return t("mcp.toolsAvailable");
-    case "pending": return t("mcp.connecting");
-    case "failed": return t("mcp.connectionFailed");
-    case "needs-auth": return t("mcp.loginRequired");
-    case "disabled": return t("mcp.disabled");
-    case "unknown": return t("mcp.unconfirmed");
-    case "reload": return t("mcp.reloadPending");
-  }
+  return t(statusLabels[state]);
 }

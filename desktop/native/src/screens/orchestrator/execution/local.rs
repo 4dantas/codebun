@@ -1,6 +1,7 @@
 pub(super) mod automatic;
 pub(super) mod manual;
 
+use crate::screens::settings::ui::SettingsRequest;
 use super::cards::EnvironmentTarget;
 use super::configure_dialog::ConfigureEnvironmentDialog;
 use super::installation;
@@ -32,11 +33,6 @@ pub(super) fn setup_context_for_target(snapshot: &Value, target: &EnvironmentTar
     }
     let effective = &settings["effective"];
     let uses_isolation = matches!(effective["mode"].as_str(), Some("auto" | "isolated"));
-    let target_id = target.machine_id();
-    let is_active_target = match target_id {
-        None => matches!(effective["target"].as_str(), Some("auto" | "local")),
-        Some(id) => effective["target"] == id || effective["remoteTargets"].as_array().is_some_and(|targets| targets.iter().any(|target| target == id)),
-    };
     let mut context = json!({
         "projectId": settings["projectId"],
         "conversationId": settings["conversationId"],
@@ -47,10 +43,10 @@ pub(super) fn setup_context_for_target(snapshot: &Value, target: &EnvironmentTar
         "memoryMiB": effective["memoryMiB"],
         "diskGiB": effective["diskGiB"],
     });
-    if let Some(id) = target_id {
+    if let Some(id) = target.machine_id() {
         context["target"] = json!(id);
     }
-    if !(uses_isolation && is_active_target) {
+    if !(uses_isolation && target.is_active_in(effective)) {
         context["localSetupFor"] = effective["target"].clone();
     }
     context
@@ -122,7 +118,7 @@ impl ConfigureEnvironmentDialog {
             "installLocalPodman" => "installing",
             _ => "pending",
         });
-        ui::request(&self.model, command, input, window, cx, move |dialog, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command, input }, window, cx, move |dialog, answer, window, cx| {
             if dialog.executor.revision != revision {
                 return;
             }
@@ -326,6 +322,17 @@ mod tests {
         let active_ssh = setup_context_for_target(&snapshot, &EnvironmentTarget::Machine("worker".into()));
         assert_eq!(active_ssh["target"], "worker");
         assert!(active_ssh.get("localSetupFor").is_none());
+    }
+
+    #[test]
+    fn setup_distinguishes_local_selection_from_remote_target_membership() {
+        let mut snapshot = json!({"execution":{"effective":{"mode":"isolated","target":"local","remoteTargets":["worker"]}}});
+        let worker = EnvironmentTarget::Machine("worker".into());
+        assert!(setup_context_for_target(&snapshot, &EnvironmentTarget::DefaultLocal).get("localSetupFor").is_none());
+        assert!(setup_context_for_target(&snapshot, &worker).get("localSetupFor").is_none());
+
+        snapshot["execution"]["effective"] = json!({"mode":"isolated","target":"worker","remoteTargets":["local"]});
+        assert_eq!(setup_context_for_target(&snapshot, &EnvironmentTarget::DefaultLocal)["localSetupFor"], "worker");
     }
 
     #[test]

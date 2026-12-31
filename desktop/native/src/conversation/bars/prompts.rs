@@ -1,3 +1,4 @@
+use crate::conversation::bars::PromptCommand;
 use gpui_kit::*;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::Input;
@@ -18,9 +19,30 @@ use super::AnswerField;
 use super::BarsView;
 use crate::conversation::chat::markdown::MarkdownView;
 use crate::shell::dialogs::questions::{self, Advance, QuestionDraft};
+use crate::shell::dialogs::Dialogs;
 use gpui_kit::prelude::FluentBuilder as _;
 
 const PLAN_SUMMARY_MAX_HEIGHT: Pixels = px(160.);
+
+struct KeyboardQuestion<'a> {
+    id: String,
+    question: &'a Value,
+    total: usize,
+}
+
+struct QuestionNavigation {
+    id: String,
+    position: (usize, usize),
+    can_continue: bool,
+    primary: bool,
+}
+
+struct QuestionSelection<'a> {
+    id: &'a str,
+    option: &'a str,
+    multiple: bool,
+    total: usize,
+}
 
 impl BarsView {
     pub(super) fn reconcile(&self, cx: &mut Context<Self>) -> Div {
@@ -33,12 +55,12 @@ impl BarsView {
         )
         .child(
             footer()
-                .child(self.command_button("reconcile.inspect", "submit", json!({"text":"/reconcile"}), false, cx))
+                .child(self.command_button(PromptCommand { key: "reconcile.inspect", name: "submit", input: json!({"text":"/reconcile"}), primary: false }, cx))
                 .child(self.command_button(
-                    "reconcile.confirm",
-                    "submit",
-                    json!({"text":"/reconcile confirm"}),
-                    false,
+                    PromptCommand { key: "reconcile.confirm",
+                    name: "submit",
+                    input: json!({"text":"/reconcile confirm"}),
+                    primary: false },
                     cx,
                 )),
         )
@@ -52,8 +74,11 @@ impl BarsView {
         let mark = theme.agents.icon(engine).map_or("LogIn", |icon| icon.path.as_ref());
         approval(mark, title, text_of(&request["message"]), theme).child(
             footer()
-                .child(self.command_button("login.later", "loginDismiss", payload.clone(), false, cx))
-                .child(self.command_button("login.signIn", "login", payload, primary, cx)),
+                .child(self.command_button(
+                    PromptCommand { key: "login.later", name: "loginDismiss", input: payload.clone(), primary: false },
+                    cx,
+                ))
+                .child(self.command_button(PromptCommand { key: "login.signIn", name: "login", input: payload, primary }, cx)),
         )
     }
     fn plan_summary_view(&mut self, summary: &str, cx: &mut Context<Self>) -> Entity<MarkdownView> {
@@ -103,24 +128,25 @@ impl BarsView {
         card_view.child(
             footer()
                 .child(self.command_button(
-                    "plan.keepPlanning",
-                    "planDecision",
-                    decision("stay"),
-                    false,
+                    PromptCommand { key: "plan.keepPlanning", name: "planDecision", input: decision("stay"), primary: false },
                     cx,
                 ))
                 .child(self.command_button(
-                    "plan.approveAuto",
-                    "planDecision",
-                    decision("auto"),
-                    primary && !goal,
+                    PromptCommand {
+                        key: "plan.approveAuto",
+                        name: "planDecision",
+                        input: decision("auto"),
+                        primary: primary && !goal,
+                    },
                     cx,
                 ))
                 .child(self.command_button(
-                    "plan.approveGoal",
-                    "planDecision",
-                    decision("goal"),
-                    primary && goal,
+                    PromptCommand {
+                        key: "plan.approveGoal",
+                        name: "planDecision",
+                        input: decision("goal"),
+                        primary: primary && goal,
+                    },
                     cx,
                 )),
         )
@@ -182,20 +208,26 @@ impl BarsView {
             .child(
                 footer()
                     .child(self.command_button(
-                        "permission.deny",
-                        "answerPermission",
-                        json!({"id":id,"answer":{"allow":false}}),
-                        false,
+                        PromptCommand { key: "permission.deny",
+                        name: "answerPermission",
+                        input: json!({"id":id,"answer":{"allow":false}}),
+                        primary: false },
                         cx,
                     ))
                     .child(self.command_button(
-                        "permission.allow",
-                        "answerPermission",
-                        json!({"id":id,"answer":{"allow":true}}),
-                        primary,
+                        PromptCommand { key: "permission.allow",
+                        name: "answerPermission",
+                        input: json!({"id":id,"answer":{"allow":true}}),
+                        primary },
                         cx,
                     )),
             );
+        }
+        if let Some(dialogs) = Dialogs::in_window(window, cx)
+            && dialogs.read(cx).has_visual_request(&id)
+        {
+            return dialogs.read(cx).visual_card(&id, &dialogs.downgrade(), window, cx)
+                .unwrap_or_else(|| self.deferred_visual_question(&id, questions, cx));
         }
         self.question_form(request, primary, window, cx)
     }
@@ -237,9 +269,7 @@ impl BarsView {
     }
 
     fn answer_by_keyboard(
-        id: String,
-        question: &Value,
-        total: usize,
+        KeyboardQuestion { id, question, total }: KeyboardQuestion<'_>,
         field: Entity<InputState>,
         cx: &mut Context<Self>,
     ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
@@ -253,25 +283,43 @@ impl BarsView {
                 && let Some(digit) = event.keystroke.key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit))
                 && let Some(option) = options.get(digit - 1).and_then(Value::as_str)
             {
-                this.choose(&id, option, multiple, total, window, cx);
+                this.choose(QuestionSelection { id: &id, option, multiple, total }, window, cx);
                 cx.stop_propagation();
             }
         })
     }
 
+    fn deferred_visual_question(&self, request_id: &str, questions: &[Value], cx: &mut Context<Self>) -> Div {
+        let step = questions::saved(request_id, cx).map_or(0, QuestionDraft::step).min(questions.len() - 1);
+        let prompt = text_of(&questions[step]["question"]);
+        let caption = if questions.len() > 1 { format!("{}/{}  {prompt}", step + 1, questions.len()) } else { prompt.to_owned() };
+        let row = super::widgets::card(Theme::global(cx)).p(px(8.)).flex().items_center().gap(px(6.))
+            .child(div().flex_1().min_w_0().truncate().child(caption));
+        self.question_actions(row, request_id, questions.len(), cx)
+    }
+
     fn question_footer(
         &self,
-        id: String,
-        position: (usize, usize),
-        can_continue: bool,
-        primary: bool,
+        QuestionNavigation { id, position, can_continue, primary }: QuestionNavigation,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (open_id, decline_id, skip_id) = (id.clone(), id.clone(), id.clone());
         let theme = Theme::global(cx).clone();
         let (index, total) = position;
-        footer()
-            .child(div().flex_1().child(format!("{}/{total}", index + 1)))
+        let row = footer().child(div().flex_1().child(format!("{}/{total}", index + 1)));
+        self.question_actions(row, &id, total, cx)
+            .child(
+                button("continue", self.label("approval.continue"), primary, &theme)
+                    .disabled(!can_continue)
+                    .when(can_continue, |control| {
+                        control.on_click(cx.listener(move |this, _, window, cx| this.advance(&id, false, window, cx)))
+                    }),
+            )
+    }
+
+    fn question_actions(&self, row: Div, id: &str, total: usize, cx: &mut Context<Self>) -> Div {
+        let (open_id, decline_id, skip_id) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let theme = Theme::global(cx).clone();
+        row
             .child(
                 button("open", self.label("permission.open"), false, &theme)
                     .on_click(move |_, window, cx| crate::shell::dialogs::questions::reopen(&open_id, window, cx)),
@@ -286,13 +334,6 @@ impl BarsView {
                         .on_click(cx.listener(move |this, _, window, cx| this.advance(&skip_id, true, window, cx))),
                 )
             })
-            .child(
-                button("continue", self.label("approval.continue"), primary, &theme)
-                    .disabled(!can_continue)
-                    .when(can_continue, |control| {
-                        control.on_click(cx.listener(move |this, _, window, cx| this.advance(&id, false, window, cx)))
-                    }),
-            )
     }
 
     fn question_form(&mut self, request: &Value, primary: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -319,23 +360,25 @@ impl BarsView {
             theme,
         );
         card_view = self.permission_details(card_view, request, cx);
-        for (position, option) in items_of(&question["options"]).iter().enumerate() {
-            let option = text_of(option).to_owned();
+        let options = items_of(&question["options"]).iter().map(text_of);
+        let titles = questions::option_titles(options, question["suggestFirstOption"] != false, &self.cards.locale);
+        for (position, title) in titles.into_iter().enumerate() {
+            let option = title.option.to_owned();
             let id = id.clone();
             card_view = card_view.child(
-                question_option(position, &option, selected.contains(&option), multiple, theme).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.choose(&id, &option, multiple, total, window, cx);
+                question_option(OptionLabel { position, title, checked: selected.contains(&option), multiple }, theme)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose(QuestionSelection { id: &id, option: &option, multiple, total }, window, cx);
                     },
                 )),
             );
         }
         card_view
-            .on_key_down(Self::answer_by_keyboard(id.clone(), question, total, input.clone(), cx))
+            .on_key_down(Self::answer_by_keyboard(KeyboardQuestion { id: id.clone(), question, total }, input.clone(), cx))
             .when(question["allowsOtherAnswer"] != false || items_of(&question["options"]).is_empty(), |card| {
                 card.child(Input::new(&input).disabled(self.answering.contains(&id)))
             })
-            .child(self.question_footer(id, (index, total), can_continue, primary, cx))
+            .child(self.question_footer(QuestionNavigation { id, position: (index, total), can_continue, primary }, cx))
     }
 
     fn actor_badge(&self, request: &Value) -> String {
@@ -347,10 +390,7 @@ impl BarsView {
 
     fn choose(
         &mut self,
-        id: &str,
-        option: &str,
-        multiple: bool,
-        total: usize,
+        QuestionSelection { id, option, multiple, total }: QuestionSelection<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -404,25 +444,21 @@ impl BarsView {
     }
 }
 
-fn question_option(position: usize, label: &str, checked: bool, multiple: bool, theme: &Theme) -> Stateful<Div> {
-    let control = row()
-        .size(theme.icon.md)
-        .justify_center()
-        .border_1()
-        .flex_shrink_0()
-        .when(multiple, |el| el.rounded(theme.radius_sm))
-        .when(!multiple, |el| el.rounded_full())
-        .border_color(if checked { theme.accent } else { theme.line_strong })
-        .bg(if checked { theme.accent } else { theme.surface })
-        .when(checked, |el| {
-            el.child(kit::icon("Check", theme.icon.xs, theme.on_accent))
-        });
+struct OptionLabel<'a> {
+    position: usize,
+    title: questions::OptionTitle<'a>,
+    checked: bool,
+    multiple: bool,
+}
+
+fn question_option(OptionLabel { position, title, checked, multiple }: OptionLabel<'_>, theme: &Theme) -> Stateful<Div> {
+    let control = questions::option_marker(multiple, checked, theme);
     let hover = theme.hover;
     row()
         .id(("option", position))
         .focusable()
         .tab_stop(true)
-        .aria_label(label.to_owned())
+        .aria_label(title.accessible_label())
         .gap(px(8.))
         .cursor_pointer()
         .rounded(theme.radius)
@@ -433,6 +469,6 @@ fn question_option(position: usize, label: &str, checked: bool, multiple: bool, 
         .px(px(8.))
         .py(px(6.))
         .child(control)
-        .child(div().flex_1().child(label.to_owned()))
+        .child(title.render_title(theme).flex_1().min_w_0())
         .when(position < 9, |el| el.child(crate::design::key_badge::keys(&(position + 1).to_string(), theme)))
 }

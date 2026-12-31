@@ -1,10 +1,14 @@
+import { isCommandKey } from "./keyboard-shortcuts";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { View } from "./app-chrome";
 
 export type SidePanel = "orchestrator" | "usage";
+export type View = "agent" | "sessions" | SidePanel;
 type Layout = "phone" | "split" | "wide";
+type WorkspaceSelection = { scopeId: string; view: View; panel?: SidePanel | null };
 
-const splitScreen = globalThis.matchMedia?.("(min-width: 52rem)");
+const splitScreen = globalThis.matchMedia?.(
+  "(min-width: 52rem) and (pointer: fine), (min-width: 52rem) and (min-height: 30rem)",
+);
 const wideScreen = globalThis.matchMedia?.("(min-width: 76rem)");
 
 function watchLayout(listener: () => void) {
@@ -29,12 +33,29 @@ export function visiblePanels(layout: Layout, sessionsOpen: boolean, selected?: 
   };
 }
 
-export function useWorkspaceLayout() {
+export function followWorkspace(selection: WorkspaceSelection, scopeId: string): WorkspaceSelection {
+  if (selection.scopeId === scopeId) return selection;
+  return {
+    scopeId,
+    view: selection.view === "orchestrator" ? "agent" : selection.view,
+    panel: selection.panel === "usage" ? "usage" : null,
+  };
+}
+
+export function visibleView(layout: Layout, selected: View, isWelcome: boolean): View {
+  if (layout !== "phone") return "agent";
+  return isWelcome ? "sessions" : selected;
+}
+
+export function useWorkspaceLayout(scopeId: string, isWelcome: boolean) {
   const layout = useSyncExternalStore(watchLayout, readLayout, (): Layout => "phone");
-  const [view, setView] = useState<View>(layout === "phone" ? "sessions" : "agent");
+  const [selection, setSelection] = useState<WorkspaceSelection>({ scopeId, view: "agent" });
   const [sessionsOpen, setSessionsOpen] = useState(true);
-  const [selected, setSelected] = useState<SidePanel | null>();
-  const { showSessions, sidePanel } = visiblePanels(layout, sessionsOpen, selected);
+  const current = followWorkspace(selection, scopeId);
+  if (current !== selection) setSelection(current);
+  const setView = (view: View) => setSelection((previous) => ({ ...previous, view }));
+  const setSelected = (panel: SidePanel | null) => setSelection((previous) => ({ ...previous, panel }));
+  const { showSessions, sidePanel } = visiblePanels(layout, sessionsOpen, current.panel);
   const isDesktop = layout !== "phone";
   const toggleSessions = () => {
     if (layout === "split" && sidePanel) setSelected(null);
@@ -44,14 +65,13 @@ export function useWorkspaceLayout() {
   useEffect(() => {
     if (!isDesktop) return;
     const toggleSidebar = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "b" ||
-          event.altKey || event.shiftKey || event.isComposing || event.defaultPrevented) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (!isCommandKey(event, "b")) return;
       event.preventDefault();
       toggleSessions();
     };
     window.addEventListener("keydown", toggleSidebar);
     return () => window.removeEventListener("keydown", toggleSidebar);
   }, [layout, showSessions, sidePanel]);
-  return { isDesktop, view: isDesktop ? "agent" as const : view, setView, showSessions, sidePanel, togglePanel, toggleSessions };
+  const view = visibleView(layout, current.view, isWelcome);
+  return { isDesktop, view, setView, showSessions, sidePanel, togglePanel, toggleSessions };
 }

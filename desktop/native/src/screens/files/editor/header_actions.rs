@@ -1,3 +1,4 @@
+use crate::screens::files::IconToggle;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -143,7 +144,8 @@ fn editor_preferences(cx: &App) -> EditorPreferences {
 
 fn with_view_toggle_buttons(header: Div, locale: &'static str, theme: &Theme, cx: &App) -> Div {
     header.children(view_toggles(locale, &editor_preferences(cx)).map(|ViewToggle { id, icon, label, is_on, flip }| {
-        toggle_icon_button(id, icon, label, is_on, theme).on_click(move |_, _, cx| set_editor_preferences(cx, flip))
+        toggle_icon_button(IconToggle { id, icon_name: icon, label, is_selected: is_on }, theme)
+            .on_click(move |_, _, cx| set_editor_preferences(cx, flip))
     }))
 }
 

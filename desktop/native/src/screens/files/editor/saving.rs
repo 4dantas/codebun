@@ -1,3 +1,6 @@
+#[cfg(test)]
+use crate::design::WindowScope;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -28,6 +31,10 @@ impl FileTab {
             window.push_notification(Notification::info(text::draft_pending(ui_locale)), cx);
             return Task::ready(false);
         }
+        self.save_text(overwrite, window, cx)
+    }
+
+    fn save_text(&mut self, overwrite: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         if self.missing {
             return self.recheck_original_before_saving(overwrite, window, cx);
         }
@@ -204,11 +211,20 @@ impl FileTab {
                         .justify_end()
                         .gap(px(8.))
                         .child(
-                            button("save-as-cancel", text::cancel(ui_locale), Tone::Ghost, false, &theme)
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                            button(
+                                "save-as-cancel",
+                                text::cancel(ui_locale),
+                                ButtonStyle { tone: Tone::Ghost, is_compact: false, theme: &theme },
+                            )
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
-                        .child(button("save-as-ok", text::save_as_folder(ui_locale), Tone::Primary, false, &theme).on_click(
-                            move |_, window, cx| {
+                        .child(
+                            button(
+                                "save-as-ok",
+                                text::save_as_folder(ui_locale),
+                                ButtonStyle { tone: Tone::Primary, is_compact: false, theme: &theme },
+                            )
+                            .on_click(move |_, window, cx| {
                                 let name = confirmed.read(cx).value().trim().to_owned();
                                 this.update(cx, |this, cx| this.choose_copy_name(name, ui_locale, window, cx)).ok();
                             },
@@ -271,7 +287,7 @@ mod tests {
             let (_events, inbound) = futures::channel::mpsc::unbounded();
             let model = cx.new(|cx| Model::new(bridge.clone(), inbound, cx));
             let (window, tab) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| FileTab::new(model, "/nowhere/failed-save.txt".into(), false, window, cx))
+                cx.new(|cx| FileTab::new(model, "/nowhere/failed-save.txt".into(), false, WindowScope { window, cx }))
             }).unwrap();
             bridge.reply_to_test_request(&requests, "fileRead", json!({"result":{"size":4,"mtimeMs":1,"binary":false,"truncated":false,"text":"disk"}}));
             cx.spawn(async move |cx| {
@@ -316,7 +332,7 @@ mod tests {
             let model = cx.new(|cx| Model::new(bridge, inbound, cx));
             model.update(cx, |model, _| model.store.snapshot = json!({"features":{"lsp":true}}));
             let (window, tab) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| FileTab::new(model, "/nowhere/actions.ts".into(), false, window, cx))
+                cx.new(|cx| FileTab::new(model, "/nowhere/actions.ts".into(), false, WindowScope { window, cx }))
             }).unwrap();
             cx.spawn(async move |cx| {
                 let save = cx.update(|cx| window.update(cx, |_, window, cx| tab.update(cx, |tab, cx| {
@@ -351,7 +367,7 @@ mod tests {
             let (_events, inbound) = futures::channel::mpsc::unbounded();
             let model = cx.new(|cx| Model::new(bridge, inbound, cx));
             let (window, tab) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| FileTab::new(model, "/nowhere/returned.txt".into(), false, window, cx))
+                cx.new(|cx| FileTab::new(model, "/nowhere/returned.txt".into(), false, WindowScope { window, cx }))
             }).unwrap();
             cx.spawn(async move |cx| {
                 let save = cx.update(|cx| {
@@ -392,7 +408,7 @@ mod tests {
             let storage = Storage::default();
             storage.write_draft(&Draft::new(path, "typed".into(), Base { text: "disk".into(), mtime_ms: 1., format: None })).unwrap();
             let (window, tab) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| FileTab::new(model, path.into(), true, window, cx))
+                cx.new(|cx| FileTab::new(model, path.into(), true, WindowScope { window, cx }))
             }).unwrap();
             bridge.reply_to_test_request(&requests, "fileRead", json!({"error":"Caminho de arquivo inválido.","errorCode":"FILE_OUTSIDE_PROJECT"}));
             cx.spawn(async move |cx| {

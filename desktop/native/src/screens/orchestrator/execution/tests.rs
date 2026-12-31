@@ -123,7 +123,7 @@ fn space_selection_tracks_the_open_project_and_preserves_the_scope_in_requests()
     });
     let settings = &snapshot["execution"];
     assert_eq!(scopes::initial_scope(settings), SPACE);
-    assert_eq!(scopes::space_name(&snapshot, "pt"), "Equipe");
+    assert_eq!(crate::shell::scope_choices::space_name(&snapshot, "work", "pt"), "Equipe");
     assert_eq!(scopes::available_scope(&json!({"projectId":"machine","spaceId":"default"}), SPACE), GLOBAL);
     assert_eq!(scopes::available_scope(&json!({"projectId":"demo"}), SPACE), GLOBAL);
     let request = Change::Field("live", None).request(SPACE, settings);

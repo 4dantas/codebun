@@ -1,3 +1,4 @@
+use crate::design::ViewStyle;
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
@@ -207,7 +208,7 @@ impl SessionsView {
                 .bg(tint.opacity(NOTICE_TINT_OPACITY))
                 .border_1()
                 .border_color(tint.opacity(NOTICE_BORDER_OPACITY))
-                .child(self.render_pressure_heading(title, tint, &locale, theme, cx))
+                .child(self.render_pressure_heading(title, tint, ViewStyle { locale: &locale, theme }, cx))
                 .child(
                     div()
                         .text_size(theme.text_xs.size)
@@ -223,8 +224,7 @@ impl SessionsView {
         &self,
         title: &'static str,
         tint: Hsla,
-        locale: &str,
-        theme: &Theme,
+        ViewStyle { locale, theme }: ViewStyle<'_, '_>,
         cx: &Context<Self>,
     ) -> Div {
         let view = cx.entity().downgrade();
@@ -297,7 +297,12 @@ impl SessionsView {
                         .danger()
                         .label(pick(&locale, "Forçar parada", "Force stop"))
                         .on_click(move |_, window, cx| {
-                            confirm_force_stop(label.clone(), actor_id.clone(), view.clone(), &locale, window, cx);
+                            confirm_force_stop(
+                                StopTarget { label: label.clone(), actor_id: actor_id.clone(), view: view.clone() },
+                                &locale,
+                                window,
+                                cx,
+                            );
                         }),
                 ),
         )
@@ -321,7 +326,13 @@ fn dismissal_menu(menu: PopupMenu, view: &WeakEntity<SessionsView>, locale: &str
         .item(choice(pick(locale, "Até amanhã", "Until tomorrow"), Dismissal::until_tomorrow))
 }
 
-fn confirm_force_stop(label: String, actor_id: String, view: WeakEntity<SessionsView>, locale: &str, window: &mut Window, cx: &mut App) {
+struct StopTarget {
+    label: String,
+    actor_id: String,
+    view: WeakEntity<SessionsView>,
+}
+
+fn confirm_force_stop(StopTarget { label, actor_id, view }: StopTarget, locale: &str, window: &mut Window, cx: &mut App) {
     let text = pick(
         locale,
         "{agent} será interrompido e o trabalho em andamento nele é cancelado. As outras sessões continuam.",
@@ -399,19 +410,9 @@ mod tests {
     #[test]
     fn tomorrow_is_the_next_local_midnight() {
         let zone = FixedOffset::west_opt(3 * 3600).unwrap();
-        let evening_ms = zone.with_ymd_and_hms_helper(2026, 12, 10, 21, 30);
+        let evening_ms = zone.with_ymd_and_hms(2026, 12, 10, 21, 30, 0).unwrap().timestamp_millis();
         let midnight_ms = next_midnight_ms(evening_ms, &zone);
-        assert_eq!(midnight_ms, zone.with_ymd_and_hms_helper(2026, 12, 11, 0, 0));
-    }
-
-    trait ZoneTestExt {
-        fn with_ymd_and_hms_helper(&self, year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64;
-    }
-
-    impl ZoneTestExt for FixedOffset {
-        fn with_ymd_and_hms_helper(&self, year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
-            self.with_ymd_and_hms(year, month, day, hour, minute, 0).unwrap().timestamp_millis()
-        }
+        assert_eq!(midnight_ms, zone.with_ymd_and_hms(2026, 12, 11, 0, 0, 0).unwrap().timestamp_millis());
     }
 
     #[test]

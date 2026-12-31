@@ -30,11 +30,35 @@ const targetArguments: Record<string, readonly string[]> = {
   ask_principal: ["message"],
   ask_delegate: ["message"],
   ask_user: ["title"],
+  use_secret: ["label"],
   request_secret: ["label"],
   update_mcp_server: ["name"],
   propose_model_profile: ["family"],
   update_goal: ["status"],
   tool_search: ["query"],
+};
+
+const computerTool = "control_computer";
+const autopilotTool = "use_autopilot";
+const computerStepTargets: Record<string, string> = {
+  screenshot: "purpose",
+  click: "target",
+  drag: "target",
+  scroll: "target",
+  text: "purpose",
+  key: "keys",
+  point: "target",
+  wait: "",
+  release: "",
+};
+
+const autopilotStepTargets = {
+  ...computerStepTargets,
+  open: "url",
+  run: "purpose",
+  copyProject: "purpose",
+  saveFile: "path",
+  askPerson: "purpose",
 };
 
 const agentTargetTools: ReadonlySet<string> = new Set([
@@ -74,6 +98,8 @@ export const codebunToolNames = [
   "search_history",
   "get_context",
   "live_browser",
+  "control_computer",
+  "use_autopilot",
   "show_in_panel",
   "draw_on_whiteboard",
   "get_diagnostics",
@@ -87,6 +113,7 @@ export const codebunToolNames = [
   "ask_delegate",
   "ask_user",
   "request_secret",
+  "use_secret",
   "update_mcp_server",
   "tool_search",
 ] as const;
@@ -153,8 +180,21 @@ export function humanizeToolName(tool: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function readTarget(tool: string, args: ToolArguments): string | undefined {
-  for (const key of targetArguments[tool] ?? []) {
+function describeComputerStep(tool: string, args: ToolArguments) {
+  const step = typeof args?.type === "string" ? args.type : "";
+  const targets: Record<string, string> = tool === autopilotTool ? autopilotStepTargets : computerStepTargets;
+  const targetArgument = targets[step];
+  if (targetArgument === undefined) return {};
+  const titleTool = tool === autopilotTool && !Object.hasOwn(computerStepTargets, step) ? autopilotTool : computerTool;
+  return {
+    title: t(`mcp.${titleTool}.${step}.done` as CoreKey),
+    progress: t(`mcp.${titleTool}.${step}.now` as CoreKey),
+    target: readTarget([targetArgument], args),
+  };
+}
+
+function readTarget(argumentNames: readonly string[], args: ToolArguments): string | undefined {
+  for (const key of argumentNames) {
     const value = args?.[key];
     if (typeof value !== "string") continue;
     const firstLine = value.trim().split("\n")[0]!.slice(0, MAX_TARGET_LENGTH);
@@ -179,7 +219,8 @@ export function describeMcpTool(
       kind: tool === "spawn_agent" ? "delegate" : "other",
       title: t(`mcp.${tool}.done` as CoreKey),
       progress: t(`mcp.${tool}.now` as CoreKey),
-      target: readTarget(tool, args),
+      target: readTarget(targetArguments[tool] ?? [], args),
+      ...(tool === computerTool || tool === autopilotTool ? describeComputerStep(tool, args) : {}),
       ...(agentTargetTools.has(tool) ? { targetIsAgent: true } : {}),
       server,
     };

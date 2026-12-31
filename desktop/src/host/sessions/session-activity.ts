@@ -17,13 +17,16 @@ export const activeMainStates = [
   "cancelling",
 ];
 
-export const activeWork = (core: DesktopSession) =>
-  !!core.main.busy ||
-  activeMainStates.includes(core.main.state) ||
-  core.permissions.length > 0 ||
+const hasBusyMain = (core: DesktopSession) =>
+  !!core.main.busy || activeMainStates.includes(core.main.state);
+
+const hasPendingWork = (core: DesktopSession) =>
   core.nativeAgents.some((agent) => agent.state === "running") ||
   (core.queuedMessages.length > 0 && !core.queuePaused) ||
   core.taskList.active.size > 0;
+
+export const activeWork = (core: DesktopSession) =>
+  hasBusyMain(core) || core.permissions.length > 0 || hasPendingWork(core);
 
 export const working = (core: DesktopSession) =>
   core.switching || activeWork(core);
@@ -34,16 +37,22 @@ export function readPrincipalFailure(store: DesktopSession["store"], conversatio
   if (operation?.status === "running") return "uncertain";
 }
 
+interface SessionActivity {
+  work?: "active" | "inactive" | "leased";
+  hasFinished?: boolean;
+}
+
 export function resolveSessionWorkState(
   store: DesktopSession["store"],
   conversationId: string,
   liveCore?: DesktopSession,
-  work: "active" | "inactive" | "leased" = liveCore && activeWork(liveCore) ? "active" : "inactive",
+  { work = liveCore && activeWork(liveCore) ? "active" : "inactive", hasFinished }: SessionActivity = {},
 ): SessionState {
   if (work === "active") return liveCore?.permissions.length ? "waiting" : "running";
   const failure = readPrincipalFailure(store, conversationId);
   const hasFailed = failure === "failed" || (failure === "uncertain" && work !== "leased");
-  return hasFailed ? "failed" : "idle";
+  if (hasFailed) return "failed";
+  return hasFinished ? "finished" : "idle";
 }
 
 export interface Parked<Session extends DesktopSession> {

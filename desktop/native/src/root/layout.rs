@@ -67,11 +67,20 @@ pub(super) struct FittedHorizontalResize {
     companion_width: Pixels,
 }
 
+struct ResizeTarget {
+    side: ResizablePanel,
+    available: Pixels,
+    target: Pixels,
+}
+
 impl FittedHorizontalResize {
-    fn retarget(previous: Option<Self>, side: ResizablePanel, available: Pixels, target: Pixels, displayed: &WorkbenchSizes) -> Self {
-        let companion_width = previous
-            .filter(|resize| resize.side == side && resize.is_at_width(available))
-            .map_or_else(|| match side {
+    fn retarget(
+        previous: Option<Self>,
+        ResizeTarget { side, available, target }: ResizeTarget,
+        displayed: &WorkbenchSizes,
+    ) -> Self {
+        let companion_width = previous.filter(|resize| resize.side == side && resize.is_at_width(available)).map_or_else(
+            || match side {
                 ResizablePanel::Sidebar => displayed.inspector,
                 _ => displayed.sidebar,
             }, |resize| resize.companion_width);
@@ -217,7 +226,9 @@ impl Root {
         if matches!(side, ResizablePanel::Sidebar | ResizablePanel::Inspector) && before.sidebar > px(0.) && before.inspector > px(0.) {
             let (available, _) = self.workbench_space(window, cx);
             self.horizontal_resize = Some(FittedHorizontalResize::retarget(
-                previous_resize, side, available.width, px(size.round()), &before,
+                previous_resize,
+                ResizeTarget { side, available: available.width, target: px(size.round()) },
+                &before,
             ));
             let after = self.fit_workbench(window, cx);
             let did_move = match side {
@@ -333,7 +344,11 @@ mod tests {
             let target = super::keyboard_resize_target(side, f32::from(fitted.sidebar), &arrow).unwrap();
             let mut resized = saved;
             resized.set(side, target);
-            let drag = FittedHorizontalResize::retarget(None, side, available.width, px(target), &fitted);
+            let drag = FittedHorizontalResize::retarget(
+                None,
+                super::ResizeTarget { side, available: available.width, target: px(target) },
+                &fitted,
+            );
             let adjusted = resized.fit_workbench(available, minimum, &enabled, Some(drag));
             assert_eq!(adjusted.sidebar, fitted.sidebar + px(direction * super::KEYBOARD_RESIZE_STEP));
             assert!(adjusted.sidebar + adjusted.inspector + DIVIDER_SIZE * 2. <= available.width - minimum.width);
@@ -352,12 +367,16 @@ mod tests {
         let minimum = size(px(480.), px(350.));
         let initial = preferred.fit_workbench(available, minimum, &enabled, None);
         let first_resize = FittedHorizontalResize::retarget(
-            None, ResizablePanel::Sidebar, available.width, initial.sidebar + px(10.), &initial,
+            None,
+            super::ResizeTarget { side: ResizablePanel::Sidebar, available: available.width, target: initial.sidebar + px(10.) },
+            &initial,
         );
         let after_sidebar_drag = preferred.fit_workbench(available, minimum, &enabled, Some(first_resize));
         let inspector_target = after_sidebar_drag.inspector - px(15.);
         let second_resize = FittedHorizontalResize::retarget(
-            Some(first_resize), ResizablePanel::Inspector, available.width, inspector_target, &after_sidebar_drag,
+            Some(first_resize),
+            super::ResizeTarget { side: ResizablePanel::Inspector, available: available.width, target: inspector_target },
+            &after_sidebar_drag,
         );
         let after_inspector_drag = preferred.fit_workbench(available, minimum, &enabled, Some(second_resize));
         assert_eq!(after_inspector_drag.inspector, inspector_target);
@@ -372,7 +391,9 @@ mod tests {
         let minimum = size(px(480.), px(350.));
         let initial = preferred.fit_workbench(available, minimum, &enabled, None);
         let resize = FittedHorizontalResize::retarget(
-            None, ResizablePanel::Sidebar, available.width, initial.sidebar + px(10.), &initial,
+            None,
+            super::ResizeTarget { side: ResizablePanel::Sidebar, available: available.width, target: initial.sidebar + px(10.) },
+            &initial,
         );
         assert!(resize.keep_for_visibility(&enabled, &enabled).is_some());
         let settings = Ui { view: "settings".into(), ..enabled.clone() };

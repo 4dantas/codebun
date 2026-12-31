@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::orchestrator::parts::{ButtonSpec, DisclosureLabel, HostRequest};
 use super::*;
 use crate::host::store::SessionSummary;
 use crate::screens::orchestrator::model::Member;
@@ -114,11 +116,13 @@ impl Inspector {
         };
         let label = pick(locale, "Pendências", "Pending");
         button(
-            "pending-filter",
-            Some(icon),
-            if count > 0 { format!("{label}  {count}") } else { label.to_owned() },
-            variant,
-            true,
+            ButtonSpec {
+                id: "pending-filter",
+                glyph: Some(icon),
+                label: if count > 0 { format!("{label}  {count}") } else { label.to_owned() },
+                variant,
+                enabled: true,
+            },
             cx.listener(|inspector, _, window, cx| inspector.toggle_pending_filter(window, cx)),
         )
         .tooltip(hint)
@@ -128,19 +132,23 @@ impl Inspector {
         if self.pending_filter.take().is_none() {
             self.pending_filter = Some(OtherSessions::Loading);
             let conversation = self.conversation.clone();
-            parts::run(&self.model, "pendingSessions", Value::Null, window, cx, move |inspector, answer, _, cx| {
-                if inspector.conversation != conversation
-                    || !matches!(inspector.pending_filter, Some(OtherSessions::Loading))
-                {
-                    return;
-                }
-                let sessions = answer.ok().and_then(|rows| serde_json::from_value(rows).ok());
-                inspector.pending_filter = Some(match sessions {
-                    Some(sessions) => OtherSessions::Ready { sessions, is_open: false },
-                    None => OtherSessions::Failed,
-                });
-                cx.notify();
-            });
+            parts::run(
+                HostRequest { model: &self.model, name: "pendingSessions", input: Value::Null },
+                window,
+                cx,
+                move |inspector, answer, _, cx| {
+                    if inspector.conversation != conversation || !matches!(inspector.pending_filter, Some(OtherSessions::Loading))
+                    {
+                        return;
+                    }
+                    let sessions = answer.ok().and_then(|rows| serde_json::from_value(rows).ok());
+                    inspector.pending_filter = Some(match sessions {
+                        Some(sessions) => OtherSessions::Ready { sessions, is_open: false },
+                        None => OtherSessions::Failed,
+                    });
+                    cx.notify();
+                },
+            );
         }
         cx.notify();
     }
@@ -171,8 +179,9 @@ impl Inspector {
                         cx.notify();
                     }
                 });
-                let header = parts::disclosure("other-sessions", *is_open, label, theme, toggle)
-                    .child(mono_xs(theme).text_color(theme.subtle).child(sessions.len().to_string()));
+                let header =
+                    parts::disclosure(DisclosureLabel { id: "other-sessions", open: *is_open, title: label }, theme, toggle)
+                        .child(mono_xs(theme).text_color(theme.subtle).child(sessions.len().to_string()));
                 col().mt(px(8.)).child(header).when(*is_open, |section| {
                     section.children(
                         sessions
@@ -207,7 +216,7 @@ impl Inspector {
                     .hover(move |style| style.bg(hover))
                     .child(kit::icon("ArrowUpRight", theme.icon.xs, theme.subtle))
                     .on_click(move |_, window, cx| {
-                        parts::fire(&model, "sessionOpen", json!({"id":session_id}), window, cx)
+                        parts::fire(&model, "sessionOpen", json!({"id":session_id}), WindowScope { window, cx })
                     })
             })
     }

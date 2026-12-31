@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::WindowExt as _;
 use serde_json::json;
 
@@ -15,8 +17,19 @@ pub(super) struct MovePicker {
     explorer: WeakEntity<Explorer>,
 }
 
+pub(crate) struct MoveSelection {
+    pub(crate) roots: Vec<RootFolder>,
+    pub(crate) folder: String,
+    pub(crate) paths: Vec<String>,
+}
+
 impl MovePicker {
-    pub(super) fn new(model: Entity<Model>, roots: Vec<RootFolder>, folder: String, paths: Vec<String>, explorer: WeakEntity<Explorer>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        model: Entity<Model>,
+        MoveSelection { roots, folder, paths }: MoveSelection,
+        explorer: WeakEntity<Explorer>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self { model, roots, folder: String::new(), paths, folders: None, explorer };
         this.go(folder, cx);
         this
@@ -51,8 +64,12 @@ impl Render for MovePicker {
         let roots = self.roots.iter().filter(|root| root.available).enumerate().map(|(index, root)| {
             let path = root.path.clone();
             let chosen = self.folder == root.path;
-            button(("move-root", index), root.name.clone(), if chosen { Tone::Primary } else { Tone::Default }, true, &theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.go(path.clone(), cx)))
+            button(
+                ("move-root", index),
+                root.name.clone(),
+                ButtonStyle { tone: if chosen { Tone::Primary } else { Tone::Default }, is_compact: true, theme: &theme },
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.go(path.clone(), cx)))
         });
         let up = dirname(&self.folder).to_owned();
         div()
@@ -82,14 +99,28 @@ impl Render for MovePicker {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("move-cancel", text::cancel(ui_locale), Tone::Ghost, false, &theme).on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(button("move-here", text::move_here(ui_locale), Tone::Primary, false, &theme).on_click(cx.listener(
-                        |this, _, window, cx| {
+                    .child(
+                        button(
+                            "move-cancel",
+                            text::cancel(ui_locale),
+                            ButtonStyle { tone: Tone::Ghost, is_compact: false, theme: &theme },
+                        )
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        button(
+                            "move-here",
+                            text::move_here(ui_locale),
+                            ButtonStyle { tone: Tone::Primary, is_compact: false, theme: &theme },
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
                             let (paths, folder) = (this.paths.clone(), this.folder.clone());
                             window.close_dialog(cx);
-                            this.explorer.update(cx, |explorer, cx| explorer.transfer(paths, folder, true, window, cx)).ok();
-                        },
-                    ))),
+                            this.explorer
+                                .update(cx, |explorer, cx| explorer.transfer(paths, folder, true, WindowScope { window, cx }))
+                                .ok();
+                        })),
+                    ),
             )
     }
 }

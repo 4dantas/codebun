@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -91,7 +92,7 @@ impl ExtensionsScreen {
                 server["installing"] = Value::Bool(true);
             }
         }
-        let answer = run_host_command(&self.model, "plugin", input, window, cx);
+        let answer = run_host_command(&self.model, "plugin", input, WindowScope { window, cx });
         if verb == Verb::Install {
             self.reload_language_servers(INSTALL_POLL_INTERVAL, cx);
         }

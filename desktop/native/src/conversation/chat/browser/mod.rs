@@ -1,3 +1,7 @@
+mod navigation;
+
+mod pointer;
+
 mod chrome;
 mod input;
 mod page;
@@ -119,100 +123,6 @@ impl BrowserView {
         }
     }
 
-    pub fn open(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(url) = address_url(typed) else {
-            self.error = Some(pick(&self.locale(cx), "Só endereços http e https abrem aqui.", "Only http and https addresses open here.").into());
-            return cx.notify();
-        };
-        self.error = None;
-        self.show_address(&url, window, cx);
-        match &mut self.page {
-            Some(page) => page.navigate(&url),
-            None => self.launch(&url, window, cx),
-        }
-        cx.notify();
-    }
-
-    fn launch(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (mut page, mut messages) = match Page::launch(url, self.preview.as_ref().map(|preview| preview.mode)) {
-            Ok(launched) => launched,
-            Err(reason) => {
-                let locale = self.locale(cx);
-                self.error = Some(match reason.as_str() {
-                    "chrome-missing" if self.preview.as_ref().is_some_and(|preview| preview.mode == PreviewMode::Media) => pick(
-                        &locale,
-                        "Instale o Chrome ou Chromium para reproduzir áudio e vídeo.",
-                        "Install Chrome or Chromium to play audio and video.",
-                    ).into(),
-                    "chrome-missing" => pick(
-                        &locale,
-                        "O navegador do painel usa o Google Chrome ou o Chromium. Instale um deles ou abra o link no navegador do sistema.",
-                        "The panel browser uses Google Chrome or Chromium. Install one of them or open the link in the system browser.",
-                    )
-                    .into(),
-                    _ => reason.into(),
-                });
-                return;
-            }
-        };
-        if self.viewport.size.width > px(0.) {
-            page.resize(&self.page_viewport());
-        }
-        page.set_casting(self.is_shown);
-        self.page = Some(page);
-        self._page_events = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some(message) = messages.next().await {
-                if this.update_in(cx, |this, window, cx| this.received(message, window, cx)).is_err() {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn received(&mut self, message: chrome::ChromeMessage, window: &mut Window, cx: &mut Context<Self>) {
-        if let chrome::ChromeMessage::Event { method, params } = &message && method == "Fetch.requestPaused" {
-            return self.serve_preview(params, cx);
-        }
-        let Some(change) = self.page.as_mut().and_then(|page| page.received(message)) else { return };
-        match change {
-            PageChange::Address(url) => self.show_address(&url, window, cx),
-            PageChange::Loading(is_loading) => self.is_loading = is_loading,
-            PageChange::Frame(Some(image)) => {
-                if let Some(old) = self.frame.replace(image) {
-                    cx.drop_image(old, Some(window));
-                }
-            }
-            PageChange::Frame(None) => return,
-            PageChange::Copied(text) => return cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            PageChange::History(history) => self.history = history,
-            PageChange::Closed => {
-                self.close_page(cx);
-                self.error = Some(pick(&self.locale(cx), "O navegador do painel fechou. Abra o endereço de novo.", "The panel browser closed. Open the address again.").into());
-            }
-        }
-        cx.notify();
-    }
-
-    fn show_address(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.current_url = Some(url.to_owned());
-        let is_typing = self.address.read(cx).focus_handle(cx).is_focused(window);
-        if !is_typing {
-            let url = url.to_owned();
-            self.address.update(cx, |address, cx| address.set_value(url, window, cx));
-        }
-    }
-
-    fn close_page(&mut self, cx: &mut Context<Self>) {
-        self.held_preview_keys.clear();
-        self.page = None;
-        self._page_events = None;
-        self.history = History::default();
-        self.is_loading = false;
-        if let Some(old) = self.frame.take() {
-            cx.defer(move |cx| cx.drop_image(old, None));
-        }
-    }
-
     pub(crate) fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_page(cx);
         self.current_url = None;
@@ -245,43 +155,6 @@ impl BrowserView {
         }
     }
 
-    fn send_mouse(&mut self, kind: &str, position: Point<Pixels>, details: Value) {
-        if self.preview.as_ref().is_some_and(|preview| preview.mode == PreviewMode::Static) && kind != "mouseWheel" {
-            return;
-        }
-        let Some(page) = &mut self.page else { return };
-        let mut params = json!({ "type": kind, "x": f32::from(position.x - self.viewport.origin.x), "y": f32::from(position.y - self.viewport.origin.y) });
-        if let (Value::Object(params), Value::Object(details)) = (&mut params, details) {
-            params.extend(details);
-        }
-        page.send("Input.dispatchMouseEvent", params);
-    }
-
-    fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.surface, cx);
-        let Some(button) = mouse_button_name(event.button) else { return };
-        let details = json!({ "button": button, "clickCount": event.click_count, "modifiers": modifier_flags(&event.modifiers) });
-        self.send_mouse("mousePressed", event.position, details);
-    }
-
-    fn released(&mut self, event: &MouseUpEvent) {
-        let Some(button) = mouse_button_name(event.button) else { return };
-        let details = json!({ "button": button, "clickCount": event.click_count, "modifiers": modifier_flags(&event.modifiers) });
-        self.send_mouse("mouseReleased", event.position, details);
-    }
-
-    fn moved(&mut self, event: &MouseMoveEvent) {
-        let button = event.pressed_button.and_then(mouse_button_name);
-        let details = json!({ "button": button.unwrap_or("none"), "buttons": u8::from(button == Some("left")), "modifiers": modifier_flags(&event.modifiers) });
-        self.send_mouse("mouseMoved", event.position, details);
-    }
-
-    fn scrolled(&mut self, event: &ScrollEvent) {
-        let delta = event.delta.pixel_delta(px(WHEEL_LINE_HEIGHT));
-        let details = json!({ "deltaX": -f32::from(delta.x), "deltaY": -f32::from(delta.y), "modifiers": modifier_flags(&event.modifiers) });
-        self.send_mouse("mouseWheel", event.position, details);
-    }
-
     fn typed(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if let Some(preview) = &self.preview {
@@ -305,7 +178,7 @@ impl BrowserView {
 
     fn press_preview_key(&mut self, event: &KeyDownEvent, mode: PreviewMode, cx: &mut Context<Self>) {
         let Some(page) = &mut self.page else { return };
-        let Some([mut down, up]) = preview_key(&event.keystroke, mode) else { return };
+        let Some([mut down, up]) = preview_key(&event.keystroke) else { return };
         down["autoRepeat"] = event.is_held.into();
         page.send("Input.dispatchKeyEvent", down);
         if mode == PreviewMode::Interactive {
@@ -328,34 +201,6 @@ impl BrowserView {
         let Some(page) = &mut self.page else { return };
         for (_, up) in self.held_preview_keys.drain() {
             page.send("Input.dispatchKeyEvent", up);
-        }
-    }
-
-    fn step_history(&mut self, is_forward: bool, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.page {
-            self.error = None;
-            page.step_history(is_forward);
-            cx.notify();
-        }
-    }
-
-    fn page_to_restore(&self) -> Option<String> {
-        self.current_url.clone().filter(|_| self.page.is_none() && self.error.is_none() && self.is_shown)
-    }
-
-    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-        match (&mut self.page, self.current_url.clone()) {
-            (Some(page), _) => page.reload(),
-            (None, Some(url)) => self.open(&url, window, cx),
-            (None, None) => {}
-        }
-    }
-
-    fn open_outside(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(url) = &self.current_url {
-            open_external(&self.model, url, window, cx).detach();
         }
     }
 
@@ -408,6 +253,7 @@ impl BrowserView {
         .size_full();
         div()
             .id("browser-page")
+            .key_context("Browser")
             .track_focus(&self.surface)
             .relative()
             .flex_1()
@@ -416,7 +262,7 @@ impl BrowserView {
             .bg(gpui_kit::white())
             .child(probe)
             .when_some(self.frame.clone(), |surface, frame| {
-                let size = frame.size(0).map(|length| px(length.0 as f32 / self.scale));
+                let size = displayed_frame_size(frame.size(0).map(|length| length.0 as f32), self.viewport.size.width, self.scale);
                 let image = img(frame).absolute().top_0().left_0().object_fit(ObjectFit::Fill);
                 surface.child(if self.preview.is_some() {
                     image.w(size.width).h(size.height)
@@ -434,6 +280,12 @@ impl BrowserView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.typed(event, cx)))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| this.release_preview_key(event, cx)))
     }
+}
+
+fn displayed_frame_size(pixels: Size<f32>, viewport_width: Pixels, scale: f32) -> Size<Pixels> {
+    let distance_from_viewport = |divisor: f32| (pixels.width / divisor - f32::from(viewport_width)).abs();
+    let divisor = if distance_from_viewport(1.) < distance_from_viewport(scale) { 1. } else { scale };
+    pixels.map(|length| px(length / divisor))
 }
 
 impl Render for BrowserView {
@@ -466,12 +318,19 @@ impl Render for BrowserView {
 
 #[cfg(test)]
 mod tests {
-    use super::BrowserView;
+    use super::{BrowserView, displayed_frame_size};
     use crate::design::theme::Theme;
     use crate::host::{bridge::Bridge, model::{Model, ModelEvent}};
-    use gpui_kit::{AppContext as _, WindowOptions, platform};
+    use gpui_kit::{AppContext as _, WindowOptions, platform, px, size};
     use serde_json::{Value, json};
     use std::time::Duration;
+
+    #[test]
+    fn a_frame_covers_the_viewport_whether_chrome_sends_layout_or_device_pixels() {
+        for frame in [size(800., 300.), size(1600., 600.)] {
+            assert_eq!(displayed_frame_size(frame, px(800.), 2.), size(px(800.), px(300.)));
+        }
+    }
 
     #[test]
     fn a_reopened_panel_restores_its_page_and_history_clears_the_error() {

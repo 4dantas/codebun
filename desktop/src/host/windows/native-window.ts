@@ -4,9 +4,10 @@ import { slashCommandCatalog } from "../../../../src/presentation/commands/slash
 import type { Events } from "../../contracts/protocol";
 import { errorMessage } from "../../../../src/domain/types";
 import { themes } from "../../contracts/themes";
-import { clearLegacyAnalyticsConsent, type DesktopAnalytics } from "../services/desktop-analytics";
 import { Host } from "../host";
 import type { HostOptions } from "../ports/host-ports";
+import { ignoreAgentInput } from "../computer-control/command-guard";
+import { computerController } from "../computer-control/controller";
 import { nativeLink, readLines } from "./native-link";
 import { sendNotification } from "./notifications";
 import type { WindowIntent } from "./window";
@@ -15,7 +16,7 @@ import type { ManagedWindow } from "./window-manager";
 export type NativeWindowPorts = Pick<
   HostOptions,
   "invocation" | "version" | "updates" | "appUpdates" | "publicModels" | "remoteAssets" | "newWindow"
-> & { analytics?: DesktopAnalytics };
+>;
 
 export interface NativeInterface {
   command: string[];
@@ -62,7 +63,6 @@ class NativeWindow {
   );
   private readonly recentCrashes: number[] = [];
   private readonly host: Host;
-  private readonly analytics?: DesktopAnalytics;
   private isDisposed = false;
   private isClosing = false;
   private interfaceProcess?: NativeInterfaceProcess;
@@ -70,11 +70,10 @@ class NativeWindow {
 
   constructor(
     intent: WindowIntent,
-    { analytics, ...ports }: NativeWindowPorts,
+    ports: NativeWindowPorts,
     private readonly notifyClosed: (id: number) => void,
     private readonly nativeInterface: NativeInterface,
   ) {
-    this.analytics = analytics;
     this.host = new Host({
       ...ports,
       welcome: intent.welcome,
@@ -134,10 +133,6 @@ class NativeWindow {
   }
 
   private readonly windowHandlers: NativeWindowHandlers = {
-    $claimOpeningPrompt: () => this.analytics?.claimPrompt(this.windowId) ?? false,
-    $countOpening: (consent) => {
-      void this.analytics?.countOpening(this.windowId, consent);
-    },
     $resyncTranscript: () => this.host.resyncTranscript(),
     $saveWindowFrame: (input) => saveNativeFrame(this.host, input),
     $setWindowFocused: (input) =>
@@ -163,10 +158,9 @@ class NativeWindow {
     });
     this.interfaceProcess = runningInterface;
     this.link = connectNativeLink(runningInterface, this.report, {
-      ...(this.host.handlers as unknown as NativeWindowHandlers),
+      ...ignoreAgentInput(this.host.handlers as unknown as NativeWindowHandlers),
       ...this.windowHandlers,
     });
-    clearLegacyAnalyticsConsent(this.host.core.store);
     this.link.emit("themes", themes);
     const commands: Events["slashCommands"] = slashCommandCatalog(
       Object.values(agentManifests).map((manifest) => manifest.id),
@@ -180,6 +174,7 @@ class NativeWindow {
     this.interfaceProcess = undefined;
     this.filePicker.cancelPending();
     if (this.isDisposed) return;
+    if (this.host.snapshot().computerControl) void computerController.set("stop");
     return this.onInterfaceExit(runningInterface);
   }
 

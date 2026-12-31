@@ -3,9 +3,8 @@ use serde_json::{Value, json};
 use super::snapshot::ComposerSnapshot;
 
 pub(super) fn steer_command(view: &ComposerSnapshot, draft: &str, attachments: &[Value]) -> Option<(&'static str, Value)> {
-    if !view.busy || view.cancelling || view.dictation.is_some()
-        || view.switching || !view.connected || !view.is_principal_connected
-    {
+    let is_turn_unavailable = !view.busy || view.cancelling || view.dictation.is_some();
+    if is_turn_unavailable || view.switching || !view.connected || !view.is_principal_connected {
         return None;
     }
     let message = draft.trim();

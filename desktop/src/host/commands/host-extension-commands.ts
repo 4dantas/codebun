@@ -1,3 +1,9 @@
+import { autopilotController } from "../composition/autopilot-vms";
+import { autopilotFeatureId } from "../../../../src/domain/autopilot/types";
+import { autopilotEnabledKey, readStoredAutopilotSettings } from "../../../../src/domain/autopilot/settings";
+import { computerController } from "../computer-control/controller";
+import { computerControlFeatureId } from "../../../../src/domain/computer-control/types";
+import { getWorkspaceScopeId } from "../../../../src/domain/workspace-scope";
 import { ExtensionMetadata } from "../../../../src/adapters/github/extension-metadata";
 import { homedir } from "node:os";
 import { t } from "../../../../src/i18n/core";
@@ -106,34 +112,77 @@ export function featureAndThemeCommands<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
 ) {
   return {
-    plugin: ({ id, name, input }) =>
-      context.workspaceFiles.request(String(id), String(name), input) ??
-      context.features.call(String(id), String(name), input),
-    featureEnable: ({ id, enabled }) => {
-      context.features.setEnabled(String(id), enabled === true);
-      context.schedule();
+    plugin: ({ id, name, input }) => {
+      if (id === computerControlFeatureId && name === "setMode" && (input as { mode?: unknown } | undefined)?.mode === "ask")
+        void computerController.set("stop");
+      if (id === autopilotFeatureId && name === "update") return updateAutopilot(context, input);
+      return context.workspaceFiles.request(String(id), String(name), input) ??
+        context.features.call(String(id), String(name), input);
     },
-    setTheme: ({ id, scope = "global" }) => {
-      if (scope !== "space") {
-        context.core.store.setPreference(
-          activeThemePreference,
-          requireInstalledTheme(context, id),
-        );
-        context.schedule();
-        return;
-      }
-      if (context.isWelcomeScreen) return;
-      const themePreferenceKey = currentSpaceThemeKey(
-        context.core.store,
-        context.core.conversation.workspace.id,
-      );
-      context.core.store.setPreference(
-        themePreferenceKey,
-        id === null ? "" : requireInstalledTheme(context, id),
-      );
-      context.schedule();
-    },
+    featureEnable: (input) => enableFeature(context, input),
+    setTheme: (input) => selectTheme(context, input),
   } satisfies Partial<Handlers>;
+}
+
+function followAutopilotSwitch<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+  isEnabled: boolean,
+  wasEnabled: boolean,
+) {
+  if (isEnabled && !wasEnabled)
+    context.guarded("install Autopiloto", () => autopilotController.install());
+  else if (!isEnabled && wasEnabled)
+    context.guarded("remove Autopiloto", () => autopilotController.uninstall());
+}
+
+function enableFeature<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+  { id, enabled }: Parameters<Handlers["featureEnable"]>[0],
+) {
+  const wasEnabled = id === autopilotFeatureId && context.core.store.preference(autopilotEnabledKey) === "1";
+  context.features.setEnabled(String(id), enabled === true);
+  if (id === autopilotFeatureId)
+    followAutopilotSwitch(context, enabled === true, wasEnabled);
+  if (enabled !== true && id === computerControlFeatureId) void computerController.set("stop");
+  context.schedule();
+}
+
+function selectTheme<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+  { id, scope = "global" }: Parameters<Handlers["setTheme"]>[0],
+) {
+  if (scope !== "space") {
+    context.core.store.setPreference(
+      activeThemePreference,
+      requireInstalledTheme(context, id),
+    );
+    context.schedule();
+    return;
+  }
+  if (context.isWelcomeScreen) return;
+  const themePreferenceKey = currentSpaceThemeKey(
+    context.core.store,
+    context.core.conversation.workspace.id,
+  );
+  context.core.store.setPreference(
+    themePreferenceKey,
+    id === null ? "" : requireInstalledTheme(context, id),
+  );
+  context.schedule();
+}
+
+async function updateAutopilot<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+  input: unknown,
+) {
+  const { core } = context;
+  const projectId = getWorkspaceScopeId(core.conversation.workspace);
+  const before = readStoredAutopilotSettings((key) => core.store.preference(key), projectId);
+  const settings = await context.features.call(autopilotFeatureId, "update", input);
+  if (before.keepsLogins && (input as { keepsLogins?: boolean }).keepsLogins === false)
+    await autopilotController.forgetLogins(projectId);
+  context.schedule();
+  return settings;
 }
 
 function requireInstalledTheme<Session extends DesktopSession>(

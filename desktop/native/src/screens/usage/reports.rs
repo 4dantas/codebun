@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::IconButtonLabel;
 use crate::design::format::{format_relative, number, parse_iso_ms};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
@@ -23,7 +25,12 @@ pub(super) fn reset_text(reset_at: &str, locale: &str, now_ms: i64) -> (String, 
     (template.replace("{relative}", &relative), date_time(reset_at, locale))
 }
 
-fn meter(window: &Value, locale: &str, now_ms: i64, index: usize, theme: &Theme) -> Div {
+struct ReportTime<'a> {
+    locale: &'a str,
+    now_ms: i64,
+}
+
+fn meter(window: &Value, ReportTime { locale, now_ms }: ReportTime<'_>, index: usize, theme: &Theme) -> Div {
     let reported_percent = reported_used_percent(window);
     let calculated_percent = used_percent(window);
     let level = pressure(calculated_percent.unwrap_or(0.));
@@ -78,13 +85,45 @@ fn format_remaining_amount(window: &Value, locale: &str) -> Option<String> {
         .replace("{unit}", unit))
 }
 
+pub(crate) struct EngineEntry<'a> {
+    pub(crate) index: usize,
+    pub(crate) plugin: &'a Value,
+}
+
+struct EngineLabel<'a> {
+    index: usize,
+    engine_id: &'a str,
+    name: String,
+}
+
+struct ReportDetails<'a> {
+    index: usize,
+    engine_id: &'a str,
+    report: Option<&'a Value>,
+    is_refresh_pending: bool,
+}
+
+struct ReportHeader<'a> {
+    index: usize,
+    engine_id: &'a str,
+    name: String,
+    report: Option<&'a Value>,
+    is_refresh_pending: bool,
+}
+
 impl UsageView {
-    fn disconnected_card(&self, index: usize, engine_id: &str, name: String, locale: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn disconnected_card(
+        &self,
+        EngineLabel { index, engine_id, name }: EngineLabel<'_>,
+        locale: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::global(cx).clone();
         let label = format!("{} · {name}", pick(locale, "Conectar agente", "Connect agent"));
         let hint = pick(locale, "Não conectado", "Not connected");
         let connect = ui::icon_action(
-            ("connect", index), "Plug", label, false, &theme,
+            ("connect", index),
+            IconButtonLabel { name: "Plug", label, is_disabled: false, theme: &theme },
             cx.listener(|this, _, _, cx| this.model.update(cx, |model, cx| model.navigate("plugins", cx))),
         );
         div().min_h(theme.control.lg).px(px(16.)).py(px(4.)).flex().items_center().gap(px(8.)).rounded(theme.radius).border_1()
@@ -98,11 +137,7 @@ impl UsageView {
 
     fn engine_header(
         &self,
-        index: usize,
-        engine_id: &str,
-        name: String,
-        report: Option<&Value>,
-        is_refresh_pending: bool,
+        ReportHeader { index, engine_id, name, report, is_refresh_pending }: ReportHeader<'_>,
         locale: &str,
         theme: &Theme,
     ) -> Div {
@@ -132,10 +167,7 @@ impl UsageView {
 
     fn report_body(
         &self,
-        index: usize,
-        engine_id: &str,
-        report: Option<&Value>,
-        is_refresh_pending: bool,
+        ReportDetails { index, engine_id, report, is_refresh_pending }: ReportDetails<'_>,
         locale: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -148,14 +180,7 @@ impl UsageView {
             None => body = body.child(div().text_color(theme.subtle).child(pick(locale, "Não consultado", "Not checked"))),
             Some(report) => {
                 if status == "available" {
-                    let windows = report["windows"].as_array().cloned().unwrap_or_default();
-                    let now = chrono::Utc::now().timestamp_millis();
-                    body = if windows.is_empty() {
-                        body.child(div().text_color(theme.muted).child(pick(locale, "Limites não informados.", "Limits not reported.")))
-                    } else {
-                        body.child(div().grid().grid_cols(2).gap_x(px(32.)).gap_y(px(16.))
-                            .children(windows.iter().enumerate().map(|(position, window)| meter(window, locale, now, index * METER_IDS_PER_ENGINE + position, theme))))
-                    };
+                    body = body.child(Self::usage_windows(report, index, locale, theme));
                 }
                 if let Some(summary) = report["summary"].as_str().filter(|summary| !summary.is_empty()) {
                     body = body.child(div().text_color(if status == "error" { theme.error } else { theme.muted }).child(summary.to_owned()));
@@ -176,8 +201,8 @@ impl UsageView {
                         .child(kit::icon("LogIn", theme.icon.md, theme.fg))
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                        ui::run(&this.model, "login", json!({"engine": engine}), window, cx);
-                    }));
+                            ui::run(&this.model, "login", json!({"engine": engine}), WindowScope { window, cx });
+                        }));
                     body = body.child(div().flex().child(sign_in));
                 }
             }
@@ -185,18 +210,44 @@ impl UsageView {
         body
     }
 
-    pub(super) fn engine_card(&self, index: usize, plugin: &Value, locale: &str, snapshot: &Value, cx: &mut Context<Self>) -> AnyElement {
+    fn usage_windows(report: &Value, index: usize, locale: &str, theme: &Theme) -> Div {
+        let windows = report["windows"].as_array().cloned().unwrap_or_default();
+        let now = chrono::Utc::now().timestamp_millis();
+        if windows.is_empty() {
+            div().text_color(theme.muted).child(pick(locale, "Limites não informados.", "Limits not reported."))
+        } else {
+            div().grid().grid_cols(2).gap_x(px(32.)).gap_y(px(16.))
+                .children(windows.iter().enumerate().map(|(position, window)| meter(window, ReportTime { locale, now_ms: now }, index * METER_IDS_PER_ENGINE + position, theme)))
+        }
+    }
+
+    pub(super) fn engine_card(
+        &self,
+        EngineEntry { index, plugin }: EngineEntry<'_>,
+        locale: &str,
+        snapshot: &Value,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::global(cx).clone();
         let engine_id = plugin["id"].as_str().unwrap_or_default().to_owned();
         let name = plugin["name"].as_str().unwrap_or_default().to_owned();
         if plugin["connected"] != true {
-            return self.disconnected_card(index, &engine_id, name, locale, cx);
+            return self.disconnected_card(EngineLabel { index, engine_id: &engine_id, name }, locale, cx);
         }
         let current_report = snapshot["usageReports"].as_array().into_iter().flatten().find(|report| report["engine"] == engine_id.as_str());
         let is_refresh_pending = snapshot["usageLoading"] == true && current_report.is_none();
         let report = current_report.cloned().or_else(|| self.reports_by_engine.get(&engine_id).cloned());
-        let header = self.engine_header(index, &engine_id, name, report.as_ref(), is_refresh_pending, locale, &theme);
-        let body = self.report_body(index, &engine_id, report.as_ref(), is_refresh_pending, locale, &theme, cx);
+        let header = self.engine_header(
+            ReportHeader { index, engine_id: &engine_id, name, report: report.as_ref(), is_refresh_pending },
+            locale,
+            &theme,
+        );
+        let body = self.report_body(
+            ReportDetails { index, engine_id: &engine_id, report: report.as_ref(), is_refresh_pending },
+            locale,
+            &theme,
+            cx,
+        );
         ui::panel(&theme).child(header).child(body).into_any_element()
     }
 }

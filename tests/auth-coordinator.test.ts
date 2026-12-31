@@ -45,8 +45,7 @@ async function setup(maxActors = 4) {
     new Store(path),
     workspace,
     adapters,
-    undefined,
-    maxActors,
+    { maxActors },
   );
   return { ...sandbox, path, workspace, adapters, core };
 }
@@ -80,9 +79,7 @@ test("a missing principal login preserves the request and never sends it automat
     expect(connection).toEqual(pending);
     await harness.core.switch(
       connection!.engine,
-      connection!.mode,
-      connection!.model,
-      connection!.rootId,
+      { mode: connection!.mode, model: connection!.model, rootId: connection!.rootId },
     );
     expect(harness.adapters.claude.sessions[0]!.prompts).toHaveLength(0);
     expect(harness.core.loginRequests).toHaveLength(0);
@@ -115,7 +112,7 @@ test("login after a failed switch retains its exact mode, model and root while e
     await until(() => !!harness.adapters.antigravity.sessions[0]?.wait);
 
     await expect(
-      harness.core.switch("claude", "plan", "chosen-native-model", target.id),
+      harness.core.switch("claude", { mode: "plan", model: "chosen-native-model", rootId: target.id }),
     ).rejects.toThrow(AuthenticationRequiredError);
     expect(harness.core.main).toBe(principal);
     expect(harness.core.conversation.engine).toBe("codex");
@@ -137,9 +134,7 @@ test("login after a failed switch retains its exact mode, model and root while e
     });
     await harness.core.switch(
       connection!.engine,
-      connection!.mode,
-      connection!.model,
-      connection!.rootId,
+      { mode: connection!.mode, model: connection!.model, rootId: connection!.rootId },
     );
     expect(harness.core.main.engine).toBe("claude");
     expect(harness.core.conversation.mode).toBe("plan");
@@ -286,7 +281,7 @@ test("shutdown and resume preserve a delegate awaiting login without opening or 
       new Store(harness.path),
       harness.workspace,
       harness.adapters,
-      conversationId,
+      { resumeId: conversationId },
     );
     const restored = resumed.tasks.find((task) => task.id === delegate.id)!;
     expect(restored.state).toBe("waiting");

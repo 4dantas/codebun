@@ -134,6 +134,33 @@ test("repeated requests are idempotent and closing rotates access on next activa
     ).status,
   ).toBe(401);
 });
+test("restarting during startup pairs with the new connection and shares its QR code", async () => {
+  const { remote } = await server();
+  remote.stop();
+  const cancelled = remote.start("127.0.0.1");
+  remote.stop();
+  const restarted = remote.start("127.0.0.1");
+  const concurrent = remote.start("127.0.0.1");
+  await cancelled;
+  const paired = await restarted;
+  expect(paired.enabled).toBe(true);
+  expect(paired.qr).toBeTruthy();
+  expect(await concurrent).toEqual(paired);
+});
+
+test("closing remote access cancels commands still reading their body", async () => {
+  const { remote, url, token, calls } = await server();
+  const request = new Request(`${url.origin}/api/remote`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name: "submit", requestId: "request-1234567890" }),
+  });
+  const pending = remote.handle(request, "127.0.0.1");
+  remote.stop();
+  expect((await pending).status).toBe(401);
+  expect(calls).toHaveLength(0);
+});
+
 test("foreign peers and rebinding hostnames are rejected before dispatch", async () => {
   const fixture = await server();
   expect(
@@ -236,6 +263,36 @@ test("the phone opens only visible background sessions in their recorded scope",
   expect(opened).toEqual(["second", "first", "chat"]);
 });
 
+test("remote state omits desktop-only conversations, check output and terminal details", async () => {
+  const checks = [{ command: "bun test", passed: true, output: "desktop-only output" }];
+  const conversation = {
+    id: "session", workspace: { activeRootId: "root" },
+    goal: { objective: "desktop-only expanded objective", checks },
+  };
+  const snapshot = {
+    conversation,
+    goal: { objective: "Visible objective", checks },
+    tasks: [{ id: "task", changeSet: { setupLog: "desktop-only setup", worktreeFinishLog: "desktop-only log" } }],
+    permissions: [],
+    sideConversation: { rows: [{ text: "desktop-only chat" }] },
+    computerControl: { purpose: "desktop-only control" },
+    loginRequests: [{ message: "desktop-only login" }],
+    terminals: [{ cwd: "desktop-only directory" }],
+  };
+  const context = {
+    swapQueue: Promise.resolve(),
+    core: { conversation, messages: () => [] },
+    snapshot: () => snapshot,
+  } as unknown as RemoteDispatchContext;
+  const remote = await remoteCall(context, { name: "ready" });
+  expect(JSON.stringify(remote)).not.toContain("desktop-only");
+  expect(remote).toMatchObject({
+    snapshot: { goal: { objective: "Visible objective", checks: [{ command: "bun test", passed: true }] } },
+  });
+  expect(snapshot.goal.checks[0]?.output).toBe("desktop-only output");
+  expect(snapshot.sideConversation.rows).toHaveLength(1);
+});
+
 test("the phone cannot see or answer a private secret request", async () => {
   const permissions = [{ id: "normal" }, { id: "private", kind: "secret" }];
   const answers: unknown[] = [];
@@ -249,12 +306,12 @@ test("the phone cannot see or answer a private secret request", async () => {
     locale: "en",
     stopping: false,
     swapsInProgress: 0,
-    snapshot: () => ({ permissions }),
+    snapshot: () => ({ permissions, autopilotScreens: [{ permission: { kind: "handover", detail: "code" } }] }),
     handlers: { answerPermission: (answer: unknown) => void answers.push(answer) },
   } as unknown as RemoteDispatchContext;
   const scope = { conversationId: "session", rootId: "root" };
   expect(await remoteCall(context, { ...scope, name: "ready" })).toMatchObject({
-    snapshot: { permissions: [{ id: "normal" }] },
+    snapshot: { permissions: [{ id: "normal" }], autopilotScreens: [] },
   });
   await expect(remoteCall(context, {
     ...scope,
@@ -266,7 +323,22 @@ test("the phone cannot see or answer a private secret request", async () => {
     name: "answerPermission",
     input: { id: "normal", answer: { allow: true, secret: "test" } },
   })).rejects.toThrow();
+  await expect(remoteCall(context, {
+    ...scope,
+    name: "answerPermission",
+    input: { id: "normal", answer: { allow: true, notes: { Layout: 7 } } },
+  })).rejects.toThrow();
+  for (const malformed of [{ notes: ["wider"] }, { answers: ["Board"] }, { secretMode: "saved" }]) {
+    await expect(remoteCall(context, {
+      ...scope,
+      name: "answerPermission",
+      input: { id: "normal", answer: { allow: true, ...malformed } },
+    })).rejects.toThrow();
+  }
   expect(answers).toEqual([]);
+  const noted = { id: "normal", answer: { allow: true, answers: { Layout: "Board" }, notes: { Layout: "Wider" } } };
+  await remoteCall(context, { ...scope, name: "answerPermission", input: noted });
+  expect(answers).toEqual([noted]);
 });
 
 test("the phone renames, stars, snoozes and archives a session only with checked values, and never deletes one", async () => {

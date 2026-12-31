@@ -121,14 +121,14 @@ impl Composer {
 
     pub(super) fn prompt_suffix(&self, window: &Window, cx: &App) -> Option<String> {
         let input = self.input.read(cx);
-        if self.prompt_dismissed
-            || self.prompt_read.is_some()
-            || !Theme::global(cx).shows_prompt_suggestions
-            || !self.view.connected
-            || self.view.dictation.is_some()
-            || self.view.switching
-            || self.extras.mention.is_some()
-            || !input.focus_handle(cx).is_focused(window)
+        let is_session_unavailable =
+            !self.view.connected || self.view.dictation.is_some() || self.view.switching || self.extras.mention.is_some();
+        let is_suggestion_disabled =
+            self.prompt_dismissed || self.prompt_read.is_some() || !Theme::global(cx).shows_prompt_suggestions;
+        if is_suggestion_disabled || is_session_unavailable {
+            return None;
+        }
+        if !input.focus_handle(cx).is_focused(window)
             || input.is_composing()
             || !input.selected_range().is_empty()
             || input.cursor() != input.text().len()

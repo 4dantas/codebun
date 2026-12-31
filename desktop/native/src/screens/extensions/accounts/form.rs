@@ -1,3 +1,4 @@
+use crate::screens::extensions::ui::ButtonStyle;
 use std::sync::LazyLock;
 
 use gpui_kit::component::WindowExt as _;
@@ -190,19 +191,13 @@ impl AccountForm {
             .child(ui::button(
                 "cancel-account",
                 pick(locale, "Cancelar", "Cancel"),
-                Variant::Ghost,
-                false,
-                self.is_saving,
-                theme,
+                ButtonStyle { variant: Variant::Ghost, is_small: false, is_disabled: self.is_saving, theme },
                 |_, window, cx| window.close_dialog(cx),
             ))
             .child(ui::button(
                 "save-account",
                 title,
-                Variant::Primary,
-                false,
-                !can_save || self.is_saving,
-                theme,
+                ButtonStyle { variant: Variant::Primary, is_small: false, is_disabled: !can_save || self.is_saving, theme },
                 cx.listener(|form, _, window, cx| form.save(window, cx)),
             ))
     }

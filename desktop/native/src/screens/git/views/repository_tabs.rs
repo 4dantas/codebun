@@ -1,3 +1,6 @@
+use crate::design::WindowScope;
+use crate::screens::git::dialogs::GitOperation;
+use crate::screens::orchestrator::parts::HintIcon;
 use super::*;
 
 fn short_id(id: &str) -> String {
@@ -39,28 +42,34 @@ impl GitView {
             icon_action(
                 kit::IconButton::new(("git-switch", index), "ArrowRightLeft", self.translate_with_name("switchBranch", &branch.name), &theme),
                 is_busy || branch.current,
-                cx.listener(move |this, _, window, cx| this.run_exclusive_request("branch", switch.clone(), FollowUp::ShowOutput, window, cx)),
+                cx.listener(move |this, _, window, cx| this.run_exclusive_request("branch", switch.clone(), FollowUp::ShowOutput, WindowScope { window, cx })),
             ),
             icon_action(
                 kit::IconButton::new(("git-compare", index), "GitCompareArrows", self.translate_with_name("compareBranch", &branch.name), &theme),
                 is_busy || branch.current,
                 cx.listener(move |this, _, window, cx| {
-                    this.run_exclusive_request("branch", compare.clone(), FollowUp::OpenComparison(title.clone()), window, cx)
+                    this.run_exclusive_request("branch", compare.clone(), FollowUp::OpenComparison(title.clone()), WindowScope { window, cx })
                 }),
             ),
             icon_action(
                 kit::IconButton::new(("git-delete", index), "Trash2", self.translate_with_name("deleteBranch", &branch.name), &theme),
                 is_busy || branch.current,
                 cx.listener(move |this, _, window, cx| {
-                    this.confirm(question.clone(), "branch", delete.clone(), FollowUp::ShowOutput, window, cx)
+                    this.confirm(question.clone(), GitOperation { name: "branch", input: delete.clone(), after: FollowUp::ShowOutput }, window, cx)
                 }),
             ),
         ];
         list_row(&theme)
             .child(truncated(branch.name.clone()).font_family(theme.mono.clone()).text_size(theme.text_sm.size).line_height(theme.text_sm.line))
-            .when(branch.current, |row| row.child(hint_icon(("git-current", index), "Check", theme.icon.sm, theme.accent, self.translate("current"))))
+            .when(branch.current, |row| row.child(hint_icon(HintIcon { id: ("git-current", index), glyph: "Check", size: theme.icon.sm, color: theme.accent, label: self.translate("current") })))
             .when(!branch.current && branch.merged, |row| {
-                row.child(hint_icon(("git-merged", index), "GitMerge", theme.icon.sm, theme.subtle, self.translate("merged")))
+                row.child(hint_icon(HintIcon {
+                    id: ("git-merged", index),
+                    glyph: "GitMerge",
+                    size: theme.icon.sm,
+                    color: theme.subtle,
+                    label: self.translate("merged"),
+                }))
             })
             .children(buttons)
     }
@@ -107,24 +116,30 @@ impl GitView {
         let question = self.translate_with_name("removeQuestion", &worktree.path);
         let active = worktree.task.as_ref().is_some_and(|task| task.is_active);
         let theme = Theme::global(cx).clone();
+        let is_removal_blocked = is_busy || worktree.main || worktree.current;
         [
             icon_action(
                 kit::IconButton::new(("git-open-tree", index), "ExternalLink", self.translate_with_name("openWorktree", &worktree.path), &theme),
                 is_busy,
-                cx.listener(move |this, _, window, cx| fire(&this.model, "windowNew", json!({"path": path}), window, cx)),
+                cx.listener(move |this, _, window, cx| fire(&this.model, "windowNew", json!({"path": path}), WindowScope { window, cx })),
             ),
             icon_action(
                 kit::IconButton::new(("git-compare-tree", index), "GitCompareArrows", self.translate_with_name("compareWorktree", &worktree.path), &theme),
                 is_busy || worktree.main,
                 cx.listener(move |this, _, window, cx| {
-                    this.run_exclusive_request("worktree", compare.clone(), FollowUp::OpenComparison(title.clone()), window, cx)
+                    this.run_exclusive_request("worktree", compare.clone(), FollowUp::OpenComparison(title.clone()), WindowScope { window, cx })
                 }),
             ),
             icon_action(
                 kit::IconButton::new(("git-remove-tree", index), "Trash2", self.translate_with_name("removeWorktree", &worktree.path), &theme),
-                is_busy || worktree.main || worktree.current || worktree.locked || active,
+                is_removal_blocked || worktree.locked || active,
                 cx.listener(move |this, _, window, cx| {
-                    this.confirm(question.clone(), "worktree", remove.clone(), FollowUp::ShowOutput, window, cx)
+                    this.confirm(
+                        question.clone(),
+                        GitOperation { name: "worktree", input: remove.clone(), after: FollowUp::ShowOutput },
+                        window,
+                        cx,
+                    )
                 }),
             ),
         ]
@@ -137,7 +152,8 @@ impl GitView {
             .filter(|(is_set, ..)| *is_set)
             .map(|(_, key, glyph)| {
                 let id = SharedString::from(format!("git-tree-{key}-{index}"));
-                hint_icon(id, glyph, theme.icon.sm, theme.muted, self.translate(key)).into_any_element()
+                hint_icon(HintIcon { id, glyph, size: theme.icon.sm, color: theme.muted, label: self.translate(key) })
+                    .into_any_element()
             })
             .collect();
         if let Some(task) = &worktree.task {
@@ -147,7 +163,10 @@ impl GitView {
                 true => format!("{label} · {}", self.translate("activeTask")),
                 false => label,
             };
-            badges.push(hint_icon(("git-tree-task", index), "Bot", theme.icon.sm, tone, hint).into_any_element());
+            badges.push(
+                hint_icon(HintIcon { id: ("git-tree-task", index), glyph: "Bot", size: theme.icon.sm, color: tone, label: hint })
+                    .into_any_element(),
+            );
         }
         badges
     }
@@ -178,7 +197,7 @@ impl GitView {
         }
         let title = commit.subject.clone();
         let click = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
-            this.run_exclusive_request("show", input.clone(), FollowUp::OpenComparison(title.clone()), window, cx)
+            this.run_exclusive_request("show", input.clone(), FollowUp::OpenComparison(title.clone()), WindowScope { window, cx })
         });
         let theme = Theme::global(cx);
         let hover = theme.hover;
@@ -204,7 +223,7 @@ impl GitView {
                 !has_typed_path,
                 cx.listener(|this, _, window, cx| {
                     let path = Self::field_value(&this.fields.history_path, cx).trim().to_owned();
-                    this.run_exclusive_request("blame", json!({"path": path}), FollowUp::ShowBlame, window, cx)
+                    this.run_exclusive_request("blame", json!({"path": path}), FollowUp::ShowBlame, WindowScope { window, cx })
                 }),
             ))
             .child(icon_action(
@@ -248,7 +267,7 @@ impl GitView {
 
     fn stash_row(&self, index: usize, stash: &Stash, cx: &mut Context<Self>) -> Div {
         let is_busy = self.repository.is_busy;
-        let input = |action: &str, confirmed: bool| json!({"action": action, "stashReference": stash.stash_reference, "confirmed": confirmed});
+        let input = |action: &str, confirmed: bool| json!({"action": action, "stashReference": stash.stash_reference, "hash": stash.hash, "confirmed": confirmed});
         let (show, apply, pop, drop) = (input("show", false), input("apply", false), input("pop", true), input("drop", true));
         let title = stash.stash_reference.clone();
         let (pop_question, drop_question) = (self.translate_with_name("popQuestion", &stash.stash_reference), self.translate_with_name("dropQuestion", &stash.stash_reference));
@@ -257,22 +276,22 @@ impl GitView {
             icon_action(
                 kit::IconButton::new(("git-show-stash", index), "GitCompareArrows", self.translate_with_name("compareStash", &stash.stash_reference), &theme),
                 is_busy,
-                cx.listener(move |this, _, window, cx| this.run_exclusive_request("stash", show.clone(), FollowUp::OpenComparison(title.clone()), window, cx)),
+                cx.listener(move |this, _, window, cx| this.run_exclusive_request("stash", show.clone(), FollowUp::OpenComparison(title.clone()), WindowScope { window, cx })),
             ),
             icon_action(
                 kit::IconButton::new(("git-apply-stash", index), "Layers", self.translate_with_name("applyStash", &stash.stash_reference), &theme),
                 is_busy,
-                cx.listener(move |this, _, window, cx| this.run_exclusive_request("stash", apply.clone(), FollowUp::ShowOutput, window, cx)),
+                cx.listener(move |this, _, window, cx| this.run_exclusive_request("stash", apply.clone(), FollowUp::ShowOutput, WindowScope { window, cx })),
             ),
             icon_action(
                 kit::IconButton::new(("git-pop-stash", index), "ArrowUp", self.translate_with_name("popStash", &stash.stash_reference), &theme),
                 is_busy,
-                cx.listener(move |this, _, window, cx| this.confirm(pop_question.clone(), "stash", pop.clone(), FollowUp::ShowOutput, window, cx)),
+                cx.listener(move |this, _, window, cx| this.confirm(pop_question.clone(), GitOperation { name: "stash", input: pop.clone(), after: FollowUp::ShowOutput }, window, cx)),
             ),
             icon_action(
                 kit::IconButton::new(("git-drop-stash", index), "Trash2", self.translate_with_name("deleteStash", &stash.stash_reference), &theme),
                 is_busy,
-                cx.listener(move |this, _, window, cx| this.confirm(drop_question.clone(), "stash", drop.clone(), FollowUp::ShowOutput, window, cx)),
+                cx.listener(move |this, _, window, cx| this.confirm(drop_question.clone(), GitOperation { name: "stash", input: drop.clone(), after: FollowUp::ShowOutput }, window, cx)),
             ),
         ];
         list_row(&theme)

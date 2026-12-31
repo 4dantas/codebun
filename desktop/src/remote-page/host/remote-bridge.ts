@@ -1,11 +1,7 @@
 import { useSyncExternalStore } from "react";
-import {
-  isRemoteTranscriptCursor,
-  type RemoteRequest,
-  type RemoteState,
-  type RemoteTranscriptCursor,
-} from "../../contracts/remote";
-import type { Message, Snapshot, SnapshotDelta, TranscriptDelta } from "../../contracts/protocol";
+import type { RemoteState } from "../../contracts/remote";
+import { createRemoteState } from "./remote-state";
+import { createRemoteRequest } from "./remote-request";
 import { events, type Bridge, type Call } from "./bridge";
 
 type Connection = "connecting" | "online" | "offline" | "revoked";
@@ -28,111 +24,12 @@ const activePollMilliseconds = 1500;
 const idlePollMilliseconds = 4000;
 const hiddenPollMilliseconds = 10_000;
 const maxRetryPollMilliseconds = 30_000;
-const requestTimeoutMilliseconds = 20_000;
-
-async function fetchRemoteResponse(
-  body: RemoteRequest,
-  token: string,
-  canRetry: () => boolean,
-) {
-  const sendRequest = () => fetch("/api/remote", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(requestTimeoutMilliseconds),
-  });
-  try {
-    return await sendRequest();
-  } catch (error) {
-    if (!canRetry()) throw error;
-    return sendRequest();
-  }
-}
-
-function isSameTranscriptScope(previous: Snapshot | undefined, next: Snapshot) {
-  return previous?.conversation.id === next.conversation.id &&
-    previous.conversation.workspace.id === next.conversation.workspace.id &&
-    previous.conversation.workspace.activeRootId === next.conversation.workspace.activeRootId;
-}
-
-function expandAppends(transcript: TranscriptDelta, previous: Map<number, Message>) {
-  if (transcript.appends === undefined) return true;
-  if (transcript.reset || !Array.isArray(transcript.appends)) return false;
-  const updated = new Set(transcript.rows.map((row) => row.id));
-  for (const append of transcript.appends) {
-    const base = previous.get(append?.id);
-    if (!base || base.conversationId !== transcript.conversationId ||
-        base.id < (transcript.firstVisibleMessageId ?? 0) || updated.has(base.id) ||
-        typeof append.text !== "string" || !append.text) return false;
-    transcript.rows.push({ ...base, text: base.text + append.text });
-    updated.add(base.id);
-  }
-  delete transcript.appends;
-  return true;
-}
-
-function rememberAppendableRows(transcript: TranscriptDelta, previous: Map<number, Message>) {
-  if (transcript.reset) previous.clear();
-  if (transcript.firstVisibleMessageId !== undefined)
-    for (const id of previous.keys())
-      if (id < transcript.firstVisibleMessageId) previous.delete(id);
-  for (const row of transcript.rows) {
-    if (row.role === "assistant" || row.role === "reasoning") previous.set(row.id, row);
-    else previous.delete(row.id);
-  }
-}
-
-function canApplyState(
-  state: RemoteState | undefined,
-  snapshot: Snapshot | undefined,
-  requestedCursor: RemoteTranscriptCursor | null,
-) {
-  const nextConversation = state?.snapshot?.conversation;
-  const transcript = state?.transcript;
-  if (!state || !nextConversation?.workspace || !transcript ||
-      typeof state.snapshot.version !== "string" ||
-      typeof state.snapshot.principal?.busy !== "boolean" ||
-      typeof nextConversation.id !== "string" ||
-      transcript.conversationId !== nextConversation.id ||
-      !Array.isArray(transcript.rows) ||
-      transcript.rows.some((row) => row?.conversationId !== nextConversation.id))
-    return false;
-
-  const { transcriptCursor, transcriptBaseRevision } = state;
-  if (transcript.reset === true)
-    return !transcript.appends && transcriptBaseRevision === undefined &&
-      (transcriptCursor === undefined || isRemoteTranscriptCursor(transcriptCursor));
-
-  return transcript.reset === false &&
-    requestedCursor !== null &&
-    isRemoteTranscriptCursor(transcriptCursor) &&
-    transcriptCursor.generation === requestedCursor.generation &&
-    transcriptBaseRevision === requestedCursor.revision &&
-    transcriptCursor.revision >= transcriptBaseRevision &&
-    (transcriptCursor.revision > transcriptBaseRevision || (!transcript.rows.length && !transcript.appends)) &&
-    isSameTranscriptScope(snapshot, state.snapshot);
-}
 
 export function remoteBridge(): Bridge {
-  const fragment = new URLSearchParams(location.hash.slice(1));
-  const suppliedToken = fragment.get("token");
-  if (suppliedToken) {
-    sessionStorage.setItem("codebun.remote", suppliedToken);
-    history.replaceState(null, "", location.pathname);
-  }
-  const token = sessionStorage.getItem("codebun.remote") ?? "";
   const localEvents = events();
-  let snapshot: Snapshot | undefined;
-  let cursor: RemoteTranscriptCursor | null = null;
-  let legacyTranscript: string | undefined;
-  const appendable = new Map<number, Message>();
+  const { readState, applyState, snapshot } = createRemoteState(localEvents);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let polling: Promise<RemoteState> | undefined;
   let pollDelay = activePollMilliseconds;
-  let retryDelay = 0;
   let isPollingStarted = false;
   let revokedError: Error | undefined;
 
@@ -150,134 +47,89 @@ export function remoteBridge(): Bridge {
     setStatus("revoked");
   };
 
-  const request = async (
-    name: RemoteRequest["name"],
-    input?: unknown,
-    transcriptCursor?: RemoteTranscriptCursor | null,
-  ): Promise<unknown> => {
-    if (revokedError) throw revokedError;
-    const body: RemoteRequest = {
-      name,
-      input,
-      conversationId: snapshot?.conversation.id,
-      rootId: snapshot?.conversation.workspace.activeRootId,
-      transcriptCursor,
-      acceptsTranscriptAppends: name === "ready" || undefined,
-      requestId: Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
-        "-",
-      ),
-    };
-    const response = await fetchRemoteResponse(body, token, () => !revokedError).catch((error) => {
-      if (!revokedError) setStatus("offline");
-      throw revokedError ?? error;
-    });
-    if (revokedError) throw revokedError;
-    if (response.status === 401) {
-      revokeConnection(new Error("HTTP 401"));
-      const reply = await response.json().catch(() => undefined);
-      throw new Error(reply?.error ?? "HTTP 401");
-    }
-    const reply = await response.json().catch((error) => {
-      if (name === "ready" && response.ok) return undefined;
-      throw error;
-    });
-    if (revokedError) throw revokedError;
-    if (!response.ok)
-      throw new Error(reply?.error ?? `HTTP ${response.status}`);
-    return reply?.result;
-  };
-  const readState = async (): Promise<RemoteState> => {
-    const requestedCursor = cursor;
-    const state = (await request("ready", undefined, requestedCursor)) as RemoteState;
-    if (canApplyState(state, snapshot, requestedCursor) && expandAppends(state.transcript, appendable)) return state;
-
-    cursor = null;
-    if (requestedCursor) {
-      const reset = (await request("ready", undefined, null)) as RemoteState;
-      if (canApplyState(reset, snapshot, null)) return reset;
-    }
-    throw new Error("Invalid remote state");
-  };
-
-  const applyState = (state: RemoteState) => {
-    const snapshotChanges: Record<string, unknown> = {};
-    for (const key of new Set([
-      ...Object.keys(snapshot ?? {}),
-      ...Object.keys(state.snapshot),
-    ])) {
-      const field = state.snapshot[key as keyof Snapshot];
-      if (
-        JSON.stringify(field) !==
-        JSON.stringify(snapshot?.[key as keyof Snapshot])
-      )
-        snapshotChanges[key] = field ?? null;
-    }
-    snapshot = state.snapshot;
-    const snapshotChanged = Object.keys(snapshotChanges).length > 0;
-    if (snapshotChanged)
-      localEvents.emit("snapshot", snapshotChanges as SnapshotDelta);
-
-    const { transcript, transcriptCursor } = state;
-    const nextLegacyTranscript = transcriptCursor ? undefined : JSON.stringify(transcript);
-    const transcriptChanged = transcriptCursor
-      ? transcript.reset || transcriptCursor.revision !== cursor?.revision
-      : nextLegacyTranscript !== legacyTranscript;
-    cursor = transcriptCursor ?? null;
-    legacyTranscript = nextLegacyTranscript;
-    if (transcriptChanged) {
-      rememberAppendableRows(transcript, appendable);
-      localEvents.emit("transcript", state.transcript);
-    }
-    pollDelay = snapshotChanged || transcriptChanged || snapshot.principal.busy || snapshot.switching
-      ? activePollMilliseconds : idlePollMilliseconds;
-  };
-
-  const schedulePoll = () => {
+  const request = createRemoteRequest({ snapshot, revokedError: () => revokedError, revokeConnection, markOffline });
+  const schedulePoll = (retryDelay = retryInterval()) => {
     clearTimeout(timer);
     if (!isPollingStarted || revokedError) return;
     const delay = Math.max(retryDelay, document.hidden ? hiddenPollMilliseconds : pollDelay);
     timer = setTimeout(() => void refresh().catch(() => undefined), delay);
   };
+  const { refresh, refreshAfterCommand, retryInterval } = createPoller({
+    readState: () => readState(request),
+    applyState(state) {
+      pollDelay = applyState(state) ? activePollMilliseconds : idlePollMilliseconds;
+    },
+    revokedError: () => revokedError,
+    schedulePoll,
+  });
+  const startPolling = () => {
+    if (!isPollingStarted && !revokedError) {
+      isPollingStarted = true;
+      document.addEventListener?.("visibilitychange", refreshOnVisibility);
+      document.defaultView?.addEventListener("offline", markOffline);
+      document.defaultView?.addEventListener("online", refreshOnVisibility);
+      schedulePoll();
+    }
+  };
+  return {
+    on: localEvents.on,
+    call: createBridgeCall({ request, refresh, refreshAfterCommand, startPolling }),
+  };
+}
+
+
+interface PollingConnection {
+  readState: () => Promise<RemoteState>;
+  applyState: (state: RemoteState) => void;
+  revokedError: () => Error | undefined;
+  schedulePoll: (retryDelay: number) => void;
+}
+
+function createPoller({ readState, applyState, revokedError, schedulePoll }: PollingConnection) {
+  let polling: Promise<RemoteState> | undefined;
+  let retryDelay = 0;
   const refresh = () =>
     (polling ??= readState()
       .then((state) => {
-        if (revokedError) throw revokedError;
+        if (revokedError()) throw revokedError();
         applyState(state);
         setStatus("online");
         retryDelay = 0;
         return state;
       })
       .catch((error) => {
-        if (!revokedError) setStatus("offline");
+        if (!revokedError()) setStatus("offline");
         retryDelay = Math.min(maxRetryPollMilliseconds, Math.max(idlePollMilliseconds, retryDelay * 2));
         throw error;
       })
       .finally(() => {
         polling = undefined;
-        schedulePoll();
+        schedulePoll(retryDelay);
       }));
   const refreshAfterCommand = async () => {
     await polling?.catch(() => undefined);
     return refresh();
   };
-  return {
-    on: localEvents.on,
-    call: (async (name, input) => {
-      if (name === "ready") {
-        const state = await refresh();
-        if (!isPollingStarted && !revokedError) {
-          isPollingStarted = true;
-          document.addEventListener?.("visibilitychange", refreshOnVisibility);
-          document.defaultView?.addEventListener("offline", markOffline);
-          document.defaultView?.addEventListener("online", refreshOnVisibility);
-          schedulePoll();
-        }
-        return state;
-      }
-      const result = await request(name, input);
-      if (name !== "sessions")
-        await refreshAfterCommand().catch(() => undefined);
-      return result;
-    }) as Call,
-  };
+  return { refresh, refreshAfterCommand, retryInterval: () => retryDelay };
+}
+
+interface RemoteCommands {
+  request: ReturnType<typeof createRemoteRequest>;
+  refresh: () => Promise<RemoteState>;
+  refreshAfterCommand: () => Promise<RemoteState>;
+  startPolling: () => void;
+}
+
+function createBridgeCall({ request, refresh, refreshAfterCommand, startPolling }: RemoteCommands): Call {
+  return (async (name, input) => {
+    if (name === "ready") {
+      const state = await refresh();
+      startPolling();
+      return state;
+    }
+    const result = await request(name, input);
+    if (name !== "sessions")
+      await refreshAfterCommand().catch(() => undefined);
+    return result;
+  }) as Call;
 }

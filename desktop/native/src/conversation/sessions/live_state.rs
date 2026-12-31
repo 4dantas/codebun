@@ -42,8 +42,8 @@ pub fn live_current_state(snapshot: &Value) -> CurrentSessionLive {
             })
         });
 
-    let running =
-        waiting || main_busy || main_active || native_running || queue_active || tasks_active;
+    let has_principal_activity = waiting || main_busy || main_active;
+    let running = has_principal_activity || native_running || queue_active || tasks_active;
     if !running {
         let state = SessionState::parse(snapshot["sessionState"].as_str());
         return CurrentSessionLive {
@@ -52,6 +52,14 @@ pub fn live_current_state(snapshot: &Value) -> CurrentSessionLive {
         };
     }
 
+    CurrentSessionLive {
+        state: if waiting { SessionState::Waiting } else { SessionState::Running },
+        started_at: earliest_session_start(snapshot, main, main_busy).map(format_iso_utc),
+        finished_at: None,
+    }
+}
+
+fn earliest_session_start(snapshot: &Value, main: &Value, main_busy: bool) -> Option<i64> {
     let mut earliest_start_ms: Option<i64> = None;
     let mut keep_earliest = |started_ms: i64| {
         earliest_start_ms = Some(earliest_start_ms.map_or(started_ms, |earliest| earliest.min(started_ms)));
@@ -86,15 +94,7 @@ pub fn live_current_state(snapshot: &Value) -> CurrentSessionLive {
         }
     }
 
-    CurrentSessionLive {
-        state: if waiting {
-            SessionState::Waiting
-        } else {
-            SessionState::Running
-        },
-        started_at: earliest_start_ms.map(format_iso_utc),
-        finished_at: None,
-    }
+    earliest_start_ms
 }
 
 #[derive(Clone, Debug, PartialEq)]

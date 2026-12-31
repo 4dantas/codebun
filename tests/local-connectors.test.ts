@@ -163,7 +163,7 @@ test.each([
     );
     try {
       await runNativeLogin(kimi.id, { executable: installed.command, execute: async () => 0 });
-      await core.switch(kimi.id, "goal");
+      await core.switch(kimi.id, { mode: "goal" });
       expect(await core.send("Check the project")).toBe(false);
       expect(core.loginRequests.map(request => request.engine)).toEqual(expectsLogin ? [kimi.id] : []);
       expect(core.goalStatus()?.status).toBe("paused");

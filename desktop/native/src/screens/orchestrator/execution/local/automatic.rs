@@ -104,10 +104,9 @@ impl ExecutorSetup {
 
     pub(in crate::screens::orchestrator::execution) fn install_request(&self, restore: bool) -> Option<Value> {
         let engines = self.selection.as_ref()?;
-        if engines.is_empty()
-            || self.is_pending
-            || self.is_installing()
-            || self.context["internet"] != true
+        let is_installation_unavailable =
+            engines.is_empty() || self.is_pending || self.is_installing() || self.context["internet"] != true;
+        if is_installation_unavailable
             || self.requires_consent() && !self.allow_shared_kernel
             || restore && (self.selection_changed() || self.report["canRestore"] != true)
         {

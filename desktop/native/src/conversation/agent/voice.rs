@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use crate::design::kit;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -162,12 +163,17 @@ impl Render for Recording {
                     .child(label),
             )
             .child(
-                kit::icon_button("dictation-discard", "X", pick(locale, "Descartar gravação (Esc)", "Discard recording (Esc)"), &theme)
-                    .size(theme.control.sm)
-                    .rounded(theme.radius_pill)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        super::run(&this.model, "dictationCancel", Value::Null, window, cx)
-                    })),
+                kit::icon_button(
+                    "dictation-discard",
+                    "X",
+                    pick(locale, "Descartar gravação (Esc)", "Discard recording (Esc)"),
+                    &theme,
+                )
+                .size(theme.control.sm)
+                .rounded(theme.radius_pill)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    super::run(&this.model, "dictationCancel", Value::Null, WindowScope { window, cx })
+                })),
             )
             .when(recording, |bar| {
                 let hover = theme.accent_hover;
@@ -204,9 +210,9 @@ fn setup_voice_names(voice: &Value) -> String {
 pub(crate) fn download_action(model: &Entity<Model>, voice: &Value, locale: &str) -> Option<Button> {
     let model = model.clone();
     if voice["installing"].is_number() {
-        return Some(Button::new("voice-cancel-install").small().ghost()
-            .label(pick(locale, "Cancelar", "Cancel"))
-            .on_click(move |_, window, cx| super::run(&model, "voiceInstall", json!({"cancel":true}), window, cx)));
+        return Some(Button::new("voice-cancel-install").small().ghost().label(pick(locale, "Cancelar", "Cancel")).on_click(
+            move |_, window, cx| super::run(&model, "voiceInstall", json!({"cancel":true}), WindowScope { window, cx }),
+        ));
     }
     if voice["supported"] != true || voice["installed"] == true {
         return None;
@@ -214,9 +220,13 @@ pub(crate) fn download_action(model: &Entity<Model>, voice: &Value, locale: &str
     let size = super::context::file_size(voice["downloadBytes"].as_u64()? as usize, locale);
     let download = pick(locale, "Baixar", "Download");
     let engine = if voice["kokoro"].is_object() { "Kokoro" } else { "Supertonic" };
-    Some(Button::new("voice-download").small().primary()
-        .label(format!("{download} {engine} · {size}"))
-        .on_click(move |_, window, cx| super::run(&model, "voiceInstall", Value::Null, window, cx)))
+    Some(
+        Button::new("voice-download")
+            .small()
+            .primary()
+            .label(format!("{download} {engine} · {size}"))
+            .on_click(move |_, window, cx| super::run(&model, "voiceInstall", Value::Null, WindowScope { window, cx })),
+    )
 }
 
 struct Setup {

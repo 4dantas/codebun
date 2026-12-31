@@ -1,46 +1,18 @@
-import {
-  applyGoalBudget,
-  exhaustedLimit,
-  limitReachedNotice,
-  stopVerification,
-  verifyGoal,
-} from "./goal-verification";
-import { randomUUID } from "node:crypto";
+import { applyGoalBudget, exhaustedLimit, limitReachedNotice, pauseGoalAndCancelChecks, stopVerification, verifyGoal } from "./goal-verification";
 import { t } from "../i18n/core";
 import type { OrderedWrites } from "./ordered-writes";
 import type { Actor } from "./actor";
 import type { LoginConnection } from "../domain/authentication";
 import type { ChangeIntegration } from "../ports/change-integration";
-import {
-  finishGoal,
-  pauseGoal as pausedGoal,
-  resumeGoal as resumedGoal,
-  resumeGoalPrompt,
-  setGoalSteps,
-  startGoal,
-} from "../domain/goal";
+import { finishGoal, resumeGoal as resumedGoal, resumeGoalPrompt, setGoalSteps } from "../domain/goal";
 import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { CoordinatorStore } from "../ports/persistence";
 import { send } from "./principal-turns";
-import type { SessionInstructions, SessionSettings } from "./session-opening";
-import type {
-  Conversation,
-  EngineId,
-  GoalState,
-  GoalStep,
-  GoalStepStatus,
-  Message,
-  Mode,
-  PlanProposal,
-  QueuedMessage,
-  RunSettings,
-  SessionOptions,
-  Task,
-  ToolStep,
-  TurnResult,
-} from "../domain/types";
+import type { SessionInstructions, SessionTarget } from "./session-opening";
+import type { Conversation, EngineId, GoalState, GoalStepStatus, Mode, PlanProposal, QueuedMessage, RunSettings, SessionOptions, Task, ToolStep, TurnResult } from "../domain/types";
 import { settledStates } from "../domain/types";
 
+export { proposePlanExit, applyPlanDecision } from "./plan-decisions";
 export {
   removeQueuedMessage,
   resumeQueue,
@@ -51,6 +23,8 @@ export {
 } from "./principal-turns";
 
 export interface GoalTurnsContext {
+  canControlComputer(): boolean;
+  canUseAutopilot(): boolean;
   remotePrincipal(): boolean;
   conversation: Conversation;
   requireActor: (actorId: string) => Actor;
@@ -88,7 +62,6 @@ export interface GoalTurnsContext {
     text: string,
     role?: "system" | "user" | "tool" | "assistant",
     engine?: EngineId,
-    sender?: Message["sender"],
   ) => void;
   resetTurn: (actor: Actor) => void;
   runActorTurn: (actor: Actor, prompt: string) => Promise<TurnResult>;
@@ -98,9 +71,7 @@ export interface GoalTurnsContext {
   open: (
     actor: Actor,
     mode: Mode,
-    model?: string,
-    rootId?: string,
-    settings?: SessionSettings,
+    target?: SessionTarget,
   ) => Promise<SessionOptions>;
   readonly unconfirmed: boolean;
   remember: (automatic: boolean) => void;
@@ -154,6 +125,7 @@ export function updateGoalSteps(
   const actor = requireGoalPrincipal(coordinator, actorId);
   const goal = requireActiveGoalMode(coordinator);
   coordinator.conversation.goal = setGoalSteps(goal, steps);
+  stopVerification(goal);
   return saveGoalUpdate(coordinator, actor);
 }
 
@@ -174,6 +146,16 @@ export function verifyAndCompleteGoal(
   return finishVerifiedGoal(coordinator, { actor, goal, evidence, remote });
 }
 
+const hasUnsettledTasks = (coordinator: GoalTurnsContext) =>
+  coordinator.tasks.some((task) => !settledStates.includes(task.state));
+
+function isSuperseded(coordinator: GoalTurnsContext, actor: Actor, goal: GoalState) {
+  return coordinator.main !== actor ||
+    goal !== coordinator.conversation.goal ||
+    coordinator.closing ||
+    coordinator.switching;
+}
+
 async function finishVerifiedGoal(
   coordinator: GoalTurnsContext,
   request: {
@@ -185,13 +167,7 @@ async function finishVerifiedGoal(
 ) {
   const { actor, goal, evidence, remote } = request;
   await verifyGoal(coordinator, goal, remote);
-  if (
-    coordinator.main !== actor ||
-    goal !== coordinator.conversation.goal ||
-    coordinator.closing ||
-    coordinator.switching ||
-    coordinator.tasks.some((task) => !settledStates.includes(task.state))
-  )
+  if (isSuperseded(coordinator, actor, goal) || hasUnsettledTasks(coordinator))
     throw new Error(t("core.goalPendingTasks"));
   coordinator.conversation.goal = finishGoal(goal, "complete", evidence);
   return saveGoalUpdate(coordinator, actor);
@@ -220,10 +196,11 @@ export function updateGoal(
       );
   }
   coordinator.conversation.goal = finishGoal(goal, status, evidence);
+  stopVerification(goal);
   return saveGoalUpdate(coordinator, actor);
 }
 
-function requireGoalPrincipal(
+export function requireGoalPrincipal(
   coordinator: GoalTurnsContext,
   actorId: string,
 ): Actor {
@@ -255,9 +232,8 @@ function saveGoalUpdate(
 }
 
 export async function pauseGoal(coordinator: GoalTurnsContext): Promise<void> {
-  stopVerification(coordinator.conversation.goal);
   if (coordinator.conversation.goal) {
-    coordinator.conversation.goal = pausedGoal(coordinator.conversation.goal);
+    coordinator.conversation.goal = pauseGoalAndCancelChecks(coordinator.conversation.goal);
     coordinator.store.saveConversation(coordinator.conversation);
     coordinator.notify();
   }
@@ -297,133 +273,6 @@ export async function clearGoalForNew(
   coordinator.conversation = { ...conversationWithoutGoal, mode: "goal" };
   coordinator.store.saveConversation(coordinator.conversation);
   coordinator.notify();
-}
-
-export function proposePlanExit(
-  coordinator: GoalTurnsContext,
-  actorId: string,
-  proposal: {
-    summary: string;
-    recommendedMode: "auto" | "goal";
-    goalObjective?: string;
-    steps?: Array<{
-      id?: string;
-      title: string;
-      status?: GoalStepStatus;
-      note?: string;
-    }>;
-  },
-): PlanProposal {
-  requireGoalPrincipal(coordinator, actorId);
-  if (coordinator.conversation.mode !== "plan")
-    throw new Error(t("core.planModeRequired"));
-  const summary =
-    typeof proposal?.summary === "string" ? proposal.summary.trim() : "";
-  if (!summary) throw new Error(t("goal.evidenceRequired"));
-  const recommendedMode = proposal.recommendedMode === "goal" ? "goal" : "auto";
-  const goalObjective =
-    typeof proposal.goalObjective === "string"
-      ? proposal.goalObjective.trim() || undefined
-      : undefined;
-  const steps = normalizeProposedSteps(proposal.steps);
-  coordinator.turnHadSignal = true;
-  coordinator.planProposal = {
-    id: randomUUID(),
-    rootId: coordinator.conversation.workspace.activeRootId,
-    summary,
-    recommendedMode,
-    ...(goalObjective ? { goalObjective } : {}),
-    ...(steps?.length ? { steps } : {}),
-    createdAt: new Date().toISOString(),
-  };
-  coordinator.notify();
-  return coordinator.planProposal;
-}
-
-function normalizeProposedSteps(
-  proposedSteps: Parameters<typeof proposePlanExit>[2]["steps"],
-): GoalStep[] | undefined {
-  if (!Array.isArray(proposedSteps) || !proposedSteps.length) return undefined;
-  return proposedSteps.slice(0, 24).flatMap((step, index) => {
-    const title = typeof step?.title === "string" ? step.title.trim() : "";
-    if (!title) return [];
-    const status =
-      step.status &&
-      ["pending", "in_progress", "done", "blocked"].includes(step.status)
-        ? step.status
-        : "pending";
-    const note =
-      typeof step.note === "string" ? step.note.trim() || undefined : undefined;
-    return [
-      {
-        id:
-          (typeof step.id === "string" && step.id.trim()) ||
-          `step-${index + 1}`,
-        title,
-        status,
-        ...(note ? { note } : {}),
-      },
-    ];
-  });
-}
-
-function pendingPlanProposal(
-  coordinator: GoalTurnsContext,
-  proposalId: string,
-): PlanProposal {
-  const proposal = coordinator.planProposal;
-  if (coordinator.conversation.mode !== "plan" || proposal?.id !== proposalId)
-    throw new Error(t("goal.planDecided"));
-  return proposal;
-}
-
-async function leavePlanMode(
-  coordinator: GoalTurnsContext,
-  proposal: PlanProposal,
-  mode: "auto" | "goal",
-): Promise<void> {
-  if (proposal.rootId !== coordinator.conversation.workspace.activeRootId)
-    throw new Error(t("goal.planFromAnotherFolder"));
-  coordinator.planProposal = undefined;
-  try {
-    if (coordinator.main.busy) await coordinator.stopMain();
-    await coordinator.configure({ mode });
-  } catch (error) {
-    if (coordinator.conversation.mode === "plan")
-      coordinator.planProposal ??= proposal;
-    coordinator.notify();
-    throw error;
-  }
-}
-
-export async function applyPlanDecision(
-  coordinator: GoalTurnsContext,
-  decision: {
-    proposalId: string;
-    mode: "auto" | "goal" | "stay";
-    objective?: string;
-    execute?: boolean;
-  },
-): Promise<void> {
-  const proposal = pendingPlanProposal(coordinator, decision.proposalId);
-  if (decision.mode === "stay") {
-    coordinator.planProposal = undefined;
-    coordinator.notify();
-    return;
-  }
-  await leavePlanMode(coordinator, proposal, decision.mode);
-  const objective =
-    decision.objective?.trim() || proposal.goalObjective || proposal.summary;
-  if (decision.mode === "goal") {
-    let goal = startGoal(objective, new Date());
-    if (proposal.steps?.length) goal = setGoalSteps(goal, proposal.steps);
-    coordinator.conversation.goal = goal;
-    coordinator.store.saveConversation(coordinator.conversation);
-  }
-  coordinator.notify();
-  if (decision.execute !== false) {
-    await send(coordinator, `${t("core.planApproved")}\n\n${proposal.summary}`);
-  }
 }
 
 export async function resumeGoal(coordinator: GoalTurnsContext): Promise<void> {

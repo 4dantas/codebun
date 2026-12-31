@@ -1,3 +1,4 @@
+use crate::shell::preview_controls::ToolbarTool;
 use std::{path::PathBuf, sync::Arc};
 
 use gpui_kit::component::{WindowExt as _, menu::ContextMenuExt as _};
@@ -197,22 +198,79 @@ impl ImageViewer {
         let original = pick(locale, "Tamanho original", "Actual size");
         let copy = pick(locale, "Copiar imagem", "Copy image");
         bar(theme)
-            .child(tool("picture-out", "ZoomOut", decrease, false, scale > MIN_SCALE, theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(Zoom::step(scale, false), cx))))
+            .child(
+                tool(
+                    ToolbarTool {
+                        id: "picture-out",
+                        name: "ZoomOut",
+                        label: decrease,
+                        is_active: false,
+                        is_enabled: scale > MIN_SCALE,
+                    },
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(Zoom::step(scale, false), cx))),
+            )
             .child(div().w(px(48.)).text_center().font_family(theme.mono.clone()).child(format!("{:.0}%", scale * 100.)))
-            .child(tool("picture-in", "ZoomIn", increase, false, scale < MAX_SCALE, theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(Zoom::step(scale, true), cx))))
-            .child(tool("picture-fit", "Expand", fit, self.zoom == Zoom::Fit, true, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Fit, cx))))
+            .child(
+                tool(
+                    ToolbarTool {
+                        id: "picture-in",
+                        name: "ZoomIn",
+                        label: increase,
+                        is_active: false,
+                        is_enabled: scale < MAX_SCALE,
+                    },
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(Zoom::step(scale, true), cx))),
+            )
+            .child(
+                tool(
+                    ToolbarTool {
+                        id: "picture-fit",
+                        name: "Expand",
+                        label: fit,
+                        is_active: self.zoom == Zoom::Fit,
+                        is_enabled: true,
+                    },
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Fit, cx))),
+            )
             .when(matches!(self.media.source, Source::Diagram { .. }), |bar| {
                 let width = pick(locale, "Ajustar à largura", "Fit width");
-                bar.child(tool("picture-width", "FitWidth", width, self.zoom == Zoom::Width, true, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Width, cx))))
+                bar.child(
+                    tool(
+                        ToolbarTool {
+                            id: "picture-width",
+                            name: "FitWidth",
+                            label: width,
+                            is_active: self.zoom == Zoom::Width,
+                            is_enabled: true,
+                        },
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Width, cx))),
+                )
             })
-            .child(tool("picture-reset", "ScanSearch", original, self.zoom == Zoom::Scale(1.), true, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Scale(1.), cx))))
-            .child(tool("picture-copy", "Copy", copy, false, true, theme)
-                .on_click(cx.listener(|this, _, window, cx| this.media.copy_image(window, cx))))
+            .child(
+                tool(
+                    ToolbarTool {
+                        id: "picture-reset",
+                        name: "ScanSearch",
+                        label: original,
+                        is_active: self.zoom == Zoom::Scale(1.),
+                        is_enabled: true,
+                    },
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Scale(1.), cx))),
+            )
+            .child(
+                tool(ToolbarTool { id: "picture-copy", name: "Copy", label: copy, is_active: false, is_enabled: true }, theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.media.copy_image(window, cx))),
+            )
     }
 
     fn canvas(&self, picture: Arc<RenderImage>, scale: f32, cx: &mut Context<Self>) -> AnyElement {

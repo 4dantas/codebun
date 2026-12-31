@@ -1,3 +1,4 @@
+use crate::conversation::draft_preview::{render_draft_guidance, render_draft_preview};
 use crate::design::kit;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,7 +15,14 @@ use crate::host::model::Model;
 use crate::host::store::Message;
 use crate::design::theme::Theme;
 
-pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: Option<i64>, body: Option<&Entity<MarkdownView>>, cx: &App) -> Div {
+pub(crate) struct MessageBar<'a> {
+    pub(crate) row: &'a Message,
+    pub(crate) locale: &'static str,
+    pub(crate) review: Option<i64>,
+    pub(crate) body: Option<&'a Entity<MarkdownView>>,
+}
+
+pub fn bar(model: &Entity<Model>, MessageBar { row, locale, review, body }: MessageBar<'_>, cx: &App) -> Div {
     let theme = Theme::global(cx).clone();
     let user = row.role == "user" && row.sender.is_none();
     let id = row.id;
@@ -102,7 +110,7 @@ pub fn bar(model: &Entity<Model>, row: &Message, locale: &'static str, review: O
         let (model, text, conversation) = (model.clone(), row.text.clone(), conversation.clone());
         bar = bar.child(
             button("derive", "GitBranch", pick(locale, "Criar conversa a partir daqui", "Create conversation from here"))
-                .on_click(move |_, window, cx| confirm_derive(&model, &conversation, id, &text, locale, window, cx)),
+                .on_click(move |_, window, cx| confirm_derive(&model, Derivation { conversation: &conversation, id, text: &text, locale }, window, cx)),
         );
     }
     bar.when_some(review, |bar, request| {
@@ -135,12 +143,16 @@ fn selection_draft(id: i64, text: &str, prompt: &str, locale: &str) -> serde_jso
     draft
 }
 
+struct Derivation<'a> {
+    conversation: &'a str,
+    id: i64,
+    text: &'a str,
+    locale: &'static str,
+}
+
 fn confirm_derive(
     model: &Entity<Model>,
-    conversation: &str,
-    id: i64,
-    text: &str,
-    locale: &'static str,
+    Derivation { conversation, id, text, locale }: Derivation<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -159,31 +171,12 @@ fn confirm_derive(
         dialog
             .w(px(480.))
             .title(pick(locale, "Nova conversa com este contexto", "New conversation with this context"))
-            .child(
-                div()
-                    .text_size(theme.text_sm.size)
-                    .line_height(theme.text_sm.line)
-                    .text_color(theme.muted)
-                    .child(pick(
+            .child(render_draft_guidance(pick(
                         locale,
                         "A nova conversa recebe o histórico até aqui no rascunho e usa os mesmos arquivos. A original fica como está.",
                         "The new conversation gets the history up to here in its draft and uses the same files. The original stays as it is.",
-                    )),
-            )
-            .child(
-                div()
-                    .id("derive-text")
-                    .mt(px(12.))
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .rounded(theme.radius)
-                    .bg(theme.surface)
-                    .p(px(12.))
-                    .font_family(theme.mono.clone())
-                    .text_size(theme.text_code.size)
-                    .line_height(theme.text_code.line)
-                    .child(text.clone()),
-            )
+                    ), theme))
+            .child(render_draft_preview("derive-text", text.clone(), px(160.), theme))
             .child(
                 div()
                     .mt(px(16.))

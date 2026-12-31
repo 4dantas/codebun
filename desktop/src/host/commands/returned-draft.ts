@@ -8,6 +8,13 @@ interface ReturnedDraft {
   attachments: Attachment[];
 }
 
+function isSameAttachment(held: Attachment, incoming: Attachment): boolean {
+  if (held.id === incoming.id) return true;
+  if (held.kind !== "file" || incoming.kind !== "file") return false;
+  return held.path === incoming.path ||
+    (held.source === "whiteboard" && incoming.source === "whiteboard");
+}
+
 export function returnDraftTo<Session extends DesktopSession>(
   destination: Session,
   { core, options }: { readonly core: Session; readonly options: Pick<HostOptions, "emit"> },
@@ -19,8 +26,11 @@ export function returnDraftTo<Session extends DesktopSession>(
   const attachmentsKey = `attachments:${destination.conversation.id}`;
   const saved = store.preference(draftKey) ?? "";
   const savedAttachments = readDraftAttachments(store.preference(attachmentsKey));
-  const missingAttachments = returned.attachments.filter(({ id }) => !savedAttachments.some((held) => held.id === id));
+  for (const attachment of returned.attachments) {
+    if (!savedAttachments.some((held) => isSameAttachment(held, attachment)))
+      savedAttachments.push(attachment);
+  }
   const texts = [saved, returned.text === saved ? "" : returned.text];
   store.setPreference(draftKey, texts.filter(Boolean).join("\n\n"));
-  store.setPreference(attachmentsKey, JSON.stringify([...savedAttachments, ...missingAttachments]));
+  store.setPreference(attachmentsKey, JSON.stringify(savedAttachments));
 }

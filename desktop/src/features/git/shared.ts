@@ -69,6 +69,7 @@ export interface Commit {
 }
 export interface Stash {
   stashReference: string;
+  hash: string;
   subject: string;
 }
 export interface PullRequest {
@@ -154,6 +155,7 @@ export interface Requests {
     input: {
       action: "save" | "apply" | "pop" | "drop" | "show";
       stashReference?: string;
+      hash?: string;
       message?: string;
       confirmed?: boolean;
     };

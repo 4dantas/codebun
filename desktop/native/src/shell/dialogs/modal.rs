@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::cell::Cell;
 
 use gpui_kit::base::{Button, SelectableText};
@@ -58,6 +59,12 @@ pub(super) struct Menu {
     focused_choice: Cell<Option<usize>>,
 }
 
+pub(crate) struct DialogStyle<'a> {
+    pub(crate) locale: &'a str,
+    pub(crate) limit: Pixels,
+    pub(crate) theme: &'a Theme,
+}
+
 impl Menu {
     pub fn new(view: ModalView, cx: &App) -> Self {
         Self {
@@ -97,9 +104,7 @@ impl Menu {
     pub fn body(
         &self,
         presenter: &WeakEntity<Dialogs>,
-        locale: &str,
-        limit: Pixels,
-        theme: &Theme,
+        DialogStyle { locale, limit, theme }: DialogStyle<'_>,
         window: &Window,
     ) -> impl IntoElement + use<> {
         let choice_focus_handles = self.choices.clone();
@@ -125,7 +130,7 @@ impl Menu {
                 body.role(Role::ListBox).aria_label(self.view.title.clone())
             })
             .on_key_down(move |event, window, cx| {
-                navigate_menu(&choice_focus_handles, &scroll, &event.keystroke.key, window, cx);
+                navigate_menu(&choice_focus_handles, &scroll, &event.keystroke.key, WindowScope { window, cx });
             })
             .when_some(text, |body, text| {
                 body.child(
@@ -208,7 +213,7 @@ fn focused_choice_index(handles: &[FocusHandle], window: &Window) -> Option<usiz
     handles.iter().position(|focus| focus.is_focused(window))
 }
 
-fn navigate_menu(handles: &[FocusHandle], scroll: &ScrollHandle, key: &str, window: &mut Window, cx: &mut App) {
+fn navigate_menu(handles: &[FocusHandle], scroll: &ScrollHandle, key: &str, WindowScope { window, cx }: WindowScope<'_, App>) {
     let focused = focused_choice_index(handles, window);
     let target = match (key, focused) {
         ("down", Some(index)) => handles.get((index + 1) % handles.len()),

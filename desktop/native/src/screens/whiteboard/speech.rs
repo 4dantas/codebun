@@ -27,6 +27,7 @@ pub fn accept_drawing_request(model: &Entity<Model>, payload: &Value, cx: &mut A
 
 impl Whiteboard {
     pub(super) fn drawing_updated(&mut self, _: Entity<Board>, cx: &mut Context<Self>) {
+        self.keep_drawing(cx);
         self.plan_next_drawing(cx);
         cx.notify();
     }
@@ -38,11 +39,11 @@ impl Whiteboard {
     }
 
     pub(super) fn is_planning(&self) -> bool {
-        self.drawings.planner.is_some()
+        self.drawings.planner.is_some() || !self.drawings.pending.is_empty()
     }
 
     fn plan_next_drawing(&mut self, cx: &mut Context<Self>) {
-        if self.is_planning() || self.board.read(cx).is_presenting() {
+        if self.drawings.planner.is_some() || self.board.read(cx).is_presenting() || self.board.read(cx).is_loading() {
             return;
         }
         let Some((conversation, request)) = self.drawings.pending.pop_front() else {

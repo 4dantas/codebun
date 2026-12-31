@@ -20,6 +20,9 @@ mod skeletons;
 mod skills;
 pub mod ui;
 
+use crate::design::WindowScope;
+use crate::screens::extensions::catalog::ManagedTools;
+use crate::shell::SessionObserver;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -47,8 +50,7 @@ fn run_host_command(
     model: &Entity<Model>,
     name: &'static str,
     input: Value,
-    window: &mut Window,
-    cx: &mut App,
+    WindowScope { window, cx }: WindowScope<'_, App>,
 ) -> Task<Option<Value>> {
     let answer = model.read(cx).call(name, input, cx);
     let handle = window.window_handle();
@@ -61,7 +63,7 @@ fn run_host_command(
     })
 }
 
-fn dialog(title: SharedString, width: f32, body: AnyView, window: &mut Window, cx: &mut App) {
+fn dialog(title: SharedString, width: f32, body: AnyView, WindowScope { window, cx }: WindowScope<'_, App>) {
     window.open_dialog(cx, move |dialog, _, cx| {
         style_dialog(dialog, width, Theme::global(cx))
             .title(title.clone())
@@ -91,6 +93,7 @@ struct ExtensionsSnapshot {
     plugins: Value,
     features: Value,
     feature_manifests: Value,
+    autopilot_setup: Value,
     themes: Value,
     icon_packs: Value,
     rtk: Value,
@@ -115,6 +118,7 @@ impl ExtensionsSnapshot {
             plugins: get("plugins"),
             features: get("features"),
             feature_manifests: get("featureManifests"),
+            autopilot_setup: get("autopilotSetup"),
             themes: get("themes"),
             icon_packs: get("iconPacks"),
             rtk: get("rtk"),
@@ -259,7 +263,11 @@ impl ExtensionsScreen {
                 cx.notify();
             }
         });
-        let snapshot_changes = watch(model, cx, false, ExtensionsSnapshot::read, |this: &mut Self| &mut this.shown);
+        let snapshot_changes = watch(
+            model,
+            cx,
+            SessionObserver { sessions: false, read: ExtensionsSnapshot::read, state: |this: &mut Self| &mut this.shown },
+        );
         let workspace_changes = cx.observe_self(|this, cx| {
             this.follow_root(cx);
             this.follow_language_feature(cx);
@@ -293,7 +301,7 @@ impl ExtensionsScreen {
         let has_unprobed_agent = self.shown.plugins.as_array().is_some_and(|plugins| plugins.iter().any(|plugin| plugin["probe"].is_null()));
         if has_unprobed_agent {
             self.is_checking_agents = true;
-            let refresh = run_host_command(&self.model, "pluginsRefresh", Value::Null, window, cx);
+            let refresh = run_host_command(&self.model, "pluginsRefresh", Value::Null, WindowScope { window, cx });
             cx.spawn(async move |screen, cx| {
                 refresh.await;
                 let _ = screen.update(cx, |screen, cx| {
@@ -308,8 +316,7 @@ impl ExtensionsScreen {
         let mut list = catalog::extensions(
             &self.shown.catalogue_snapshot(self.rtk.status.as_ref()),
             &self.model.read(cx).catalog,
-            self.browser.status.as_ref(),
-            self.graph.status.as_ref(),
+            ManagedTools { browser: self.browser.status.as_ref(), codegraph: self.graph.status.as_ref() },
             &self.shown.locale,
         );
         list.extend(self.skills.local_extensions());
@@ -319,7 +326,13 @@ impl ExtensionsScreen {
         list
     }
 
-    fn run_verb(&mut self, item: &Extension, verb: Verb, purge: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_verb(
+        &mut self,
+        item: &Extension,
+        verb: Verb,
+        purge: bool,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         match item.kind {
             Kind::Language => return self.run_language_server_verb(&item.id, verb, window, cx),
             Kind::Mcp => return self.run_mcp_verb(item, verb, window, cx),
@@ -336,29 +349,45 @@ impl ExtensionsScreen {
             };
             return self.run_tool_request(which, kind, verb == Verb::Enable, cx);
         }
+        self.request_extension_change(item, verb, purge, WindowScope { window, cx });
+    }
+
+    async fn open_installation(model: &Entity<Model>, response: &Value, cx: &mut AsyncWindowContext) {
+        if let Some(url) = response["homepage"].as_str()
+            && let Ok(open) = cx.update(|window, cx| crate::shell::open_external(model, url, window, cx))
+        {
+            open.await;
+        }
+        if let Some(id) = response.pointer("/terminal/id").and_then(Value::as_str) {
+            let _ = cx.update(|_, cx| settings::show_terminal(model, Some(id), cx));
+        }
+    }
+
+    fn request_extension_change(
+        &mut self,
+        item: &Extension,
+        verb: Verb,
+        purge: bool,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
+        let tool = ManagedToolKind::of(&item.id);
         if self.pending.is_some() {
             return;
         }
         self.pending = Some(item.id.clone());
         let (name, input) = catalog::command(&item.id, verb, purge);
-        let answer = run_host_command(&self.model, name, input, window, cx);
+        let answer = run_host_command(&self.model, name, input, WindowScope { window, cx });
         let probes = matches!(item.kind, Kind::Agent | Kind::Tool);
         let model = self.model.clone();
         cx.spawn_in(window, async move |this, cx| {
             if let Some(result) = answer.await {
-                if verb == Verb::Install
-                    && let Some(url) = result["homepage"].as_str()
-                    && let Ok(open) = cx.update(|window, cx| crate::shell::open_external(&model, url, window, cx))
-                {
-                    open.await;
-                }
-                if verb == Verb::Install
-                    && let Some(id) = result.pointer("/terminal/id").and_then(Value::as_str)
-                {
-                    let _ = cx.update(|_, cx| settings::show_terminal(&model, Some(id), cx));
+                if verb == Verb::Install {
+                    Self::open_installation(&model, &result, cx).await;
                 }
                 if tool.is_none() && probes {
-                    if let Ok(refresh) = cx.update(|window, cx| run_host_command(&model, "pluginsRefresh", Value::Null, window, cx)) {
+                    if let Ok(refresh) = cx
+                        .update(|window, cx| run_host_command(&model, "pluginsRefresh", Value::Null, WindowScope { window, cx }))
+                    {
                         refresh.await;
                     }
                 }

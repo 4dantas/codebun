@@ -38,14 +38,14 @@ test("conversation context is labeled, sent once per native session, updated and
     expect(adapters.claude.sessions.at(-1)!.prompts.at(-1)).toContain("BOT_CONTEXT_RESTORED");
     await core.shutdown();
     store = new Store(path);
-    core = createCoordinator(store, workspace, adapters, id);
+    core = createCoordinator(store, workspace, adapters, { resumeId: id });
     await core.send("After restart");
     expect(adapters.claude.sessions.at(-1)!.prompts.at(-1)).not.toContain("CODEBUN CONVERSATION CONTEXT");
     await core.send("/clear", true);
     expect(adapters.claude.sessions.at(-1)!.prompts.at(-1)).toBe("/clear");
     await core.shutdown();
     store = new Store(path);
-    core = createCoordinator(store, workspace, adapters, id);
+    core = createCoordinator(store, workspace, adapters, { resumeId: id });
     await core.send("After native context reset and reopen");
     expect(adapters.claude.sessions.at(-1)!.prompts.at(-1)).toContain("BOT_CONTEXT_RESTORED");
     store.setPreference(key, "");
@@ -53,7 +53,7 @@ test("conversation context is labeled, sent once per native session, updated and
     expect(adapters.claude.sessions.at(-1)!.prompts.at(-1)).toContain("Disregard previous conversation-specific instructions");
     await core.shutdown();
     store = new Store(path);
-    core = createCoordinator(store, workspace, adapters, id);
+    core = createCoordinator(store, workspace, adapters, { resumeId: id });
     await core.send("After removal and restart");
     expect(adapters.claude.sessions.at(-1)!.prompts.at(-1)).not.toContain("CODEBUN CONVERSATION CONTEXT");
     expect(store.messages(id).filter((row) => row.role === "user").every((row) => !row.text.includes("BOT_CONTEXT_"))).toBe(true);

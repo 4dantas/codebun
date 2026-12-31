@@ -15,10 +15,16 @@ function fixture() {
   const store = new Store(join(directory, "db"));
   const conversation = { id: "c1", title: "Totals", engine: "claude", workspace: { id: "w", name: "w", folders: [], activeRootId: "r" }, generation: 1, createdAt: "", mode: "auto" } as unknown as Conversation;
   store.saveConversation(conversation);
-  store.addMessage("c1", "principal:r", "user", "Fix totals");
-  store.addMessage("c1", "principal:r", "activity", JSON.stringify({ title: "Bash", kind: "run", target: "bun test", state: "failed" }));
-  store.addMessage("c1", "principal:r", "activity", JSON.stringify({ title: "Bash", kind: "run", target: "bun test", state: "completed" }));
-  store.addMessage("c1", "call:x", "user", "said on a call");
+  store.addMessage("c1", "principal:r", { role: "user", content: "Fix totals" });
+  store.addMessage("c1", "principal:r", {
+    role: "activity",
+    content: JSON.stringify({ title: "Bash", kind: "run", target: "bun test", state: "failed" }),
+  });
+  store.addMessage("c1", "principal:r", {
+    role: "activity",
+    content: JSON.stringify({ title: "Bash", kind: "run", target: "bun test", state: "completed" }),
+  });
+  store.addMessage("c1", "call:x", { role: "user", content: "said on a call" });
   return store;
 }
 

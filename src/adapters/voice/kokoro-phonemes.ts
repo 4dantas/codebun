@@ -44,7 +44,7 @@ export function kokoroPhonemes(engine: Phonemizer) {
     const segments = text.split(/([.!?,;:…]+)(?=\s|$)/u);
     let remaining = segments
       .map((part, index) =>
-        index % 2 ? part + " " : part.trim() ? pronounce(part) : "",
+        index % 2 ? part + " " : part.trim() && pronounce(part),
       )
       .join("")
       .trim();

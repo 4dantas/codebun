@@ -62,7 +62,6 @@ fn session_step(key: &str, modifiers: &Modifiers) -> Option<SessionStep> {
 pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: ShortcutContext, views: &[ViewItem]) -> Option<Shortcut> {
     let has_command_modifier = modifiers.control || modifiers.platform;
     let is_unmodified = !has_command_modifier && !modifiers.alt && !modifiers.shift && !modifiers.function;
-    let is_command_chord = has_command_modifier && !modifiers.shift && !modifiers.alt;
     let is_terminal_toggle = has_command_modifier && is_terminal_toggle_key(key);
     if has_command_modifier && !modifiers.alt && !shortcut_context.whiteboard {
         let is_files_forward = shortcut_context.files && (key == "_" || key == "-" && modifiers.shift);
@@ -70,57 +69,66 @@ pub(super) fn shortcut(key: &str, modifiers: &Modifiers, shortcut_context: Short
             return Some(Shortcut::Zoom(step));
         }
     }
-    if shortcut_context.terminal && !is_terminal_toggle {
+    if (shortcut_context.terminal && !is_terminal_toggle) || shortcut_context.dialog {
         return None;
     }
-    if shortcut_context.dialog {
-        return None;
-    }
+    let is_command_chord = has_command_modifier && !modifiers.shift && !modifiers.alt;
     if shortcut_context.workbench && (is_command_chord && key == "k" || is_unmodified && key == "f10") {
         return Some(Shortcut::Palette);
     }
-    if has_command_modifier && !modifiers.alt {
-        match key {
-            "n" if modifiers.shift => return Some(Shortcut::NewWindow),
-            "o" if modifiers.shift => return Some(Shortcut::OpenFolder),
-            "o" if !shortcut_context.composer => return Some(Shortcut::OpenFile),
-            _ => {}
-        }
+    if has_command_modifier
+        && !modifiers.alt
+        && let Some(action) = window_shortcut(key, modifiers, &shortcut_context)
+    {
+        return Some(action);
     }
     if !shortcut_context.workbench {
         return None;
     }
+    if is_unmodified {
+        function_key_shortcut(key, &shortcut_context, views)
+    } else {
+        workbench_shortcut(key, modifiers, &shortcut_context)
+    }
+}
+
+fn window_shortcut(key: &str, modifiers: &Modifiers, shortcut_context: &ShortcutContext) -> Option<Shortcut> {
+    match key {
+        "n" if modifiers.shift => Some(Shortcut::NewWindow),
+        "o" if modifiers.shift => Some(Shortcut::OpenFolder),
+        "o" if !shortcut_context.composer => Some(Shortcut::OpenFile),
+        _ => None,
+    }
+}
+
+fn workbench_shortcut(key: &str, modifiers: &Modifiers, shortcut_context: &ShortcutContext) -> Option<Shortcut> {
+    let has_command_modifier = modifiers.control || modifiers.platform;
     if has_command_modifier && modifiers.alt && !modifiers.shift
         && let Ok(number @ 0..=9) = key.parse::<usize>() {
         return Some(Shortcut::Space(number));
     }
-    if shortcut_context.chat {
-        if let Some(step) = session_step(key, modifiers) {
-            return Some(Shortcut::Session(step));
-        }
+    if shortcut_context.chat
+        && let Some(step) = session_step(key, modifiers)
+    {
+        return Some(Shortcut::Session(step));
     }
-    if is_command_chord && key == "p" {
-        return Some(Shortcut::Search);
-    }
-    if is_command_chord && key == "t" {
-        return Some(Shortcut::Symbols);
-    }
-    if is_command_chord && key == "b" {
-        return Some(Shortcut::Sidebar);
-    }
-    if is_terminal_toggle {
-        return Some(Shortcut::Panel);
-    }
-    if has_command_modifier && !modifiers.alt {
-        return match (key, modifiers.shift) {
-            (",", false) => Some(Shortcut::View("settings".into())),
-            ("x", true) => Some(Shortcut::View("plugins".into())),
-            _ => None,
-        };
-    }
-    if !is_unmodified {
+    if !has_command_modifier {
         return None;
     }
+    if is_terminal_toggle_key(key) {
+        return Some(Shortcut::Panel);
+    }
+    match (key, modifiers.shift, modifiers.alt) {
+        ("p", false, false) => Some(Shortcut::Search),
+        ("t", false, false) => Some(Shortcut::Symbols),
+        ("b", false, false) => Some(Shortcut::Sidebar),
+        (",", false, false) => Some(Shortcut::View("settings".into())),
+        ("x", true, false) => Some(Shortcut::View("plugins".into())),
+        _ => None,
+    }
+}
+
+fn function_key_shortcut(key: &str, shortcut_context: &ShortcutContext, views: &[ViewItem]) -> Option<Shortcut> {
     match key {
         "f2" if shortcut_context.session_row_focused => Some(Shortcut::RenameSession),
         "f2" if shortcut_context.editor => None,

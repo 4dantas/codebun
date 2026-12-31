@@ -33,24 +33,38 @@ impl Board {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.mtime = version.unwrap_or(0.);
-                match read {
-                    Ok(scene) => {
-                        this.scene = scene;
-                        this.load = LoadState::Ready;
-                    }
-                    Err(error) => this.load = LoadState::Failed(error),
-                }
-                this.history.clear();
-                this.undone.clear();
-                this.selection.clear();
-                this.dirty = false;
-                this.fitted = false;
-                this.bounds = Bounds::default();
-                cx.emit(BoardEvent::Changed);
-                cx.notify();
+                this.finish_loading(read.map(Some), cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    pub(in crate::screens::whiteboard) fn wait_for_scene(&mut self, cx: &mut Context<Self>) {
+        self.load = LoadState::Loading;
+        cx.notify();
+    }
+
+    pub(in crate::screens::whiteboard) fn is_loading(&self) -> bool {
+        matches!(self.load, LoadState::Loading)
+    }
+
+    pub(in crate::screens::whiteboard) fn finish_loading(&mut self, read: Result<Option<Scene>, String>, cx: &mut Context<Self>) {
+        self.load = match read {
+            Ok(None) => LoadState::Ready,
+            Ok(Some(scene)) => {
+                self.scene = scene;
+                LoadState::Ready
+            }
+            Err(error) => LoadState::Failed(error),
+        };
+        self.history.clear();
+        self.undone.clear();
+        self.selection.clear();
+        self.dirty = false;
+        self.fitted = false;
+        self.bounds = Bounds::default();
+        cx.emit(BoardEvent::Changed);
         cx.notify();
     }
 

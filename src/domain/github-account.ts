@@ -16,10 +16,22 @@ export interface GitHubProfile {
   avatar?: string;
 }
 
+export class GitHubAccessError extends Error {}
+
+export type GitHubAccountsProblem = "outdated" | "unreachable";
+
 export type GitHubChoice = GitHubAccount | { mode: "disabled" } | { mode: "system" };
 
 export function isGitHubLogin(login: unknown): login is string {
   return typeof login === "string" && /^[a-z\d][a-z\d_-]{0,99}$/i.test(login);
+}
+
+function isAuthorName(name: unknown) {
+  return typeof name === "string" && !!name.trim() && !/[<>\p{Cc}]/u.test(name);
+}
+
+function isAuthorEmail(email: unknown) {
+  return typeof email === "string" && /^[^@<>\s\p{Cc}]+@[^@<>\s\p{Cc}]+$/u.test(email);
 }
 
 export function validateGitHubChoice(choice: GitHubChoice): GitHubChoice {
@@ -31,8 +43,7 @@ export function validateGitHubChoice(choice: GitHubChoice): GitHubChoice {
   const account: GitHubAccount = { mode: "account", login, https, sessions };
   if (sessions && choice.shareToken === true) account.shareToken = true;
   if (!author) return account;
-  if (typeof author.name !== "string" || !author.name.trim() || /[<>\p{Cc}]/u.test(author.name) ||
-      typeof author.email !== "string" || !/^[^@<>\s\p{Cc}]+@[^@<>\s\p{Cc}]+$/u.test(author.email))
+  if (!isAuthorName(author.name) || !isAuthorEmail(author.email))
     throw new Error("Invalid Git author");
   return { ...account, author: { name: author.name.trim(), email: author.email } };
 }

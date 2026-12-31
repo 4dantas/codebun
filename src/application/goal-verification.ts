@@ -1,3 +1,4 @@
+import { pauseGoal } from "../domain/goal";
 import { activeRoot } from "../domain/workspace";
 import type { GoalState, VerificationCheck } from "../domain/types";
 import { settledStates } from "../domain/types";
@@ -24,18 +25,23 @@ export function applyGoalBudget(context: GoalTurnsContext, goal: GoalState) {
   return recipe?.goal?.checks ?? [];
 }
 
+type GoalBudget = NonNullable<GoalState["budget"]>;
+
 export function exhaustedLimit(goal: GoalState, now = Date.now()) {
   const budget = goal.budget;
   if (!budget) return;
   if (budget.maxTurns && goal.turns >= budget.maxTurns) return "maxTurns";
   if (budget.maxAttempts && (goal.attempts ?? 0) >= budget.maxAttempts)
     return "maxAttempts";
-  if (
-    budget.maxMinutes &&
-    goal.startedAt !== undefined &&
-    !(now - Date.parse(goal.startedAt) < budget.maxMinutes * minuteMs)
-  )
-    return "maxMinutes";
+  return isOutOfTime(goal, budget, now) ? "maxMinutes" : exhaustedSpend(goal, budget);
+}
+
+function isOutOfTime(goal: GoalState, { maxMinutes }: GoalBudget, now: number) {
+  if (!maxMinutes || goal.startedAt === undefined) return false;
+  return !(now - Date.parse(goal.startedAt) < maxMinutes * minuteMs);
+}
+
+function exhaustedSpend(goal: GoalState, budget: GoalBudget) {
   if (budget.maxTokens && (goal.tokens ?? 0) >= budget.maxTokens)
     return "maxTokens";
   if (budget.maxCostUsd && (goal.costUsd ?? 0) >= budget.maxCostUsd)
@@ -50,6 +56,11 @@ export function limitReachedNotice(
 
 export function stopVerification(goal?: GoalState) {
   if (goal) pendingChecks.get(goal)?.abort();
+}
+
+export function pauseGoalAndCancelChecks(goal: GoalState, reason?: string) {
+  stopVerification(goal);
+  return pauseGoal(goal, reason);
 }
 
 export async function verifyGoal(

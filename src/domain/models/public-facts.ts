@@ -67,18 +67,20 @@ function readPrice(cost: unknown): ModelPrice | undefined {
   };
 }
 
+function isBenchmarkVersion(version: unknown): version is string {
+  return typeof version === "string" && isNumericVersion(version);
+}
+
+function isBenchmarkScore(score: unknown): score is number {
+  return typeof score === "number" && score > 0 && score <= 100;
+}
+
 function readScores(model: unknown): BenchmarkScore[] {
   const { benchmarks } = recordOf(model);
   if (!Array.isArray(benchmarks)) return [];
   return benchmarks.flatMap((benchmark) => {
     const { name, version, score, source } = recordOf(benchmark);
-    if (
-      name !== rankingBenchmark ||
-      typeof version !== "string" ||
-      !isNumericVersion(version) ||
-      typeof score !== "number" ||
-      !(score > 0 && score <= 100)
-    )
+    if (name !== rankingBenchmark || !isBenchmarkVersion(version) || !isBenchmarkScore(score))
       return [];
     const url =
       typeof source === "string" && source.startsWith("https://")

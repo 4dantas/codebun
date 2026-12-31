@@ -33,13 +33,18 @@ export function desktopPlatform(
   if (/Mac/i.test(platform) && browser.maxTouchPoints > 1) return;
   if (/^(Mac|Darwin)/i.test(platform)) return "macos";
   if (/aarch64|arm|i[3-6]86|riscv|ppc|s390/i.test(identity)) return;
+  return platform ? platformName(platform) : platformFromUserAgent(identity);
+}
+
+function platformName(platform: string): Platform | undefined {
   if (/^Win/i.test(platform)) return "windows";
   if (/^Linux/i.test(platform)) return "linux";
-  if (!platform) {
+}
+
+function platformFromUserAgent(identity: string): Platform | undefined {
     if (/Windows NT/i.test(identity)) return "windows";
     if (/Macintosh/i.test(identity)) return "macos";
     if (/Linux/i.test(identity)) return "linux";
-  }
 }
 
 export async function suggestedPlatform(browser: BrowserPlatform) {

@@ -30,7 +30,7 @@ test("account tags are unique per provider and renaming preserves native session
   const sandbox = await fixture();
   const path = join(sandbox.directory, "db");
   const original = new Store(path);
-  original.saveNative("chat", "actor", "claude", "original", sandbox.repo);
+  original.saveNative("chat", "actor", { engine: "claude", nativeId: "original", cwd: sandbox.repo });
   original.close();
   const store = new Store(path);
   try {
@@ -45,7 +45,7 @@ test("account tags are unique per provider and renaming preserves native session
     expect(() => create(" Sa\u0303o Paulo ")).toThrow();
     expect(() => saveAgentAccount(store, "project", { engine: account, tag: "" })).toThrow();
     saveAgentAccount(store, "project", { engine: "codex", tag: "Trabalho", create: true });
-    store.saveNative("chat", "actor", account, "separate", sandbox.repo);
+    store.saveNative("chat", "actor", { engine: account, nativeId: "separate", cwd: sandbox.repo });
     saveAgentAccount(store, "project", { engine: account, tag: "Empresa" });
     expect(store.native("chat", "actor", "claude")?.id).toBe("original");
     expect(store.native("chat", "actor", account)?.id).toBe("separate");

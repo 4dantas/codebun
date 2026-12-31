@@ -186,21 +186,20 @@ export function freeRemotes(
     .map((candidate) => candidate.target);
 }
 
+function isUnpinnedReview(task: Task, policy: Policy) {
+  if (!task.review) return false;
+  const isPinned = task.requirements || task.executionTarget || task.isolated;
+  const isPolicyIsolated = policy.mode === "isolated" || policy.isolateDelegates;
+  return !isPinned && !isPolicyIsolated;
+}
+
 export function selectDelegateTarget(
   task: Task,
   policy: Policy,
   machines: Machine[],
   tasks: SlotHolder[],
 ) {
-  if (
-    task.review &&
-    !task.requirements &&
-    !task.executionTarget &&
-    !task.isolated &&
-    policy.mode !== "isolated" &&
-    !policy.isolateDelegates
-  )
-    return;
+  if (isUnpinnedReview(task, policy)) return;
   const selected = placements(task, policy, machines, tasks)[0]?.target;
   if (
     !selected &&

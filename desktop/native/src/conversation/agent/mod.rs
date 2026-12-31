@@ -12,9 +12,12 @@ use serde_json::Value;
 
 use crate::host::model::{Model, ModelEvent};
 
+pub(crate) fn event_name(name: &str) -> String {
+    format!("agent:{name}")
+}
+
 pub(crate) fn signal(model: &Entity<Model>, name: &str, payload: Value, cx: &mut App) {
-    let name = format!("agent:{name}");
-    model.update(cx, |_, cx| cx.emit(ModelEvent::Other(name, payload)));
+    model.update(cx, |_, cx| cx.emit(ModelEvent::Other(event_name(name), payload)));
 }
 
 pub(crate) use crate::shell::run_command as run;

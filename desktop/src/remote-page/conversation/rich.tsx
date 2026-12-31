@@ -77,6 +77,14 @@ function renderTextBlock(
         {renderContainerContent(block.blocks, options)}
       </blockquote>
     );
+  return renderLeafBlock(block, key, options);
+}
+
+function renderLeafBlock(
+  block: Extract<TextBlock, { kind: "code" | "table" | "paragraph" }>,
+  key: number,
+  options: RenderOptions,
+): ReactElement {
   if (block.kind === "code")
     return (
       <RichCode key={key} block={block} interactive={options.interactive} />

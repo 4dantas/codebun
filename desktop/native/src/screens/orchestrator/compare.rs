@@ -1,3 +1,6 @@
+use crate::design::ViewStyle;
+use crate::design::art::EmptyState;
+use crate::screens::orchestrator::parts::{ButtonSpec, HintIcon, HostRequest};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -101,20 +104,36 @@ impl CompareForm {
     fn choice_rows(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let rows = col().gap(px(8.));
         if self.connected.is_empty() {
-            return rows.child(art::empty_state(
-                Art::ConnectAgents,
-                pick(locale, "Conecte pelo menos um agente para comparar modelos.", "Connect at least one agent to compare models."),
-                None,
-                true,
-                theme,
-            ).h_auto());
+            return rows.child(
+                art::empty_state(
+                    EmptyState {
+                        art: Art::ConnectAgents,
+                        title: pick(
+                            locale,
+                            "Conecte pelo menos um agente para comparar modelos.",
+                            "Connect at least one agent to compare models.",
+                        ),
+                        text: None,
+                        is_compact: true,
+                    },
+                    theme,
+                )
+                .h_auto(),
+            );
         }
         let count = self.choices.len();
-        let rows = rows.children(self.choices.iter().map(|choice| self.choice_row(choice, count > 2, locale, theme, cx)));
+        let rows =
+            rows.children(self.choices.iter().map(|choice| self.choice_row(choice, count > 2, ViewStyle { locale, theme }, cx)));
         rows.when(count < 4, |rows| rows.child(self.add_choice_button(locale, cx)))
     }
 
-    fn choice_row(&self, choice: &Choice, removable: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn choice_row(
+        &self,
+        choice: &Choice,
+        removable: bool,
+        ViewStyle { locale, theme }: ViewStyle<'_, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let key = choice.key;
         row()
             .child(self.engine_picker(choice, theme, cx))
@@ -198,11 +217,13 @@ impl CompareForm {
 
     fn add_choice_button(&self, locale: &str, cx: &mut Context<Self>) -> Div {
         div().flex().child(parts::button(
-            "compare-add",
-            Some("Plus"),
-            pick(locale, "Adicionar modelo", "Add model"),
-            Variant::Ghost,
-            true,
+            ButtonSpec {
+                id: "compare-add",
+                glyph: Some("Plus"),
+                label: pick(locale, "Adicionar modelo", "Add model"),
+                variant: Variant::Ghost,
+                enabled: true,
+            },
             cx.listener(|this, _, _, cx| {
                 let engine = this.connected[this.choices.len() % this.connected.len()].clone();
                 this.choices.push(Choice { key: this.next_key, engine, model: String::new() });
@@ -228,7 +249,7 @@ impl CompareForm {
             .collect();
         let input = json!({ "prompt": self.prompt.read(cx).value().trim(), "choices": choices });
         let model = self.model.clone();
-        parts::run(&model.clone(), "taskCompare", input, window, cx, move |this, answer, window, cx| {
+        parts::run(HostRequest { model: &model.clone(), name: "taskCompare", input }, window, cx, move |this, answer, window, cx| {
             this.submitting = false;
             match answer {
                 Ok(_) => {
@@ -278,19 +299,23 @@ impl Render for CompareForm {
                 row()
                     .justify_end()
                     .child(parts::button(
-                        "compare-cancel",
-                        None,
-                        pick(&locale, "Cancelar", "Cancel"),
-                        Variant::Secondary,
-                        true,
+                        ButtonSpec {
+                            id: "compare-cancel",
+                            glyph: None,
+                            label: pick(&locale, "Cancelar", "Cancel"),
+                            variant: Variant::Secondary,
+                            enabled: true,
+                        },
                         |_, window, cx| window.close_dialog(cx),
                     ))
                     .child(parts::button(
-                        "compare-start",
-                        None,
-                        if self.submitting { "…" } else { pick(&locale, "Comparar", "Compare") },
-                        Variant::Primary,
-                        can_submit,
+                        ButtonSpec {
+                            id: "compare-start",
+                            glyph: None,
+                            label: if self.submitting { "…" } else { pick(&locale, "Comparar", "Compare") },
+                            variant: Variant::Primary,
+                            enabled: can_submit,
+                        },
                         cx.listener(|this, _, window, cx| this.submit(window, cx)),
                     )),
             )
@@ -310,7 +335,10 @@ fn open_compare(model: Entity<Model>, title: &'static str) -> impl Fn(&ClickEven
 
 pub fn compare_button(model: &Entity<Model>, locale: &str) -> Button {
     let title = compare_title(locale);
-    parts::button("compare", Some("GitCompareArrows"), title, Variant::Secondary, true, open_compare(model.clone(), title))
+    parts::button(
+        ButtonSpec { id: "compare", glyph: Some("GitCompareArrows"), label: title, variant: Variant::Secondary, enabled: true },
+        open_compare(model.clone(), title),
+    )
 }
 
 pub fn compact_compare_button(model: &Entity<Model>, locale: &str) -> Button {
@@ -345,9 +373,27 @@ fn participant_title(participant: &Participant, locale: &str, theme: &Theme) -> 
         .child(div().flex_1())
         .child(parts::state_icon(id("state"), &task.state, locale, theme))
         .children(match participant.status.as_str() {
-            "applied" => Some(parts::hint_icon(id("outcome"), "Star", theme.icon.sm, theme.success, pick(locale, "Escolhido", "Chosen"))),
-            "discarded" => Some(parts::hint_icon(id("outcome"), "Trash2", theme.icon.sm, theme.subtle, pick(locale, "Descartado", "Discarded"))),
-            "conflict" => Some(parts::hint_icon(id("outcome"), "TriangleAlert", theme.icon.sm, theme.error, pick(locale, "conflito", "conflict"))),
+            "applied" => Some(parts::hint_icon(HintIcon {
+                id: id("outcome"),
+                glyph: "Star",
+                size: theme.icon.sm,
+                color: theme.success,
+                label: pick(locale, "Escolhido", "Chosen"),
+            })),
+            "discarded" => Some(parts::hint_icon(HintIcon {
+                id: id("outcome"),
+                glyph: "Trash2",
+                size: theme.icon.sm,
+                color: theme.subtle,
+                label: pick(locale, "Descartado", "Discarded"),
+            })),
+            "conflict" => Some(parts::hint_icon(HintIcon {
+                id: id("outcome"),
+                glyph: "TriangleAlert",
+                size: theme.icon.sm,
+                color: theme.error,
+                label: pick(locale, "conflito", "conflict"),
+            })),
             _ => None,
         })
 }
@@ -391,18 +437,28 @@ fn participant_tests(participant: &Participant, locale: &str, theme: &Theme) -> 
     row()
         .items_start()
         .gap(px(6.))
-        .child(parts::hint_icon(id("tests"), "ListChecks", theme.icon.xs, theme.subtle, pick(locale, "Testes", "Tests")))
+        .child(parts::hint_icon(HintIcon {
+            id: id("tests"),
+            glyph: "ListChecks",
+            size: theme.icon.xs,
+            color: theme.subtle,
+            label: pick(locale, "Testes", "Tests"),
+        }))
         .child(text_xs(theme).flex_1().min_w_0().text_color(theme.muted).line_clamp(2).child(
             participant.test_report.clone().unwrap_or_else(|| pick(locale, "sem relato de testes", "no test report").into()),
         ))
 }
 
-fn participant_card(
-    participant: &Participant,
+struct ComparisonStatus<'a> {
     choosing: bool,
     now: i64,
-    locale: &str,
-    theme: &Theme,
+    locale: &'a str,
+    theme: &'a Theme,
+}
+
+fn participant_card(
+    participant: &Participant,
+    ComparisonStatus { choosing, now, locale, theme }: ComparisonStatus<'_>,
     choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     diff: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -436,22 +492,28 @@ fn participant_card(
                 .child(kit::icon_button(id("diff"), "FileDiff", pick(locale, "Ver diff", "View diff"), theme).on_click(diff))
                 .when(participant.can_choose, |this| {
                     this.child(parts::button(
-                        id("choose"),
-                        Some("Check"),
-                        pick(locale, "Escolher este", "Choose this"),
-                        Variant::Primary,
-                        !choosing,
+                        ButtonSpec {
+                            id: id("choose"),
+                            glyph: Some("Check"),
+                            label: pick(locale, "Escolher este", "Choose this"),
+                            variant: Variant::Primary,
+                            enabled: !choosing,
+                        },
                         choose,
                     ))
                 }),
         )
 }
 
+pub(crate) struct ComparisonState<'a> {
+    pub(crate) snapshot: &'a Value,
+    pub(crate) choosing: Option<&'a str>,
+    pub(crate) now: i64,
+    pub(crate) theme: &'a Theme,
+}
+
 pub fn comparison_board<V: 'static>(
-    snapshot: &Value,
-    choosing: Option<&str>,
-    now: i64,
-    theme: &Theme,
+    ComparisonState { snapshot, choosing, now, theme }: ComparisonState<'_>,
     cx: &mut Context<V>,
     choose: fn(&mut V, String, &mut Window, &mut Context<V>),
     open_diff: fn(&mut V, String, &mut Window, &mut Context<V>),
@@ -471,10 +533,7 @@ pub fn comparison_board<V: 'static>(
             let (chosen, diffed) = (participant.task.id.clone(), participant.task.id.clone());
             cards = cards.child(participant_card(
                 participant,
-                choosing == Some(participant.task.id.as_str()),
-                now,
-                locale,
-                theme,
+                ComparisonStatus { choosing: choosing == Some(participant.task.id.as_str()), now, locale, theme },
                 cx.listener(move |this, _, window, cx| choose(this, chosen.clone(), window, cx)),
                 cx.listener(move |this, _, window, cx| open_diff(this, diffed.clone(), window, cx)),
             ));

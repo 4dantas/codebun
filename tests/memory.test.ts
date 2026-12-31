@@ -59,12 +59,12 @@ test("memory saves readable notes, preserves origin on edit, recalls last use an
       "Use Bun",
       "Details",
       "session-b",
-      note.id,
+      { id: note.id },
     );
     expect(edited.session).toBe("session-a");
     expect(edited.updatedAt > note.updatedAt).toBe(true);
     expect(() =>
-      harness.memory.remember("Stale", "", "session-c", note.id, note.updatedAt),
+      harness.memory.remember("Stale", "", "session-c", { id: note.id, revision: note.updatedAt }),
     ).toThrow("changed");
     harness.memory.forget(note.id);
     expect(harness.memory.list()).toEqual([]);

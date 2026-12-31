@@ -52,7 +52,7 @@ A feature is a capability of the desktop app: a host service in TypeScript and, 
 
    The title bar, the palette, the panel header and Settings read the label, icon, order and commands from the manifest the host sends in `Snapshot.featureManifests`. A screen talks to its service through the `plugin` host command and receives its events as `ModelEvent::Other("plugin", …)`.
 
-Rules: a feature imports only `desktop/src/features/api` and its own folder, and the host reaches a feature only through the registry. A feature never adds an approval or a review step to an agent's work. `desktop/src/features/README.md` has the service lifecycle, the message contract and the checks.
+Rules: a feature imports only `desktop/src/features/api` and its own folder, and the host reaches a feature only through the registry. A feature never adds an approval or a review step to an agent's work. [Copiloto](computer-control.md) is the exception: it asks before an agent starts using the person's screens, mouse and keyboard, and before critical actions on them. [Autopiloto](autopilot.md) follows the same rule for critical steps on public websites. `desktop/src/features/README.md` has the service lifecycle, the message contract and the checks.
 
 ## Agent engine
 
@@ -92,7 +92,7 @@ Rules: downloads, processes and files stay in the adapter; the application layer
 A slash command is typed in the composer (`/model`, `/agent`) and also listed in the palette.
 
 1. Add a definition to `commandDefinitions` in `src/presentation/commands/slash-commands.ts`: the name, the key of its description, how it behaves (`menu`, `argument` or `explicit`) and an optional argument hint.
-2. Add the description under the same key in `src/i18n/core.pt.ts` and `src/i18n/core.en.ts`.
+2. Add the description under the same key in each language catalog in `src/i18n/messages`.
 3. Add the executor to `commandHandlers` in `src/presentation/commands/commands.ts`. The record is typed by the definitions, so a command without an executor, or an executor without a command, does not compile.
 
 The host sends the catalog to the window once, in the `slashCommands` event, and the composer and the palette read it from memory. No Rust file changes.
@@ -112,7 +112,7 @@ Delegation never widens permission: `spawn_agent` with `editing` is refused in P
 
 ## Theme
 
-1. Add the id to `ThemeId` and a `ThemeDefinition` to `themes` in `desktop/src/contracts/themes.ts`: the scheme, the preview swatches and the colours, with optional syntax and terminal palettes.
+1. Add the theme metadata and palettes to `desktop/src/contracts/theme-catalog.json`. Register the id in `ThemeId` and call `defineTheme` with the scheme and preview swatches in `desktop/src/contracts/themes.ts`.
 
 2. Add its entry to `THEMES` in `desktop/native/src/screens/palette/commands.rs`, which lists the themes the palette offers.
 

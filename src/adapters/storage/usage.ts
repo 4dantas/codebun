@@ -1,3 +1,4 @@
+import type { UsageSource } from "../../ports/persistence";
 import type { Database } from "bun:sqlite";
 import type { Usage, UsageRecord } from "../../domain/types";
 
@@ -5,9 +6,7 @@ export function usageBaseline(
   database: Database,
   conversationId: string,
   actorId: string,
-  engine: string,
-  nativeId: string,
-  origin: string,
+  { engine, nativeId, origin }: UsageSource,
 ) {
   const usageEvent = database
     .query(

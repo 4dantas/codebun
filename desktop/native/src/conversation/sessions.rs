@@ -1,3 +1,7 @@
+mod updates;
+mod refresh;
+mod listing_rows;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,7 +14,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _, VirtualListScrollHandle, WindowExt as _, v_virtual_list,
+    Disableable as _, Icon, Side, Sizable as _, VirtualListScrollHandle, WindowExt as _, v_virtual_list,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -135,16 +139,29 @@ impl VirtualRow {
     }
 }
 
+pub(crate) struct GroupDisplay<'a> {
+    pub(crate) folders: &'a [SessionFolder],
+    pub(crate) collapsed_groups: &'a HashSet<String>,
+    pub(crate) filtered: bool,
+    pub(crate) now_ms: i64,
+}
+
 fn push_group_rows(
     rows: &mut Vec<VirtualRow>,
     sessions: Vec<ResolvedSession>,
-    folders: &[SessionFolder],
-    collapsed_groups: &HashSet<String>,
-    filtered: bool,
-    now_ms: i64,
+    GroupDisplay { folders, collapsed_groups, filtered, now_ms }: GroupDisplay<'_>,
 ) -> Vec<ResolvedSession> {
     let mut ungrouped = Vec::new();
-    for group in group_sessions(&sessions, SessionGrouping::Folder, folders, |_| String::new(), filtered, now_ms) {
+    for group in group_sessions(
+        &sessions,
+        SessionGroups {
+            grouping: SessionGrouping::Folder,
+            folders,
+            agent_name: |_: &str| String::new(),
+            hide_empty: filtered,
+            now_ms,
+        },
+    ) {
         if !group.folder {
             ungrouped = group.sessions;
             continue;
@@ -227,93 +244,7 @@ impl SessionsView {
             this.handle_search_input_event(input, event, window, cx);
         });
 
-        let _changes = cx.subscribe_in(
-            &model,
-            window,
-            |this, model, event: &ModelEvent, window, cx| {
-                if matches!(event, ModelEvent::SessionListsChanged) {
-                    this.rebuild_rows(cx);
-                    cx.notify();
-                    return;
-                }
-                let ModelEvent::Changed(changed) = event else {
-                    return;
-                };
-                if !changed.sessions && !changed.snapshot && !changed.ui && !changed.pressure {
-                    return;
-                }
-                let mut dirty = changed.sessions;
-                if changed.pressure {
-                    this.apply_pressure_change(cx);
-                    dirty = true;
-                }
-                if changed.sessions {
-                    this.sessions_error = None;
-                }
-                if changed.snapshot || changed.ui {
-                    let next_slice = SidebarSnapshot::from_store(&model.read(cx).store);
-                    if next_slice != this.sidebar_snapshot {
-                        let locale_changed = this.sidebar_snapshot.locale != next_slice.locale;
-                        let ws_changed =
-                            this.sidebar_snapshot.workspace_id != next_slice.workspace_id;
-                        let projects_changed = this.sidebar_snapshot.projects != next_slice.projects;
-                        keep_finished_elsewhere(
-                            &mut this.finished_elsewhere,
-                            &this.sidebar_snapshot.background,
-                            &next_slice.background,
-                            &next_slice.failed_background_sessions,
-                            next_slice.conversation_id.as_deref(),
-                        );
-                        let space_changed = this.sidebar_snapshot.project_spaces.selected_id != next_slice.project_spaces.selected_id;
-                        if space_changed {
-                            this.content_search = ContentSearch::new(&next_slice.project_spaces.selected_id);
-                            this.query.clear();
-                            this.search_input.update(cx, |state, cx| state.set_value("", window, cx));
-                            this.filter = SessionFilter::All;
-                            this.sections.expand(SidebarSection::Projects);
-                            this.is_current_project_collapsed = false;
-                            this.archived_projects_open = next_slice.lists_only_archived_projects();
-                            this.finished_elsewhere.clear();
-                        } else if projects_changed {
-                            this.finished_elsewhere.retain(|session| session.workspace_id == Model::INDEPENDENT_WORKSPACE_ID
-                                || next_slice.projects.iter().any(|project| project.workspace_id == session.workspace_id));
-                        }
-                        if ws_changed && !space_changed {
-                            this.remember_project_expansion();
-                        }
-                        this.sidebar_snapshot = next_slice;
-                        this.ensure_background_projects(cx);
-                        model.update(cx, |model, cx| model.ensure_session_groups(cx));
-                        dirty = true;
-                        if locale_changed {
-                            let search_placeholder = pick(
-                                &this.sidebar_snapshot.locale,
-                                "Buscar sessões",
-                                "Search sessions",
-                            );
-                            this.search_input.update(cx, |state, cx| {
-                                state.set_placeholder(search_placeholder, window, cx);
-                            });
-                        }
-                        if ws_changed || projects_changed {
-                            this.refresh_expanded_projects(cx);
-                            this.schedule_content_search(cx);
-                        }
-                        if ws_changed {
-                            this.sessions_error = None;
-                            this.sessions_requested_for_workspace = None;
-                        }
-                    }
-                }
-                this.fetch_sessions_once_per_workspace(cx);
-                if dirty {
-                    this.now_ms = current_epoch_ms();
-                    this.rebuild_rows(cx);
-                    this.sync_duration_timer(cx);
-                    cx.notify();
-                }
-            },
-        );
+        let _changes = cx.subscribe_in(&model, window, Self::on_model_event);
 
         let mut view = Self {
             model,
@@ -362,203 +293,6 @@ impl SessionsView {
 
     pub(super) fn is_busy(&self) -> bool {
         self.sidebar_snapshot.switching || self.is_command_pending
-    }
-
-    pub(super) fn fetch_sessions_once_per_workspace(&mut self, cx: &mut Context<Self>) {
-        let (ready, missing_sessions) = {
-            let model = self.model.read(cx);
-            (model.ready, model.store.sessions_here().is_none())
-        };
-        if !ready || !missing_sessions {
-            return;
-        }
-        let workspace_id = self.sidebar_snapshot.workspace_id.clone();
-        if workspace_id.is_empty() || self.sessions_requested_for_workspace.as_deref() == Some(workspace_id.as_str()) {
-            return;
-        }
-        self.sessions_requested_for_workspace = Some(workspace_id.clone());
-        self.request_sessions_reload(workspace_id, cx);
-    }
-
-    pub(super) fn request_sessions_reload(&mut self, workspace_id: String, cx: &mut Context<Self>) {
-        let call = self.model.read(cx).call("sessions", Value::Null, cx);
-        cx.spawn(async move |this, cx| {
-            let outcome = call.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.sidebar_snapshot.workspace_id != workspace_id {
-                    return;
-                }
-                match outcome {
-                    Ok(Value::Array(items)) => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<Vec<SessionSummary>>(Value::Array(items))
-                        {
-                            let ids = parsed.iter().map(|session| session.id.clone()).collect();
-                            this.model.update(cx, |model, cx| {
-                                if model.store.sessions_here().is_none() {
-                                    model.store.apply_sessions(SessionsDelta {
-                                        workspace_id: workspace_id.clone(),
-                                        reset: true,
-                                        ids,
-                                        rows: parsed,
-                                    });
-                                    cx.emit(ModelEvent::Changed(crate::host::store::Changed {
-                                        sessions: true,
-                                        ..Default::default()
-                                    }));
-                                }
-                            });
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        this.sessions_error = Some(error);
-                        this.rebuild_rows(cx);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn sync_duration_timer(&mut self, cx: &mut Context<Self>) {
-        if !self.is_duration_timer_running {
-            self._duration_timer = None;
-            return;
-        }
-        if self._duration_timer.is_some() {
-            return;
-        }
-        self._duration_timer = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(DURATION_TICK).await;
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        if !this.is_duration_timer_running {
-                            return false;
-                        }
-                        this.now_ms = current_epoch_ms();
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-    }
-
-    pub(super) fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let has_sessions_list;
-        let resolved = {
-            let store = &self.model.read(cx).store;
-            has_sessions_list = store.sessions_here().is_some();
-            let raw_list: &[Arc<SessionSummary>] = store
-                .sessions_here()
-                .map_or(&[], |sessions| sessions.list.as_slice());
-            let live_ref = if store.snapshot.is_object() {
-                Some(&self.sidebar_snapshot.current_live)
-            } else {
-                None
-            };
-            merge_background_sessions(
-                raw_list,
-                &self.sidebar_snapshot.background,
-                live_ref,
-                self.sidebar_snapshot.conversation_id.as_deref(),
-            )
-        };
-
-        self.is_duration_timer_running = resolved
-            .here
-            .iter()
-            .any(|session| session.state == SessionState::Running && session.started_at.is_some())
-            || resolved.elsewhere.iter().any(|session| {
-                !session.waiting && session.state.as_deref() != Some("waiting") && session.started_at.is_some()
-            });
-
-        let filtered = !self.query.trim().is_empty() || self.filter != SessionFilter::All;
-        let matches: Vec<ResolvedSession> = resolved
-            .here
-            .into_iter()
-            .filter(|session| {
-                matches_session(
-                    session,
-                    &self.query,
-                    self.filter,
-                    &self.sidebar_snapshot.workspace_name,
-                    &self.sidebar_snapshot.agents,
-                )
-            })
-            .collect();
-
-        let session_rows = self.current_session_rows(&matches, has_sessions_list, filtered, cx);
-
-        let summary = FolderSummary::from_current(&matches, has_sessions_list);
-        let rows = self.sidebar_tree_rows(session_rows, summary, cx);
-
-        self.row_focus.retain(|key, _| rows.iter().any(|row| row.focus_key().as_ref() == Some(key)));
-
-        self.rows = self.with_search_rows(rows);
-        self.resize_virtual_rows(Theme::global(cx).control);
-    }
-
-    fn current_session_rows(&self, matches: &[ResolvedSession], has_sessions_list: bool, filtered: bool, cx: &App) -> Vec<VirtualRow> {
-        let (starred, recents) = partition_sidebar_sections(matches);
-        let has_starred = !starred.is_empty();
-        let mut rows: Vec<VirtualRow> = starred
-            .into_iter()
-            .map(|session| VirtualRow::SessionRow {
-                row_key: SharedString::from(format!("{STARRED_ROW_PREFIX}{}", session.id)),
-                session,
-            })
-            .collect();
-        if let Some(error) = &self.sessions_error {
-            rows.push(VirtualRow::ErrorRow(SharedString::from(error.clone())));
-            return rows;
-        }
-        if !has_sessions_list {
-            rows.extend(std::iter::repeat_n(VirtualRow::SkeletonRow, LOADING_SKELETON_ROWS));
-            return rows;
-        }
-        let folders = self.current_groups(cx);
-        if recents.is_empty() && !has_starred && (folders.is_empty() || filtered) {
-            if filtered {
-                rows.push(VirtualRow::EmptyFiltered);
-            }
-            return rows;
-        }
-        let ungrouped = push_group_rows(&mut rows, recents, folders, &self.collapsed_groups, filtered, self.now_ms);
-        let (shown, hidden) = if filtered {
-            (ungrouped, 0)
-        } else {
-            collapse_recents(ungrouped, self.shown_session_limit(&self.sidebar_snapshot.workspace_id))
-        };
-        let shown_count = shown.len();
-        rows.extend(shown.into_iter().map(session_row));
-        if !filtered {
-            rows.extend(self.show_more_row(&self.sidebar_snapshot.workspace_id, shown_count, hidden));
-        }
-        rows
-    }
-
-    fn current_groups<'a>(&self, cx: &'a App) -> &'a [SessionFolder] {
-        self.model.read(cx).session_groups(&self.sidebar_snapshot.workspace_id).unwrap_or_default()
-    }
-
-    pub(super) fn toggle_group(&mut self, group_id: String, cx: &mut Context<Self>) {
-        if !self.collapsed_groups.remove(&group_id) {
-            self.collapsed_groups.insert(group_id);
-        }
-        self.rebuild_rows(cx);
-        cx.notify();
-    }
-
-    fn resize_virtual_rows(&mut self, controls: ControlHeights) {
-        self.item_sizes = Rc::new(self.rows.iter().map(|row| size(VIRTUAL_ROW_WIDTH, row.height(controls))).collect());
-        self.item_control_heights = controls;
     }
 
     pub(super) fn run_act(

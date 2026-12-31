@@ -16,14 +16,14 @@ linux("activation keys are scoped to the graphical session, channel, user and ca
   const dir = join(home, "state");
   const env = { XDG_RUNTIME_DIR: "/run/user/test", WAYLAND_DISPLAY: "wayland-0" };
   try {
-    const stable = activationAddress(dir, "stable", env, uid);
+    const stable = activationAddress(dir, "stable", { env, uid });
     const alias = join(home, "alias");
     await symlink(dir, alias);
-    expect(activationAddress(alias, "stable", env, uid)).toBe(stable);
-    expect(activationAddress(dir, "canary", env, uid)).not.toBe(stable);
-    expect(activationAddress(dir, "stable", { ...env, WAYLAND_DISPLAY: "wayland-1" }, uid)).not.toBe(stable);
-    expect(activationAddress(dir, "stable", env, uid + 1)).not.toBe(stable);
-    expect(activationAddress(join(home, "other"), "stable", env, uid)).not.toBe(stable);
+    expect(activationAddress(alias, "stable", { env, uid })).toBe(stable);
+    expect(activationAddress(dir, "canary", { env, uid })).not.toBe(stable);
+    expect(activationAddress(dir, "stable", { env: { ...env, WAYLAND_DISPLAY: "wayland-1" }, uid })).not.toBe(stable);
+    expect(activationAddress(dir, "stable", { env, uid: uid + 1 })).not.toBe(stable);
+    expect(activationAddress(join(home, "other"), "stable", { env, uid })).not.toBe(stable);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -39,8 +39,8 @@ unix("two launches elect one owner, replay one request only once, and report a f
   };
   const id = randomUUID();
   const [first, second] = await Promise.all([
-    activate(address, uid, welcome, open),
-    activate(address, uid, { welcome: false, workspace: "/tmp/file.code-workspace" }, open, id),
+    activate({ address, uid, intent: welcome }, open),
+    activate({ address, uid, intent: { welcome: false, workspace: "/tmp/file.code-workspace" } }, open, { requestId: id }),
   ]);
   try {
     expect(first.forwarded).toBe(false);
@@ -48,11 +48,11 @@ unix("two launches elect one owner, replay one request only once, and report a f
     expect((await lstat(home)).mode & 0o777).toBe(0o700);
     const another = { welcome: false, launchDirectory: "/project" };
     await Promise.all([
-      activate(address, uid, another, open),
-      activate(address, uid, { welcome: true }, open, id),
+      activate({ address, uid, intent: another }, open),
+      activate({ address, uid, intent: { welcome: true } }, open, { requestId: id }),
     ]);
     expect(opens).toEqual([{ welcome: false, workspace: "/tmp/file.code-workspace" }, another]);
-    await expect(activate(address, uid, { welcome: false, workspace: "/bad" }, open)).rejects.toThrow("create failed");
+    await expect(activate({ address, uid, intent: { welcome: false, workspace: "/bad" } }, open)).rejects.toThrow("create failed");
   } finally {
     if (!first.forwarded) await first.stop();
     if (!second.forwarded) await second.stop();
@@ -66,7 +66,7 @@ unix("a killed owner leaves a socket which a new owner can replace", async () =>
   const source = import.meta.resolve("./activation.ts");
   const child = Bun.spawn([process.execPath, "-e", `
     const { activate } = await import(${JSON.stringify(source)});
-    const owner = await activate(${JSON.stringify(address)}, process.getuid(), {welcome:true}, async () => {});
+    const owner = await activate({address: ${JSON.stringify(address)}, uid: process.getuid(), intent: {welcome:true}}, async () => {});
     if (owner.forwarded) throw new Error("unexpected owner");
     console.log("ready");
     setInterval(() => {}, 1000);
@@ -81,7 +81,7 @@ unix("a killed owner leaves a socket which a new owner can replace", async () =>
     child.kill("SIGKILL");
     await child.exited;
     expect((await lstat(address + ".sock")).isSocket()).toBe(true);
-    const second = await activate(address, uid, welcome, async () => {});
+    const second = await activate({ address, uid, intent: welcome }, async () => {});
     expect(second.forwarded).toBe(false);
     if (!second.forwarded) await second.stop();
   } finally {
@@ -95,12 +95,12 @@ unix("activation forwards only validated launch fields to the owner", async () =
   const home = await mkdtemp("/tmp/cb-intent-");
   const address = join(home, "app");
   const opens: WindowIntent[] = [];
-  const owner = await activate(address, uid, welcome, async (intent) => { opens.push(intent); });
+  const owner = await activate({ address, uid, intent: welcome }, async (intent) => { opens.push(intent); });
   try {
     const intent = { welcome: false, workspace: "/project", launchDirectory: "/shell", version: "override", statePath: "/other" };
-    expect((await activate(address, uid, intent, async () => {})).forwarded).toBe(true);
+    expect((await activate({ address, uid, intent }, async () => {})).forwarded).toBe(true);
     expect(opens).toEqual([{ welcome: false, workspace: "/project", launchDirectory: "/shell" }]);
-    await expect(activate(address, uid, { ...intent, workspace: "relative" }, async () => {})).rejects.toThrow("Invalid window request");
+    await expect(activate({ address, uid, intent: { ...intent, workspace: "relative" } }, async () => {})).rejects.toThrow("Invalid window request");
     expect(opens).toHaveLength(1);
   } finally {
     if (!owner.forwarded) await owner.stop();
@@ -129,14 +129,14 @@ unix("an owner an install replaced hands the next launch over and keeps out of i
   const old: WindowIntent[] = [];
   const fresh: WindowIntent[] = [];
   let replaced = false;
-  const owner = await activate(address, uid, welcome, async (intent) => { old.push(intent); }, undefined, () => replaced);
+  const owner = await activate({ address, uid, intent: welcome }, async (intent) => { old.push(intent); }, { replaced: () => replaced });
   let next: Awaited<ReturnType<typeof activate>> | undefined;
   try {
     replaced = true;
-    next = await activate(address, uid, { welcome: false, workspace: "/project" }, async (intent) => { fresh.push(intent); });
+    next = await activate({ address, uid, intent: { welcome: false, workspace: "/project" } }, async (intent) => { fresh.push(intent); });
     expect(next.forwarded).toBe(false);
     if (!owner.forwarded) await owner.stop();
-    expect((await activate(address, uid, { welcome: false, workspace: "/other" }, async () => {})).forwarded).toBe(true);
+    expect((await activate({ address, uid, intent: { welcome: false, workspace: "/other" } }, async () => {})).forwarded).toBe(true);
     expect(old).toEqual([]);
     expect(fresh).toEqual([{ welcome: false, workspace: "/other" }]);
   } finally {
@@ -152,31 +152,19 @@ unix(
     const directory = await mkdtemp("/tmp/cb-mac-activation-");
     try {
       const state = join(directory, "state");
-      const address = activationAddress(state, "stable", {}, uid, "darwin");
+      const address = activationAddress(state, "stable", { env: {}, uid: uid, platform: "darwin" });
       expect(address).toStartWith(`/tmp/codebun-${uid}/`);
       expect(
-        activationAddress(
-          state,
-          "stable",
-          { DISPLAY: ":1", XDG_RUNTIME_DIR: directory },
-          uid,
-          "darwin",
-        ),
+        activationAddress(state, "stable", { env: { DISPLAY: ":1", XDG_RUNTIME_DIR: directory }, uid: uid, platform: "darwin" }),
       ).toBe(address);
-      expect(activationAddress(state, "canary", {}, uid, "darwin")).not.toBe(
+      expect(activationAddress(state, "canary", { env: {}, uid: uid, platform: "darwin" })).not.toBe(
         address,
       );
       expect(
-        activationAddress(state, "stable", {}, uid + 1, "darwin"),
+        activationAddress(state, "stable", { env: {}, uid: uid + 1, platform: "darwin" }),
       ).not.toBe(address);
       expect(
-        activationAddress(
-          join(directory, "other"),
-          "stable",
-          {},
-          uid,
-          "darwin",
-        ),
+        activationAddress(join(directory, "other"), "stable", { env: {}, uid: uid, platform: "darwin" }),
       ).not.toBe(address);
     } finally {
       await rm(directory, { recursive: true, force: true });

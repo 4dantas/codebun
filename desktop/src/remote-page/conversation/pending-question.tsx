@@ -14,9 +14,41 @@ import { call } from "../host/store";
 import { useT } from "../i18n";
 import { Badge, Button, Problem } from "../design";
 import { useExclusiveAction } from "../host/exclusive-action";
+import { OptionPreview, useSample } from "./option-preview";
+import { describeNotes, readPreviewNote, type PreviewItem, type Question } from "./preview-sample";
+import { Rich } from "./rich";
 
-type Question = NonNullable<Permission["questions"]>[number];
-type Answer = { picks: string[]; text: string };
+type Answer = {
+  picks: string[];
+  text: string;
+  notes: Record<string, string>;
+  shown?: string;
+};
+
+const EMPTY_ANSWER: Answer = { picks: [], text: "", notes: {} };
+const NO_ITEMS: PreviewItem[] = [];
+const recommendationSuffix = /\(\s*(?:recommended|recomendad[ao]|recommandée?|empfohlen)\s*\)\s*$/i;
+
+function optionTitles(options: string[], suggestFirst: boolean) {
+  const titles = options.map((option) => {
+    const suffix = option.search(recommendationSuffix);
+    const label = suffix < 0 ? option : option.slice(0, suffix).trimEnd() || option;
+    return { option, label };
+  });
+  const tagged = titles.find(({ option, label }) => label !== option);
+  const recommended = tagged ?? (suggestFirst ? titles[0] : undefined);
+  return titles.map((title) => ({ ...title, isRecommended: title === recommended }));
+}
+
+function OptionTitle({ label, isRecommended }: { label: string; isRecommended: boolean }) {
+  const t = useT();
+  return (
+    <Label className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 py-2">
+      {label}
+      {isRecommended && <Badge tone="success">{t("remote.recommended")}</Badge>}
+    </Label>
+  );
+}
 
 function QuestionOptions({
   question,
@@ -36,6 +68,7 @@ function QuestionOptions({
     );
   if (!options.length)
     return <p className="font-medium">{question.question}</p>;
+  const titles = optionTitles(options, question.suggestFirstOption !== false);
   if (question.multiple)
     return (
       <CheckboxGroup
@@ -45,14 +78,14 @@ function QuestionOptions({
           onPick(options.filter((option) => next.includes(option)))
         }
       >
-        <Label>{question.question}</Label>
-        {options.map((option, at) => (
+        <Label className="leading-normal">{question.question}</Label>
+        {titles.map(({ option, ...title }, at) => (
           <Checkbox key={option} value={option}>
             <Checkbox.Content>
               <Checkbox.Control>
                 <Checkbox.Indicator />
               </Checkbox.Control>
-              <Label>{option}</Label>
+              <OptionTitle {...title} />
             </Checkbox.Content>
             {description(at)}
           </Checkbox>
@@ -65,14 +98,14 @@ function QuestionOptions({
       onChange={(next) => onPick([next])}
       isDisabled={disabled}
     >
-      <Label>{question.question}</Label>
-      {options.map((option, at) => (
+      <Label className="leading-normal">{question.question}</Label>
+      {titles.map(({ option, ...title }, at) => (
         <Radio key={option} value={option}>
           <Radio.Content>
             <Radio.Control>
               <Radio.Indicator />
             </Radio.Control>
-            <Label>{option}</Label>
+            <OptionTitle {...title} />
           </Radio.Content>
           {description(at)}
         </Radio>
@@ -81,9 +114,56 @@ function QuestionOptions({
   );
 }
 
-function QuestionField({
+function ChoicePreview({
   question,
   answer,
+  disabled,
+  onAnswer,
+}: {
+  question: Question;
+  answer: Answer;
+  disabled: boolean;
+  onAnswer: (answer: Answer) => void;
+}) {
+  const t = useT();
+  const sample = useSample(question.previewItems ?? NO_ITEMS);
+  const options = question.options ?? [];
+  const previewOf = (option: string) =>
+    question.previews?.[options.indexOf(option)];
+  const option = answer.shown ?? options.find(previewOf);
+  const preview = option && previewOf(option);
+  if (!option || !preview) return null;
+  return (
+    <>
+      <OptionPreview
+        key={option}
+        option={option}
+        preview={preview}
+        sample={sample}
+      />
+      {answer.picks.includes(option) && (
+        <TextArea
+          aria-label={t("remote.preview.suggest")}
+          placeholder={t("remote.preview.suggest")}
+          rows={1}
+          fullWidth
+          disabled={disabled}
+          value={readPreviewNote(answer.notes, option)}
+          onChange={(event) =>
+            onAnswer({
+              ...answer,
+              notes: { ...answer.notes, [option]: event.target.value },
+            })
+          }
+        />
+      )}
+    </>
+  );
+}
+
+function QuestionField({
+  question,
+  answer = EMPTY_ANSWER,
   disabled,
   onAnswer,
 }: {
@@ -94,14 +174,32 @@ function QuestionField({
 }) {
   const t = useT();
   const hasOptions = !!question.options?.length;
+  const pick = (picks: string[]) =>
+    onAnswer({
+      ...answer,
+      picks,
+      text: "",
+      shown:
+        picks.find((option) => !answer.picks.includes(option)) ??
+        picks.at(-1) ??
+        answer.shown,
+    });
   return (
     <div className="flex flex-col gap-2">
       <QuestionOptions
         question={question}
-        picks={answer?.picks ?? []}
+        picks={answer.picks}
         disabled={disabled}
-        onPick={(picks) => onAnswer({ picks, text: "" })}
+        onPick={pick}
       />
+      {question.previews && (
+        <ChoicePreview
+          question={question}
+          answer={answer}
+          disabled={disabled}
+          onAnswer={onAnswer}
+        />
+      )}
       {(!hasOptions || question.allowsOtherAnswer !== false) && (
         <TextArea
           aria-label={hasOptions ? t("remote.response") : question.question}
@@ -109,14 +207,23 @@ function QuestionField({
           rows={2}
           fullWidth
           disabled={disabled}
-          value={answer?.text ?? ""}
+          value={answer.text}
           onChange={(event) =>
-            onAnswer({ picks: [], text: event.target.value })
+            onAnswer({ ...answer, picks: [], text: event.target.value })
           }
         />
       )}
     </div>
   );
+}
+
+function collectNotes(questions: Question[], answers: Record<number, Answer>) {
+  const notes = questions.flatMap((question, index) => {
+    const { picks, notes } = answers[index] ?? EMPTY_ANSWER;
+    const note = question.previews && describeNotes(picks, notes);
+    return note ? [[question.question, note]] : [];
+  });
+  return notes.length ? Object.fromEntries(notes) : undefined;
 }
 
 export function PermissionDetails({ operation }: Pick<Permission, "operation">) {
@@ -176,6 +283,7 @@ export function PendingQuestion({
               )
             : undefined,
           text: questions.length === 1 ? answerText(0) : undefined,
+          notes: collectNotes(questions, answers),
         },
       }),
     );
@@ -186,11 +294,14 @@ export function PendingQuestion({
       <Card.Header className="items-start gap-2">
         <Badge tone="warning">{t("remote.waiting")}</Badge>
         <Card.Title>{permission.title}</Card.Title>
-        {permission.detail && (
-          <Card.Description className="remote-pre">
-            {permission.detail}
-          </Card.Description>
-        )}
+        {permission.detail &&
+          (questions.length ? (
+            <Rich text={permission.detail} />
+          ) : (
+            <Card.Description className="remote-pre">
+              {permission.detail}
+            </Card.Description>
+          ))}
       </Card.Header>
       <PermissionDetails operation={permission.operation} />
       {questions.length > 0 && (

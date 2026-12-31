@@ -60,6 +60,10 @@ test("queued terminal, session and git mentions keep files and ordinary pasted t
     const agent = native.codex.sessions[0]!;
     host.handlers.submit({ text: written, attachments });
     await until(() => host.core.queuedMessages.length > 0);
+    const remote = await host.remoteCall({ name: "ready" }) as RemoteState;
+    expect(remote.snapshot.queue[0]?.text).toBe(written);
+    expect(remote.snapshot.queue[0]?.attachments).toBeUndefined();
+    expect(host.core.queuedMessages[0]?.attachments).toEqual(attachments);
     agent.wait!.resolve({ status: "completed", text: "done" });
     await until(() => agent.prompts.length === 2);
     expect(agent.prompts[1]).toContain(composeMessage(written, attachments));
@@ -85,7 +89,10 @@ test("existing machine references and new mention metadata survive a v4 database
   legacy.close();
   let store = new Store(path);
   try {
-    const second = store.addMessage("chat", "principal:a", "user", indexMentions(text, draft, [machineContext]));
+    const second = store.addMessage("chat", "principal:a", {
+      role: "user",
+      content: indexMentions(text, draft, [machineContext]),
+    });
     store.close();
     store = new Store(path);
     const rows = store.transcript("chat");
@@ -121,7 +128,7 @@ test("goal cards keep inline references compact while the active goal keeps the 
     mentionAttachment("terminal", "terminal: dev", terminalMentionText("dev", "details")),
   ];
   try {
-    await host.core.switch("codex", "goal");
+    await host.core.switch("codex", { mode: "goal" });
     native.codex.hold = true;
     const prompt = composeMessage(written, attachments);
     const running = host.core.submitMessage(prompt, { draft: written, attachments });

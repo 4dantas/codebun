@@ -30,6 +30,9 @@ pub(crate) fn focusable_choice(button: Stateful<Div>, label: impl Into<SharedStr
 
 pub(crate) const READABLE_PAGE_WIDTH: Pixels = px(896.);
 pub(crate) const WIDE_PAGE_WIDTH: Pixels = px(1024.);
+pub(crate) const COMPUTER_CONTROL_BAND_WIDTH: f32 = 560.;
+pub(crate) const COMPUTER_CONTROL_BAND_HEIGHT: f32 = 312.;
+pub(crate) const COMPUTER_CONTROL_PANEL_APP_ID: &str = "codebun-ui-computer-control";
 const PAGE_GUTTER: Pixels = px(24.);
 const PAGE_TOP: Pixels = px(24.);
 const PAGE_BOTTOM: Pixels = px(48.);
@@ -279,12 +282,34 @@ pub(crate) fn small_button(id: impl Into<ElementId>, label: impl Into<SharedStri
     Button::new(id).label(label.into()).small().h_8().px_3()
 }
 
+const DIALOG_CONTROLS_CONTEXT: &str = "DialogControls";
+pub(crate) const QUESTION_CARD_CONTEXT: &str = "QuestionCard";
+
+pub(crate) fn bind_dialog_control_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("enter", NoAction {}, Some(DIALOG_CONTROLS_CONTEXT)),
+        KeyBinding::new("enter", gpui_kit::base::actions::Confirm { secondary: false }, Some(QUESTION_CARD_CONTEXT)),
+    ]);
+}
+
+pub(crate) fn dialog_controls() -> Div {
+    dialog_control().flex().gap(px(8.))
+}
+
+pub(crate) fn dialog_control() -> Div {
+    div().key_context(DIALOG_CONTROLS_CONTEXT)
+}
+
 const SEGMENT_HORIZONTAL_PADDING: Pixels = px(10.);
 
+pub(crate) struct SegmentOptions<'a, T, Label> {
+    pub(crate) id: &'static str,
+    pub(crate) options: &'a [(T, Label)],
+    pub(crate) selected: Option<T>,
+}
+
 pub(crate) fn segmented<T: Copy + PartialEq + 'static, Label: Clone + Into<SharedString>>(
-    id: &'static str,
-    options: &[(T, Label)],
-    selected: Option<T>,
+    SegmentOptions { id, options, selected }: SegmentOptions<'_, T, Label>,
     theme: &Theme,
     on_pick: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {

@@ -127,7 +127,7 @@ function UsageReportCard({ report }: { report: AgentUsage }) {
   );
 }
 
-export function Usage({ disabled, embedded }: { disabled: boolean; embedded?: boolean }) {
+export function Usage({ disabled }: { disabled: boolean }) {
   const t = useT();
   const snapshot = useSnapshot();
   const { busy, error, run } = useExclusiveAction();
@@ -139,7 +139,6 @@ export function Usage({ disabled, embedded }: { disabled: boolean; embedded?: bo
     <div className="remote-scroll">
       <div className="remote-head">
         <div className="min-w-0 flex-1">
-          {!embedded && <h2 className="text-xl font-medium">{t("remote.usage")}</h2>}
           <p className="text-md text-muted">{t("remote.usageHint")}</p>
         </div>
         <IconButton

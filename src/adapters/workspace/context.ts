@@ -4,6 +4,22 @@ import * as toml from "@iarna/toml";
 import type { EngineId } from "../../domain/types";
 import { agentManifests, agentManifest } from "../engines/manifest";
 
+function ancestorDirectories(origin: string) {
+  const ancestors: string[] = [];
+  for (let path = origin; ; path = dirname(path)) {
+    ancestors.unshift(path);
+    if (path === dirname(path)) return ancestors;
+  }
+}
+
+async function listRuleFiles(directory: string, rulesDirectory: string | undefined) {
+  if (!rulesDirectory) return [];
+  return (await readdir(join(directory, rulesDirectory)).catch(() => []))
+    .filter((file) => /\.mdc?$/.test(file))
+    .sort()
+    .map((file) => join(rulesDirectory, file));
+}
+
 export async function inheritedInstructions(
   engine: EngineId,
   origin: string,
@@ -11,19 +27,9 @@ export async function inheritedInstructions(
 ): Promise<string> {
   if (origin === execution) return "";
   const { inheritedInstructionFiles, rulesDirectory } = agentManifest(engine);
-  const ancestors: string[] = [];
-  for (let path = origin; ; path = dirname(path)) {
-    ancestors.unshift(path);
-    if (path === dirname(path)) break;
-  }
   const blocks: string[] = [];
-  for (const directory of ancestors) {
-    const rules = rulesDirectory
-      ? (await readdir(join(directory, rulesDirectory)).catch(() => []))
-          .filter((file) => /\.mdc?$/.test(file))
-          .sort()
-          .map((file) => join(rulesDirectory, file))
-      : [];
+  for (const directory of ancestorDirectories(origin)) {
+    const rules = await listRuleFiles(directory, rulesDirectory);
     for (const name of [...inheritedInstructionFiles, ...rules]) {
       const source = join(directory, name);
       const text = await readFile(source, "utf8").catch(() => null);

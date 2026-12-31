@@ -182,7 +182,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               question: "Which runner?",
               header: "Runner",
               options: [
-                { label: "bun", description: "bun test" },
+                { label: "bun", description: "bun test", preview: "bun test" },
                 { label: "vitest", description: "vitest run" },
               ],
             },
@@ -198,7 +198,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (
       answer?.behavior !== "allow" ||
       answer.updatedInput?.answers?.["Which runner?"] !== "bun" ||
-      answer.updatedInput.questions?.[0]?.header !== "Runner"
+      answer.updatedInput.questions?.[0]?.header !== "Runner" ||
+      answer.updatedInput.annotations?.["Which runner?"]?.notes !== "Run in watch mode"
     )
       throw new Error("Question answer was not preserved");
     if (!stopHook) throw new Error("Missing subagent message hook");

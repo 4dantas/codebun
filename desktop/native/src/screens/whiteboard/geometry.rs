@@ -88,6 +88,10 @@ pub const SELECTION_PADDING: f64 = 6.;
 const ROTATE: f64 = 28.;
 
 pub fn handles(frame: Frame, zoom: f64) -> Vec<(Handle, ScenePoint)> {
+    resize_handles(frame, zoom, false)
+}
+
+pub(super) fn resize_handles(frame: Frame, zoom: f64, is_free_text: bool) -> Vec<(Handle, ScenePoint)> {
     let padding = SELECTION_PADDING / zoom;
     let padded = Area { x: frame.area.x - padding, y: frame.area.y - padding, width: frame.area.width + 2. * padding, height: frame.area.height + 2. * padding };
     let center_point = middle(frame.area);
@@ -96,7 +100,7 @@ pub fn handles(frame: Frame, zoom: f64) -> Vec<(Handle, ScenePoint)> {
     let mut handles: Vec<(Handle, ScenePoint)> =
         [TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left].into_iter().map(|handle| (handle, rotate_handle_position(padded.x + padded.width * handle.at().0, padded.y + padded.height * handle.at().1))).collect();
     if padded.width * zoom < 40. || padded.height * zoom < 40. {
-        handles.retain(|(handle, _)| matches!(handle, TopLeft | TopRight | BottomRight | BottomLeft));
+        handles.retain(|(handle, _)| matches!(handle, TopLeft | TopRight | BottomRight | BottomLeft) || is_free_text && matches!(handle, Left | Right));
     }
     handles.push((Rotate, rotate_handle_position(padded.x + padded.width / 2., padded.y - ROTATE / zoom)));
     handles
@@ -124,6 +128,7 @@ pub struct Scale {
     pub anchor: ScenePoint,
     pub factors: ScenePoint,
     pub offset: ScenePoint,
+    pub is_horizontal: bool,
 }
 
 impl Scale {
@@ -150,7 +155,7 @@ pub fn resize(frame: Frame, handle: Handle, pointer: ScenePoint, keeps_aspect_ra
         let ratio = factors.0.abs().max(factors.1.abs());
         factors = (ratio.copysign(factors.0), ratio.copysign(factors.1));
     }
-    let mut scale = Scale { anchor, factors, offset: (0., 0.) };
+    let mut scale = Scale { anchor, factors, offset: (0., 0.), is_horizontal: matches!(handle, Handle::Left | Handle::Right) };
     let new_center = scale.map(center_point);
     let rotated_center = rotate(new_center, center_point, frame.angle);
     scale.offset = (rotated_center.0 - new_center.0, rotated_center.1 - new_center.1);
@@ -181,6 +186,10 @@ pub fn apply_scale(element: &mut Value, scale: Scale) {
     element["width"] = json!((scaled_opposite_corner.0 - scaled_origin.0).abs());
     element["height"] = json!((scaled_opposite_corner.1 - scaled_origin.1).abs());
     if text(element, "type") == "text" {
+        if scale.is_horizontal {
+            element["autoResize"] = json!(false);
+            return;
+        }
         let ratio = if scale.factors.1 == 1. { scale.factors.0.abs() } else { scale.factors.1.abs() };
         let font_size = element.get("fontSize").and_then(Value::as_f64).unwrap_or(20.);
         element["fontSize"] = json!((font_size * ratio).max(4.));
@@ -259,7 +268,14 @@ mod tests {
     use crate::screens::whiteboard::scene::Area;
     use serde_json::{Value, json};
 
-    fn rectangle(x: f64, y: f64, width: f64, height: f64, angle: f64) -> Value {
+    struct RectangleBounds {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+
+    fn rectangle(RectangleBounds { x, y, width, height }: RectangleBounds, angle: f64) -> Value {
         json!({"type": "rectangle", "x": x, "y": y, "width": width, "height": height, "angle": angle, "backgroundColor": "transparent"})
     }
 
@@ -283,7 +299,7 @@ mod tests {
     #[test]
     fn resizing_keeps_the_opposite_corner_where_it_is() {
         for angle in [0., 0.7] {
-            let mut element = rectangle(10., 20., 100., 50., angle);
+            let mut element = rectangle(RectangleBounds { x: 10., y: 20., width: 100., height: 50. }, angle);
             let anchor = rotate((10., 20.), (60., 45.), angle);
             let pointer = rotate((210., 120.), (60., 45.), angle);
             let scale = resize(frame(&[&element]).unwrap(), Handle::BottomRight, pointer, false);
@@ -292,7 +308,7 @@ mod tests {
             let (origin_x, origin_y) = (element["x"].as_f64().unwrap(), element["y"].as_f64().unwrap());
             assert!(points_are_close(rotate((origin_x, origin_y), (origin_x + 100., origin_y + 50.), angle), anchor), "angle {angle}");
         }
-        let mut element = rectangle(0., 0., 10., 10., 0.);
+        let mut element = rectangle(RectangleBounds { x: 0., y: 0., width: 10., height: 10. }, 0.);
         let scale = resize(frame(&[&element]).unwrap(), Handle::Right, (-20., 5.), false);
         apply_scale(&mut element, scale);
         assert_eq!((element["x"].as_f64(), element["width"].as_f64(), element["height"].as_f64()), (Some(-20.), Some(20.), Some(10.)));
@@ -312,7 +328,7 @@ mod tests {
 
     #[test]
     fn rotation_moves_the_shape_center_around_the_pivot() {
-        let mut element = rectangle(10., -5., 10., 10., 0.);
+        let mut element = rectangle(RectangleBounds { x: 10., y: -5., width: 10., height: 10. }, 0.);
         apply_rotation(&mut element, (0., 0.), std::f64::consts::FRAC_PI_2);
         assert!(points_are_close(super::center(&element), (0., 15.)));
         assert!((element["angle"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
@@ -320,7 +336,7 @@ mod tests {
 
     #[test]
     fn hollow_shapes_are_hit_on_their_outline() {
-        let hollow = rectangle(0., 0., 100., 100., 0.);
+        let hollow = rectangle(RectangleBounds { x: 0., y: 0., width: 100., height: 100. }, 0.);
         assert!(hit(&hollow, (0., 50.), 4., false));
         assert!(!hit(&hollow, (50., 50.), 4., false));
         assert!(hit(&hollow, (50., 50.), 4., true), "a label inside makes the surface count");
@@ -333,7 +349,7 @@ mod tests {
 
     #[test]
     fn arrow_binding_meets_shape_outline_with_the_requested_gap() {
-        let shape = rectangle(0., 0., 100., 100., 0.);
+        let shape = rectangle(RectangleBounds { x: 0., y: 0., width: 100., height: 100. }, 0.);
         assert!(points_are_close(outline(&shape, (50., 50.), (300., 50.), 8.), (108., 50.)));
         let ellipse = json!({"type": "ellipse", "x": 0, "y": 0, "width": 100, "height": 100});
         assert!(points_are_close(outline(&ellipse, (50., 50.), (50., -90.), 0.), (50., 0.)));

@@ -84,9 +84,13 @@ export function startBrowserWorker(hostname: string, port: number, directory: st
   });
 }
 
+function isPort(port: string | undefined) {
+  return !!port && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+}
+
 if (import.meta.main) {
   const [, , hostname, port, directory] = process.argv;
-  if (!hostname || !directory || !port || !/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)
+  if (!hostname || !directory || !isPort(port))
     throw new Error("Usage: bun desktop/src/host/live/browser-worker.ts HOST PORT TLS_DIRECTORY");
   const server = startBrowserWorker(hostname, Number(port), directory);
   const closeWorker = async () => {

@@ -1,3 +1,5 @@
+use crate::conversation::agent::comments::AnnotatedDiff;
+use crate::screens::orchestrator::parts::{ButtonSpec, DisclosureLabel, HostRequest};
 use super::*;
 
 struct WorktreeLog {
@@ -40,9 +42,7 @@ impl TaskDetail {
             .border_color(if has_failed { theme.error } else { theme.line_subtle })
             .bg(theme.raised)
             .child(parts::disclosure(
-                id,
-                is_open,
-                title,
+                DisclosureLabel { id, open: is_open, title },
                 theme,
                 cx.listener(move |this, _, _, cx| {
                     toggle(this);
@@ -90,18 +90,25 @@ impl TaskDetail {
 
     fn choose_task_button(&self, locale: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         parts::button(
-            "task-choose",
-            Some("Check"),
-            pick(locale, "Escolher este", "Choose this"),
-            Variant::Primary,
-            !self.is_choosing,
+            ButtonSpec {
+                id: "task-choose",
+                glyph: Some("Check"),
+                label: pick(locale, "Escolher este", "Choose this"),
+                variant: Variant::Primary,
+                enabled: !self.is_choosing,
+            },
             cx.listener(|this, _, window, cx| {
                 this.is_choosing = true;
                 let input = json!({ "id": this.task.id });
-                parts::run(&this.model, "chooseComparisonTask", input, window, cx, |this, _, _, cx| {
-                    this.is_choosing = false;
-                    cx.notify();
-                });
+                parts::run(
+                    HostRequest { model: &this.model, name: "chooseComparisonTask", input },
+                    window,
+                    cx,
+                    |this, _, _, cx| {
+                        this.is_choosing = false;
+                        cx.notify();
+                    },
+                );
                 cx.notify();
             }),
         )
@@ -110,10 +117,9 @@ impl TaskDetail {
     fn can_choose(&self, change_set: &ChangeSet, cx: &App) -> bool {
         let task = &self.task;
         let tasks: Vec<Task> = model::read_snapshot_list(&self.model.read(cx).store.snapshot, "/tasks");
-        task.group.is_some()
-            && !task.discarded
-            && change_set.status == "pending"
-            && change_set.result_commit.is_some()
+        let is_pending_candidate =
+            task.group.is_some() && !task.discarded && change_set.status == "pending" && change_set.result_commit.is_some();
+        is_pending_candidate
             && !tasks.iter().any(|sibling| {
                 sibling.group == task.group
                     && sibling.id != task.id
@@ -188,7 +194,12 @@ impl TaskDetail {
                             },
                         };
                         comments.update(cx, |comments, _| comments.set_target(comment_target));
-                        let diff = LineComments::wire(comments, Diff::new(state), Vec::new(), |_, _, _| div().into_any_element(), cx);
+                        let diff = LineComments::wire(
+                            comments,
+                            AnnotatedDiff { diff: Diff::new(state), extra: Vec::new() },
+                            |_, _, _| div().into_any_element(),
+                            cx,
+                        );
                         div().flex_1().min_h(px(240.)).child(diff.size_full())
                     }
                     None => div().font_family(theme.mono.clone()).text_size(theme.text_xs.size).line_height(theme.text_xs.line).child(patch.clone()),

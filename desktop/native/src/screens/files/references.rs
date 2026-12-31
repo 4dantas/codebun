@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
@@ -135,6 +136,12 @@ pub struct References {
     lookup_task: Option<Task<()>>,
 }
 
+struct ReferenceEntry<'a> {
+    index: usize,
+    place: &'a Place,
+    is_selected: bool,
+}
+
 impl Files {
     pub(super) fn find_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active() else { return };
@@ -169,10 +176,16 @@ impl Files {
                 client.request("references", json!({ "path": path, "line": line, "character": character, "includeDeclaration": lens.is_none() }), cx)
             }
         };
-        self.open_references(symbol, (path, position.line + 1, position.character + 1), reply, window, cx);
+        self.open_references(symbol, (path, position.line + 1, position.character + 1), reply, WindowScope { window, cx });
     }
 
-    fn open_references(&mut self, symbol: String, origin: (String, u32, u32), reply: Task<Result<Value, String>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_references(
+        &mut self,
+        symbol: String,
+        origin: (String, u32, u32),
+        reply: Task<Result<Value, String>>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let lookup_task = self.load_references(reply, window, cx);
@@ -238,8 +251,7 @@ impl Files {
         (path, line, column): (String, u32, u32),
         preview: bool,
         keys: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
     ) -> Task<()> {
         self.open(vec![path.clone()], preview, window, cx);
         let Some(tab) = self.tabs.get(&path).cloned() else { return Task::ready(()) };
@@ -286,7 +298,7 @@ impl Files {
         let headings = 1 + places[..=index].windows(2).filter(|pair| pair[0].path != pair[1].path).count();
         references.scroll.scroll_to_item(index + headings);
         keys.focus(window, cx);
-        let wait = self.show_place(target, true, Some(keys.clone()), window, cx);
+        let wait = self.show_place(target, true, Some(keys.clone()), WindowScope { window, cx });
         window.defer(cx, move |window, cx| keys.focus(window, cx));
         if let Some(references) = &mut self.references {
             references.pending_preview = Some(wait);
@@ -299,7 +311,7 @@ impl Files {
         let Some(target) = self.place_target(selected) else { return };
         self.references = None;
         let path = target.0.clone();
-        self.show_place(target, false, None, window, cx).detach();
+        self.show_place(target, false, None, WindowScope { window, cx }).detach();
         let panes = self.panes.pin(&path);
         self.set_panes(panes, cx);
         cx.notify();
@@ -310,7 +322,7 @@ impl Files {
         drop(references.lookup_task);
         if back {
             let keep = self.panes.pane_of(&references.origin.0).is_none();
-            self.show_place(references.origin, keep, None, window, cx).detach();
+            self.show_place(references.origin, keep, None, WindowScope { window, cx }).detach();
         } else {
             self.focus_active(window, cx);
         }
@@ -378,7 +390,11 @@ impl Files {
                 previous_path = &place.path;
                 list = list.child(self.reference_heading(&place.path, found, theme));
             }
-            list = list.child(self.reference_row(index, place, index == references.selected, theme, cx));
+            list = list.child(self.reference_row(
+                ReferenceEntry { index, place, is_selected: index == references.selected },
+                theme,
+                cx,
+            ));
         }
         list
     }
@@ -402,7 +418,12 @@ impl Files {
             .child(crate::screens::settings::ui::badge(count.to_string(), theme.muted, theme))
     }
 
-    fn reference_row(&self, index: usize, place: &Place, is_selected: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn reference_row(
+        &self,
+        ReferenceEntry { index, place, is_selected }: ReferenceEntry<'_>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (line, range) = snippet(&place.text, place.start, place.end);
         let highlight = (!range.is_empty())
             .then(|| (range, HighlightStyle { background_color: Some(theme.warning.opacity(0.25)), ..Default::default() }));

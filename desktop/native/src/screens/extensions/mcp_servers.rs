@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::{ButtonStyle, IconButtonStyle, SegmentSelection};
 use gpui_kit::component::{WindowExt as _, switch::Switch};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
@@ -7,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::design::i18n::pick;
 use crate::host::model::Model;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::design::theme::Theme;
+use crate::shell::scope_choices::{applies_to_label, current_project_name};
 
 use super::catalog::{Extension, McpRegistry, State, Verb};
 use super::hub_components::{area, form_input, items, text};
@@ -94,7 +98,7 @@ impl ExtensionsScreen {
         };
         let title: SharedString = if form.name.is_empty() { add.into() } else { format!("{add} · {}", form.name).into() };
         let (model, screen) = (self.model.clone(), cx.weak_entity());
-        let view = cx.new(|cx| McpDialog::new(model, screen, form, locale, window, cx));
+        let view = cx.new(|cx| McpDialog::new(FormOwner { model, screen, form }, locale, window, cx));
         window.open_dialog(cx, move |dialog, _, cx| {
             let save_on_enter = view.downgrade();
             style_dialog(dialog, 520., Theme::global(cx))
@@ -117,20 +121,17 @@ impl ExtensionsScreen {
         } else {
             pick(&locale, "Comando, argumentos, variáveis de ambiente e escopo.", "Command, arguments, environment variables and scope.")
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(setting_note(summary, theme))
-            .child(div().flex().child(ui::button_icon(
-                "mcp-edit",
-                "Pencil",
-                pick(&locale, "Editar configuração", "Edit configuration"),
-                Variant::Secondary,
-                false,
+        div().flex().flex_col().gap(px(12.)).child(setting_note(summary, theme)).child(div().flex().child(ui::button_icon(
+            "mcp-edit",
+            IconButtonStyle {
+                glyph: "Pencil",
+                label: pick(&locale, "Editar configuração", "Edit configuration"),
+                variant: Variant::Secondary,
+                is_disabled: false,
                 theme,
-                cx.listener(move |this, _, window, cx| this.open_mcp_dialog(McpForm::edit(&server), window, cx)),
-            )))
+            },
+            cx.listener(move |this, _, window, cx| this.open_mcp_dialog(McpForm::edit(&server), window, cx)),
+        )))
     }
 }
 
@@ -153,22 +154,21 @@ struct McpDialog {
     _changes: Vec<Subscription>,
 }
 
+struct FormOwner {
+    model: Entity<Model>,
+    screen: WeakEntity<ExtensionsScreen>,
+    form: McpForm,
+}
+
 impl McpDialog {
-    fn new(
-        model: Entity<Model>,
-        screen: WeakEntity<ExtensionsScreen>,
-        form: McpForm,
-        locale: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(FormOwner { model, screen, form }: FormOwner, locale: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = form_input(&form.name, "context7", window, cx);
         let command = form_input(&form.command, "npx", window, cx);
         let arguments = form_input(&form.arguments, "-y @upstash/context7-mcp", window, cx);
         let url = form_input(&form.url, "https://mcp.example.com/mcp", window, cx);
         let description = form_input(&form.description, "", window, cx);
-        let environment = area(&form.environment, "API_KEY=...", 3, window, cx);
-        let headers = area(&form.headers, "Authorization=${TOKEN}", 2, window, cx);
+        let environment = area(&form.environment, "API_KEY=...", 3, WindowScope { window, cx });
+        let headers = area(&form.headers, "Authorization=${TOKEN}", 2, WindowScope { window, cx });
         let client_id = form_input(&form.client_id, "", window, cx);
         let placeholder = if form.has_stored_client_secret() {
             form.saved_client_secret_label(&locale)
@@ -252,25 +252,25 @@ impl McpDialog {
         let weak = cx.weak_entity();
         let transport = {
             let weak = weak.clone();
-            ui::segmented("mcp-transport", &["stdio", "HTTP"], usize::from(self.form.uses_http), theme, move |selected_index, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.form.uses_http = selected_index == 1;
-                    cx.notify();
-                });
-            })
+            ui::segmented(
+                SegmentSelection { id: "mcp-transport", labels: &["stdio", "HTTP"], selected: usize::from(self.form.uses_http) },
+                theme,
+                move |selected_index, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.form.uses_http = selected_index == 1;
+                        cx.notify();
+                    });
+                },
+            )
         };
-        let scope = ui::segmented(
-            "mcp-scope",
-            &["Global", pick(&locale, "Projeto", "Project")],
-            usize::from(self.form.is_project_scoped),
-            theme,
-            move |selected_index, _, cx| {
+        let project_name = current_project_name(&self.model.read(cx).store.snapshot).to_owned();
+        let scope = ScopeSelect::new("mcp-scope", applies_to_label(&locale), vec![ScopeChoice::global(false, &locale), ScopeChoice::project(true, project_name, &locale)], Some(self.form.is_project_scoped))
+            .render_filling_width(theme, move |is_project_scoped, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.form.is_project_scoped = selected_index == 1;
+                    this.form.is_project_scoped = is_project_scoped;
                     cx.notify();
                 });
-            },
-        );
+            });
         (transport, scope)
     }
 
@@ -333,7 +333,7 @@ impl Render for McpDialog {
                     .flex()
                     .gap(px(12.))
                     .child(ui::field(pick(&locale, "Transporte", "Transport"), div().flex().child(transport), theme).flex_1())
-                    .child(ui::field(pick(&locale, "Escopo", "Scope"), div().flex().child(scope), theme).flex_1()),
+                    .child(ui::field(pick(&locale, "Escopo", "Scope"), scope, theme).flex_1().min_w_0()),
             );
         body = self.connection_fields(body, theme, cx);
         let fields = body.children(error.map(|error| ui::line(connection_error(error, &locale), theme.error, theme)))
@@ -351,28 +351,22 @@ impl Render for McpDialog {
                 .child(ui::button(
                     "mcp-cancel",
                     pick(&locale, "Cancelar", "Cancel"),
-                    Variant::Ghost,
-                    false,
-                    false,
-                    theme,
+                    ButtonStyle { variant: Variant::Ghost, is_small: false, is_disabled: false, theme },
                     |_, window, cx| window.close_dialog(cx),
                 ))
                 .when(form.uses_http, |footer| footer.child(ui::button(
                     "mcp-save-login",
                     pick(&locale, "Salvar e entrar", "Save and sign in"),
-                    Variant::Secondary,
-                    false,
-                    self.saving || !can_save,
-                    theme,
+                    ButtonStyle { variant: Variant::Secondary,
+                    is_small: false,
+                    is_disabled: self.saving || !can_save,
+                    theme },
                     cx.listener(|this, _, window, cx| this.save(true, window, cx)),
                 )))
                 .child(ui::button(
                     "mcp-save",
                     pick(&locale, "Salvar", "Save"),
-                    Variant::Primary,
-                    false,
-                    self.saving || !can_save,
-                    theme,
+                    ButtonStyle { variant: Variant::Primary, is_small: false, is_disabled: self.saving || !can_save, theme },
                     cx.listener(|this, _, window, cx| this.save(false, window, cx)),
                 )),
         )

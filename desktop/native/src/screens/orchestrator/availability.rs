@@ -1,3 +1,9 @@
+mod branches;
+use branches::wired_branch;
+
+use crate::design::WindowScope;
+use crate::screens::orchestrator::model::ModelChange;
+use crate::screens::orchestrator::parts::{HintIcon, TintedIcon};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _};
@@ -6,11 +12,35 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::design::i18n::pick;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::design::theme::Theme;
+use crate::shell::scope_choices::{applies_to_label, current_project_name, current_space_name};
 
 use super::model::{self, Plugin};
 use super::parts::{self, col, row, text_sm};
 use super::{AvailabilityScope, Configuration};
+
+struct AgentHeader<'a> {
+    engine: &'a SharedString,
+    plugin: Option<&'a Plugin>,
+    value: &'a Value,
+    on: bool,
+    switch_locked: bool,
+}
+
+struct AgentSelection<'a> {
+    engine: &'a SharedString,
+    value: &'a Value,
+    follows: bool,
+}
+
+struct ModelSelection<'a> {
+    engine: &'a SharedString,
+    value: &'a Value,
+    shown: &'a [String],
+    includes_all_models: bool,
+    follows: bool,
+}
 
 impl Configuration {
     fn save_availability(&self, current: &Value, next: Value, window: &mut Window, cx: &mut App) {
@@ -27,14 +57,12 @@ impl Configuration {
             true => json!({ "scope": scope }),
             false => json!({ "scope": scope, "availability": next }),
         };
-        parts::fire(&self.model, "setAvailability", input, window, cx);
+        parts::fire(&self.model, "setAvailability", input, WindowScope { window, cx });
     }
 
     fn agent(
         &self,
-        engine: &SharedString,
-        value: &Value,
-        follows: bool,
+        AgentSelection { engine, value, follows }: AgentSelection<'_>,
         locale: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -50,7 +78,12 @@ impl Configuration {
             || (self.scope == AvailabilityScope::Session && !permitted("workspace"));
         let on = !locked && agents.as_ref().is_none_or(|agents| agents.contains(&engine.as_str()));
         let last = on && agents.as_ref().is_some_and(|agents| agents.len() == 1);
-        let head = self.agent_head(engine, plugin, value, on, follows || last || locked, locale, theme, cx);
+        let head = self.agent_head(
+            AgentHeader { engine, plugin, value, on, switch_locked: follows || last || locked },
+            locale,
+            theme,
+            cx,
+        );
         let mut card = col()
             .relative()
             .rounded(theme.radius)
@@ -59,18 +92,14 @@ impl Configuration {
             .bg(theme.raised)
             .child(head);
         if on && self.scope != AvailabilityScope::Space {
-            card = card.child(self.agent_models(engine, value, follows, locale, theme, cx));
+            card = card.child(self.agent_models(AgentSelection { engine, value, follows }, locale, theme, cx));
         }
         (card, on)
     }
 
     fn agent_head(
         &self,
-        engine: &SharedString,
-        plugin: Option<&Plugin>,
-        value: &Value,
-        on: bool,
-        switch_locked: bool,
+        AgentHeader { engine, plugin, value, on, switch_locked }: AgentHeader<'_>,
         locale: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -105,25 +134,44 @@ impl Configuration {
             .when(!connected, |this| {
                 let model = self.model.clone();
                 this.child(
-                    parts::tinted_icon_button((engine.clone(), 0usize), "Plug", pick(locale, "Abrir Extensões", "Open Extensions"), theme.warning, theme)
-                        .on_click(move |_, _, cx| model.update(cx, |model, cx| model.navigate("plugins", cx))),
+                    parts::tinted_icon_button(
+                        TintedIcon {
+                            id: (engine.clone(), 0usize),
+                            glyph: "Plug",
+                            label: pick(locale, "Abrir Extensões", "Open Extensions"),
+                            color: theme.warning,
+                        },
+                        theme,
+                    )
+                    .on_click(move |_, _, cx| model.update(cx, |model, cx| model.navigate("plugins", cx))),
                 )
             })
             .child(
                 parts::tinted_icon_button(
-                    (engine.clone(), 1usize),
-                    "Star",
-                    if preferred { pick(locale, "Preferido", "Preferred") } else { pick(locale, "Preferir", "Prefer") },
-                    match (preferred, offered) {
-                        (true, _) => theme.accent,
-                        (false, true) => theme.muted,
-                        (false, false) => theme.disabled,
+                    TintedIcon {
+                        id: (engine.clone(), 1usize),
+                        glyph: "Star",
+                        label: if preferred {
+                            pick(locale, "Preferido", "Preferred")
+                        } else {
+                            pick(locale, "Preferir", "Prefer")
+                        },
+                        color: match (preferred, offered) {
+                            (true, _) => theme.accent,
+                            (false, true) => theme.muted,
+                            (false, false) => theme.disabled,
+                        },
                     },
                     theme,
                 )
                 .on_click(move |_, window, cx| {
                     if !preferred && offered {
-                        parts::fire(&model_handle, "setDelegation", json!({ "delegation": preferred_engine }), window, cx)
+                        parts::fire(
+                            &model_handle,
+                            "setDelegation",
+                            json!({ "delegation": preferred_engine }),
+                            WindowScope { window, cx },
+                        )
                     }
                 }),
             )
@@ -138,9 +186,7 @@ impl Configuration {
 
     fn agent_models(
         &self,
-        engine: &SharedString,
-        value: &Value,
-        follows: bool,
+        AgentSelection { engine, value, follows }: AgentSelection<'_>,
         locale: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -165,7 +211,11 @@ impl Configuration {
             .border_color(theme.line_subtle)
             .px(px(12.))
             .py(px(8.))
-            .child(self.all_models_checkbox(engine, value, &shown, allowed.is_none(), follows, locale, cx));
+            .child(self.all_models_checkbox(
+                ModelSelection { engine, value, shown: &shown, includes_all_models: allowed.is_none(), follows },
+                locale,
+                cx,
+            ));
         if is_cleared {
             models = models.child(div().text_color(theme.subtle).child(pick(
                 locale,
@@ -202,7 +252,10 @@ impl Configuration {
                         true => model::with_no_models(&current, &engine),
                         false => current.clone(),
                     };
-                    let next = model::with_model(&base, &engine, &model_ids, Some(&model_id), *is_checked);
+                    let next = model::with_model(
+                        &base,
+                        ModelChange { engine: &engine, shown: &model_ids, id: Some(&model_id), on: *is_checked },
+                    );
                     this.save_availability(&current, next, window, cx);
                     cx.notify();
                 }));
@@ -212,8 +265,10 @@ impl Configuration {
     }
 
     fn all_models_checkbox(
-        &self, engine: &SharedString, value: &Value, shown: &[String], includes_all_models: bool,
-        follows: bool, locale: &str, cx: &mut Context<Self>,
+        &self,
+        ModelSelection { engine, value, shown, includes_all_models, follows }: ModelSelection<'_>,
+        locale: &str,
+        cx: &mut Context<Self>,
     ) -> Checkbox {
         let all_value = value.clone();
         let all_shown = shown.to_vec();
@@ -226,7 +281,8 @@ impl Configuration {
             .on_click(cx.listener(move |this, is_checked: &bool, window, cx| {
                 if *is_checked {
                     this.engines_with_models_cleared.remove(&engine);
-                    let next = model::with_model(&all_value, &engine, &all_shown, None, true);
+                    let next =
+                        model::with_model(&all_value, ModelChange { engine: &engine, shown: &all_shown, id: None, on: true });
                     this.save_availability(&all_value, next, window, cx);
                 } else {
                     this.engines_with_models_cleared.insert(engine.clone());
@@ -246,50 +302,60 @@ impl Configuration {
             _ => "workspace",
         };
         let value = availability.get(key).cloned().unwrap_or_else(|| json!({}));
-        let view = cx.entity();
-        let scope = parts::segmented(
-            "scope",
-            &[
-                (AvailabilityScope::Space, pick(locale, "Este espaço", "This space")),
-                (AvailabilityScope::Workspace, pick(locale, "Este projeto", "This project")),
-                (AvailabilityScope::Session, pick(locale, "Esta sessão", "This session")),
-            ],
-            Some(self.scope),
-            theme,
-            move |next, _, cx| {
-                view.update(cx, |this, cx| {
+        let view = cx.weak_entity();
+        let scope = ScopeSelect::new("availability-scope", applies_to_label(locale), vec![
+            ScopeChoice::space(AvailabilityScope::Space, current_space_name(snapshot, locale).to_owned(), locale),
+            ScopeChoice::project(AvailabilityScope::Workspace, current_project_name(snapshot).to_owned(), locale),
+            ScopeChoice::session(AvailabilityScope::Session, locale),
+        ], Some(self.scope))
+            .render(theme, move |next, _, cx| {
+                let _ = view.update(cx, |this, cx| {
                     this.scope = next;
                     this.engines_with_models_cleared.clear();
                     cx.notify();
-                })
-            },
-        );
+                });
+            });
         let follow = session.then(|| self.follow_workspace_switch(&availability, follows, locale));
         let mut branches = col();
         let engines = theme.agents.ids();
         for (index, engine) in engines.iter().enumerate() {
-            let (card, on) = self.agent(engine, &value, follows, locale, theme, cx);
+            let (card, on) = self.agent(AgentSelection { engine, value: &value, follows }, locale, theme, cx);
             let position = BranchPosition { is_first: index == 0, is_last: index + 1 == engines.len() };
-            branches = branches.child(wired_branch(card, on, position, wide, theme));
+            branches = branches.child(wired_branch(card, BranchLayout { on, position, wide }, theme));
         }
         col()
             .gap(px(8.))
             .min_w_0()
-            .child(row().flex_wrap().gap(px(12.)).child(scope).child(parts::hint_icon("scope-about", "Info", theme.icon.sm, theme.subtle, match self.scope {
-                AvailabilityScope::Space => pick(locale,
-                    "Agentes permitidos neste espaço para conversa e delegação.",
-                    "Agents allowed in this space for chat and delegation."),
-                AvailabilityScope::Workspace => pick(
-                    locale,
-                    "Agentes e modelos que as sessões deste projeto oferecem ao principal e à delegação.",
-                    "Agents and models this project's sessions offer to the principal and to delegation.",
-                ),
-                AvailabilityScope::Session => pick(
-                    locale,
-                    "Só para esta sessão. Vale para o que for escolhido daqui em diante.",
-                    "Only for this session. Applies to what is picked from now on.",
-                ),
-            })).children(follow))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .child(scope)
+                    .child(parts::hint_icon(HintIcon {
+                        id: "scope-about",
+                        glyph: "Info",
+                        size: theme.icon.sm,
+                        color: theme.subtle,
+                        label: match self.scope {
+                            AvailabilityScope::Space => pick(
+                                locale,
+                                "Agentes permitidos neste espaço para conversa e delegação.",
+                                "Agents allowed in this space for chat and delegation.",
+                            ),
+                            AvailabilityScope::Workspace => pick(
+                                locale,
+                                "Agentes e modelos que as sessões deste projeto oferecem ao principal e à delegação.",
+                                "Agents and models this project's sessions offer to the principal and to delegation.",
+                            ),
+                            AvailabilityScope::Session => pick(
+                                locale,
+                                "Só para esta sessão. Vale para o que for escolhido daqui em diante.",
+                                "Only for this session. Applies to what is picked from now on.",
+                            ),
+                        },
+                    }))
+                    .children(follow),
+            )
             .child(branches)
     }
 
@@ -303,7 +369,7 @@ impl Configuration {
                     true => json!({ "scope": "session" }),
                     false => json!({ "scope": "session", "availability": workspace }),
                 };
-                parts::fire(&model, "setAvailability", input, window, cx)
+                parts::fire(&model, "setAvailability", input, WindowScope { window, cx })
             }))
     }
 }
@@ -324,37 +390,8 @@ struct BranchPosition {
     is_last: bool,
 }
 
-fn wired_branch(card: Div, on: bool, position: BranchPosition, wide: bool, theme: &Theme) -> Div {
-    const BRANCH: f32 = 24.;
-    const PORT_RADIUS: Pixels = px(4.);
-    const GAP: f32 = 12.;
-    let BranchPosition { is_first, is_last } = position;
-    let wire = theme.line_strong;
-    let port_center = theme.control.lg / 2.;
-    let reach = if wide && is_first { -BRANCH } else { 0. };
-    let top = if is_first { 0. } else { GAP };
-    let trunk = div().absolute().left(px(0.)).w(px(1.)).bg(wire).top(if is_first { port_center } else { px(0.) });
-    let trunk = match is_last {
-        true => trunk.h(px(top) + port_center),
-        false => trunk.bottom_0(),
-    };
-    let twig = div().absolute().left(px(reach)).top(port_center + px(top)).w(px(BRANCH - reach)).h(px(1.)).bg(wire);
-    let port = div()
-        .absolute()
-        .left(px(BRANCH) - PORT_RADIUS)
-        .top(port_center + px(top) - PORT_RADIUS)
-        .size(PORT_RADIUS * 2.)
-        .rounded_full()
-        .border_1()
-        .border_color(if on { theme.accent } else { wire })
-        .bg(if on { theme.accent } else { theme.raised });
-    div()
-        .relative()
-        .min_w_0()
-        .pl(px(BRANCH))
-        .when(!is_first, |this| this.pt(px(GAP)))
-        .child(trunk)
-        .child(twig)
-        .child(card)
-        .child(port)
+struct BranchLayout {
+    on: bool,
+    position: BranchPosition,
+    wide: bool,
 }

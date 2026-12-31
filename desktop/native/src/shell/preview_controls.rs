@@ -1,3 +1,4 @@
+use crate::shell::{ButtonLabel, IconColors};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -38,12 +39,20 @@ pub(crate) fn bar(theme: &Theme) -> Div {
         .text_color(theme.muted)
 }
 
-pub(crate) fn tool(id: &'static str, name: &str, label: &'static str, is_active: bool, is_enabled: bool, theme: &Theme) -> Stateful<Div> {
+pub(crate) struct ToolbarTool<'a> {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'a str,
+    pub(crate) label: &'static str,
+    pub(crate) is_active: bool,
+    pub(crate) is_enabled: bool,
+}
+
+pub(crate) fn tool(ToolbarTool { id, name, label, is_active, is_enabled }: ToolbarTool<'_>, theme: &Theme) -> Stateful<Div> {
     let (color, hover) = icon_colors(is_active, theme);
-    ghost_button(id, f32::from(theme.control.xs), is_active, label, theme)
+    ghost_button(id, f32::from(theme.control.xs), ButtonLabel { active: is_active, label }, theme)
         .role(Role::Button)
         .aria_label(label)
-        .child(icon(name, is_active, f32::from(theme.icon.sm), color, hover))
+        .child(icon(name, is_active, f32::from(theme.icon.sm), IconColors { color, hover }))
         .map(|button| match is_enabled {
             true => button.tab_index(0).cursor_pointer().focus_visible(|style| {
                 let style = if is_active { style } else { style.bg(theme.raised) };

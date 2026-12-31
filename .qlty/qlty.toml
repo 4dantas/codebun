@@ -1,0 +1,27 @@
+config_version = "0"
+
+exclude_patterns = [
+  "**/*.d.ts",
+  "**/*.min.*",
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/target/**",
+  "**/vendor/**",
+  "desktop/artifacts/**",
+  "desktop/build/**",
+  "output/**",
+]
+
+test_patterns = [
+  "tests/**",
+  "desktop/tests/**",
+  "desktop/autopilot/tests/**",
+  "desktop/native/tests/**",
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/tests.rs",
+  "**/*_tests.rs",
+]
+
+[smells.function_parameters]
+threshold = 5

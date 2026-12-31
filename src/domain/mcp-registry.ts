@@ -24,6 +24,8 @@ export interface ManagedMcp {
   description?: string;
   installedAt: string;
   disabledProjects?: string[];
+  privateBinding?: string;
+  privateDirectory?: string;
   secrets?: { env?: string[]; headers?: string[] };
   oauth?: { clientId?: string; hasClientSecret?: boolean; scopes?: string[] };
 }

@@ -1,5 +1,5 @@
-import { lstat, open, realpath, rename, rm, stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstat, realpath, rename, rm, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { decodeFileText, encodeFileText } from "../../../../src/adapters/workspace/text-format";
 import type { TextFormat } from "../../../../src/domain/workspace-files";
 import { isLocale } from "../../../../src/i18n";
@@ -9,6 +9,16 @@ import type {
   ReplacementReceipt,
 } from "../../contracts/replacements";
 import { queryPattern, type TextOptions } from "./search";
+import {
+  hasExpectedContents,
+  readBoundedFile,
+  rollbackReplacements,
+  stageReplacement,
+  type PreviewedFile,
+  type ReplacementPlan,
+  type StagedReplacement,
+} from "./replacement-files";
+import { replaceMatches } from "./replacement-files";
 
 const replacementLimits = {
   files: 100,
@@ -16,73 +26,32 @@ const replacementLimits = {
   fileBytes: 1_000_000,
   plans: 4,
 };
-interface ReplacementPlan {
-  preview: ReplacementPreview;
-  absolutePaths: string[];
-  formats: TextFormat[];
-  isApplied: boolean;
+
+interface PreviewRequest {
+  query: string;
+  replacement: string;
+  paths: string[];
+  options?: TextOptions;
 }
 
-interface StagedReplacement {
-  replacementPath: string;
-  rollbackPath: string;
-  replacementInode: number | bigint;
+interface Matching {
+  pattern: RegExp;
+  replacement: string;
+  options: TextOptions;
 }
 
-type PreviewedFile = ReplacementPreview["files"][number];
-async function readBoundedFile(path: string, maximumBytes: number) {
-  const fileHandle = await open(path, "r");
-  try {
-    const buffer = Buffer.alloc(maximumBytes + 1);
-    let bytesCollected = 0;
-    while (bytesCollected < buffer.length) {
-      const { bytesRead } = await fileHandle.read(
-        buffer,
-        bytesCollected,
-        buffer.length - bytesCollected,
-        bytesCollected,
-      );
-      if (!bytesRead) break;
-      bytesCollected += bytesRead;
-    }
-    return buffer.subarray(0, bytesCollected);
-  } finally {
-    await fileHandle.close();
-  }
+interface WriteProgress {
+  shouldUndo: boolean;
+  stagedFiles: StagedReplacement[];
+  writtenIndices: number[];
 }
-const hasExpectedContents = async (path: string, text: string, format: TextFormat) => {
-  const bytes = encodeFileText(text, format);
-  return (
-    (await readBoundedFile(path, bytes.length).catch(() => undefined))?.equals(
-      bytes,
-    ) === true
-  );
-};
 
-function replaceMatches(
-  before: string,
-  pattern: RegExp,
-  replacement: string,
-  interpretsReplacementPattern: boolean,
-) {
-  let count = 0;
-  if (!interpretsReplacementPattern) {
-    const after = before.replace(pattern, () => {
-      count++;
-      return replacement;
-    });
-    return { after, count };
-  }
-  const linesAndSeparators = before.split(/(\r?\n)/);
-  for (let index = 0; index < linesAndSeparators.length; index += 2) {
-    const line = linesAndSeparators[index]!;
-    if (!line && index && index === linesAndSeparators.length - 1) break;
-    const matchesInLine = line.match(pattern)?.length ?? 0;
-    if (!matchesInLine) continue;
-    count += matchesInLine;
-    linesAndSeparators[index] = line.replace(pattern, replacement);
-  }
-  return { after: linesAndSeparators.join(""), count };
+function isSearchableQuery(query: unknown) {
+  return typeof query === "string" && query.length >= 2 && query.length <= 200 && !/[\0\r\n]/.test(query);
+}
+
+function isPathList(paths: unknown) {
+  return Array.isArray(paths) && !!paths.length && paths.every((name) => typeof name === "string");
 }
 
 export class Replacements {
@@ -107,72 +76,56 @@ export class Replacements {
       this.reject("replacements.unsafe");
     return path;
   }
-  async preview(
-    rootPath: string,
-    query: string,
-    replacement: string,
-    relativeNames: string[],
-    options: TextOptions = {},
-  ): Promise<ReplacementPreview> {
+  async preview(rootPath: string, request: PreviewRequest): Promise<ReplacementPreview> {
     if (this.isApplying) this.reject("replacements.busy");
-    this.validatePreviewRequest(query, replacement, relativeNames);
+    this.validatePreviewRequest(request);
     const root = await realpath(rootPath);
-    const preview: ReplacementPreview = {
-      id: crypto.randomUUID(),
-      root,
-      query,
-      replacement,
-      files: [],
-      replaced: 0,
+    const { query, replacement, paths, options = {} } = request;
+    const plan: ReplacementPlan = {
+      preview: {
+        id: crypto.randomUUID(),
+        root,
+        query,
+        replacement,
+        files: [],
+        replaced: 0,
+      },
+      absolutePaths: [],
+      formats: [],
+      isApplied: false,
     };
-    const absolutePaths: string[] = [];
-    const formats: TextFormat[] = [];
-    const pattern = queryPattern(query, options, true);
+    const matching = { pattern: queryPattern(query, options, true), replacement, options };
+    await this.addPreviewedFiles(plan, paths, matching);
+    this.rememberPlan(plan);
+    return structuredClone(plan.preview);
+  }
+
+  private async addPreviewedFiles(plan: ReplacementPlan, relativeNames: string[], matching: Matching) {
+    const { root } = plan.preview;
     let previewBytes = 0;
     const seenPaths = new Set<string>();
     for (const relativeName of relativeNames) {
       const path = await this.resolveReplaceablePath(root, relativeName);
       if (seenPaths.has(path)) continue;
       seenPaths.add(path);
-      const { format, ...file } = await this.previewFile(
-        path,
-        root,
-        pattern,
-        replacement,
-        options,
-      );
+      const { format, ...file } = await this.previewFile(path, root, matching);
       previewBytes +=
         Buffer.byteLength(file.before) + Buffer.byteLength(file.after);
       if (previewBytes > replacementLimits.bytes)
         this.reject("replacements.large");
       if (!file.count || file.before === file.after) continue;
-      preview.files.push(file);
-      preview.replaced += file.count;
-      absolutePaths.push(path);
-      formats.push(format);
+      plan.preview.files.push(file);
+      plan.preview.replaced += file.count;
+      plan.absolutePaths.push(path);
+      plan.formats.push(format);
     }
-    this.rememberPlan({ preview, absolutePaths, formats, isApplied: false });
-    return structuredClone(preview);
   }
 
-  private validatePreviewRequest(
-    query: string,
-    replacement: string,
-    relativeNames: string[],
-  ) {
-    if (
-      typeof query !== "string" ||
-      query.length < 2 ||
-      query.length > 200 ||
-      /[\0\r\n]/.test(query) ||
-      typeof replacement !== "string" ||
-      !Array.isArray(relativeNames) ||
-      !relativeNames.length ||
-      relativeNames.some((name) => typeof name !== "string")
-    )
+  private validatePreviewRequest({ query, replacement, paths }: PreviewRequest) {
+    if (!isSearchableQuery(query) || typeof replacement !== "string" || !isPathList(paths))
       this.reject("replacements.invalid");
     if (
-      relativeNames.length > replacementLimits.files ||
+      paths.length > replacementLimits.files ||
       replacement.length > replacementLimits.fileBytes
     )
       this.reject("replacements.large");
@@ -181,9 +134,7 @@ export class Replacements {
   private async previewFile(
     path: string,
     root: string,
-    pattern: RegExp,
-    replacement: string,
-    options: TextOptions,
+    { pattern, replacement, options }: Matching,
   ): Promise<PreviewedFile & { format: TextFormat }> {
     const relativePath = relative(root, path);
     const { text: before, format } = await this.readReplaceableText(path, relativePath);
@@ -243,13 +194,7 @@ export class Replacements {
     try {
       if (plan.preview.root !== (await realpath(root)))
         this.reject("replacements.expired");
-      await this.stageAndWritePlan(
-        planId,
-        plan,
-        shouldUndo,
-        stagedFiles,
-        writtenIndices,
-      );
+      await this.stageAndWritePlan(planId, plan, { shouldUndo, stagedFiles, writtenIndices });
       plan.isApplied = !shouldUndo;
       if (shouldUndo) this.plans.delete(planId);
       return this.planReceipt(plan);
@@ -270,9 +215,7 @@ export class Replacements {
   private async stageAndWritePlan(
     planId: string,
     plan: ReplacementPlan,
-    shouldUndo: boolean,
-    stagedFiles: StagedReplacement[],
-    writtenIndices: number[],
+    { shouldUndo, stagedFiles, writtenIndices }: WriteProgress,
   ) {
     for (const [index, file] of plan.preview.files.entries()) {
       const path = await this.resolveReplaceablePath(
@@ -308,70 +251,5 @@ export class Replacements {
       shouldUndo ? "replacements.undoChanged" : "replacements.changed",
       file.path,
     );
-  }
-}
-
-async function stageReplacement(
-  path: string,
-  file: PreviewedFile,
-  { shouldUndo, format }: { shouldUndo: boolean; format: TextFormat },
-) {
-  const mode = (await stat(path)).mode;
-  const directory = dirname(path);
-  const stagedFile: StagedReplacement = {
-    replacementPath: join(directory, `.codebun-replace-${crypto.randomUUID()}`),
-    rollbackPath: join(directory, `.codebun-replace-${crypto.randomUUID()}`),
-    replacementInode: 0,
-  };
-  try {
-    stagedFile.replacementInode = await writeStagedFile(
-      stagedFile.replacementPath,
-      encodeFileText(shouldUndo ? file.before : file.after, format),
-      mode,
-    );
-    await writeStagedFile(
-      stagedFile.rollbackPath,
-      encodeFileText(shouldUndo ? file.after : file.before, format),
-      mode,
-    );
-    return stagedFile;
-  } catch (error) {
-    await Promise.allSettled([
-      rm(stagedFile.replacementPath, { force: true }),
-      rm(stagedFile.rollbackPath, { force: true }),
-    ]);
-    throw error;
-  }
-}
-
-async function writeStagedFile(path: string, bytes: Buffer, mode: number) {
-  const fileHandle = await open(path, "wx", 0o600);
-  try {
-    await fileHandle.writeFile(bytes);
-    await fileHandle.chmod(mode & 0o7777);
-    await fileHandle.sync();
-    return (await fileHandle.stat()).ino;
-  } finally {
-    await fileHandle.close();
-  }
-}
-
-async function rollbackReplacements(
-  plan: ReplacementPlan,
-  stagedFiles: StagedReplacement[],
-  writtenIndices: number[],
-  shouldUndo: boolean,
-) {
-  for (const index of writtenIndices.reverse()) {
-    const file = plan.preview.files[index]!;
-    const path = plan.absolutePaths[index]!;
-    const stagedFile = stagedFiles[index]!;
-    const currentFile = await lstat(path).catch(() => undefined);
-    if (
-      currentFile?.ino !== stagedFile.replacementInode ||
-      !(await hasExpectedContents(path, shouldUndo ? file.before : file.after, plan.formats[index]!))
-    )
-      continue;
-    await rename(stagedFile.rollbackPath, path);
   }
 }

@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -49,13 +50,17 @@ impl From<Variant> for ButtonVariant {
     }
 }
 
+pub(crate) struct ButtonStyle<'a> {
+    pub(crate) variant: Variant,
+    pub(crate) is_small: bool,
+    pub(crate) is_disabled: bool,
+    pub(crate) theme: &'a Theme,
+}
+
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    variant: Variant,
-    is_small: bool,
-    is_disabled: bool,
-    theme: &Theme,
+    ButtonStyle { variant, is_small, is_disabled, theme }: ButtonStyle<'_>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
     Button::new(id)
@@ -67,13 +72,17 @@ pub fn button(
         .on_click(on_click)
 }
 
+pub(crate) struct IconButtonStyle<'a, Label> {
+    pub(crate) glyph: &'a str,
+    pub(crate) label: Label,
+    pub(crate) variant: Variant,
+    pub(crate) is_disabled: bool,
+    pub(crate) theme: &'a Theme,
+}
+
 pub fn button_icon(
     id: impl Into<ElementId>,
-    glyph: &str,
-    label: impl Into<SharedString>,
-    variant: Variant,
-    is_disabled: bool,
-    theme: &Theme,
+    IconButtonStyle { glyph, label, variant, is_disabled, theme }: IconButtonStyle<'_, impl Into<SharedString>>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
     let label: SharedString = label.into();
@@ -95,12 +104,16 @@ pub fn button_icon(
         .child(label)
 }
 
+pub(crate) struct IconButtonLabel<'a, Label> {
+    pub(crate) name: &'a str,
+    pub(crate) label: Label,
+    pub(crate) is_disabled: bool,
+    pub(crate) theme: &'a Theme,
+}
+
 pub fn icon_button(
     id: impl Into<ElementId>,
-    name: &str,
-    label: impl Into<SharedString>,
-    is_disabled: bool,
-    theme: &Theme,
+    IconButtonLabel { name, label, is_disabled, theme }: IconButtonLabel<'_, impl Into<SharedString>>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     kit::disabled_icon_button(kit::IconButton::new(id, name, label, theme), is_disabled, on_click)
@@ -158,10 +171,14 @@ pub fn badge(label: impl Into<SharedString>, tone: Tone, theme: &Theme) -> Div {
         .font_family(theme.mono.clone())
 }
 
+pub(crate) struct SegmentSelection<'a> {
+    pub(crate) id: &'static str,
+    pub(crate) labels: &'a [&'static str],
+    pub(crate) selected: usize,
+}
+
 pub fn segmented(
-    id: &'static str,
-    labels: &[&'static str],
-    selected: usize,
+    SegmentSelection { id, labels, selected }: SegmentSelection<'_>,
     theme: &Theme,
     on_pick: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
@@ -197,8 +214,7 @@ pub fn placeholder(
     placed: &mut &'static str,
     input: &Entity<InputState>,
     text: &'static str,
-    window: &mut Window,
-    cx: &mut App,
+    WindowScope { window, cx }: WindowScope<'_, App>,
 ) {
     if std::mem::replace(placed, text) != text {
         input.update(cx, |input, cx| input.set_placeholder(text, window, cx));

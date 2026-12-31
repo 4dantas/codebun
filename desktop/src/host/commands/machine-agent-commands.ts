@@ -145,12 +145,13 @@ export function refreshAgentInventories<Session extends DesktopSession>(
 ) {
   const policy = executionPolicy(context.core);
   const isPermitted = policy.internet && policy.credentials;
+  const isScheduled = (machineId: string) =>
+    isPermitted && policy.remoteTargets.includes(machineId) && isInventoryDue(machineId);
   const due = listMachines().filter(
     (machine) =>
       machine.kind === "ssh" &&
       !refreshingMachines.has(machine.id) &&
-      (machine.id === checkedMachineId ||
-        (isPermitted && policy.remoteTargets.includes(machine.id) && isInventoryDue(machine.id))),
+      (machine.id === checkedMachineId || isScheduled(machine.id)),
   );
   for (const { id } of due) {
     refreshingMachines.add(id);

@@ -10,15 +10,13 @@ export function remainingPercent(window: UsageWindow): number | undefined {
     window.usedPercent <= 100
   )
     return 100 - window.usedPercent;
-  if (
-    isFiniteNumber(window.remaining) &&
-    isFiniteNumber(window.limit) &&
-    window.limit > 0 &&
-    window.remaining >= 0 &&
-    window.remaining <= window.limit
-  )
-    return (window.remaining / window.limit) * 100;
-  return undefined;
+  return remainingShare(window);
+}
+
+function remainingShare({ remaining, limit }: UsageWindow): number | undefined {
+  if (!isFiniteNumber(remaining) || !isFiniteNumber(limit)) return undefined;
+  const isWithinLimit = limit > 0 && remaining >= 0 && remaining <= limit;
+  return isWithinLimit ? (remaining / limit) * 100 : undefined;
 }
 
 export function formatPercent(percent: number): string {

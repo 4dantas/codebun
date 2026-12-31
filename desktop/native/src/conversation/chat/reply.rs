@@ -1,3 +1,4 @@
+use crate::design::ViewStyle;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -89,7 +90,12 @@ fn location(step: &ToolStep) -> Option<Value> {
     Some(json!({"path": link.path, "line": step.line.or(link.line)}))
 }
 
-pub(super) fn tool_action(model: &Entity<Model>, row: &Message, step: &ToolStep, locale: &str, theme: &Theme) -> Option<Stateful<Div>> {
+pub(super) fn tool_action(
+    model: &Entity<Model>,
+    row: &Message,
+    step: &ToolStep,
+    ViewStyle { locale, theme }: ViewStyle<'_, '_>,
+) -> Option<Stateful<Div>> {
     let target = location(step);
     let model = model.clone();
     let id = ("tool-panel", row.id as u64);

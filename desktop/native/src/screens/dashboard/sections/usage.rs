@@ -1,3 +1,4 @@
+use crate::screens::dashboard::sections::rows::LabelStyle;
 use super::super::*;
 use super::super::model::{Tokens, Usage};
 
@@ -151,7 +152,11 @@ impl DashboardPainter<'_> {
             let cost = display_cost(&row.tokens, locale).map(|cost| format!(" · {cost}")).unwrap_or_default();
             let figures = format!("{}{cost} · {}", compact_through_trillions(row.tokens.total, locale), format_percent(row.share * 100.));
             self.breakdown_row(
-                self.row_label(Some(&row.engine), name, None, row.tokens.approximate, true),
+                self.row_label(
+                    Some(&row.engine),
+                    name,
+                    LabelStyle { chip: None, approximate: row.tokens.approximate, mono: true },
+                ),
                 figures,
                 self.segmented_bar(6., [(row.ratio, engine_color(&row.engine, theme))]),
             )

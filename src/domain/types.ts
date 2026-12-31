@@ -324,6 +324,8 @@ export interface UsageRecord {
   contextWindow?: number;
   approximate: boolean;
 }
+export const secretScopeLevels = ["project", "space", "global"] as const;
+export type SecretScopeLevel = (typeof secretScopeLevels)[number];
 export interface Permission {
   id: string;
   actorId: string;
@@ -335,22 +337,53 @@ export interface Permission {
     scope?: string;
     file?: string;
   };
-  kind?: "secret";
+  kind?: "secret" | "handover";
+  privateUse?: {
+    kind: "https" | "command" | "browser" | "autopilot" | "mcp";
+    destination: string;
+    operation: string;
+    screenId?: string;
+    hasSessionSecret: boolean;
+    hasReference?: boolean;
+    suggestedName?: string;
+    scopes?: { scope: SecretScopeLevel; label: string }[];
+    savedSecrets?: { name: string; scope: SecretScopeLevel }[];
+  };
   questions?: Question[];
+}
+export const optionPreviewKinds = ["board", "list", "timeline", "markdown", "html"] as const;
+export interface OptionPreview {
+  kind: (typeof optionPreviewKinds)[number];
+  content?: string;
+}
+export interface PreviewItem {
+  title: string;
+  id?: string;
+  stage?: string;
+  assignee?: string;
+  start?: string;
+  due?: string;
 }
 export interface Question {
   question: string;
   header?: string;
   options?: string[];
+  suggestFirstOption?: boolean;
   descriptions?: (string | undefined)[];
+  previews?: (OptionPreview | undefined)[];
+  previewItems?: PreviewItem[];
   multiple?: boolean;
   allowsOtherAnswer?: boolean;
 }
 export type PermissionAnswer = {
   allow: boolean;
   secret?: string;
+  secretMode?: "once" | "conversation" | "device" | "reuseConversation" | "saved";
+  secretName?: string;
+  secretScope?: SecretScopeLevel;
   text?: string;
   answers?: Record<string, string>;
+  notes?: Record<string, string>;
 };
 export type EngineEvent =
   | { type: "text"; text: string }
@@ -569,7 +602,7 @@ export interface ToolActivity extends ToolStep {
 }
 export type Attachment =
   | { id: string; kind: "text"; name: string; text: string }
-  | { id: string; kind: "file"; name: string; path: string };
+  | { id: string; kind: "file"; name: string; path: string; source?: "whiteboard" };
 export interface QueuedMessage {
   id: string;
   text: string;

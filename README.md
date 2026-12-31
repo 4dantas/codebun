@@ -165,10 +165,27 @@ Install each CLI from its vendor, sign in and choose **Connect** in **Extensions
 | [Architecture](docs/architecture.md) | Layers, processes and how they talk |
 | [Extending](docs/extending.md) | Adding an agent, a tool, a command or a theme |
 | [Desktop](desktop/README.md) · [Native interface](desktop/native/README.md) | The Bun host and the Rust desktop app (built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)) |
+| [Copiloto](docs/computer-control.md) | How to give an agent permission to use your screens, mouse and keyboard, and which actions always ask |
+| [Autopiloto](docs/autopilot.md) | How an agent gets a screen of its own on this computer, and how to watch it or take control |
 
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); it covers the setup, the checks a pull request must pass and how releases are made. Please follow the [code of conduct](CODE_OF_CONDUCT.md), and report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+### Local code quality
+
+Install the [Qlty CLI](https://docs.qlty.sh/cli/quickstart) and run these commands from the repository root. The CLI uses the checked-in [Qlty configuration](.qlty/qlty.toml).
+
+| Command | Scope |
+| --- | --- |
+| `bun run quality` | Code smells and duplication on the current branch relative to its base |
+| `bun run quality src/adapters/mcp` | Findings within a specific path |
+| `bun run quality --all` | Repository-wide scan, including duplication across modules |
+| `bun run quality:metrics` | The 20 files with the highest cognitive complexity |
+
+The scan flags functions with five or more parameters. Group related arguments into a named type when the project owns the signature. GPUI fixes the signatures of its Rust traits, so implementations such as `CompletionProvider::completions` can trigger this rule. Keep those signatures compatible with GPUI.
+
+Use `--include-tests` with `bun run quality --all` to include test files. Review similar code before extracting a helper. Translations and themes often share a structure by design.
 
 ## License
 

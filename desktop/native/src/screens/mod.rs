@@ -14,6 +14,7 @@ pub mod insights;
 pub mod inspector;
 pub mod orchestrator;
 pub mod palette;
+mod permission_mode;
 pub mod placeholder;
 pub mod previews;
 pub mod sessions_page;
@@ -50,7 +51,9 @@ feature_screens! {
     dashboard => ("dashboard", Some(dashboard::view), None, None),
     lsp => ("lsp", None, Some(lsp::view), Some(FeatureSettings { section: settings::plugins::build_language_servers, extension: None })),
     hello => ("hello", Some(hello::view), Some(|model, _, cx| hello::panel(model, cx)), Some(FeatureSettings { section: settings::plugins::build_hello, extension: Some(|model, _, cx| hello::settings(model, cx)) })),
+    computer_control => ("computer-control", None, None, Some(FeatureSettings { section: computer_control::settings::view, extension: None })),
     whiteboard => ("excalidraw", Some(whiteboard::view), None, None),
+    autopilot => ("autopilot", None, None, Some(FeatureSettings { section: autopilot::settings::view, extension: None })),
 }
 
 fn find_feature_screen(id: &str) -> Option<&'static FeatureScreen> {

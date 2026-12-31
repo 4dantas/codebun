@@ -15,9 +15,12 @@ export interface Actor {
   machineName?: string;
   session?: NativeSession;
   sessionRoots?: string[];
+  sessionHasComputerControl?: boolean;
+  sessionHasAutopilot?: boolean;
   managedMcpNames?: string[];
   pendingMcpChanges?: Set<string>;
   busy?: Promise<void>;
+  queuedTurn?: object;
   stopRequested?: boolean;
   task?: Task;
   text: string;

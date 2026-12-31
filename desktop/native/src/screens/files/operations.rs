@@ -34,6 +34,20 @@ impl TransferError {
     }
 }
 
+fn validate_transfer_source(from: &str, folder: &str, roots: &[RootFolder]) -> Result<(), (TransferError, String)> {
+    let fail = |error| Err((error, String::new()));
+    if roots.iter().any(|root| root.path == from) || !roots.iter().any(|root| root.available && is_inside(from, &root.path)) {
+        return fail(TransferError::RootOperation);
+    }
+    if folder == from || is_inside(folder, from) {
+        return fail(TransferError::Recursive);
+    }
+    if dirname(from) == folder {
+        return fail(TransferError::SameFolder);
+    }
+    Ok(())
+}
+
 pub fn plan_transfer(
     paths: &[String],
     folder: &str,
@@ -48,15 +62,7 @@ pub fn plan_transfer(
     let mut transfers = Vec::new();
     let selected_paths = top_level_paths(paths);
     for from in &selected_paths {
-        if roots.iter().any(|root| root.path == *from) || !roots.iter().any(|root| root.available && is_inside(from, &root.path)) {
-            return fail(TransferError::RootOperation);
-        }
-        if folder == from || is_inside(folder, from) {
-            return fail(TransferError::Recursive);
-        }
-        if dirname(from) == folder {
-            return fail(TransferError::SameFolder);
-        }
+        validate_transfer_source(from, folder, roots)?;
         let name = basename(from);
         if names.contains(&name) {
             return Err((TransferError::Duplicate, name.to_owned()));

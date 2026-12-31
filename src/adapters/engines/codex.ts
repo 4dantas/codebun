@@ -4,14 +4,14 @@ import { CODEBUN_VERSION } from "../../domain/version";
 import { sessionEnvironment } from "./session-environment";
 import { t } from "../../i18n/core";
 import { replaceCatalogue } from "../../application/models";
-import { nativeAuthStatus, loginHint } from "../auth/native";
+import { probeNativeEngine } from "./native-probe";
 import { resolveSettings } from "./model-settings";
 import { codexUsage, usageFailure, usageResult } from "./usage";
 import {
   createNativeAuthenticationError,
   nativeAuthenticationError,
 } from "./native-authentication";
-import { RpcProcess, executableProbe } from "./rpc";
+import { RpcProcess } from "./rpc";
 import { readModels, withInitializedAppServer } from "./codex-app-server";
 import { inspectCodex, isCodexGoalBridgeReady } from "./codex-inspect";
 import { codexRequestHandler } from "./codex-requests";
@@ -44,17 +44,15 @@ export class CodexAdapter implements EngineAdapter {
         t("usage.install", { name: "Codex CLI" }),
       );
     try {
+      const environment = accountEnvironment(this.id);
       return await withInitializedAppServer(
-        executable,
-        cwd,
-        "codebun-usage",
+        { executable, cwd, clientName: "codebun-usage", environment },
         async (rpc) => {
           const account = await rpc.request("account/read", {}, 15000);
           if (account.requiresOpenaiAuth && !account.account)
             throw createNativeAuthenticationError(this.id);
           return { ...codexUsage(await rpc.request("account/rateLimits/read", {}, 15000)), engine: this.id };
         },
-        accountEnvironment(this.id),
       );
     } catch (error) {
       return usageFailure(this.id, error, source);
@@ -63,30 +61,14 @@ export class CodexAdapter implements EngineAdapter {
   async listModels(cwd: string): Promise<ModelOption[]> {
     const executable = this.executable || Bun.which("codex");
     if (!executable) throw new Error(t("codex.install"));
+    const environment = accountEnvironment(this.id);
     return withInitializedAppServer(
-      executable,
-      cwd,
-      "codebun-models",
+      { executable, cwd, clientName: "codebun-models", environment },
       readModels,
-      accountEnvironment(this.id),
     );
   }
-  async probe(): Promise<Probe> {
-    const found = await executableProbe(this.executable || "codex");
-    const status = found.executable
-      ? await nativeAuthStatus(this.id, found.executable)
-      : { auth: t("auth.official", { name: "Codex" }) };
-    return {
-      engine: this.id,
-      ...found,
-      ...status,
-      available: !!found.executable,
-      error: !found.executable
-        ? t("codex.install")
-        : status.authenticated === false
-          ? t("auth.signInWith", { command: loginHint(this.id) })
-          : undefined,
-    };
+  probe(): Promise<Probe> {
+    return probeNativeEngine(this.id, "codex", this.executable);
   }
   async open(options: SessionOptions, sink: EventSink): Promise<NativeSession> {
     const executable = this.executable || Bun.which("codex");

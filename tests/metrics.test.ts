@@ -256,9 +256,7 @@ test("legacy cumulative actors are deduplicated before day filtering and marked 
         metricsDb.store.db,
         conversation.id,
         "principal:fresh",
-        "claude",
-        "native",
-        "/synthetic",
+        { engine: "claude", nativeId: "native", origin: "/synthetic" },
       )?.sessionTotal.inputTokens,
     ).toBe(140);
   } finally {
@@ -481,7 +479,7 @@ test("maintenance applies retention without deleting history or other metrics", 
     const ancient = new Date(Date.now() - 91 * 86400000).toISOString();
     metricsDb.event("a", "call", {}, ancient);
     metricsDb.event("a", "dictation", {}, old);
-    metricsDb.store.addMessage("a", "call:historical", "user", "Saved voice transcript");
+    metricsDb.store.addMessage("a", "call:historical", { role: "user", content: "Saved voice transcript" });
     metricsDb.store.setPreference("keep", "saved");
     metricsDb.store.close();
     const reopened = new Store(metricsDb.path);
@@ -575,8 +573,8 @@ test("a principal that replaces a restored one before reporting does not duplica
     adapters.codex.sessions.at(-1)!.sink.emit({ type: "usage", usage: { inputTokens: 100, cumulative: true } });
     const id = core.conversation.id;
     await core.shutdown();
-    core = createCoordinator(new Store(path), workspace, adapters, id);
-    await core.switch("codex", "plan");
+    core = createCoordinator(new Store(path), workspace, adapters, { resumeId: id });
+    await core.switch("codex", { mode: "plan" });
     adapters.codex.sessions.at(-1)!.sink.emit({ type: "usage", usage: { inputTokens: 120, cumulative: true } });
     expect([...core.usage.values()].map((usage) => usage.inputTokens)).toEqual([120]);
   } finally {
@@ -623,7 +621,7 @@ test("live session usage survives switches and restart without duplicate cumulat
         type: "usage",
         usage: { inputTokens: 100, outputTokens: 20, cumulative: true },
       });
-    await core.switch("codex", "plan");
+    await core.switch("codex", { mode: "plan" });
     adapters.codex.sessions
       .at(-1)!
       .sink.emit({
@@ -639,7 +637,7 @@ test("live session usage survives switches and restart without duplicate cumulat
     ).toBe(120);
     const id = core.conversation.id;
     await core.shutdown();
-    core = createCoordinator(new Store(path), workspace, adapters, id);
+    core = createCoordinator(new Store(path), workspace, adapters, { resumeId: id });
     expect([...core.usage.values()].map((usage) => usage.inputTokens)).toEqual([120]);
     expect(core.usage.get(core.main.id)?.inputTokens).toBe(120);
     await core.send("Synthetic follow-up");

@@ -1,4 +1,5 @@
 
+use crate::design::WindowScope;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -167,7 +168,7 @@ impl Welcome {
                 .px(px(8.))
                 .rounded(theme.radius_md)
                 .hover(move |style| style.bg(hover))
-                .on_click(move |_, window, cx| run_command(&model, "workspaceOpen", json!({ "path": path }), window, cx))
+                .on_click(move |_, window, cx| run_command(&model, "workspaceOpen", json!({ "path": path }), WindowScope { window, cx }))
                 .child(div().flex_shrink_0().child(recent.name.clone()))
                 .child(
                     div()
@@ -335,7 +336,7 @@ impl Welcome {
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.step == Step::Connect && !std::mem::replace(&mut self.probed, true) {
-            run_command(&self.model.clone(), "pluginsRefresh", Value::Null, window, cx);
+            run_command(&self.model.clone(), "pluginsRefresh", Value::Null, WindowScope { window, cx });
         }
         let store = &self.model.read(cx).store;
         let locale = store.locale().to_owned();

@@ -136,14 +136,12 @@ export class AgentUsageBoard {
 function windowUsedPercent(window: AgentUsage["windows"][number]) {
   if (window.usedPercent !== undefined) return window.usedPercent;
   const { limit, remaining } = window;
-  const isMeasurable =
-    limit !== undefined &&
-    Number.isFinite(limit) &&
-    limit > 0 &&
-    remaining !== undefined &&
-    Number.isFinite(remaining);
+  const isMeasurable = isFiniteAmount(limit) && limit > 0 && isFiniteAmount(remaining);
   return isMeasurable ? (1 - remaining / limit) * 100 : NaN;
 }
+
+const isFiniteAmount = (amount: number | undefined): amount is number =>
+  amount !== undefined && Number.isFinite(amount);
 
 function busiestWindow(report: AgentUsage) {
   let usedPercent = -Infinity;

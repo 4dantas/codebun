@@ -15,19 +15,16 @@ const MAX_ASSET_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreviewMode {
-    Static,
     Interactive,
     Media,
 }
 
 impl PreviewMode {
     fn policy(self) -> String {
-        let scripts = match self {
-            Self::Media => return media::PLAYER_POLICY.into(),
-            Self::Static => "sandbox",
-            Self::Interactive => "sandbox allow-scripts; script-src 'unsafe-inline' https://codebun.invalid",
-        };
-        format!("{scripts}; {RESOURCE_POLICY}")
+        match self {
+            Self::Media => media::PLAYER_POLICY.into(),
+            Self::Interactive => format!("sandbox allow-scripts; script-src 'unsafe-inline' https://codebun.invalid; {RESOURCE_POLICY}"),
+        }
     }
 }
 
@@ -158,9 +155,6 @@ impl BrowserView {
             preview.url.push_str(&format!("?revision={}", preview.revision));
             if previous.mode != preview.mode {
                 self.close_page(cx);
-                if preview.mode == PreviewMode::Interactive {
-                    window.focus(&self.surface, cx);
-                }
             }
         }
         let url = preview.url.clone();
@@ -221,7 +215,7 @@ mod tests {
 
     fn document(root: &Path) -> PreviewDocument {
         let snapshot = json!({ "conversation": { "workspace": { "folders": [{ "path": root }] } } });
-        PreviewDocument::new(&root.join("docs/visão geral.html"), "<html>".into(), &snapshot, PreviewMode::Static)
+        PreviewDocument::new(&root.join("docs/visão geral.html"), "<html>".into(), &snapshot, PreviewMode::Interactive)
     }
 
     #[test]
@@ -240,15 +234,13 @@ mod tests {
     }
 
     #[test]
-    fn only_interactive_previews_serve_workspace_scripts() {
+    fn html_previews_run_inline_and_workspace_scripts_in_the_sandbox() {
         let folder = tempfile::tempdir().unwrap();
         let mut preview = document(folder.path());
         let script_url = format!("{ORIGIN}move.js");
-        assert!(preview.asset("Script", &script_url).is_none());
-        assert!(!preview.mode.policy().contains("allow-scripts"));
-        preview.mode = PreviewMode::Interactive;
         let policy = preview.mode.policy();
         assert!(policy.contains("sandbox allow-scripts;"));
+        assert!(policy.contains("script-src 'unsafe-inline' https://codebun.invalid;"));
         assert!(policy.contains("default-src 'none'"));
         assert!(!policy.contains("allow-same-origin"));
         for resource in ["move.js", "module.mjs"] {
@@ -297,7 +289,6 @@ mod tests {
             let link = root.join("link.css");
             std::os::unix::fs::symlink(outside, &link).unwrap();
             assert!(preview.asset("Stylesheet", &format!("{ORIGIN}link.css")).unwrap().read().is_none());
-            preview.mode = PreviewMode::Interactive;
             for target in [folder.path().join("outside.js"), root.join("secret.txt")] {
                 std::fs::write(&target, "private").unwrap();
                 let link = root.join("link.js");

@@ -21,63 +21,79 @@ import {
 import { cursorUsage, usageFailure } from "./usage";
 import { run } from "../process/process";
 
+function readCursorAuthFile() {
+  return Bun.file(
+    join(
+      process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+      "cursor",
+      "auth.json",
+    ),
+  )
+    .json()
+    .catch(() => undefined);
+}
+
+function cursorDashboard(token: string) {
+  return async (method: string, body: object = {}) => {
+    const response = await fetch(
+      `https://api2.cursor.sh/aiserver.v1.DashboardService/${method}`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (response.status === 401 || response.status === 403)
+      throw createNativeAuthenticationError("cursor");
+    if (!response.ok) throw new Error(`unsupported: ${response.status}`);
+    return response.json() as Promise<any>;
+  };
+}
+
+async function readTeamMemberSpend(
+  callDashboard: ReturnType<typeof cursorDashboard>,
+) {
+  const account = await callDashboard("GetMe");
+  if (!account.teamId || !account.email || account.userId == null) return;
+  const spend = await callDashboard("GetTeamSpend", {
+    teamId: account.teamId,
+    searchTerm: account.email,
+    page: 1,
+    pageSize: 5,
+  });
+  return { spend, userId: account.userId };
+}
+
+async function fetchCursorUsage(token: string): Promise<AgentUsage> {
+  const callDashboard = cursorDashboard(token);
+  const [period, team] = await Promise.allSettled([
+    callDashboard("GetCurrentPeriodUsage"),
+    readTeamMemberSpend(callDashboard),
+  ]);
+  const member = team.status === "fulfilled" ? team.value : undefined;
+  const usage = cursorUsage(
+    period.status === "fulfilled" ? period.value : undefined,
+    member?.spend,
+    member?.userId,
+  );
+  if (!usage.windows.length && period.status === "rejected")
+    throw period.reason;
+  return usage;
+}
+
 async function readCursorUsage(): Promise<AgentUsage> {
   try {
-    const auth = await Bun.file(
-      join(
-        process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
-        "cursor",
-        "auth.json",
-      ),
-    )
-      .json()
-      .catch(() => undefined);
+    const auth = await readCursorAuthFile();
     const token: unknown = auth?.accessToken;
     if (!token && auth?.storedIn) return cursorUsage(undefined);
     if (typeof token !== "string" || !token)
       throw createNativeAuthenticationError("cursor");
-    const callDashboard = async (method: string, body: object = {}) => {
-      const response = await fetch(
-        `https://api2.cursor.sh/aiserver.v1.DashboardService/${method}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-          },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(15000),
-        },
-      );
-      if (response.status === 401 || response.status === 403)
-        throw createNativeAuthenticationError("cursor");
-      if (!response.ok) throw new Error(`unsupported: ${response.status}`);
-      return response.json() as Promise<any>;
-    };
-    const [period, team] = await Promise.allSettled([
-      callDashboard("GetCurrentPeriodUsage"),
-      (async () => {
-        const account = await callDashboard("GetMe");
-        if (!account.teamId || !account.email || account.userId == null) return;
-        const spend = await callDashboard("GetTeamSpend", {
-          teamId: account.teamId,
-          searchTerm: account.email,
-          page: 1,
-          pageSize: 5,
-        });
-        return { spend, userId: account.userId };
-      })(),
-    ]);
-    const member = team.status === "fulfilled" ? team.value : undefined;
-    const usage = cursorUsage(
-      period.status === "fulfilled" ? period.value : undefined,
-      member?.spend,
-      member?.userId,
-    );
-    if (!usage.windows.length && period.status === "rejected")
-      throw period.reason;
-    return usage;
+    return await fetchCursorUsage(token);
   } catch (error) {
     return usageFailure("cursor", error, t("usage.sourceCursor"));
   }

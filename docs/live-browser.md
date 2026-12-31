@@ -6,7 +6,7 @@ In **Orchestrator → Monitor**, each running principal or delegate has its own 
 
 The bundled image starts a private 1024 × 640 display inside the job when **Live view** is allowed. It shows file activity in the project and windows opened by the agent, including local static HTML previews in NetSurf. It is view-only. The display is separate from the host desktop and the agent’s command output. Filenames and open windows can contain sensitive information. To block viewing, open **Orchestrator configuration → Execution and environments** and disable **Live view** in the **Browser** box.
 
-CodeBun requests frames locally through Podman, over SSH or through the paired worker’s authenticated `/v1/display` endpoint. The display requires no public desktop port and leaves the job’s network permissions unchanged.
+While a preview is visible, CodeBun requests each frame over the job’s existing Podman input and output. The image captures the display inside the job. This works with both `krun` and `crun`, locally, over SSH and through the paired worker’s authenticated `/v1/display` endpoint. Older images use `podman exec` for captures, which works with `crun`. Update the image to capture frames with `krun`. The display requires no public desktop port and leaves the job’s network permissions unchanged.
 
 ## Follow a standard delegate’s browser
 
@@ -14,7 +14,9 @@ Ask the principal to delegate a visual task using `live_browser`. For example, �
 
 The inspector opens in view-only mode. **Take control** blocks the delegate’s browser commands and enables clicks, scrolling, typing and navigation keys. **Return control** releases the page. The delegate can then call `view` to inspect the current state. Closing the panel or switching tasks releases control. A lease expires after five seconds without a renewal. The command lock applies to this browser only. Other delegate tools can keep running.
 
-The browser opens a temporary profile on the first `open` command. Each task owns one page at 1024 × 640. Only an active viewer requests periodic images. The agent also receives a screenshot in response to its own actions. A screen may contain sensitive information and become part of the model’s context. Keep passwords, tokens and other secrets out of this browser. Clipboard shortcuts and downloads are disabled. Closing the browser or ending the task ends the session.
+The browser opens a temporary profile on the first `open` command. Each task owns one page at 1024 × 640. Only an active viewer requests periodic images. The agent also receives a screenshot in response to its own actions. A screen may contain sensitive information and become part of the model’s context. Keep passwords and tokens out of ordinary browser actions and manual typing. Clipboard shortcuts and downloads are disabled. Closing the browser or ending the task ends the session.
+
+For a [private fill](agent-extensions.md#private-actions), an editing delegate can request `use_secret` with the exact HTTPS origin and a selector for one visible, editable text or password input. This requires an open local browser with agent control. The native card shows the destination and selector. CodeBun verifies the page and the same input again immediately before filling. The page can read or store the value. Once the write starts, snapshots and agent actions are blocked until close. The tool fills the field without pressing Submit. Remote browsers and frames inside other pages are unsupported.
 
 ## Run the browser on another machine
 

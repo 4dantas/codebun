@@ -51,7 +51,7 @@ test("resuming a conversation preserves its agent; failed switches do not replac
       new Store(path),
       workspace,
       adapters,
-      claudeConversation,
+      { resumeId: claudeConversation },
     );
     expect(core.main.engine).toBe("claude");
     expect(core.store.preference("engine")).toBe("antigravity");

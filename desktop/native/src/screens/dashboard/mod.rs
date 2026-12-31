@@ -2,6 +2,9 @@ mod model;
 mod sections;
 pub(crate) mod ui;
 
+use crate::design::art::EmptyState;
+use crate::design::kit::SegmentOptions;
+use crate::shell::SessionObserver;
 use std::sync::Arc;
 
 use gpui_kit::component::spinner::Spinner;
@@ -17,9 +20,11 @@ use crate::design::art::{self, Art};
 use crate::design::art::engine_mark;
 use crate::design::kit::{self, icon};
 use crate::design::i18n::pick;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::host::model::Model;
 use crate::screens::settings::ui::badge;
 use crate::design::key_badge::tooltip;
+use crate::shell::scope_choices::current_project_name;
 use crate::shell::watch;
 use crate::host::store::Store;
 use crate::design::theme::Theme;
@@ -66,7 +71,8 @@ struct DashboardView {
 
 impl DashboardView {
     fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        let changes = watch(&model, cx, false, view_inputs, |view: &mut Self| &mut view.inputs);
+        let changes =
+            watch(&model, cx, SessionObserver { sessions: false, read: view_inputs, state: |view: &mut Self| &mut view.inputs });
         let inputs = view_inputs(&model.read(cx).store);
         let follow = cx.observe_self(|view: &mut Self, cx| view.load_if_newly_shown(cx));
         let mut view = Self {
@@ -177,6 +183,14 @@ struct DashboardPainter<'a> {
     locale: &'static str,
 }
 
+pub(crate) struct IconFigure<'a> {
+    pub(crate) id: String,
+    pub(crate) name: &'static str,
+    pub(crate) label: &'a str,
+    pub(crate) value: String,
+    pub(crate) color: Hsla,
+}
+
 impl DashboardPainter<'_> {
     fn translate(&self, portuguese: &'static str, english: &'static str) -> &'static str {
         pick(self.locale, portuguese, english)
@@ -246,7 +260,7 @@ impl DashboardPainter<'_> {
             .children(card.detail.map(|detail| div().truncate().text_step(theme.text_xs).text_color(theme.subtle).child(detail)))
     }
 
-    fn icon_figure(&self, id: String, name: &'static str, label: &str, value: String, color: Hsla) -> Stateful<Div> {
+    fn icon_figure(&self, IconFigure { id, name, label, value, color }: IconFigure<'_>) -> Stateful<Div> {
         div()
             .id(SharedString::from(id))
             .tooltip(tooltip(label.to_owned()))
@@ -279,11 +293,6 @@ impl DashboardView {
         let theme = painter.theme;
         let period = self.period_picker(theme, cx);
         let scope = self.scope_picker(painter, cx);
-        let project = self
-            .metrics
-            .as_deref()
-            .filter(|_| self.scope == "project")
-            .map(|(snapshot, _)| badge(snapshot.project_name.clone(), theme.muted, theme));
         let refresh = self.refresh_button(painter, cx);
         let summary = painter.translate(
             "Consumo, economia e desempenho dos seus agentes",
@@ -299,7 +308,6 @@ impl DashboardView {
         };
         kit::described_page_header(painter.translate("Painel", "Dashboard"), description, theme)
             .flex_wrap()
-            .children(project)
             .child(div().flex().items_center().gap(px(8.)).child(scope).child(period).child(refresh))
     }
 
@@ -322,9 +330,11 @@ impl DashboardView {
     fn period_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let view = cx.entity();
         kit::segmented(
-            "dashboard-days",
-            &PERIODS,
-            Some(PERIODS.iter().find(|(days, _)| *days == self.days).unwrap_or(&PERIODS[1]).0),
+            SegmentOptions {
+                id: "dashboard-days",
+                options: &PERIODS,
+                selected: Some(PERIODS.iter().find(|(days, _)| *days == self.days).unwrap_or(&PERIODS[1]).0),
+            },
             theme,
             move |days, _, cx| {
                 view.update(cx, |view, cx| {
@@ -337,21 +347,18 @@ impl DashboardView {
     }
 
     fn scope_picker(&self, painter: &DashboardPainter, cx: &mut Context<Self>) -> Div {
-        let view = cx.entity();
+        let view = cx.weak_entity();
         let [project, all] = SCOPES;
-        kit::segmented(
-            "dashboard-scope",
-            &[(project, painter.translate("Este projeto", "This project")), (all, painter.translate("Todos", "All"))],
-            Some(if self.scope == all { all } else { project }),
-            painter.theme,
-            move |scope, _, cx| {
-                view.update(cx, |view, cx| {
+        let project_name = self.metrics.as_deref()
+            .map_or_else(|| current_project_name(&self.model.read(cx).store.snapshot).to_owned(), |(snapshot, _)| snapshot.project_name.clone());
+        ScopeSelect::new("dashboard-scope", painter.translate("Métricas de", "Metrics for"), vec![ScopeChoice::global(all, painter.locale), ScopeChoice::project(project, project_name, painter.locale)], Some(if self.scope == all { all } else { project }))
+            .render(painter.theme, move |scope, _, cx| {
+                let _ = view.update(cx, |view, cx| {
                     let mut query = view.metrics_query();
                     query.insert("scope".into(), json!(scope));
                     view.load_metrics(query, cx);
-                })
-            },
-        )
+                });
+            })
     }
 
     fn metrics_body(&self, painter: &DashboardPainter) -> AnyElement {
@@ -359,13 +366,18 @@ impl DashboardView {
         match self.metrics.as_deref() {
             None if !self.error.is_empty() => {
                 let title = painter.translate("Não foi possível carregar as métricas", "Could not load the metrics");
-                let failed = art::empty_state(Art::Error, title, Some(self.error.clone().into()), false, theme).h_auto();
+                let failed = art::empty_state(
+                    EmptyState { art: Art::Error, title, text: Some(self.error.clone().into()), is_compact: false },
+                    theme,
+                )
+                .h_auto();
                 panel(None, None, failed, theme).into_any_element()
             }
             None => loading_placeholders(theme).into_any_element(),
             Some((_, dashboard)) if dashboard.is_empty => {
                 let title = painter.translate("Nenhuma métrica neste período", "No metrics in this period");
-                let empty = art::empty_state(Art::Usage, title, None, false, theme).h_auto();
+                let empty =
+                    art::empty_state(EmptyState { art: Art::Usage, title, text: None, is_compact: false }, theme).h_auto();
                 panel(None, None, empty, theme).into_any_element()
             }
             Some((snapshot, dashboard)) => div()

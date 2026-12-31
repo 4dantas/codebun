@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::ButtonStyle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::*;
@@ -12,7 +14,7 @@ use super::{ExtensionsScreen, dialog, footer};
 impl ExtensionsScreen {
     pub(super) fn request(&mut self, item: &Extension, verb: Verb, window: &mut Window, cx: &mut Context<Self>) {
         if !catalog::needs_confirmation(item.kind, verb) {
-            return self.run_verb(item, verb, false, window, cx);
+            return self.run_verb(item, verb, false, WindowScope { window, cx });
         }
         let locale = self.shown.locale.clone();
         let command = match &item.language {
@@ -29,7 +31,7 @@ impl ExtensionsScreen {
             _ => format!("{} {name}?", catalog::verb_label(item.kind, verb, &locale)).into(),
         };
         let confirm = ConfirmationDialog { screen: cx.weak_entity(), item: item.clone(), verb, locale: locale, command, purge: false };
-        dialog(title, 420., cx.new(|_| confirm).into(), window, cx);
+        dialog(title, 420., cx.new(|_| confirm).into(), WindowScope { window, cx });
     }
 }
 
@@ -131,23 +133,18 @@ impl Render for ConfirmationDialog {
                 .child(ui::button(
                     "confirm-cancel",
                     pick(&locale, "Cancelar", "Cancel"),
-                    Variant::Secondary,
-                    false,
-                    false,
-                    &theme,
+                    ButtonStyle { variant: Variant::Secondary, is_small: false, is_disabled: false, theme: &theme },
                     |_, window, cx| window.close_dialog(cx),
                 ))
                 .child(ui::button(
                     "confirm-ok",
                     action,
-                    primary,
-                    false,
-                    false,
-                    &theme,
+                    ButtonStyle { variant: primary, is_small: false, is_disabled: false, theme: &theme },
                     cx.listener(|this, _, window, cx| {
                         window.close_dialog(cx);
                         let (item, verb, purge) = (this.item.clone(), this.verb, this.purge);
-                        let _ = this.screen.update(cx, |screen, cx| screen.run_verb(&item, verb, purge, window, cx));
+                        let _ =
+                            this.screen.update(cx, |screen, cx| screen.run_verb(&item, verb, purge, WindowScope { window, cx }));
                     }),
                 )),
         )

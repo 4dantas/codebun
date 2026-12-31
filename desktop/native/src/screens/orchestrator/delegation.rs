@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::design::kit::SegmentOptions;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,7 +19,7 @@ impl Configuration {
         let model = self.model.clone();
         Switch::new(id)
             .checked(checked)
-            .on_click(move |next, window, cx| parts::fire(&model, command, json!({ "enabled": next }), window, cx))
+            .on_click(move |next, window, cx| parts::fire(&model, command, json!({ "enabled": next }), WindowScope { window, cx }))
     }
 
     pub(super) fn delegation_settings(&self, locale: &str, theme: &Theme, cx: &App) -> Div {
@@ -97,16 +99,18 @@ impl Configuration {
         let model = self.model.clone();
         let value = ["off", "shadow", "on"].into_iter().find(|mode| snapshot["routingLearning"] == *mode);
         parts::segmented(
-            "learning",
-            &[
-                ("off", pick(locale, "Desligado", "Off")),
-                ("shadow", pick(locale, "Só observar", "Observe only")),
-                ("on", pick(locale, "Ligado", "On")),
-            ],
-            value,
+            SegmentOptions {
+                id: "learning",
+                options: &[
+                    ("off", pick(locale, "Desligado", "Off")),
+                    ("shadow", pick(locale, "Só observar", "Observe only")),
+                    ("on", pick(locale, "Ligado", "On")),
+                ],
+                selected: value,
+            },
             theme,
             move |next, window, cx| {
-                parts::fire(&model, "setRoutingLearning", json!({ "learningMode": next }), window, cx)
+                parts::fire(&model, "setRoutingLearning", json!({ "learningMode": next }), WindowScope { window, cx })
             },
         )
     }
@@ -123,7 +127,7 @@ impl Configuration {
             .map(|this| match auto_delegation {
                 true => this.border_color(theme.accent),
                 false => this.cursor_pointer().border_color(theme.line).hover(move |style| style.border_color(hover)).on_click(
-                    move |_, window, cx| parts::fire(&model, "setDelegation", json!({ "delegation": "auto" }), window, cx),
+                    move |_, window, cx| parts::fire(&model, "setDelegation", json!({ "delegation": "auto" }), WindowScope { window, cx }),
                 ),
             })
             .child(kit::icon("Waypoints", theme.icon.md, theme.accent))

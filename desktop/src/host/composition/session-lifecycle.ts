@@ -1,9 +1,14 @@
+import { dirname } from "node:path";
+import { stateDirectory } from "../../../../src/adapters/storage/state-directory";
+import { autopilotEnabledKey } from "../../../../src/domain/autopilot/settings";
+import { autopilotController, initializeAutopilot } from "./autopilot-vms";
 import { ensureMachineDirectory, machineWorkspace } from "../sessions/machine-workspace";
 import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { isExecutionPanelOpen, monitorHealth } from "../execution/health";
 import { createMachineInventory } from "./machine-inventory";
 import { attachExecutionPolicy } from "../execution/policy";
 import { attachTaskBrowsers } from "../live/task-browsers";
+import { computerController } from "../computer-control/controller";
 import { t, variants } from "../../../../src/i18n/core";
 import type { ControlServer } from "../../../../src/adapters/mcp/control";
 import type { AgentConnections } from "../../../../src/application/agent-connections";
@@ -21,30 +26,29 @@ import type {
 const parkedDisposalDelayMs = 1500;
 export const maxBackground = 10;
 
+interface SessionPreparation<Session extends DesktopSession> {
+  store: Session["store"];
+  workspace: Workspace;
+  sessionId: string | undefined;
+  configure: (plugins: AgentConnections) => InitialSessionSettings | undefined;
+  title?: string;
+  discardNewOnFailure?: boolean;
+}
+
+type Reservation = ReturnType<SessionOwnership["reserve"]>;
+
 export async function prepareSession<Session extends DesktopSession>(
   context: SessionSupervisionContext<Session>,
-  store: Session["store"],
-  workspace: Workspace,
-  id: string | undefined,
-  configure: (plugins: AgentConnections) => InitialSessionSettings | undefined,
-  title?: string,
-  discardNewOnFailure = false,
+  preparation: SessionPreparation<Session>,
 ) {
-  let reservation: ReturnType<SessionOwnership["reserve"]>;
+  const { store, sessionId: id, configure, title } = preparation;
+  let reservation: Reservation;
   let core: Session | undefined;
   let control: ControlServer | undefined;
   try {
-    if (id) {
-      if (store.holder(id) || !(reservation = context.ownership.reserve(id)))
-        throw new SessionOwnershipError(t("store.sessionHeld"));
-    }
-    if (workspace.id === MACHINE_WORKSPACE_ID) {
-      const saved = id ? store.conversation(id) : undefined;
-      if (saved && saved.workspace.id !== MACHINE_WORKSPACE_ID)
-        throw new Error(t("core.conversationOtherWorkspace"));
-      if (saved) workspace = machineWorkspace(context.options.statePath, saved.workspace.activeRootId);
-      await ensureMachineDirectory(workspace);
-    }
+    if (id) reservation = reserveSavedSession(context, store, id);
+    const workspace = await resolveSessionWorkspace(context, preparation);
+    if (store.preference(autopilotEnabledKey) === "1") void initializeAutopilot();
     const plugins = context.makeAgentConnections(store);
     const initial = configure(plugins);
     core = context.makeCoordinator(
@@ -54,17 +58,9 @@ export async function prepareSession<Session extends DesktopSession>(
       id,
       initial,
     );
-    const session = core;
     if (!id) reservation = context.ownership.reserve(core.conversation.id)!;
     reservation!.core = core;
-    core.engineEnabled = plugins.connected;
-    plugins.canStart = (engine) => session.availableEngines().includes(engine);
-    core.canRememberPrincipalDefaults = () => session === context.core;
-    attachExecutionPolicy(core, plugins);
-    core.machines = createMachineInventory(core);
-    core.disposeExecution = monitorHealth(core, () => session === context.core && isExecutionPanelOpen(context.options));
-    attachTaskBrowsers(core);
-    core.editor = createEditorAccess(context, () => session === context.core);
+    attachSessionCapabilities(context, core, plugins);
     if (!id && title?.trim()) {
       core.conversation.title = title.trim();
       store.saveConversation(core.conversation);
@@ -74,21 +70,73 @@ export async function prepareSession<Session extends DesktopSession>(
     if (context.stopping) throw new Error(t("core.sessionClosing"));
     return { core, control, plugins };
   } catch (error) {
-    if (core) {
-      try {
-        if (!id && discardNewOnFailure)
-          store.deleteUndispatchedConversation(core.conversation.id);
-      } finally {
-        await close(context, core, control);
-      }
-    } else {
-      try {
-        store.close();
-      } finally {
-        if (id && reservation) context.ownership.release(id, reservation);
-      }
-    }
+    await abandonPreparation(context, preparation, { core, control, reservation });
     throw error;
+  }
+}
+
+function reserveSavedSession<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  store: Session["store"],
+  id: string,
+) {
+  const reservation = store.holder(id) ? undefined : context.ownership.reserve(id);
+  if (!reservation) throw new SessionOwnershipError(t("store.sessionHeld"));
+  return reservation;
+}
+
+async function resolveSessionWorkspace<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  { store, workspace, sessionId }: SessionPreparation<Session>,
+) {
+  if (workspace.id !== MACHINE_WORKSPACE_ID) return workspace;
+  const saved = sessionId ? store.conversation(sessionId) : undefined;
+  if (saved && saved.workspace.id !== MACHINE_WORKSPACE_ID)
+    throw new Error(t("core.conversationOtherWorkspace"));
+  const resolved = saved
+    ? machineWorkspace(context.options.statePath, saved.workspace.activeRootId)
+    : workspace;
+  await ensureMachineDirectory(resolved);
+  return resolved;
+}
+
+function attachSessionCapabilities<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  core: Session,
+  plugins: AgentConnections,
+) {
+  const isForeground = () => core === context.core;
+  const { statePath } = context.options;
+  core.engineEnabled = plugins.connected;
+  plugins.canStart = (engine) => core.availableEngines().includes(engine);
+  core.canRememberPrincipalDefaults = isForeground;
+  attachExecutionPolicy(core, plugins);
+  core.machines = createMachineInventory(core);
+  core.disposeExecution = monitorHealth(core, () => isForeground() && isExecutionPanelOpen(context.options));
+  attachTaskBrowsers(core);
+  core.computerControl = computerController.attach(core);
+  core.autopilot = autopilotController.attach(core, statePath ? dirname(statePath) : stateDirectory());
+  core.editor = createEditorAccess(context, isForeground);
+}
+
+async function abandonPreparation<Session extends DesktopSession>(
+  context: SessionSupervisionContext<Session>,
+  { store, sessionId, discardNewOnFailure }: SessionPreparation<Session>,
+  { core, control, reservation }: { core?: Session; control?: ControlServer; reservation: Reservation },
+) {
+  if (core) {
+    try {
+      if (!sessionId && discardNewOnFailure)
+        store.deleteUndispatchedConversation(core.conversation.id);
+    } finally {
+      await close(context, core, control);
+    }
+    return;
+  }
+  try {
+    store.close();
+  } finally {
+    if (sessionId && reservation) context.ownership.release(sessionId, reservation);
   }
 }
 
@@ -106,7 +154,12 @@ export function close<Session extends DesktopSession>(
     try {
       try {
         core.taskBrowsers?.dispose();
-        await core.shutdown();
+        core.computerControl?.dispose();
+        try {
+          await core.autopilot?.dispose();
+        } finally {
+          await core.shutdown();
+        }
       } finally {
         await control?.close();
       }

@@ -87,8 +87,7 @@ test("waiting consumes only the requested notice even for identical report bodie
     core.store.addMessage(
       core.conversation.id,
       core.main.id,
-      "user",
-      reportText,
+      { role: "user", content: reportText },
     );
     expect(copies(core.context(core.main), reportText)).toBe(3);
   } finally {
@@ -229,7 +228,7 @@ test("pending reports survive an engine switch once and remain retrievable after
       new Store(path),
       workspace,
       adapters,
-      conversationId,
+      { resumeId: conversationId },
     );
     try {
       const page = await runControlOperation(

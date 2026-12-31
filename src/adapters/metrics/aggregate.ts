@@ -6,134 +6,12 @@ import {
   nativeAgentBuckets,
   toolBuckets,
 } from "./outcome-buckets";
-import {
-  compositeKey,
-  metricsScope,
-  type MetricsScope,
-} from "./scope";
-import type { MetricsEvent, MetricsInput } from "./types";
+import { metricsScope, type MetricsScope } from "./scope";
+import type { MetricsInput } from "./types";
 import type { Metrics, MetricsFilter } from "../../domain/metrics";
-import { modelTally, usageTally, type MeteredUsageBucket, type ModelTally } from "./usage-buckets";
-
-type EventOf<Kind> = Extract<MetricsEvent, { kind: Kind }>;
-
-function eventTally(scope: MetricsScope, models: ModelTally) {
-  const usage = usageTally(scope, models);
-  const latestNative = new Map<string, StoredEvent<"subagent">>();
-  const latestTools = new Map<string, StoredEvent<"tool">>();
-  const calls = new Map<string, StoredEvent<"call">>();
-  const permissions = {
-    asked: 0,
-    answered: 0,
-    allowed: 0,
-    denied: 0,
-    questions: 0,
-  };
-  const dictations = { count: 0, characters: 0, durationMs: 0, failed: 0 };
-  const errors = { count: 0, isApproximate: false };
-
-  const addTool = (event: EventOf<"tool">) => {
-    const key = compositeKey(
-      event.conversationId,
-      event.actorId,
-      event.data.id,
-    );
-    const previous = latestTools.get(key);
-    latestTools.set(key, {
-      ...event,
-      data: {
-        ...previous?.data,
-        ...event.data,
-        kind: event.data.kind ?? previous?.data.kind,
-      },
-    });
-  };
-
-  const addSession = (event: EventOf<"session">) => {
-    const meta = scope.describe(event);
-    if (!scope.includes(meta.projectId, event.at)) return;
-    if (meta.engine)
-      models.record(
-        meta.engine,
-        meta.projectId,
-        { ...event, nativeId: meta.nativeId },
-        meta.model,
-        meta.effort,
-        !event.data.version,
-      );
-    const callKey = compositeKey(event.conversationId, event.actorId);
-    if (
-      event.actorId.startsWith("call:") &&
-      !event.data.version &&
-      !calls.has(callKey)
-    )
-      calls.set(callKey, {
-        ...event,
-        kind: "call",
-        data: {
-          version: 2,
-          phase: "started",
-          startedAt: event.at,
-          engine: event.data.engine,
-          projectId: meta.projectId,
-        },
-      });
-  };
-
-  const addPermission = (event: EventOf<"permission">) => {
-    if (!scope.includes(event.data.projectId, event.at)) return;
-    if (event.data.phase === "asked") {
-      permissions.asked++;
-      if (event.data.isQuestion) permissions.questions++;
-    } else {
-      permissions.answered++;
-      event.data.allow ? permissions.allowed++ : permissions.denied++;
-    }
-  };
-
-  const addDictation = (event: EventOf<"dictation">) => {
-    if (!scope.includes(scope.describe(event).projectId, event.at)) return;
-    dictations.count++;
-    dictations.characters += event.data.characters;
-    dictations.durationMs +=
-      durationBetween(event.data.startedAt, event.data.completedAt) ?? 0;
-    if (event.data.outcome === "failed") dictations.failed++;
-  };
-
-  const addError = (event: EventOf<"error">) => {
-    const projectId = event.data.projectId ?? scope.describe(event).projectId;
-    if (!scope.includes(projectId, event.at)) return;
-    errors.count++;
-    errors.isApproximate ||= !event.data.version;
-  };
-
-  const add = (event: MetricsEvent) => {
-    if (event.kind === "usage") usage.add(event);
-    else if (event.kind === "subagent")
-      latestNative.set(
-        compositeKey(event.conversationId, event.actorId, event.data.id),
-        event,
-      );
-    else if (event.kind === "tool") addTool(event);
-    else if (event.kind === "call")
-      calls.set(compositeKey(event.conversationId, event.actorId), event);
-    else if (event.kind === "session") addSession(event);
-    else if (event.kind === "permission") addPermission(event);
-    else if (event.kind === "dictation") addDictation(event);
-    else if (event.kind === "error") addError(event);
-  };
-
-  return {
-    add,
-    usage,
-    latestNative,
-    latestTools,
-    calls,
-    permissions,
-    dictations,
-    errors,
-  };
-}
+import { eventTally } from "./event-tally";
+import { modelTally } from "./model-tally";
+import type { MeteredUsageBucket } from "./usage-buckets";
 
 function summarizeCalls(
   calls: Iterable<StoredEvent<"call">>,
@@ -188,13 +66,14 @@ export function aggregateMetrics(
     calls,
     dictations: tally.dictations,
     errors: tally.errors.count,
-    approximate:
-      tally.usage.isApproximate() ||
-      tally.errors.isApproximate ||
-      delegates.isApproximate ||
-      tools.isApproximate ||
-      calls.approximate ||
+    approximate: [
+      tally.usage.isApproximate(),
+      tally.errors.isApproximate,
+      delegates.isApproximate,
+      tools.isApproximate,
+      calls.approximate,
       modelBuckets.some((model) => model.approximate),
+    ].some(Boolean),
     toolRetentionDays: 30,
   };
 }

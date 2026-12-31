@@ -68,13 +68,8 @@ export function mergeRepeatedSteps(steps: ActivityStep[]): ActivityStep[] {
   const merged: ActivityStep[] = [];
   for (const step of steps) {
     const last = merged.at(-1);
-    const isRepeat =
-      last &&
-      last.label === step.label &&
-      last.state === step.state &&
-      last.location === step.location &&
-      !last.detail &&
-      !step.detail;
+    const isSameStep = last && last.label === step.label && last.state === step.state && last.location === step.location;
+    const isRepeat = isSameStep && !last.detail && !step.detail;
     if (!isRepeat) {
       merged.push({ ...step });
       continue;

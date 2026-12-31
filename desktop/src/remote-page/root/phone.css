@@ -1,0 +1,197 @@
+@layer components {
+  .remote-app[data-phone] .remote-session-activity + .remote-session-detail .remote-session-source {
+    display: none;
+  }
+  .remote-app[data-phone] .remote-session-name {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .remote-app[data-phone] .remote-top {
+    background: var(--color-surface);
+    padding-inline: var(--spacing) calc(var(--spacing) * 2);
+    gap: var(--spacing);
+  }
+  .remote-app[data-phone] .remote-scroll {
+    padding-bottom: max(calc(var(--spacing) * 4), env(safe-area-inset-bottom));
+  }
+  .remote-app[data-phone="sessions"] {
+    background: var(--color-surface);
+  }
+  .remote-app[data-phone="sessions"] .remote-top {
+    padding-inline-end: calc(var(--spacing) * 3);
+  }
+  .remote-app[data-phone="sessions"] .remote-top h1 {
+    font-size: var(--text-xl);
+  }
+  .remote-app[data-phone="sessions"] .button--primary {
+    border-radius: var(--radius-lg);
+  }
+  .remote-app[data-phone] .remote-session-browser {
+    gap: var(--spacing);
+    padding-inline: calc(var(--spacing) * 3);
+    padding-top: calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-folders .button {
+    padding-inline: calc(var(--spacing) * 3);
+    font-size: var(--text-md);
+    border-radius: var(--radius-md);
+  }
+  .remote-app[data-phone] .remote-projects {
+    gap: 0;
+  }
+  .remote-app[data-phone] .remote-project-trigger {
+    min-height: calc(var(--touch-target) + var(--spacing));
+    padding-inline: calc(var(--spacing) * 2);
+    gap: calc(var(--spacing) * 2);
+    font-size: var(--text-md);
+  }
+  .remote-app[data-phone] .remote-tile {
+    width: var(--icon-lg);
+    height: var(--icon-lg);
+    background: transparent;
+    border: 0;
+  }
+  .remote-app[data-phone] .remote-session-filter {
+    gap: calc(var(--spacing) * 2);
+    margin-bottom: var(--spacing);
+  }
+  .remote-app[data-phone] .remote-session-search > svg {
+    display: block;
+  }
+  .remote-app[data-phone] .remote-session-search .input {
+    padding-inline-start: calc(var(--spacing) * 9);
+    box-shadow: none;
+    background: var(--color-raised);
+  }
+  .remote-app[data-phone] .remote-session-filter .button {
+    padding-inline: calc(var(--spacing) * 3);
+    border-radius: var(--radius-lg);
+  }
+  .remote-app[data-phone] .remote-sessions {
+    gap: var(--spacing);
+  }
+  .remote-app[data-phone] .remote-session {
+    border: 0;
+    border-radius: var(--radius-lg);
+  }
+  .remote-app[data-phone] .remote-session-open {
+    gap: calc(var(--spacing) * 2.5);
+    min-height: calc(var(--touch-target) + var(--spacing) * 4);
+    padding: calc(var(--spacing) * 2) var(--spacing) calc(var(--spacing) * 2) calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-session .remote-status {
+    margin-top: var(--spacing);
+  }
+  .remote-app[data-phone] .remote-current {
+    display: none;
+  }
+  .remote-app[data-phone] .remote-session time {
+    flex-shrink: 0;
+    max-width: 45%;
+    margin-inline-start: auto;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .remote-app[data-phone] .remote-thread {
+    gap: calc(var(--spacing) * 3);
+    padding-bottom: 0;
+  }
+  .remote-app[data-phone] .remote-bubble {
+    max-width: 90%;
+    padding: 0;
+    background: transparent;
+  }
+  .remote-app[data-phone] .remote-prompt {
+    padding: calc(var(--spacing) * 3) calc(var(--spacing) * 3.5);
+    background: var(--color-surface);
+    border: var(--border-width) solid var(--color-line);
+    border-radius: var(--radius-xl);
+  }
+  .remote-app[data-phone] .remote-from {
+    color: var(--color-fg);
+    font-size: var(--text-base);
+    font-weight: 600;
+    gap: calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-reply {
+    gap: calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-reply-footer {
+    margin-top: calc(-1 * var(--spacing));
+  }
+  .remote-app[data-phone] .remote-message-actions {
+    gap: 0;
+  }
+  .remote-app[data-phone] .remote-message-actions time {
+    order: 1;
+    margin: 0 calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-reply .remote-message-actions {
+    margin-inline-start: calc(-2 * var(--spacing));
+  }
+  .remote-app[data-phone] .remote-chat .remote-composer {
+    padding-bottom: max(calc(var(--spacing) * 3), env(safe-area-inset-bottom));
+  }
+  .remote-app[data-phone] .remote-field {
+    border-color: var(--color-line-strong);
+    padding: calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-field:focus-within {
+    border-color: var(--focus);
+  }
+  .remote-app[data-phone] .remote-field-row {
+    border-top: var(--border-width) solid var(--color-line-subtle);
+    padding-top: var(--spacing);
+  }
+  .remote-app[data-phone] .remote-send {
+    border-radius: var(--radius-lg);
+  }
+  .remote-app[data-phone] .remote-send:disabled {
+    background: var(--color-chrome);
+    color: var(--color-muted);
+    opacity: 1;
+  }
+  .remote-app[data-phone] .remote-live {
+    gap: var(--spacing);
+    padding-inline-start: calc(var(--spacing) * 2);
+    border-radius: var(--radius-lg);
+  }
+  .remote-app[data-phone] .remote-live .button {
+    padding-inline: calc(var(--spacing) * 2);
+  }
+  .remote-app[data-phone] .remote-live:has(.remote-steer) .remote-stop {
+    padding: 0;
+    width: var(--touch-target);
+  }
+  .remote-app[data-phone] .remote-live:has(.remote-steer) .remote-stop span {
+    display: none;
+  }
+  @media (max-width: 23rem) {
+    .remote-app[data-phone] .remote-live:has(.remote-work-summary) .remote-stop span,
+    .remote-app[data-phone] .remote-live:has(.remote-work-summary, .remote-steer) .spinner {
+      display: none;
+    }
+    .remote-app[data-phone] .remote-session:has(.remote-session-activity) time {
+      display: none;
+    }
+    .remote-app[data-phone="sessions"] .remote-top .button--primary {
+      padding-inline: calc(var(--spacing) * 2);
+    }
+  }
+  @container remote-viewport (max-height: 32rem) {
+    .remote-app[data-phone] .remote-chat .remote-composer {
+      padding-bottom: max(var(--spacing), env(safe-area-inset-bottom));
+    }
+    .remote-app[data-phone] .remote-field-row {
+      padding-top: 0;
+    }
+    .remote-app[data-phone] .remote-top .remote-status {
+      display: none;
+    }
+  }
+}

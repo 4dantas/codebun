@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,8 @@ def capture_composited_frames(latest_frame_path):
                   GLib.Variant("(sa{sv})", ("Meta-0", {}))).unpack()[0]
     loop, pipewire_node_ids = GLib.MainLoop(), []
 
-    def on_pipewire_stream_added(_bus, _sender, _path, _interface, _signal, parameters):
+    def on_pipewire_stream_added(*signal_arguments):
+        parameters = signal_arguments[-1]
         pipewire_node_ids.append(parameters.unpack()[0])
         loop.quit()
 
@@ -78,7 +80,16 @@ def write_spaced_scenario(fixtures, capture_directory, gap_ms):
     return spaced_scenario_path
 
 
-def capture_update_signatures(app, window, env, start, latest_frame_path, capture_directory):
+@dataclass(frozen=True)
+class ReplayWindow:
+    app: subprocess.Popen
+    window: str | None
+    env: dict
+    start: float
+
+
+def capture_update_signatures(replay, latest_frame_path, capture_directory):
+    app, window, env, start = replay.app, replay.window, replay.env, replay.start
     screen_signatures, x11_signatures, chat_signatures = [], [], []
     first_sample_offset = INITIAL_REPLAY_DELAY_SECONDS - 1
     update_sample_offsets = [
@@ -154,7 +165,7 @@ def main():
         start = time.monotonic()
         window = None if options.wayland else find_x11_window_id(env, app)
         screen_signatures, x11_signatures = capture_update_signatures(
-            app, window, env, start, latest_frame_path, capture_directory
+            ReplayWindow(app, window, env, start), latest_frame_path, capture_directory
         )
         log.seek(0)
         print("".join(line for line in log if "gpu=" in line), end="")

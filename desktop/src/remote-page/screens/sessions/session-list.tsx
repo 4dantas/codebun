@@ -49,40 +49,33 @@ export const rowFromBackground = (session: BackgroundSession): SessionRow => ({
   updatedAt: session.updatedAt ?? session.startedAt,
 });
 
+function sessionActivity(session: SessionRow, translate: ReturnType<typeof useT>) {
+  if (session.state === "failed") return { tone: "error", label: translate("remote.failed") } as const;
+  if (session.waiting) return { tone: "warning", label: translate("remote.waiting") } as const;
+  if (session.running) return { tone: "success", label: translate("projects.running") } as const;
+}
+
 function SessionStatus({ session }: { session: SessionRow }) {
   const t = useT();
+  const activity = sessionActivity(session, t);
   return (
     <span className="remote-status">
-      {session.state === "failed" ? (
+      {activity && (
         <>
-          <StatusDot tone="error" />
-          <span className="shrink-0 text-fg">{t("remote.failed")}</span>
+          <StatusDot tone={activity.tone} pulse={activity.tone === "success"} />
+          <span className="remote-session-activity text-fg">{activity.label}</span>
         </>
-      ) : session.waiting ? (
-        <>
-          <StatusDot tone="warning" />
-          <span className="shrink-0 text-fg">{t("remote.waiting")}</span>
-        </>
-      ) : (
-        session.running && (
-          <>
-            <StatusDot tone="success" pulse />
-            <span className="shrink-0 text-fg">
-              {t("projects.running")}
-            </span>
-          </>
-        )
       )}
-      <time className="truncate" dateTime={session.updatedAt}>
-        {[
-          agentName(session.engine),
-          session.project,
-          session.updatedAt &&
-            formatRelativeTime(session.updatedAt, i18n.locale),
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </time>
+      <span className="remote-session-detail">
+        <span className="remote-session-source truncate">
+          {[agentName(session.engine), session.project].filter(Boolean).join(" · ")}
+        </span>
+        {session.updatedAt && (
+          <time className="truncate" dateTime={session.updatedAt}>
+            {formatRelativeTime(session.updatedAt, i18n.locale)}
+          </time>
+        )}
+      </span>
     </span>
   );
 }
@@ -121,7 +114,7 @@ function SessionSummaryLines({ session }: { session: SessionRow }) {
             className="size-4 shrink-0 text-warning"
           />
         )}
-        <span className="truncate font-medium">{session.title}</span>
+        <span className="remote-session-name font-medium">{session.title || t("chat.untitled")}</span>
       </span>
       <SessionStatus session={session} />
       <SessionMarks session={session} />
@@ -166,7 +159,7 @@ export function SessionList({
               <span
                 role="img"
                 aria-label={t("remote.current")}
-                className="flex shrink-0 text-accent"
+                className="remote-current shrink-0 text-accent"
               >
                 <Check className="size-5" />
               </span>

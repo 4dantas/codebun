@@ -3,7 +3,7 @@ import { githubApiOrigin, githubSource, downloadBytes } from "../github/download
 import type { SkillPackageRef } from "../../domain/skill-catalog";
 export type { SkillPackageRef } from "../../domain/skill-catalog";
 import { createHash } from "node:crypto";
-import { parseFrontmatter, skillFrontmatter } from "./skills";
+import { parseFrontmatter } from "./skills";
 
 export interface SkillPackage {
   files: { path: string; content: Uint8Array; executable?: boolean }[];
@@ -192,17 +192,6 @@ async function findSkillFolder(repository: Repository, entries: TreeEntry[], ski
   return matches[0]!;
 }
 
-function parseYamlDescription(markdown: string) {
-  const frontmatter = skillFrontmatter(markdown);
-  if (frontmatter === undefined) return undefined;
-  try {
-    const description = (Bun.YAML.parse(frontmatter) as { description?: unknown } | null)?.description;
-    return typeof description === "string" ? description : undefined;
-  } catch {
-    return parseFrontmatter(markdown).description;
-  }
-}
-
 export async function fetchSkillDescriptions(source: string): Promise<RepositorySkill[]> {
   const repository = await openRepository(source, DISCOVERY_TIMEOUT_MS);
   const { entries } = await readRepositoryTree(repository, MAX_DISCOVERY_TREE_BYTES);
@@ -215,7 +204,7 @@ export async function fetchSkillDescriptions(source: string): Promise<Repository
   }
   return [...manifestsBySkillId].flatMap(([skillId, matches]) => {
     if (!skillId || countDistinctPackages(entries, matches.map((match) => match.folder)) > 1) return [];
-    const description = parseYamlDescription(matches[0]!.markdown)?.trim();
+    const description = parseFrontmatter(matches[0]!.markdown).description?.trim();
     return description ? [{ skillId, description, path: matches[0]!.path }] : [];
   });
 }

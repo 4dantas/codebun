@@ -1,3 +1,5 @@
+use crate::conversation::composer::extras::attachments::AttachmentRequest;
+use crate::design::WindowScope;
 use base64::Engine as _;
 
 use super::*;
@@ -37,14 +39,18 @@ impl Composer {
         let name = annotated_name(field(attachment, "name"), &self.view.locale);
         let encoded = base64::engine::general_purpose::STANDARD.encode(png);
         Some(self.request_attachments(
-            name.clone(), false, "attachBytes", json!({ "name": name, "base64": encoded }),
-            move |composer, origin, saved, window, cx| composer.replace_annotated_attachment(origin, attachment_id, saved, window, cx),
+            AttachmentRequest { name: name.clone(), inline: false, command: "attachBytes", input: json!({ "name": name, "base64": encoded }) },
+            move |composer, origin, saved, window, cx| composer.replace_annotated_attachment(origin, attachment_id, saved, WindowScope { window, cx }),
             window, cx,
         ))
     }
 
     fn replace_annotated_attachment(
-        &mut self, origin: &str, attachment_id: String, saved: Value, window: &mut Window, cx: &mut Context<Self>,
+        &mut self,
+        origin: &str,
+        attachment_id: String,
+        saved: Value,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
     ) {
         if origin != self.view.conversation {
             self.extras.saved_annotations.entry(origin.to_owned()).or_default().push((attachment_id, saved));

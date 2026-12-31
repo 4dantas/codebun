@@ -1,4 +1,7 @@
+use crate::screens::extensions::ui::IconButtonLabel;
 use super::*;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
+use crate::shell::scope_choices::applies_to_label;
 
 fn has_project(settings: &Value) -> bool {
     settings["projectId"].as_str().is_some_and(|project_id| !project_id.is_empty())
@@ -26,14 +29,6 @@ pub(super) fn initial_scope(settings: &Value) -> &'static str {
     } else {
         GLOBAL
     }
-}
-
-pub(super) fn space_name<'a>(snapshot: &'a Value, locale: &str) -> &'a str {
-    snapshot["projectSpaces"]["spaces"].as_array().into_iter().flatten()
-        .find(|space| space["id"] == snapshot["execution"]["spaceId"])
-        .and_then(|space| space["name"].as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| pick(locale, "Geral", "General"))
 }
 
 fn has_settings(settings: &Value) -> bool {
@@ -66,34 +61,34 @@ impl ExecutionPage<'_> {
 
     pub(super) fn scope_toolbar(&self, space_name: &str, cx: &mut Context<Execution>) -> Div {
         let (locale, scope, theme) = (self.locale, self.scope, self.theme);
-        let mut options = vec![(GLOBAL.into(), pick(locale, "Global", "Global").into())];
+        let mut choices = vec![ScopeChoice::global(GLOBAL, locale)];
         if has_space(self.settings) {
-            options.push((SPACE.into(), pick(locale, "Espaço", "Space").into()));
+            choices.push(ScopeChoice::space(SPACE, space_name.to_owned(), locale));
         }
         if has_project(self.settings) {
-            options.push((PROJECT.into(), pick(locale, "Projeto", "Project").into()));
+            choices.push(ScopeChoice::project(PROJECT, self.project.to_owned(), locale));
         }
-        let change_scope = ui::pick_handler(|view: &mut Execution, scope, _, cx| {
-            view.chosen_scope = Some(scope);
-            view.confirming_project = None;
-            cx.notify();
-        });
-        let (context, reset) = match scope {
-            PROJECT => (self.project, pick(locale, "Restaurar ajustes herdados", "Restore inherited settings")),
-            SPACE => (space_name, pick(locale, "Restaurar ajustes globais", "Restore global settings")),
-            _ => (pick(locale, "Vale para todos os projetos", "Applies to all projects"), pick(locale, "Restaurar padrões", "Restore defaults")),
+        let view = cx.weak_entity();
+        let select = ScopeSelect::new("execution-scope", applies_to_label(locale), choices, Some(scope))
+            .render(theme, move |scope, _, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.chosen_scope = Some(scope.into());
+                    view.confirming_project = None;
+                    cx.notify();
+                });
+            });
+        let reset = match scope {
+            PROJECT => pick(locale, "Restaurar ajustes herdados", "Restore inherited settings"),
+            SPACE => pick(locale, "Restaurar ajustes globais", "Restore global settings"),
+            _ => pick(locale, "Restaurar padrões", "Restore defaults"),
         };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(12.))
-            .child(ui::segmented("execution-scope", options, scope, change_scope, cx))
-            .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).text_size(theme.text_sm.size).child(context.to_owned()))
-            .when(has_settings(self.own()), |row| {
-                row.child(ui::icon_action("execution-reset", "RotateCcw", reset, self.is_saving, theme,
-                    cx.listener(move |view, _, window, cx| view.save_settings(scope, Change::Reset, window, cx))))
-            })
+        div().flex().items_center().gap(px(12.)).child(select).when(has_settings(self.own()), |row| {
+            row.child(ui::icon_action(
+                "execution-reset",
+                IconButtonLabel { name: "RotateCcw", label: reset, is_disabled: self.is_saving, theme },
+                cx.listener(move |view, _, window, cx| view.save_settings(scope, Change::Reset, window, cx)),
+            ))
+        })
     }
 
     pub(super) fn previous_settings(&self, confirming_project: Option<&str>, cx: &mut Context<Execution>) -> Option<Div> {

@@ -48,8 +48,7 @@ export class Btw {
           .messages(
             sideConversation.core.conversation.id,
             100,
-            undefined,
-            sideConversation.actorId,
+            { actorId: sideConversation.actorId },
           )
           .filter((row) => row.role === "user" || row.role === "assistant")
       : [];

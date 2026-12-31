@@ -1,3 +1,4 @@
+use crate::design::art::EmptyState;
 use gpui_kit::*;
 use super::{Board, Tool};
 use crate::design::art::{self, Art};
@@ -49,8 +50,9 @@ impl Board {
     }
 
     pub(super) fn empty_hint(&self, theme: &Theme) -> Option<Div> {
-        if self.bounds.size.height < MIN_HINT_HEIGHT || self.read_only || self.ai_activity || self.drag.is_some() || self.typing.is_some()
-            || self.tool != Tool::Select || self.scene.live().next().is_some() {
+        let is_preview_unavailable =
+            self.bounds.size.height < MIN_HINT_HEIGHT || self.read_only || self.ai_activity || self.drag.is_some();
+        if is_preview_unavailable || self.typing.is_some() || self.tool != Tool::Select || self.scene.live().next().is_some() {
             return None;
         }
         let hint = pick(
@@ -58,6 +60,6 @@ impl Board {
             "Escolha uma ferramenta ou peça um desenho no chat",
             "Choose a tool or ask for a drawing in the chat",
         );
-        Some(art::empty_state(Art::Whiteboard, hint, None, true, theme).absolute())
+        Some(art::empty_state(EmptyState { art: Art::Whiteboard, title: hint, text: None, is_compact: true }, theme).absolute())
     }
 }

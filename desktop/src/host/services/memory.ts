@@ -187,7 +187,7 @@ export function memoryHandlers(
       const current = core();
       const memory = memoryStore(current, scope);
       if (id) unchanged(memory, id, revision);
-      memory.remember(summary, body, current.conversation.id, id, revision);
+      memory.remember(summary, body, current.conversation.id, { id, revision });
       return state(scope);
     },
     memoryForget: ({ scope, id, revision }) => {

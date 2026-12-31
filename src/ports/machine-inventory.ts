@@ -14,6 +14,11 @@ export interface MachineRecord {
 }
 
 export interface MachineInventory {
+  preparePrivateCommand?(machineId: string, command: string, args: string[], directory?: string): {
+    destination: string;
+    operation: string;
+    execute(secret: string): Promise<{ exitCode: number }>;
+  };
   list(): MachineRecord[];
   refresh(): Promise<void>;
   limits(): TaskResourceLimits & {

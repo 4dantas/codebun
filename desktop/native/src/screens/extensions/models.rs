@@ -1,3 +1,5 @@
+use crate::design::{ViewStyle, WindowScope};
+use crate::screens::extensions::ui::ButtonStyle;
 use std::collections::HashSet;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -79,6 +81,12 @@ fn missing_step(plugins: &Value, engine: &str) -> Option<MissingStep> {
     is_agent_disconnected(plugins, engine).then_some(MissingStep::Connect)
 }
 
+struct ProfileFamily<'a> {
+    key: &'a str,
+    lead: &'a Value,
+    older: &'a [Value],
+}
+
 impl Models {
     pub fn new(model: Entity<Model>, engine: String, cx: &mut Context<Self>) -> Self {
         let _connection_changes = cx.subscribe(&model, Self::follow_connection);
@@ -128,13 +136,10 @@ impl Models {
         let connect = ui::button(
             "connect-for-models",
             pick(locale, "Conectar", "Connect"),
-            Variant::Primary,
-            true,
-            false,
-            theme,
+            ButtonStyle { variant: Variant::Primary, is_small: true, is_disabled: false, theme },
             cx.listener(|this, _, window, cx| {
                 let input = json!({ "id": this.engine });
-                super::run_host_command(&this.model, "pluginConnect", input, window, cx).detach();
+                super::run_host_command(&this.model, "pluginConnect", input, WindowScope { window, cx }).detach();
             }),
         );
         ui::empty(
@@ -150,10 +155,7 @@ impl Models {
         let install = ui::button(
             "install-for-models",
             pick(locale, "Instalar", "Install"),
-            Variant::Primary,
-            true,
-            false,
-            theme,
+            ButtonStyle { variant: Variant::Primary, is_small: true, is_disabled: false, theme },
             cx.listener(|this, _, _, cx| cx.emit(InstallRequested(this.engine.clone()))),
         );
         ui::empty(
@@ -185,7 +187,7 @@ impl Models {
     }
 
     fn decide(&mut self, family: String, verb: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = super::run_host_command(&self.model, verb, json!({ "family": family }), window, cx);
+        let answer = super::run_host_command(&self.model, verb, json!({ "family": family }), WindowScope { window, cx });
         self.busy = Some(family);
         cx.spawn(async move |this, cx| {
             answer.await;
@@ -236,7 +238,13 @@ impl Models {
         )
     }
 
-    fn family_head(&self, key: &str, lead: &Value, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn family_head(
+        &self,
+        key: &str,
+        lead: &Value,
+        ViewStyle { locale, theme }: ViewStyle<'_, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let profile = &lead["profile"];
         let proposed = profile["status"] == "proposed";
         let busy = self.busy.as_deref() == Some(key);
@@ -264,10 +272,7 @@ impl Models {
                 ui::button(
                     SharedString::from(format!("{id}-{key}")),
                     label,
-                    Variant::Secondary,
-                    true,
-                    busy,
-                    theme,
+                    ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: busy, theme },
                     cx.listener(move |this, _, window, cx| this.decide(family.clone(), verb, window, cx)),
                 )
             };
@@ -279,7 +284,7 @@ impl Models {
         head
     }
 
-    fn family_profile(&self, key: &str, head: Div, profile: &Value, locale: &str, theme: &Theme) -> Div {
+    fn family_profile(&self, key: &str, head: Div, profile: &Value, ViewStyle { locale, theme }: ViewStyle<'_, '_>) -> Div {
         let strengths: Vec<SharedString> = profile["goodAt"]
             .as_array()
             .into_iter()
@@ -344,10 +349,16 @@ div().flex().flex_wrap().gap(px(12.)).text_size(theme.text_sm.size).children(
     )
     }
 
-    fn family(&self, key: &str, lead: &Value, older: &[Value], locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn family(
+        &self,
+        ProfileFamily { key, lead, older }: ProfileFamily<'_>,
+        locale: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let profile = &lead["profile"];
-        let head = self.family_head(key, lead, locale, theme, cx);
-        let body = self.family_profile(key, head, profile, locale, theme);
+        let head = self.family_head(key, lead, ViewStyle { locale, theme }, cx);
+        let body = self.family_profile(key, head, profile, ViewStyle { locale, theme });
         let mut card = kit::panel(theme).child(body);
         if !older.is_empty() {
             let count = older.len();
@@ -406,7 +417,7 @@ impl Render for Models {
         let (grouped, unprofiled) = group_models_by_family(&models);
         let mut body = div().flex().flex_col().gap(px(12.));
         for (key, lead, older) in &grouped {
-            body = body.child(self.family(key, lead, older, &locale, theme, cx));
+            body = body.child(self.family(ProfileFamily { key, lead, older }, &locale, theme, cx));
         }
         if !unprofiled.is_empty() {
             let label = format!("{} {}", pick(&locale, "sem perfil", "no profile"), unprofiled.len());

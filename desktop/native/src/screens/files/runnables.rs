@@ -62,7 +62,9 @@ fn rust_test(node: Node, text: &str) -> Option<(String, bool)> {
     let mut attribute = node.prev_named_sibling();
     while let Some(candidate) = attribute.filter(|candidate| candidate.kind() == "attribute_item") {
         let marker = node_text(candidate, text).trim_start_matches("#[").trim_end_matches(']').trim();
-        let is_test = marker == "test" || marker.ends_with("::test") || marker.starts_with("test(") || marker.contains("::test(") || marker == "rstest";
+        let is_test_attribute =
+            marker == "test" || marker.ends_with("::test") || marker.starts_with("test(") || marker.contains("::test(");
+        let is_test = is_test_attribute || marker == "rstest";
         if is_test {
             let name = node.child_by_field_name("name")?;
             return Some((node_text(name, text).to_owned(), false));

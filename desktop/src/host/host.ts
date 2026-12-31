@@ -1,13 +1,11 @@
 import { recordPerformance } from "../../../src/application/performance";
 import { watchInstallations } from "./execution/installations";
 import { terminalScope } from "./sessions/machine-workspace";
-import { MACHINE_WORKSPACE_SOURCE } from "../../../src/domain/workspace-scope";
 import { resolve } from "node:path";
 import { CatalogueRefresh } from "../../../src/application/models";
 import type { ModelOption } from "../../../src/domain/types";
 import {
   errorMessage,
-  providerEngine,
   type EngineId,
   type QueuedMessage,
 } from "../../../src/domain/types";
@@ -18,12 +16,10 @@ import type { AgentConnections } from "../../../src/application/agent-connection
 import type { RtkStatus } from "../../../src/domain/rtk";
 import type { LocalCoordinator as Coordinator } from "../../../src/composition/local-coordinator";
 import {
-  isProcessAlive,
   sessionsRevisionNow,
 } from "../../../src/adapters/storage/store";
 import { type Modal } from "../../../src/presentation/commands/commands";
 import { trashEntry } from "../../../src/adapters/workspace/files";
-import { repositoryOf } from "../../../src/adapters/workspace/load";
 import {
   type BackgroundInput,
   type BackgroundResult,
@@ -31,7 +27,6 @@ import {
 import { bindWhiteboardService, hostFeatures } from "../features/registry.host";
 import { FeatureServices } from "../features/kernel/services";
 import type {
-  CommandInput,
   Commands,
   SessionSummary,
   SessionsDelta,
@@ -45,7 +40,7 @@ import { Btw } from "./sessions/btw";
 import { runReportingErrors } from "./composition/run-reporting-errors";
 import { Containers } from "./workspace/containers";
 import * as focusNotifications from "./windows/focus-notifications";
-import { hostCommands, requireEngine } from "./commands/host-commands";
+import { hostCommands } from "./commands/host-commands";
 import { returnDraftTo } from "./commands/returned-draft";
 import { AgentLogin } from "./services/agent-login";
 import { HostContextState } from "./composition/host-context-state";
@@ -58,7 +53,6 @@ import {
   createSessionSupervisionContext,
   type HostContextPorts,
 } from "./composition/host-contexts";
-import { spacesKey } from "./sessions/project-spaces";
 import { notificationsKey, workspaceKey, type HostOptions } from "./ports/host-ports";
 import * as hostWindow from "./windows/host-window";
 import { dropTasksLeftovers, memoryTimer } from "./services/memory";
@@ -68,7 +62,10 @@ import * as sessionProjection from "./sessions/session-projection";
 import * as sessionSupervision from "./sessions/session-supervision";
 import { close } from "./composition/session-lifecycle";
 import { SessionFactories } from "./composition/session-factories";
-import { swap, WorkspaceOpenError } from "./sessions/session-swap";
+import { PendingSettings } from "./composition/pending-settings";
+import { restoreWorkspace } from "./composition/workspace-restore";
+import { SessionPolling } from "./sessions/session-polling";
+import { swap } from "./sessions/session-swap";
 import { buildSessionSnapshot } from "./sessions/session-snapshot";
 import { themeSnapshot } from "./sessions/theme-snapshot";
 import type { Parked } from "./sessions/session-activity";
@@ -107,9 +104,12 @@ export class Host {
   private readonly features: FeatureServices;
   private readonly whiteboard: ReturnType<typeof bindWhiteboardService>;
   private readonly parked = new Map<string, Parked<Coordinator>>();
-  private isApplyingPendingSettings = false;
+  private readonly pendingSettings: PendingSettings;
+  private readonly sessionPolling: SessionPolling;
 
   constructor(private options: HostOptions) {
+    this.pendingSettings = this.createPendingSettings();
+    this.sessionPolling = this.createSessionPolling();
     this.sessionFactories = new SessionFactories(
       options,
       () => this.core.store,
@@ -146,6 +146,27 @@ export class Host {
     this.contextState.btw = this.createBtw();
     this.agentLogin = this.createAgentLogin();
     this.hostPressure.start();
+  }
+
+  private createPendingSettings() {
+    return new PendingSettings({
+      state: this.contextState,
+      core: () => this.core,
+      schedule: () => this.schedule(),
+      guarded: (operation, work) => this.guarded(operation, work),
+      toast: (kind, text) => this.toast(kind, text),
+      openWorkspace: (path, resume) => this.openWorkspace(path, resume),
+      currentWorkspaceSource: () => this.currentWorkspaceSource(),
+    });
+  }
+
+  private createSessionPolling() {
+    return new SessionPolling({
+      state: this.contextState,
+      core: () => this.core,
+      areNotificationsEnabled: () => this.notifications,
+      schedule: () => this.schedule(),
+    });
   }
 
   private createWorkspaceFiles() {
@@ -214,6 +235,7 @@ export class Host {
       session: () => this.core,
       sessionContext: () =>
         this.core.context(this.core.main, 0, undefined, true),
+      preferences: () => this.core.store,
       emitRequest: (payload) =>
         this.options.emit("whiteboardRequest", payload),
     });
@@ -324,7 +346,7 @@ export class Host {
           !!this.contextState.voice.state().call,
         localeChanged: (locale) =>
           this.guarded("locale change", () => this.applyLocale(locale)),
-        poll: () => this.guarded("session polling", () => this.pollSessions()),
+        poll: () => this.guarded("session polling", () => this.sessionPolling.poll()),
       });
       this.contextState.ownership = subscription.ownership;
       this.stopObservingSessions = subscription.stop;
@@ -336,31 +358,14 @@ export class Host {
   }
 
   private async restoreWorkspace(lastWorkspace: string | undefined) {
-    const { workspace, launchDirectory, welcome } = this.options;
-    const launchedPath = welcome ? undefined : workspace || launchDirectory;
-    let workspaceToReopen = welcome ? undefined : lastWorkspace;
-    if (launchedPath) {
-      workspaceToReopen =
-        workspace ??
-        (await repositoryOf(launchedPath).catch(() => undefined)) ??
-        lastWorkspace;
-    }
     this.isWelcomeScreen = false;
-    try {
-      if (workspaceToReopen)
-        await this.openWorkspace(workspaceToReopen, this.options.resume ?? "last", { focus: launchedPath });
-      else await this.open(MACHINE_WORKSPACE_SOURCE, welcome ? "new" : "last");
-    } catch (error) {
-      if (
-        !workspaceToReopen ||
-        this.contextState.isStopping ||
-        ((workspaceToReopen !== lastWorkspace || workspace) &&
-          !(error instanceof WorkspaceOpenError))
-      )
-        throw error;
-      this.report("open remembered workspace", error);
-      await this.open(MACHINE_WORKSPACE_SOURCE, "new");
-    }
+    await restoreWorkspace({
+      options: this.options,
+      isStopping: () => this.contextState.isStopping,
+      report: (operation, error) => this.report(operation, error),
+      openWorkspace: (path, resume, target) => this.openWorkspace(path, resume, target),
+      open: (path, resume) => this.open(path, resume),
+    }, lastWorkspace);
     this.guarded("drop tasks leftovers", () =>
       dropTasksLeftovers(this.core.store),
     );
@@ -370,35 +375,6 @@ export class Host {
     this.guarded("session maintenance", () =>
       this.contextState.ownership.sweepSessions(this.core.store),
     );
-  }
-
-  private polledSpaces?: string;
-
-  private pollSessions() {
-    const core = this.core;
-    if (this.contextState.isStopping || !core || core.closing) return;
-    this.contextState.ownership.sweepSessions(core.store);
-    const spaces = core.store.preference(spacesKey);
-    if (this.polledSpaces !== spaces) {
-      this.polledSpaces = spaces;
-      this.schedule();
-    }
-    if (this.contextState.sentKeys.get("notificationsEnabled") !== this.notifications)
-      this.schedule();
-    const revision = core.store.sessionsVersion(core.conversation.workspace.id);
-    if (revision === this.contextState.polledForeignRevision) {
-      if (
-        !sessionProjection.hasExpiredSnoozes(this.contextState.storedSessions?.rows) &&
-        !this.contextState.storedSessions?.holders.some(
-          (pid) => !isProcessAlive(pid),
-        )
-      )
-        return;
-      this.contextState.storedSessions = undefined;
-      this.contextState.sentSessionsFingerprint = "";
-    }
-    this.contextState.polledForeignRevision = revision;
-    this.schedule();
   }
 
   private memory = memoryTimer(() =>
@@ -577,7 +553,7 @@ export class Host {
   }
 
   private isBusy(core: Coordinator): boolean {
-    return focusNotifications.isBusy(this.focusNotificationsContext, core);
+    return focusNotifications.isBusy(core);
   }
 
   private workStartedAt(core: Coordinator): string {
@@ -793,12 +769,7 @@ export class Host {
     engine: EngineId,
     models = core.cachedModels(engine),
   ): ModelOption[] {
-    return hostWindow.pickerModels(
-      this.hostWindowContext,
-      core,
-      engine,
-      models,
-    );
+    return hostWindow.pickerModels(core, engine, models);
   }
 
   remoteCall(request: RemoteRequest): Promise<unknown> {
@@ -837,109 +808,6 @@ export class Host {
       this.toast("error", errorMessage(error));
       return false;
     }
-  }
-
-  private configure(
-    core: Coordinator,
-    requestedSettings: CommandInput<"configure">,
-  ) {
-    if (requestedSettings.engine) requireEngine(requestedSettings.engine);
-    const queuedSettings =
-      this.contextState.pendingSettings?.core === core
-        ? this.contextState.pendingSettings.settings
-        : {};
-    const currentEngine =
-      queuedSettings.engine ??
-      core.switchTarget?.engine ??
-      core.conversation.engine;
-    const settings =
-      requestedSettings.engine && requestedSettings.engine !== currentEngine
-        ? {
-            ...requestedSettings,
-            mode: requestedSettings.mode ?? queuedSettings.mode,
-          }
-        : { ...queuedSettings, ...requestedSettings };
-    if ("model" in requestedSettings && !("effort" in requestedSettings))
-      delete settings.effort;
-    if (settings.mode === undefined) delete settings.mode;
-    this.contextState.pendingSettings = { core, settings };
-    this.schedule();
-    this.guarded("configure", () => this.applyPendingSettings(core));
-  }
-
-  private async applyPendingSettings(core: Coordinator) {
-    if (this.isApplyingPendingSettings) return;
-    this.isApplyingPendingSettings = true;
-    try {
-      while (this.contextState.pendingSettings?.core === core) {
-        if (core.switching) {
-          await this.waitForEngineSwitch(core);
-          continue;
-        }
-        const { engine, ...settings } =
-          this.contextState.pendingSettings.settings;
-        this.contextState.pendingSettings = undefined;
-        try {
-          if (engine && engine !== core.conversation.engine)
-            await this.switchEngineWithSettings(core, engine, settings);
-          else if (Object.keys(settings).length) await core.configure(settings);
-        } catch (error) {
-          if (
-            (
-              this.contextState
-                .pendingSettings as HostContextState["pendingSettings"]
-            )?.core === core
-          )
-            this.contextState.pendingSettings = undefined;
-          const message = errorMessage(error);
-          core.notice = message;
-          core.notify();
-          if (core === this.core) this.toast("error", message);
-        }
-      }
-    } finally {
-      this.isApplyingPendingSettings = false;
-      this.schedule();
-      const stillPending = this.contextState
-        .pendingSettings as HostContextState["pendingSettings"];
-      if (stillPending && stillPending.core !== core)
-        this.guarded("configure", () =>
-          this.applyPendingSettings(stillPending.core),
-        );
-    }
-  }
-
-  private async switchEngineWithSettings(
-    core: Coordinator,
-    engine: EngineId,
-    settings: Omit<CommandInput<"configure">, "engine">,
-  ) {
-    const { mode, ...remainingSettings } = settings;
-    const original = core.conversation;
-    const changeAccount = engine !== original.engine && providerEngine(engine) === providerEngine(original.engine);
-    if (changeAccount && core.store.transcript(original.id, 1).length) {
-      const refusal = core.refusal(engine);
-      if (refusal) throw new Error(refusal);
-      if (core !== this.core) return;
-      await this.openWorkspace(this.currentWorkspaceSource(), "new");
-      if (this.core.conversation.workspace.id !== original.workspace.id || this.core === core) return;
-      core = this.core;
-    }
-    await core.switch(engine, mode);
-    if (Object.keys(remainingSettings).length)
-      await core.configure(remainingSettings);
-  }
-
-  private waitForEngineSwitch(core: Coordinator) {
-    return new Promise<void>((resolveSwitched) => {
-      const resolveOnceSwitched = () => {
-        if (core.switching) return;
-        core.off("change", resolveOnceSwitched);
-        resolveSwitched();
-      };
-      core.on("change", resolveOnceSwitched);
-      resolveOnceSwitched();
-    });
   }
 
   private login(engine: EngineId) {
@@ -1014,7 +882,7 @@ export class Host {
         this.checkNotifications(...parameters),
       checkUpdates: (...parameters) => this.checkUpdates(...parameters),
       closeRequest: (...parameters) => this.closeRequest(...parameters),
-      configure: (...parameters) => this.configure(...parameters),
+      configure: (...parameters) => this.pendingSettings.configure(...parameters),
       connectedEngines: (...parameters) => this.connectedEngines(...parameters),
       currentWorkspaceSource: (...parameters) =>
         this.currentWorkspaceSource(...parameters),

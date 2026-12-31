@@ -1,10 +1,12 @@
+use crate::conversation::agent::comments::AnnotatedDiff;
+use crate::design::WindowScope;
+use crate::design::art::EmptyState;
 use crate::screens::files::{DocumentRef, open_document};
 use crate::screens::orchestrator::parts::{fire, hint_icon, hinted};
 use crate::screens::terminal::links;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffGutterMarker};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,10 +16,11 @@ use serde_json::{Value, json};
 
 use super::repository::{self, Branch, Change, Check, Commit, Finding, PullRequest, RawLineKind, Stash, Status, Worktree};
 use super::translations::translate;
-use super::{FollowUp, DiffView, GitView, TABS, Tab};
+use super::{Folder, FollowUp, DiffView, GitView, TABS, Tab};
 use crate::conversation::agent::comments::LineComments;
 use crate::design::art::{self, Art};
 use crate::design::kit;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::screens::settings::ui;
 use crate::design::theme::Theme;
 
@@ -153,7 +156,12 @@ impl GitView {
             element = element.gutter_markers(markers).render_gutter_marker(self.hunk_button_renderer(view, path, staged));
         }
         if let Some(comments) = &diff.line_comments {
-            element = LineComments::wire(comments, element, Vec::new(), |_, _, _| div().into_any_element(), cx);
+            element = LineComments::wire(
+                comments,
+                AnnotatedDiff { diff: element, extra: Vec::new() },
+                |_, _, _| div().into_any_element(),
+                cx,
+            );
         }
         let framed = div().rounded(theme.radius_md).border_1().border_color(theme.line).overflow_hidden().child(element.size_full());
         if binary_files.is_empty() {
@@ -224,51 +232,36 @@ impl GitView {
                 .size_full()
                 .disabled(is_busy)
                 .on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.run_exclusive_request("hunk", input.clone(), FollowUp::ShowOutput, window, cx));
+                    let _ = view.update(cx, |this, cx| this.run_exclusive_request("hunk", input.clone(), FollowUp::ShowOutput, WindowScope { window, cx }));
                 })
                 .into_any_element()
         }
     }
 
+    fn describe_folder(&self, folder: &Folder) -> String {
+        let summary = self.repository_summaries.iter().find(|summary| summary.root_id == folder.id);
+        match summary.and_then(|summary| Some((summary.branch.as_deref()?, summary.changes.unwrap_or(0)))) {
+            Some((branch, changes)) => {
+                let key = if changes == 1 { "changeCountOne" } else { "changeCount" };
+                format!("{branch} · {}", self.translate(key).replace("{count}", &changes.to_string()))
+            }
+            None => folder.path.to_string(),
+        }
+    }
+
     fn repository_picker(&self, cx: &mut Context<Self>) -> Div {
-        let folder = self.scope.folders.iter().find(|folder| folder.id == self.root);
-        let view = cx.entity().downgrade();
-        let options: Vec<(String, String, bool, bool)> = self
-            .scope
-            .folders
-            .iter()
-            .map(|folder| {
-                let summary = self.repository_summaries.iter().find(|summary| summary.root_id == folder.id);
-                let hint = match summary.and_then(|summary| Some((summary.branch.as_deref()?, summary.changes.unwrap_or(0)))) {
-                    Some((branch, changes)) => {
-                        let key = if changes == 1 { "changeCountOne" } else { "changeCount" };
-                        format!("{branch} · {}", self.translate(key).replace("{count}", &changes.to_string()))
-                    }
-                    None => folder.path.to_string(),
-                };
-                (folder.id.clone(), format!("{}  —  {hint}", folder.name), folder.available, folder.id == self.root)
-            })
+        let view = cx.weak_entity();
+        let choices = self.scope.folders.iter()
+            .map(|folder| ScopeChoice::folder(folder.id.clone(), folder.name.clone(), self.describe_folder(folder)).available(folder.available))
             .collect();
-        let theme = Theme::global(cx);
-        let picker = kit::small_button("git-repository", folder.map(|folder| folder.name.clone()).unwrap_or_default())
-            .h(theme.control.sm)
-            .min_w(px(192.))
-            .dropdown_caret(true)
-            .tooltip(format!("{} · {}", self.translate("repository"), folder.map(|folder| folder.path.clone()).unwrap_or_default()))
-            .dropdown_menu(move |menu, _, _| {
-                options.iter().fold(menu, |menu, (id, label, available, current)| {
-                    let (view, id) = (view.clone(), id.clone());
-                    menu.item(PopupMenuItem::new(label.clone()).checked(*current).disabled(!available).on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            if this.root != id {
-                                this.root = id.clone();
-                                this.reload_from_scratch(window, cx);
-                            }
-                        });
-                    }))
-                })
-            });
-        div().flex_shrink_0().child(picker)
+        ScopeSelect::new("git-repository", self.translate("repository"), choices, Some(self.root.clone()))
+            .render(Theme::global(cx), move |root_id, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.root = root_id;
+                    this.reload_from_scratch(window, cx);
+                });
+            })
+            .flex_shrink_0()
     }
 
     fn repository_header(&self, cx: &mut Context<Self>) -> Div {
@@ -313,7 +306,7 @@ impl GitView {
             icon_action(
                 kit::IconButton::new(action, name, this.translate(action), &theme),
                 disabled,
-                cx.listener(move |this, _, window, cx| this.run_exclusive_request("remote", json!({"action": action}), FollowUp::ShowOutput, window, cx)),
+                cx.listener(move |this, _, window, cx| this.run_exclusive_request("remote", json!({"action": action}), FollowUp::ShowOutput, WindowScope { window, cx })),
             )
         };
         div()
@@ -353,7 +346,12 @@ impl GitView {
         self.repository.clear_feedback();
         self.load_repository_summaries(cx);
         match self.repository.checks {
-            Some((number, _)) => self.run_exclusive_request("checks", json!({"number": number}), FollowUp::ShowChecks(number), window, cx),
+            Some((number, _)) => self.run_exclusive_request(
+                "checks",
+                json!({"number": number}),
+                FollowUp::ShowChecks(number),
+                WindowScope { window, cx },
+            ),
             None => self.refresh_status(window, cx),
         }
     }
@@ -410,9 +408,9 @@ impl GitView {
         let open = Button::new("git-open-workspace")
             .small()
             .label(crate::design::i18n::pick(ui_locale, "Abrir projeto…", "Open project…"))
-            .on_click(cx.listener(|this, _, window, cx| crate::shell::run_command(&this.model.clone(), "workspacePick", Value::Null, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| crate::shell::run_command(&this.model.clone(), "workspacePick", Value::Null, WindowScope { window, cx })));
         let title = crate::design::i18n::pick(ui_locale, "Nenhuma pasta aberta", "No folder open");
-        art::empty_state(Art::OpenFolder, title, None, false, theme).child(open)
+        art::empty_state(EmptyState { art: Art::OpenFolder, title, text: None, is_compact: false }, theme).child(open)
     }
 
     fn progress_line(&self, theme: &Theme) -> Option<Div> {

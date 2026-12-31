@@ -1,3 +1,6 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::ButtonStyle;
+use crate::shell::SessionObserver;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -69,8 +72,16 @@ impl GreetingForm {
                 this.greet(cx);
             }
         });
-        let changes = watch(&model, cx, false, locale, |this: &mut Self| &mut this.locale);
-        Self { model, locale: current_locale, name: name_input, input_placeholder: "", greeting_response: None, _subscriptions: [submit, changes] }
+        let changes =
+            watch(&model, cx, SessionObserver { sessions: false, read: locale, state: |this: &mut Self| &mut this.locale });
+        Self {
+            model,
+            locale: current_locale,
+            name: name_input,
+            input_placeholder: "",
+            greeting_response: None,
+            _subscriptions: [submit, changes],
+        }
     }
 
     fn greet(&mut self, cx: &mut Context<Self>) {
@@ -93,16 +104,16 @@ impl Render for GreetingForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
         let locale = self.locale.clone();
-        ui::placeholder(&mut self.input_placeholder, &self.name, pick(&locale, "Nome", "Name"), window, cx);
-        let form = div().flex().items_center().gap(px(8.)).child(div().w(px(224.)).child(Input::new(&self.name))).child(ui::button(
-            "greet",
-            pick(&locale, "Cumprimentar", "Greet"),
-            Variant::Primary,
-            true,
-            false,
-            &theme,
-            cx.listener(|this, _, _, cx| this.greet(cx)),
-        ).h(theme.control.xs));
+        ui::placeholder(&mut self.input_placeholder, &self.name, pick(&locale, "Nome", "Name"), WindowScope { window, cx });
+        let form = div().flex().items_center().gap(px(8.)).child(div().w(px(224.)).child(Input::new(&self.name))).child(
+            ui::button(
+                "greet",
+                pick(&locale, "Cumprimentar", "Greet"),
+                ButtonStyle { variant: Variant::Primary, is_small: true, is_disabled: false, theme: &theme },
+                cx.listener(|this, _, _, cx| this.greet(cx)),
+            )
+            .h(theme.control.xs),
+        );
         let greeting_response = self.greeting_response.clone().map(|greeting_response| match greeting_response {
             Ok(text) => div().text_size(theme.text_md.size).child(text),
             Err(error) => ui::line(error, theme.error, &theme),
@@ -130,7 +141,8 @@ impl GreetingHistory {
                 cx.notify();
             }
         });
-        let changes = watch(&model, cx, false, locale, |this: &mut Self| &mut this.locale);
+        let changes =
+            watch(&model, cx, SessionObserver { sessions: false, read: locale, state: |this: &mut Self| &mut this.locale });
         Self { locale: locale(&model.read(cx).store), rows: Vec::new(), _subscriptions: [events, changes] }
     }
 }
@@ -168,7 +180,8 @@ impl GreetingSettings {
                 cx.notify();
             }
         });
-        let changes = watch(&model, cx, false, locale, |this: &mut Self| &mut this.locale);
+        let changes =
+            watch(&model, cx, SessionObserver { sessions: false, read: locale, state: |this: &mut Self| &mut this.locale });
         let count = call_hello_plugin(&model, "count", Value::Null, cx);
         cx.spawn(async move |this, cx| {
             if let Some(count) = count.await.ok().and_then(|response| response.as_u64()) {
@@ -206,10 +219,7 @@ impl Render for GreetingSettings {
         let reset = ui::button(
             "hello-reset",
             pick(&locale, "Zerar", "Reset"),
-            Variant::Secondary,
-            true,
-            false,
-            &theme,
+            ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: false, theme: &theme },
             cx.listener(|settings, _, _, cx| settings.reset_greeting_count(cx)),
         ).h(theme.control.xs);
         greeting_box(&theme)

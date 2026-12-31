@@ -65,7 +65,7 @@ test("interrupt and restart retain queued messages paused; removal and explicit 
     expect(core.queuePaused).toBe(true);
     const id = core.conversation.id;
     await core.shutdown();
-    core = createCoordinator(new Store(harness.path), harness.workspace, harness.adapters, id);
+    core = createCoordinator(new Store(harness.path), harness.workspace, harness.adapters, { resumeId: id });
     expect(core.queuedMessages.map((row) => row.text)).toEqual([
       "Keep this queued message",
     ]);
@@ -86,7 +86,7 @@ test("interrupt and restart retain queued messages paused; removal and explicit 
 test("queued corrections take priority over automatic Goal continuation", async () => {
   const harness = await setup();
   try {
-    await harness.core.switch("codex", "goal");
+    await harness.core.switch("codex", { mode: "goal" });
     const run = harness.core.send("Persistent goal");
     const native = harness.adapters.codex.sessions[0]!;
     await until(() => !!native.wait);

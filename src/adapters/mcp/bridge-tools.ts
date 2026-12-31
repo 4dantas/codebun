@@ -1,14 +1,15 @@
+import { privateOperationSchema } from "./private-operation";
 import { browserActionSchema } from "./live-browser";
 import { rememberSchema, recallSchema, forgetSchema } from "./memory";
 import { z } from "zod";
-import { engines, registryEnginePattern, accountEnginePattern } from "../../domain/types";
+import { engines, optionPreviewKinds, registryEnginePattern, accountEnginePattern } from "../../domain/types";
 import { taskKinds, tiers } from "../../domain/models/types";
 import { proposalSchema } from "../../application/model-profiles";
 import { requestSecretSchema, updateMcpServerSchema } from "./agent-mcp-servers";
 import { maxSharedReports, maxReportPageSize } from "../../application/task-reports";
 import { maximumWritePaths } from "../../application/edit-scope";
 import { maxAppliedDependencies } from "../../application/task-dependencies";
-import { maxQuestions } from "../../domain/questions";
+import { calendarDatePattern, isCalendarDate, maxPreviewContentLength, itemPreviewKinds, maxPreviewItems, maxQuestions, optionInstructions } from "../../domain/questions";
 
 const engineField = z.union([
   z.enum(engines),
@@ -232,10 +233,29 @@ export function registerDelegationTools(tool: RegisterTool) {
   );
 }
 
+const calendarDateSchema = z.string().regex(calendarDatePattern).refine(isCalendarDate, "Invalid calendar date").describe("YYYY-MM-DD");
+
+const optionPreviewSchema = z.object({
+  kind: z.enum(optionPreviewKinds),
+  content: z.string().max(maxPreviewContentLength).optional().describe("Required for markdown and html; html is one self-contained page without network access."),
+});
+
+const previewsWithoutSource = ({ previews, previewItems }: { previews?: z.infer<typeof optionPreviewSchema>[]; previewItems?: unknown[] }) =>
+  (previews ?? []).filter((preview) => (itemPreviewKinds.includes(preview.kind) ? !previewItems?.length : !preview.content?.trim()));
+
+const previewItemSchema = z.object({
+  title: z.string().trim().min(1),
+  id: z.string().optional(),
+  stage: z.string().optional(),
+  assignee: z.string().optional(),
+  start: calendarDateSchema.optional(),
+  due: calendarDateSchema.optional(),
+});
+
 export function registerConversationTools(tool: RegisterTool) {
   tool(
     "ask_user",
-    "Ask the person in an interactive card in the CodeBun window and wait for the answers. Use it for clarifications, decisions and preferences instead of asking in plain chat text. Give short options when the choices are known, with descriptions in the same order; the person can always type another answer. Returns { answered, answers } with answers keyed by question text.",
+    `Ask the person in an interactive card in the CodeBun window and wait for the answers. Use it for clarifications, decisions and preferences instead of asking in plain chat text. Give short options with descriptions in the same order. ${optionInstructions} The person can always type another answer. Put essential information in the question and supporting Markdown in detail. Visual questions keep detail under Show context. For visual choices, add previews in the same order as options. Selecting an option opens its preview in the conversation side panel. The person confirms before sending. Board, list and timeline share previewItems. Markdown and HTML show their own content. Returns { answered, answers } with answers keyed by question text, plus notes with the adjustments the person asked for on a chosen preview.`,
     {
       title: z.string().trim().optional(),
       detail: z.string().optional(),
@@ -246,7 +266,16 @@ export function registerConversationTools(tool: RegisterTool) {
             header: z.string().trim().optional(),
             options: z.array(z.string()).optional(),
             descriptions: z.array(z.string()).optional(),
+            previews: z.array(optionPreviewSchema).optional(),
+            previewItems: z
+              .array(previewItemSchema)
+              .max(maxPreviewItems)
+              .optional()
+              .describe("Realistic sample data shared by board, list and timeline. Board columns follow the order in which stages first appear."),
             multiple: z.boolean().optional(),
+          }).refine((question) => !previewsWithoutSource(question).length, {
+            path: ["previews"],
+            message: "board, list and timeline need previewItems; markdown and html need content",
           }),
         )
         .min(1)
@@ -322,6 +351,12 @@ export function registerConversationTools(tool: RegisterTool) {
 
 export function registerMcpManagementTools(tool: RegisterTool) {
   tool(
+    "use_secret",
+    "Ask for a private value in a native masked card and apply it after approval. Supply label and exactly one of https (principal, returns status only), command (principal, stdin without newline, optional authorized SSH machine_id, absolute remote directory, returns exitCode only), browser (editing delegate, already open local live_browser, exact HTTPS origin and unique visible input selector, locks agent access until close), or autopilot (page already open in use_autopilot, exact HTTPS or localhost origin and unique visible field selector; add screenName when it is one of your named screens; CodeBun fills it, presses Enter and clears it, then take a new screenshot). Never include secrets in arguments, text or chat. The user controls retention and confirms every use. Pass name (UPPER_SNAKE_CASE, e.g. STRIPE_API_KEY) to identify the credential: the user can save it under that name for the project, the space or every project and pick it again without typing.",
+    privateOperationSchema.shape,
+    0,
+  );
+  tool(
     "request_secret",
     "Request a credential in a private, masked card in the native CodeBun window. Never ask for secrets in chat. Returns { reference } for one use in update_mcp_server within 30 minutes. Ask for one credential per call.",
     requestSecretSchema.shape,
@@ -329,7 +364,8 @@ export function registerMcpManagementTools(tool: RegisterTool) {
   );
   tool(
     "update_mcp_server",
-    "Add, edit, enable, disable, or remove a managed MCP server. For browser OAuth, ask the user to open /mcp <server-name> in CodeBun and select Sign in with browser. CodeBun reloads tools on the next message. Use request_secret for every credential and pass its reference as the env or headers value. Never ask for secrets in chat. For project scope, projectPath defaults to the agent session's working directory. Pass remove: true to remove the server or enabled alone with name to toggle it. Supplied env and headers maps replace the corresponding map.",
+    "Add, edit, enable, disable, or remove a managed MCP server. For browser OAuth, ask the user to open /mcp <server-name> in CodeBun and select Sign in with browser. CodeBun reloads tools on the next message. For credentials use secret:ask as the env or headers value to open a destination-bound private card. For several fields use one request_secret reference per field. The user can allow one connection, this conversation or persistent registration. Never ask for secrets in chat. New private servers default to project scope. For project scope, projectPath defaults to the project root. Pass remove: true to remove the server or enabled alone with name to toggle it. Supplied env and headers maps replace the corresponding map.",
     updateMcpServerSchema.shape,
+    0,
   );
 }

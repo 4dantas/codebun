@@ -93,13 +93,14 @@ pub fn spot(art: Art, is_compact: bool, theme: &Theme) -> Img {
     img(painted_image(art, theme)).w(px(width)).h(px(width * ART_ASPECT_HEIGHT / ART_ASPECT_WIDTH)).flex_shrink_0()
 }
 
-pub fn empty_state(
-    art: Art,
-    title: impl Into<SharedString>,
-    text: Option<SharedString>,
-    is_compact: bool,
-    theme: &Theme,
-) -> Div {
+pub(crate) struct EmptyState<Title> {
+    pub(crate) art: Art,
+    pub(crate) title: Title,
+    pub(crate) text: Option<SharedString>,
+    pub(crate) is_compact: bool,
+}
+
+pub fn empty_state(EmptyState { art, title, text, is_compact }: EmptyState<impl Into<SharedString>>, theme: &Theme) -> Div {
     div()
         .size_full()
         .min_h_0()

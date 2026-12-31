@@ -130,13 +130,24 @@ test("a read-only Claude session may call the CodeBun lookup tools and nothing t
 test("project panel tools are discoverable for desktop principals only", () => {
   const commands = ["list_project_commands", "run_project_command"];
   const containers = ["list_project_containers", "start_project_container"];
-  const { deferred } = listedBridgeTools(undefined, "codex", true);
+  const { deferred } = listedBridgeTools(undefined, "codex", { hasProjectPanel: true });
   for (const [query, tools] of [["project commands", commands], ["containers", containers]] as const)
     expect(searchDeferredTools(deferred, query).map((tool) => tool.name)).toEqual(expect.arrayContaining(tools));
-  const direct = listedBridgeTools(undefined, "claude", true).direct.map((tool) => tool.name);
+  const direct = listedBridgeTools(undefined, "claude", { hasProjectPanel: true }).direct.map((tool) => tool.name);
   expect(direct).toEqual(expect.arrayContaining([...commands, ...containers]));
   for (const role of [undefined, "call", "btw", "call-task"]) {
-    const available = listedBridgeTools(role, "claude", !!role).direct.map((tool) => tool.name);
+    const available = listedBridgeTools(role, "claude", { hasProjectPanel: !!role }).direct.map((tool) => tool.name);
     for (const tool of [...commands, ...containers]) expect(available).not.toContain(tool);
   }
+});
+
+test("control_computer is offered only when the session may use the computer", () => {
+  const names = (role: string | undefined, hasComputerControl: boolean) =>
+    listedBridgeTools(role, "claude", { hasComputerControl }).direct.map((tool) => tool.name);
+  expect(names(undefined, true)).toContain("control_computer");
+  expect(names(undefined, false)).not.toContain("control_computer");
+  for (const role of ["call", "btw", "call-task"]) expect(names(role, true)).not.toContain("control_computer");
+  const { deferred } = listedBridgeTools(undefined, "codex", { hasComputerControl: true });
+  expect(searchDeferredTools(deferred, "screen mouse keyboard").map((tool) => tool.name)).toContain("control_computer");
+  expect(searchDeferredTools(deferred, "Copiloto").map((tool) => tool.name)).toContain("control_computer");
 });

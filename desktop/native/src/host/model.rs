@@ -55,14 +55,7 @@ impl SlashCommandText {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum DeliveryTab {
-    Changes,
-    Review,
-}
-
 pub struct Model {
-    pub pending_delivery: Option<(String, DeliveryTab)>,
     pub store: Store,
     bridge: Bridge,
     themes: ThemeCatalog,
@@ -94,7 +87,6 @@ impl Model {
         .detach();
         Self {
             store: Store::default(),
-            pending_delivery: None,
             bridge,
             themes: ThemeCatalog::new(cx.try_global::<Theme>().cloned().unwrap_or_default()),
             catalog: Value::Null,
@@ -191,6 +183,9 @@ impl Model {
     pub fn set_ui(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut crate::host::store::Ui)) {
         let previous_ui = self.store.ui.clone();
         change(&mut self.store.ui);
+        if !self.store.ui.inspector || self.store.ui.task_id.is_some() {
+            self.store.ui.autopilot = None;
+        }
         if self.store.ui != previous_ui {
             cx.emit(ModelEvent::Changed(Changed { ui: true, ..Changed::default() }));
         }

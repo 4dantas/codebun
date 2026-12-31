@@ -15,6 +15,7 @@ use crate::design::kit;
 use crate::design::theme::Theme;
 use crate::host::model::Model;
 use crate::host::store::is_machine_session;
+use crate::shell::scope_choices::space_name;
 
 use settings::{GitHubSettings, ScopeKind, SettingsScope};
 
@@ -34,12 +35,7 @@ pub(crate) fn open_repository_account(model: Entity<Model>, root_id: &str, windo
 }
 
 fn space_scope(snapshot: &Value, space_id: &str, locale: &str) -> SettingsScope {
-    let spaces = snapshot["projectSpaces"]["spaces"].as_array();
-    let name = spaces.into_iter().flatten()
-        .find(|space| space["id"] == space_id)
-        .and_then(|space| space["name"].as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| pick(locale, "Geral", "General"));
+    let name = space_name(snapshot, space_id, locale);
     SettingsScope { kind: ScopeKind::Space, name: name.to_owned(), request: json!({ "spaceId": space_id }) }
 }
 

@@ -34,10 +34,7 @@ test("preview counts all occurrences only in explicit files, applies and undoes 
   const { root, service } = await fixture();
   const before = await readFile(join(root, "one.ts"), "utf8");
   await chmod(join(root, "one.ts"), 0o755);
-  const plan = await service.preview(root, "total", "$&new", [
-    "one.ts",
-    "one.ts",
-  ]);
+  const plan = await service.preview(root, { query: "total", replacement: "$&new", paths: ["one.ts", "one.ts"] });
   expect(plan.replaced).toBe(210);
   expect(plan.files).toHaveLength(1);
   expect(await readFile(join(root, "one.ts"), "utf8")).toBe(before);
@@ -57,16 +54,13 @@ test("preview counts all occurrences only in explicit files, applies and undoes 
 
 test("changed file rejects the entire plan before writing, undo preserves later edits", async () => {
   const { root, service } = await fixture();
-  const plan = await service.preview(root, "total", "sum", [
-    "one.ts",
-    "two.ts",
-  ]);
+  const plan = await service.preview(root, { query: "total", replacement: "sum", paths: ["one.ts", "two.ts"] });
   await writeFile(join(root, "two.ts"), "external edit");
   await expect(service.apply(root, plan.id)).rejects.toThrow("changed");
   expect(await readFile(join(root, "one.ts"), "utf8")).toBe(
     plan.files[0]!.before,
   );
-  const next = await service.preview(root, "total", "sum", ["one.ts"]);
+  const next = await service.preview(root, { query: "total", replacement: "sum", paths: ["one.ts"] });
   await service.apply(root, next.id);
   await writeFile(join(root, "one.ts"), "later edit");
   await expect(service.apply(root, next.id, true)).rejects.toThrow(
@@ -84,11 +78,7 @@ test("one file named three ways is counted and applied once", async () => {
   const { root, service } = await fixture();
   await mkdir(join(root, "d"));
   await writeFile(join(root, "d", "a.ts"), "total\n");
-  const plan = await service.preview(root, "total", "sum", [
-    "d/a.ts",
-    "d//a.ts",
-    "./d/a.ts",
-  ]);
+  const plan = await service.preview(root, { query: "total", replacement: "sum", paths: ["d/a.ts", "d//a.ts", "./d/a.ts"] });
   expect(plan.files.map((file) => file.path)).toEqual([join("d", "a.ts")]);
   expect(plan.replaced).toBe(1);
   await service.apply(root, plan.id);
@@ -97,7 +87,7 @@ test("one file named three ways is counted and applied once", async () => {
 
 test("a file that grew past the limit after the preview is not read whole nor overwritten", async () => {
   const { root, service } = await fixture();
-  const plan = await service.preview(root, "total", "sum", ["two.ts"]);
+  const plan = await service.preview(root, { query: "total", replacement: "sum", paths: ["two.ts"] });
   await appendFile(join(root, "two.ts"), Buffer.alloc(3_000_000, 0x61));
   await expect(service.apply(root, plan.id)).rejects.toThrow(
     "two.ts changed since the preview",
@@ -110,10 +100,10 @@ test("rejects paths outside the project, symlinks, root switching and duplicate 
   const other = await fixture();
   await symlink(join(root, "one.ts"), join(root, "link.ts"));
   for (const name of ["../one.ts", join(root, "one.ts"), "link.ts"])
-    await expect(service.preview(root, "total", "sum", [name])).rejects.toThrow(
+    await expect(service.preview(root, { query: "total", replacement: "sum", paths: [name] })).rejects.toThrow(
       "outside",
     );
-  const plan = await service.preview(root, "Total", "sum", ["one.ts"]);
+  const plan = await service.preview(root, { query: "Total", replacement: "sum", paths: ["one.ts"] });
   expect(plan.replaced).toBe(70);
   await expect(service.apply(other.root, plan.id)).rejects.toThrow(
     "no longer available",
@@ -145,16 +135,16 @@ test("replacement and undo preserve Latin-1, BOM and line endings", async () => 
   const original = Buffer.from("total ç", "latin1");
   await writeFile(path, original);
   await expect(
-    service.preview(root, "total", "somma 😀", ["one.ts"]),
+    service.preview(root, { query: "total", replacement: "somma 😀", paths: ["one.ts"] }),
   ).rejects.toThrow("Latin-1");
   expect(await readFile(path)).toEqual(original);
-  const latinPlan = await service.preview(root, "total ç", "sum", ["one.ts"]);
+  const latinPlan = await service.preview(root, { query: "total ç", replacement: "sum", paths: ["one.ts"] });
   await service.apply(root, latinPlan.id);
   expect(await readFile(path)).toEqual(Buffer.from("sum"));
   await service.apply(root, latinPlan.id, true);
   expect(await readFile(path)).toEqual(original);
   await writeFile(path, "\uFEFFtotal\r\n");
-  const plan = await service.preview(root, "total", "sum", ["one.ts"]);
+  const plan = await service.preview(root, { query: "total", replacement: "sum", paths: ["one.ts"] });
   await service.apply(root, plan.id);
   expect(await readFile(path, "utf8")).toBe("\uFEFFsum\r\n");
   await service.apply(root, plan.id, true);
@@ -166,34 +156,28 @@ test("a regular expression replaces line by line with its groups, applies and un
   const path = join(root, "two.ts");
   const before = "let a = 1;\r\nlet bb = 22;\r\n";
   await writeFile(path, before);
-  const plan = await service.preview(
-    root,
-    "^let (\\w+) = (?<value>\\d+);$",
-    "$<value>:$1 $$",
-    ["two.ts"],
-    { regex: true },
-  );
+  const plan = await service.preview(root, { query: "^let (\\w+) = (?<value>\\d+);$", replacement: "$<value>:$1 $$", paths: ["two.ts"], options: { regex: true } });
   expect(plan.replaced).toBe(2);
   await service.apply(root, plan.id);
   expect(await readFile(path, "utf8")).toBe("1:a $\r\n22:bb $\r\n");
   await service.apply(root, plan.id, true);
   expect(await readFile(path, "utf8")).toBe(before);
   expect(
-    (await service.preview(root, ";\\s+let", "x", ["two.ts"], { regex: true }))
+    (await service.preview(root, { query: ";\\s+let", replacement: "x", paths: ["two.ts"], options: { regex: true } }))
       .replaced,
   ).toBe(0);
   expect(
-    (await service.preview(root, "^(?=.*)", "> ", ["two.ts"], { regex: true }))
+    (await service.preview(root, { query: "^(?=.*)", replacement: "> ", paths: ["two.ts"], options: { regex: true } }))
       .replaced,
   ).toBe(2);
   await expect(
-    service.preview(root, "(let", "x", ["two.ts"], { regex: true }),
+    service.preview(root, { query: "(let", replacement: "x", paths: ["two.ts"], options: { regex: true } }),
   ).rejects.toThrow(/regular expression/i);
-  expect((await service.preview(root, "LET", "x", ["two.ts"])).replaced).toBe(
+  expect((await service.preview(root, { query: "LET", replacement: "x", paths: ["two.ts"] })).replaced).toBe(
     0,
   );
   expect(
-    (await service.preview(root, "let", "$1", ["two.ts"], { matchCase: true }))
+    (await service.preview(root, { query: "let", replacement: "$1", paths: ["two.ts"], options: { matchCase: true } }))
       .files[0]!.after,
   ).toStartWith("$1 a");
 });

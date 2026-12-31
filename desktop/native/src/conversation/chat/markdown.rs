@@ -68,7 +68,11 @@ struct Frozen {
 impl Render for Frozen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.set(true);
-        let view = text_view(&self.state, self.model.clone(), &self.extensions, self.ordered, window, cx);
+        let view = text_view(
+            MarkdownContent { body: &self.state, model: self.model.clone(), extensions: &self.extensions, ordered: self.ordered },
+            window,
+            cx,
+        );
         div().w_full().child(view)
     }
 }
@@ -292,7 +296,16 @@ impl Render for MarkdownView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ask_where_file_links_lead(cx);
         let theme = Theme::global(cx);
-        let view = text_view(&self.body, self.model.clone(), &self.extensions, self.scan.ordered, window, cx);
+        let view = text_view(
+            MarkdownContent {
+                body: &self.body,
+                model: self.model.clone(),
+                extensions: &self.extensions,
+                ordered: self.scan.ordered,
+            },
+            window,
+            cx,
+        );
         div()
             .w_full()
             .min_w_0()
@@ -304,14 +317,14 @@ impl Render for MarkdownView {
     }
 }
 
-fn text_view(
-    body: &Entity<TextViewState>,
+struct MarkdownContent<'a> {
+    body: &'a Entity<TextViewState>,
     model: Option<WeakEntity<Model>>,
-    extensions: &MarkdownExtensions,
+    extensions: &'a MarkdownExtensions,
     ordered: bool,
-    window: &Window,
-    cx: &App,
-) -> TextView {
+}
+
+fn text_view(MarkdownContent { body, model, extensions, ordered }: MarkdownContent<'_>, window: &Window, cx: &App) -> TextView {
     with_link_handling(TextView::new(body), model, None)
         .style(style::prose(Theme::global(cx), window.rem_size(), ordered))
         .markdown_extensions(extensions.clone())

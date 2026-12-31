@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::files::blame::InlineFeatures;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -41,13 +43,19 @@ pub(in crate::screens::files::editor) fn annotation_overlay(tab: &FileTab, cx: &
     Some(
         canvas(
             move |_, window, cx| {
-                let show_diagnostics = !cx.try_global::<EditorPreferences>().is_some_and(|preferences| preferences.hide_error_lens);
-                let label_ends = blame::inline_label_ends(editor.read(cx), blame.as_ref().map(|git| git.read(cx)), show_diagnostics, window, cx);
-                layout(editor.read(cx), &annotations, &label_ends, window, cx)
+                let show_diagnostics =
+                    !cx.try_global::<EditorPreferences>().is_some_and(|preferences| preferences.hide_error_lens);
+                let label_ends = blame::inline_label_ends(
+                    editor.read(cx),
+                    InlineFeatures { git: blame.as_ref().map(|git| git.read(cx)), show_diagnostics },
+                    window,
+                    cx,
+                );
+                layout(editor.read(cx), InlineLabels { annotations: &annotations, label_ends: &label_ends }, window, cx)
             },
             move |_, layout, window, cx| {
                 if let Some(layout) = layout {
-                    paint_layout(layout, &weak_tab, &painter_annotations, window, cx);
+                    paint_layout(layout, &weak_tab, &painter_annotations, WindowScope { window, cx });
                 }
             },
         )
@@ -90,7 +98,17 @@ impl LabelLayout<'_> {
     }
 }
 
-fn layout(editor: &EditorState, annotations: &Annotations, label_ends: &BTreeMap<usize, Pixels>, window: &mut Window, cx: &App) -> Option<Layout> {
+struct InlineLabels<'a> {
+    annotations: &'a Annotations,
+    label_ends: &'a BTreeMap<usize, Pixels>,
+}
+
+fn layout(
+    editor: &EditorState,
+    InlineLabels { annotations, label_ends }: InlineLabels<'_>,
+    window: &mut Window,
+    cx: &App,
+) -> Option<Layout> {
     let rows = editor.visible_row_range()?;
     let frame = editor.text_bounds()?;
     let height = editor.line_height()?;
@@ -137,18 +155,33 @@ fn layout(editor: &EditorState, annotations: &Annotations, label_ends: &BTreeMap
     Some(Layout { frame, height, labels })
 }
 
-fn paint_layout(layout: Layout, tab: &WeakEntity<FileTab>, annotations: &Rc<Annotations>, window: &mut Window, cx: &mut App) {
+fn paint_layout(
+    layout: Layout,
+    tab: &WeakEntity<FileTab>,
+    annotations: &Rc<Annotations>,
+    WindowScope { window, cx }: WindowScope<'_, App>,
+) {
     window.with_content_mask(Some(ContentMask { bounds: layout.frame }), |window| {
         for label in layout.labels {
             if let Some(hitbox) = label.hitbox {
-                wire_label(hitbox, label.target, tab, annotations, window);
+                wire_label(LabelLink { hitbox, target: label.target }, tab, annotations, window);
             }
             let _ = label.text.paint(label.origin, layout.height, TextAlign::Left, None, window, cx);
         }
     });
 }
 
-fn wire_label(hitbox: Hitbox, target: AnnotationTarget, tab: &WeakEntity<FileTab>, annotations: &Rc<Annotations>, window: &mut Window) {
+struct LabelLink {
+    hitbox: Hitbox,
+    target: AnnotationTarget,
+}
+
+fn wire_label(
+    LabelLink { hitbox, target }: LabelLink,
+    tab: &WeakEntity<FileTab>,
+    annotations: &Rc<Annotations>,
+    window: &mut Window,
+) {
     let is_lens = matches!(target, AnnotationTarget::Lens { .. });
     if is_lens
         || matches!(target, AnnotationTarget::Hint { row, index } if annotations.hints[&row][index].raw["textEdits"].is_array()

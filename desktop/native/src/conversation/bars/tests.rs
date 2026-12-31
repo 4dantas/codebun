@@ -18,6 +18,17 @@ fn store(snapshot: Value) -> Store {
 }
 
 #[test]
+fn the_floating_panel_owns_only_its_computer_permission() {
+    let mut state_store = store(json!({
+        "permissions": [{"id":"ordinary"}, {"id":"control"}],
+        "computerControl": {"phase":"asking", "permission":{"id":"control"}}
+    }));
+    assert_eq!(read_cards(&state_store).permissions, json!([{"id":"ordinary"}]));
+    state_store.snapshot["computerControl"] = Value::Null;
+    assert_eq!(read_cards(&state_store).permissions, state_store.snapshot["permissions"]);
+}
+
+#[test]
 fn cards_ignore_unrelated_updates_and_hide_a_proposal_outside_plan() {
     let mut state_store = store(
         json!({"conversation":{"mode":"auto"},"principal":{"busy":true},"planProposal":{"summary":"review"},"voice":{"call":{}}}),

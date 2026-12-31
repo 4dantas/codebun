@@ -11,19 +11,18 @@ use gpui_kit::*;
 use super::{Status, bar};
 use crate::design::i18n::pick;
 use crate::design::inline_image::decode_inline_image;
-use crate::design::kit;
 use crate::host::model::Model;
 use crate::design::theme::Theme;
 
 const MAX_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 
+const UNSAVED_PAGE_NAME: &str = "index.html";
 const REFRESH_DELAY: Duration = Duration::from_millis(280);
 
 pub struct HtmlPreview {
     path: PathBuf,
     model: Entity<Model>,
     html: Option<SharedString>,
-    scripts_enabled: bool,
     rendered_by: Option<EntityId>,
     has_load_error: bool,
     load_task: Option<Task<()>>,
@@ -33,7 +32,7 @@ pub struct HtmlPreview {
 impl HtmlPreview {
     fn pending(path: PathBuf, model: Entity<Model>) -> Self {
         Self {
-            path, model, html: None, scripts_enabled: false, rendered_by: None,
+            path, model, html: None, rendered_by: None,
             has_load_error: false, load_task: None, editor_events: None,
         }
     }
@@ -50,6 +49,12 @@ impl HtmlPreview {
             let source = file_read.await;
             let _ = this.update(cx, |this, cx| this.show_source(source, cx));
         }));
+        preview
+    }
+
+    pub(crate) fn from_source(source: SharedString, model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        let mut preview = Self::pending(PathBuf::from(UNSAVED_PAGE_NAME), model);
+        preview.show_source(Some(source), cx);
         preview
     }
 
@@ -78,44 +83,10 @@ impl HtmlPreview {
         let browser = window.use_keyed_state(("html-browser", cx.entity_id()), cx, |window, cx| BrowserView::new(self.model.clone(), window, cx));
         if self.rendered_by != Some(browser.entity_id()) {
             self.rendered_by = Some(browser.entity_id());
-            let mode = if self.scripts_enabled { PreviewMode::Interactive } else { PreviewMode::Static };
-            let document = PreviewDocument::new(&self.path, html, &self.model.read(cx).store.snapshot, mode);
+            let document = PreviewDocument::new(&self.path, html, &self.model.read(cx).store.snapshot, PreviewMode::Interactive);
             browser.update(cx, |browser, cx| browser.preview_html(document, window, cx));
         }
         browser.read(cx).has_page().then_some(browser)
-    }
-
-    fn toggle_scripts(&mut self, cx: &mut Context<Self>) {
-        self.scripts_enabled = !self.scripts_enabled;
-        self.rendered_by = None;
-        cx.notify();
-    }
-
-    fn controls(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (action, status, details) = match self.scripts_enabled {
-            false => (
-                pick(locale, "Executar JavaScript", "Run JavaScript"),
-                pick(locale, "Prévia estática", "Static preview"),
-                pick(locale,
-                    "Estilos incorporados, CSS do projeto e imagens data: são permitidos. Scripts, links e rede ficam bloqueados.",
-                    "Embedded styles, project CSS and data: images are supported. Scripts, links and network access are blocked.",
-                ),
-            ),
-            true => (
-                pick(locale, "Parar JavaScript", "Stop JavaScript"),
-                pick(locale, "Clique na prévia para usar o teclado.", "Click the preview to use the keyboard."),
-                pick(locale,
-                    "A prévia executa scripts incorporados e arquivos JavaScript do projeto. O acesso à rede continua bloqueado.",
-                    "The preview runs inline scripts and project JavaScript files. Network access stays blocked.",
-                ),
-            ),
-        };
-        bar(theme)
-            .child(kit::small_button("html-scripts", action).on_click(cx.listener(|this, _, _, cx| this.toggle_scripts(cx))))
-            .child(div().id("html-status").flex().items_center().gap(px(6.))
-                .tooltip(crate::design::key_badge::tooltip(details))
-                .child(kit::icon("Info", theme.icon.sm, theme.muted))
-                .child(status))
     }
 
     fn basic_preview(&self) -> Div {
@@ -148,7 +119,7 @@ impl Render for HtmlPreview {
                 ))
             })
             .map(|page| match browser {
-                Some(browser) => page.child(self.controls(locale, &theme, cx)).child(div().flex_1().min_h_0().child(browser)),
+                Some(browser) => page.child(div().flex_1().min_h_0().child(browser)),
                 None if self.html.is_some() => page.child(bar(&theme).child(pick(locale,
                     "Instale Chrome ou Chromium para exibir CSS e executar JavaScript.",
                     "Install Chrome or Chromium to display CSS and run JavaScript.",
@@ -166,7 +137,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::time::Instant;
 
-    const STATIC_CSS: [u8; 4] = [0x56, 0x34, 0x12, 0xff];
+    const CLICKED: [u8; 4] = [0, 255, 255, 255];
     const READY: [u8; 4] = [0, 0, 255, 255];
     const MOVING: [u8; 4] = [0, 255, 0, 255];
     const RELEASED: [u8; 4] = [255, 0, 0, 255];
@@ -196,13 +167,14 @@ mod tests {
                 requestAnimationFrame(animate);
             }
             animate();
-            paint('red');
+            addEventListener('click', () => paint('yellow'));
+            if (getComputedStyle(document.body).getPropertyValue('--color').trim() === '#123456') paint('red');
         "#).unwrap();
         std::fs::write(folder.path().join("keys.js"), "export const direction = 'ArrowRight';").unwrap();
         folder
     }
 
-    fn click_scripts_button(window: &mut Window, cx: &mut App) {
+    fn click_page(_: &Entity<BrowserView>, window: &mut Window, cx: &mut App) {
         let position = point(px(48.), px(16.));
         let button = MouseButton::Left;
         window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }), cx);
@@ -211,39 +183,57 @@ mod tests {
 
     type AnimationStep = ([u8; 4], fn(&Entity<BrowserView>, &mut Window, &mut App));
     const ANIMATION_STEPS: &[AnimationStep] = &[
-        (STATIC_CSS, |_, window, cx| click_scripts_button(window, cx)),
-        (READY, press_arrow),
+        (READY, click_page),
+        (CLICKED, press_arrow),
         (MOVING, |_, window, cx| {
             let keystroke = Keystroke::parse("right").unwrap();
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
         }),
         (RELEASED, press_arrow),
         (MOVING, |browser, _, cx| browser.update(cx, |browser, _| browser.release_preview_keys())),
-        (RELEASED, |_, window, cx| click_scripts_button(window, cx)),
-        (STATIC_CSS, |_, _, _| {}),
+        (RELEASED, |_, _, _| {}),
     ];
 
     fn press_arrow(_: &Entity<BrowserView>, window: &mut Window, cx: &mut App) {
         window.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx);
     }
 
+    fn shows_frame(browser: &Entity<BrowserView>, expected: &[u8; 4], cx: &App) -> bool {
+        let view = browser.read(cx);
+        !view.is_loading
+            && view.frame.as_ref().and_then(|frame| frame.as_bytes(0)).is_some_and(|pixels| pixels.starts_with(expected))
+    }
+
+    struct AnimationProbe {
+        browsers: std::sync::mpsc::Receiver<Entity<BrowserView>>,
+        browser: Option<Entity<BrowserView>>,
+    }
+
+    impl AnimationProbe {
+        fn advance(&mut self, (expected, next_action): AnimationStep, window: &mut Window, cx: &mut App) -> Option<[u8; 4]> {
+            if let Ok(created) = self.browsers.try_recv() {
+                self.browser = Some(created);
+            }
+            let browser = self.browser.as_ref()?;
+            if !shows_frame(browser, &expected, cx) {
+                return None;
+            }
+            next_action(browser, window, cx);
+            Some(expected)
+        }
+    }
+
     async fn exercise_animation(window: AnyWindowHandle, browsers: std::sync::mpsc::Receiver<Entity<BrowserView>>, cx: &mut AsyncApp) -> Vec<[u8; 4]> {
         let deadline = Instant::now() + Duration::from_secs(10);
-        let mut browser = None;
+        let mut probe = AnimationProbe { browsers, browser: None };
         let mut colors = Vec::new();
-        for &(expected, next_action) in ANIMATION_STEPS {
+        for &step in ANIMATION_STEPS {
             loop {
                 if Instant::now() >= deadline { return colors; }
                 cx.background_executor().timer(Duration::from_millis(20)).await;
                 let rendered = cx.update(|cx| window.update(cx, |_, window, cx| {
                     window.draw(cx).clear(cx);
-                    if let Ok(created) = browsers.try_recv() { browser = Some(created); }
-                    let browser = browser.as_ref()?;
-                    let view = browser.read(cx);
-                    let pixels = view.frame.as_ref()?.as_bytes(0)?;
-                    if view.is_loading || !pixels.starts_with(&expected) { return None; }
-                    next_action(browser, window, cx);
-                    Some(expected)
+                    probe.advance(step, window, cx)
                 }).unwrap());
                 if let Some(color) = rendered {
                     colors.push(color);
@@ -256,7 +246,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local Chrome or Chromium installation"]
-    fn renders_static_css_then_animates_while_an_arrow_is_held_and_returns_to_static() {
+    fn runs_scripts_on_open_and_handles_clicks_and_held_keys() {
         let folder = animation_files();
         let (done, finished) = std::sync::mpsc::channel();
         platform::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {

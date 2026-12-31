@@ -25,6 +25,7 @@ RUN set -efu; \
     "$engine" --version; \
     done; \
     npm cache clean --force
-COPY agent.mjs /opt/agent.mjs
+COPY accounts.mjs agent.mjs commands.mjs desktop.mjs engines.mjs gateway.mjs project.mjs /opt/
+LABEL org.codebun.executor.live-stdio="1"
 USER 65534:65534
 ENTRYPOINT ["/usr/local/bin/bun", "/opt/agent.mjs"]

@@ -65,12 +65,12 @@ test("side questions reuse the attendant, enforce read-only and leave a busy pri
     await until(
       () =>
         f.core.store
-          .messages(f.core.conversation.id, 20, undefined, actor.id)
+          .messages(f.core.conversation.id, 20, { actorId: actor.id })
           .at(-1)?.text === "Streaming side answer",
     );
     expect(
       f.core.store
-        .messages(f.core.conversation.id, 20, undefined, actor.id)
+        .messages(f.core.conversation.id, 20, { actorId: actor.id })
         .at(-1)?.text,
     ).toBe("Streaming side answer");
     expect(f.core.main.session).toBe(principal.session);
@@ -90,8 +90,7 @@ test("side questions reuse the attendant, enforce read-only and leave a busy pri
     f.core.store.addMessage(
       f.core.conversation.id,
       f.core.main.id,
-      "assistant",
-      "NEW_MAIN_CONTEXT",
+      { role: "assistant", content: "NEW_MAIN_CONTEXT" },
     );
     const followup = f.core.callTurn("FOLLOWUP");
     await until(() => !!side.wait);

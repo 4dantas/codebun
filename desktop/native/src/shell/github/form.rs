@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use crate::design::i18n::pick;
 use crate::design::kit;
+use crate::design::scope_select::{ScopeChoice, ScopeSelect};
 use crate::design::theme::Theme;
+use crate::shell::scope_choices::applies_to_label;
 
-use super::accounts::{GitHubAccount, GitHubChoice, Permission};
+use super::accounts::{AccountsProblem, GitHubAccount, GitHubChoice, Permission};
 use super::settings::{EffectiveChoice, GitHubSettings, ScopeKind};
 
 const CARD_AVATAR_SIZE: Pixels = px(36.);
@@ -107,6 +109,11 @@ fn permission_text(permission: Permission, is_granted: bool, locale: &str) -> Pe
     }
 }
 
+struct AccountState<'a> {
+    account: &'a GitHubAccount,
+    is_locked: bool,
+}
+
 impl GitHubSettings {
     fn account_summary(&self, login: &str) -> ChoiceSummary {
         let handle = format!("@{login}");
@@ -136,30 +143,24 @@ impl GitHubSettings {
         })
     }
 
-    fn scope_tabs(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let tabs = self.drafts.iter().enumerate().map(|(index, draft)| {
-            let kind = draft.scope.kind;
-            let is_selected = index == self.active;
-            let (icon, label) = match kind {
-                ScopeKind::Space => ("Layers", pick(self.locale(), "Espaço", "Space")),
-                ScopeKind::Repository => ("GitBranch", pick(self.locale(), "Repositório", "Repository")),
-            };
-            let color = if is_selected { theme.fg } else { theme.muted };
-            kit::focusable_choice(div().id(("github-scope", index)), format!("{label} {}", draft.scope.name), is_selected, theme)
-                .flex_1().min_w_0().h(theme.control.md).px(px(10.)).flex().items_center().justify_center().gap(px(6.))
-                .rounded(theme.radius_pill).cursor_pointer()
-                .text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(color)
-                .when(is_selected, |tab| tab.bg(theme.active))
-                .child(kit::icon(icon, theme.icon.sm, color))
-                .child(div().flex_shrink_0().text_color(theme.muted).child(label))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(draft.scope.name.clone()))
-                .on_click(cx.listener(move |settings, _, _, cx| settings.show_scope(kind, cx)))
-        });
-        kit::segmented_track(theme.hover, theme).children(tabs)
+    fn scope_select(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let locale = self.locale();
+        let choices = self.drafts.iter().map(|draft| {
+            let (kind, name) = (draft.scope.kind, draft.scope.name.clone());
+            match kind {
+                ScopeKind::Space => ScopeChoice::space(kind, name, locale),
+                ScopeKind::Repository => ScopeChoice::repository(kind, name, locale),
+            }
+        }).collect();
+        let settings = cx.weak_entity();
+        ScopeSelect::new("github-scope", applies_to_label(locale), choices, Some(self.drafts[self.active].scope.kind))
+            .render_filling_width(theme, move |kind, _, cx| {
+                let _ = settings.update(cx, |settings, cx| settings.show_scope(kind, cx));
+            })
     }
 
-    fn is_unavailable(&self, choice: &GitHubChoice) -> bool {
-        matches!(choice, GitHubChoice::Account(account) if !self.accounts.contains(&account.login))
+    pub(super) fn is_unavailable(&self, choice: &GitHubChoice) -> bool {
+        self.accounts_problem.is_none() && matches!(choice, GitHubChoice::Account(account) if !self.accounts.contains(&account.login))
     }
 
     fn connection_status(&self, effective: &EffectiveChoice, theme: &Theme) -> Option<Div> {
@@ -168,6 +169,7 @@ impl GitHubSettings {
         }
         let locale = self.locale();
         let (color, label) = match (self.is_unavailable(effective.choice), effective.is_inherited) {
+            _ if self.accounts_problem.is_some() => (theme.warning, pick(locale, "Não verificada", "Not checked")),
             (true, _) => (theme.warning, pick(locale, "Indisponível", "Unavailable")),
             (false, true) => (theme.success, pick(locale, "Herdada", "Inherited")),
             (false, false) => (theme.success, pick(locale, "Conectada", "Connected")),
@@ -261,6 +263,16 @@ impl GitHubSettings {
         Some(caption(text.replace("{login}", &account.login), theme).text_color(theme.warning))
     }
 
+    fn accounts_problem_notice(&self, theme: &Theme) -> Option<Div> {
+        let text = match self.accounts_problem? {
+            AccountsProblem::Outdated => pick(self.locale(), "Atualize o GitHub CLI (gh) para listar as contas deste computador.",
+                "Update the GitHub CLI (gh) to list the accounts on this computer."),
+            AccountsProblem::Unreachable => pick(self.locale(), "Não foi possível verificar as contas no GitHub. Confira a conexão e abra esta janela de novo.",
+                "Could not check the accounts with GitHub. Check the connection and open this window again."),
+        };
+        Some(caption(text, theme).text_color(theme.warning))
+    }
+
     fn author_section(&self, account: &GitHubAccount, effective: &EffectiveChoice, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let locale = self.locale();
         let has_author = self.has_typed_author(cx);
@@ -285,7 +297,13 @@ impl GitHubSettings {
                 .child(field(pick(locale, "E-mail", "Email"), &effective.draft.email)))
     }
 
-    fn permission_row(&self, permission: Permission, account: &GitHubAccount, is_locked: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn permission_row(
+        &self,
+        permission: Permission,
+        AccountState { account, is_locked }: AccountState<'_>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let is_granted = account.allows(permission);
         let text = permission_text(permission, is_granted, self.locale());
         let is_warning = permission == Permission::ShareToken && is_granted;
@@ -302,7 +320,7 @@ impl GitHubSettings {
         let rows = PERMISSIONS.into_iter()
             .filter(|permission| *permission != Permission::ShareToken || account.sessions)
             .enumerate()
-            .map(|(index, permission)| self.permission_row(permission, account, is_locked, theme, cx)
+            .map(|(index, permission)| self.permission_row(permission, AccountState { account, is_locked }, theme, cx)
                 .when(index > 0, |row| row.border_t_1().border_color(theme.line_subtle)));
         div().flex().flex_col().pt(px(12.)).border_t_1().border_color(theme.line)
             .child(section_title(pick(self.locale(), "Permissões", "Permissions"), theme))
@@ -313,10 +331,11 @@ impl GitHubSettings {
         let effective = self.effective_choice();
         let locale = self.locale();
         let body = div().flex().flex_col().gap(px(14.)).pt(px(8.))
-            .when(self.drafts.len() > 1, |body| body.child(self.scope_tabs(theme, cx)))
+            .when(self.drafts.len() > 1, |body| body.child(self.scope_select(theme, cx)))
             .child(div().flex().flex_col().gap(px(6.))
                 .child(self.account_card(&effective, theme, cx))
                 .child(self.scope_description(&effective, theme, cx))
+                .children(self.accounts_problem_notice(theme))
                 .children(self.reconnect_notice(effective.choice, theme)));
         match effective.choice {
             GitHubChoice::Account(account) => body.when(self.is_account_expanded, |body| body

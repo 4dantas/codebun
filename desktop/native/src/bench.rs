@@ -265,18 +265,33 @@ async fn replay(
         .stats(elapsed)
 }
 
+struct BenchmarkPlan<'a> {
+    transcript: Value,
+    scenarios: Vec<(&'a str, Scenario)>,
+}
+
 async fn measure(
     cx: &mut AsyncWindowContext,
     executor: &BackgroundExecutor,
     model: Entity<Model>,
-    transcript: Value,
-    scenarios: Vec<(&str, Scenario)>,
+    BenchmarkPlan { transcript, scenarios }: BenchmarkPlan<'_>,
 ) -> Result<()> {
     let mut driver_control = open_driver_control()?;
     let focus = wait_for_focused_window(cx, &model, &mut driver_control).await?;
 
     for (name, scenario) in scenarios {
-        measure_scenario(cx, executor, &model, name, scenario, &focus.window_lost_focus, &mut driver_control).await?;
+        measure_scenario(
+            cx,
+            executor,
+            ScenarioRun {
+                model: &model,
+                name,
+                scenario,
+                focus_lost: &focus.window_lost_focus,
+                driver_control: &mut driver_control,
+            },
+        )
+        .await?;
 
         cx.update(|_, cx| apply(&model, cx, [("transcript".into(), transcript.clone())]))?;
         executor.timer(TRANSCRIPT_SETTLE_DELAY).await;
@@ -344,14 +359,18 @@ async fn wait_for_focused_window(
     })
 }
 
+struct ScenarioRun<'a> {
+    model: &'a Entity<Model>,
+    name: &'a str,
+    scenario: Scenario,
+    focus_lost: &'a Cell<bool>,
+    driver_control: &'a mut Option<mpsc::UnboundedReceiver<()>>,
+}
+
 async fn measure_scenario(
     cx: &mut AsyncWindowContext,
     executor: &BackgroundExecutor,
-    model: &Entity<Model>,
-    name: &str,
-    scenario: Scenario,
-    focus_lost: &Cell<bool>,
-    driver_control: &mut Option<mpsc::UnboundedReceiver<()>>,
+    ScenarioRun { model, name, scenario, focus_lost, driver_control }: ScenarioRun<'_>,
 ) -> Result<()> {
     let duration_ms = scenario.duration.as_secs_f64() * MILLISECONDS_PER_SECOND;
     boundary(driver_control, json!({"event": "before", "scenario": name})).await?;
@@ -433,7 +452,7 @@ pub fn run(model: Entity<Model>, dir: PathBuf, window: &mut Window, cx: &mut App
         .spawn(cx, async move |cx| {
             let result = match fixtures.await {
                 Ok((transcript, scenarios)) => {
-                    measure(cx, &executor, model, transcript, scenarios).await
+                    measure(cx, &executor, model, BenchmarkPlan { transcript, scenarios }).await
                 }
                 Err(error) => Err(error),
             };
