@@ -95,7 +95,7 @@ impl FileTab {
         if !options.lenses && !options.hints {
             return None;
         }
-        Some(AnnotationRequest::new(client, self.path.clone(), rope, options, cx))
+        Some(AnnotationRequest::new(client, DocumentSource { path: self.path.clone(), rope, options }, cx))
     }
 
     fn show_annotations(&mut self, annotations: Annotations, cx: &mut Context<Self>) {
@@ -189,8 +189,14 @@ struct AnnotationRequest {
     hints: Task<Result<Value, String>>,
 }
 
+struct DocumentSource {
+    path: String,
+    rope: Rope,
+    options: Options,
+}
+
 impl AnnotationRequest {
-    fn new(client: Rc<Client>, path: String, rope: Rope, options: Options, cx: &App) -> Self {
+    fn new(client: Rc<Client>, DocumentSource { path, rope, options }: DocumentSource, cx: &App) -> Self {
         let lenses = if options.lenses {
             client.request("codeLens", json!({ "path": path }), cx)
         } else {

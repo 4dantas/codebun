@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::design::art::EmptyState;
 use super::*;
 
 fn change_tone(kind: &str, theme: &Theme) -> Hsla {
@@ -77,9 +79,19 @@ impl GitView {
             self.repository.is_busy,
             cx.listener(move |view, _, window, cx| {
                 if needs_stage_check {
-                    view.run_exclusive_request("prepareStage", json!({"path": path}), FollowUp::ConfirmStage(path.clone()), window, cx);
+                    view.run_exclusive_request(
+                        "prepareStage",
+                        json!({"path": path}),
+                        FollowUp::ConfirmStage(path.clone()),
+                        WindowScope { window, cx },
+                    );
                 } else {
-                    view.run_exclusive_request("change", json!({"path": path, "action": action}), FollowUp::ShowOutput, window, cx);
+                    view.run_exclusive_request(
+                        "change",
+                        json!({"path": path, "action": action}),
+                        FollowUp::ShowOutput,
+                        WindowScope { window, cx },
+                    );
                 }
             }),
         )
@@ -92,7 +104,12 @@ impl GitView {
             self.repository.is_busy,
             cx.listener(move |view, _, window, cx| {
                 let request = json!({"path": path});
-                view.run_exclusive_request("prepareDiscard", request, FollowUp::ConfirmDiscard(path.clone()), window, cx);
+                view.run_exclusive_request(
+                    "prepareDiscard",
+                    request,
+                    FollowUp::ConfirmDiscard(path.clone()),
+                    WindowScope { window, cx },
+                );
             }),
         )
     }
@@ -118,7 +135,7 @@ impl GitView {
             })
             .children(conflicts)
             .children(composer)
-            .when(status.changes.is_empty(), |aside| aside.child(art::empty_state(Art::Sessions, self.translate("clean"), None, true, theme).h_auto()))
+            .when(status.changes.is_empty(), |aside| aside.child(art::empty_state(EmptyState { art: Art::Sessions, title: self.translate("clean"), text: None, is_compact: true }, theme).h_auto()))
             .children(groups);
         let main = div().flex_1().min_w_0().min_h_0().p(px(12.)).map(|main| match diff {
             Some(diff) => main.child(diff),

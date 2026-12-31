@@ -6,6 +6,7 @@ pub(crate) mod dialogs;
 mod popup_menu;
 pub(crate) mod project_editor;
 mod recent;
+pub(crate) mod scope_choices;
 mod status_bar;
 mod title_bar;
 pub(crate) mod views;
@@ -15,7 +16,7 @@ mod workspace_menu;
 mod tests;
 
 pub(crate) use commands::*;
-pub(crate) use popup_menu::{Popup, entry, menu_at, toggle_menu};
+pub(crate) use popup_menu::{MenuAnchor, MenuLabel, Popup, entry, menu_at, toggle_menu};
 pub(crate) use recent::*;
 pub(crate) use crate::design::format::abbreviate_home_under;
 pub(crate) use crate::design::key_badge::tooltip;

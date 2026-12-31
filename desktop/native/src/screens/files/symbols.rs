@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -118,10 +119,15 @@ impl Render for GoToSymbol {
 }
 
 pub fn go_to_symbol(tab: Entity<FileTab>, ui_locale: &'static str, window: &mut Window, cx: &mut App) {
-    go_to_symbol_at(tab, None, ui_locale, window, cx);
+    go_to_symbol_at(tab, None, ui_locale, WindowScope { window, cx });
 }
 
-pub fn go_to_symbol_at(tab: Entity<FileTab>, at: Option<u32>, ui_locale: &'static str, window: &mut Window, cx: &mut App) {
+pub fn go_to_symbol_at(
+    tab: Entity<FileTab>,
+    at: Option<u32>,
+    ui_locale: &'static str,
+    WindowScope { window, cx }: WindowScope<'_, App>,
+) {
     let selected = tab.read(cx).symbols.iter().position(|symbol| Some(symbol.line) == at).unwrap_or(0);
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(text::symbols_filter(ui_locale)));
     let view = cx.new(|cx| {

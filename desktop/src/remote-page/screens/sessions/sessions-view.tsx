@@ -12,7 +12,7 @@ import {
   SessionsArt,
   Skeleton,
 } from "../../design";
-import { Folder, SquarePen } from "../../design/icons";
+import { Folder, Search, SquarePen } from "../../design/icons";
 import {
   useExclusiveAction,
   type ExclusiveAction,
@@ -33,37 +33,41 @@ import { rowFromSummary, SessionList } from "./session-list";
 
 const sessionRefreshMs = 5000;
 
+function pollSessions(setSessions: (sessions: SessionSummary[]) => void, setFailed: (failed: boolean) => void) {
+  let mounted = true;
+  let isRefreshing = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const refresh = async () => {
+    clearTimeout(timer);
+    if (document.hidden || isRefreshing) return;
+    isRefreshing = true;
+    try {
+      const summaries = await call("sessions");
+      if (!mounted) return;
+      setSessions(summaries);
+      setFailed(false);
+    } catch {
+      if (mounted) setFailed(true);
+    }
+    isRefreshing = false;
+    if (mounted && !document.hidden) timer = setTimeout(refresh, sessionRefreshMs);
+  };
+  document.addEventListener("visibilitychange", refresh);
+  void refresh();
+  return () => {
+    document.removeEventListener("visibilitychange", refresh);
+    mounted = false;
+    clearTimeout(timer);
+  };
+}
+
 function usePolledSessions(conversationId: string, disabled: boolean) {
   const [sessions, setSessions] = useState<SessionSummary[]>();
   const [hasFailed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (disabled) return;
-    let mounted = true;
-    let isRefreshing = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = async () => {
-      clearTimeout(timer);
-      if (document.hidden || isRefreshing) return;
-      isRefreshing = true;
-      try {
-        const summaries = await call("sessions");
-        if (!mounted) return;
-        setSessions(summaries);
-        setFailed(false);
-      } catch {
-        if (mounted) setFailed(true);
-      }
-      isRefreshing = false;
-      if (mounted && !document.hidden) timer = setTimeout(refresh, sessionRefreshMs);
-    };
-    document.addEventListener("visibilitychange", refresh);
-    void refresh();
-    return () => {
-      document.removeEventListener("visibilitychange", refresh);
-      mounted = false;
-      clearTimeout(timer);
-    };
+    return pollSessions(setSessions, setFailed);
   }, [conversationId, disabled, attempt]);
   const retry = () => {
     setFailed(false);
@@ -159,8 +163,11 @@ function FilteredSessions({
   return (
     <>
       <div className="remote-session-filter">
-        <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-          aria-label={t("remote.findSessions")} placeholder={t("remote.findSessions")} />
+        <label className="remote-session-search">
+          <Search aria-hidden className="size-4" />
+          <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+            aria-label={t("remote.findSessions")} placeholder={t("remote.findSessions")} />
+        </label>
         <SessionFilterSelect filter={filter} onChange={setFilter} />
       </div>
       {shown.length ? (
@@ -246,11 +253,13 @@ function CurrentSessions({
 }
 
 export function Sessions({
+  embedded,
   onLoadFailureChange,
   disabled,
   onOpen,
 }: {
   disabled: boolean;
+  embedded: boolean;
   onOpen: () => void;
   onLoadFailureChange: (hasFailed: boolean) => void;
 }) {
@@ -262,26 +271,29 @@ export function Sessions({
     if (await run(action)) onOpen();
   };
   const conversationId = useSnapshot((snapshot) => snapshot.conversation.id);
-  const openSession = (id: string) => {
-    if (id === conversationId) onOpen();
-    else void openAfter(() => call("sessionOpen", { id }));
+  const isWelcome = useSnapshot((snapshot) => snapshot.welcome);
+  const openSession = (sessionId: string) => {
+    if (!isWelcome && sessionId === conversationId) onOpen();
+    else void openAfter(() => call("sessionOpen", { id: sessionId }));
   };
   return (
-    <div className="remote-scroll">
+    <div className="remote-scroll remote-session-browser">
       <WorkspaceFolders
         disabled={isLocked}
         onSelect={(id) => void run(() => call("rootSelect", { id }))}
       />
-      <Button
-        variant="primary"
-        className="w-full"
-        loading={busy}
-        disabled={disabled}
-        icon={<SquarePen />}
-        onClick={() => void openAfter(() => call("sessionNew"))}
-      >
-        {t("remote.new")}
-      </Button>
+      {embedded && (
+        <Button
+          variant="primary"
+          className="w-full"
+          loading={busy}
+          disabled={disabled}
+          icon={<SquarePen />}
+          onClick={() => void openAfter(() => call("sessionNew"))}
+        >
+          {t("remote.new")}
+        </Button>
+      )}
       <Problem text={error} />
       <ProjectGroups
         disabled={isLocked}

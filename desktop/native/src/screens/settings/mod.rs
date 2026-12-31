@@ -3,6 +3,7 @@ mod memory;
 pub(crate) mod plugins;
 mod prefs;
 mod remote;
+mod secrets;
 mod storage;
 pub(crate) mod ui;
 mod voice;
@@ -25,12 +26,14 @@ pub(crate) use remote::open as open_remote;
 
 pub(crate) use crate::shell::open_settings;
 
-const SECTIONS: [(&str, &str, &str, &str); 7] = [
+const SECTION_BEFORE_FEATURES: &str = "secrets";
+const SECTIONS: [(&str, &str, &str, &str); 8] = [
     ("appearance", "Aparência", "Appearance", "TextCursorInput"),
     ("editor", "Editor", "Editor", "FileCode"),
     ("voice", "Voz e ligação", "Voice and calls", "Mic"),
     ("remote", "Celular", "Phone", "Smartphone"),
     ("memory", "Memória", "Memory", "Brain"),
+    ("secrets", "Segredos", "Secrets", "Lock"),
     ("storage", "Armazenamento", "Storage", "Settings"),
     ("about", "Sobre", "About", "Info"),
 ];
@@ -105,6 +108,7 @@ impl SettingsView {
             "voice" => vec![cx.new(|cx| voice::Voice::new(model, window, cx)).into()],
             "remote" => vec![cx.new(|cx| remote::Remote::new(model, window, cx)).into()],
             "memory" => vec![cx.new(|cx| memory::Memory::new(model, window, cx)).into()],
+            "secrets" => vec![cx.new(|cx| secrets::Secrets::new(model, window, cx)).into()],
             "storage" => vec![cx.new(|cx| storage::Storage::new(model, window, cx)).into()],
             "about" => vec![cx.new(|_| About(model)).into()],
             other if is_feature_section => plugins::build(other, model, window, cx).into_iter().collect(),
@@ -114,7 +118,7 @@ impl SettingsView {
     }
 }
 
-const SECTION_TABS_WIDTH_IN_EMS: f32 = 13.5;
+const SECTION_TABS_WIDTH_IN_EMS: f32 = 15.;
 
 impl SettingsView {
     fn section_tabs(&self, entries: Vec<(&str, &str, &str)>, section: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -164,11 +168,13 @@ impl Render for SettingsView {
             self.build(&section, &feature_sections, window, cx);
         }
 
-        let entries: Vec<(&str, &str, &str)> = SECTIONS
-            .iter()
-            .map(|(id, portuguese, english, icon)| (*id, pick(locale_code, portuguese, english), *icon))
-            .chain(feature_sections.iter().filter(|entry| entry.host_section.is_none()).map(|entry| (entry.id, entry.label.as_str(), entry.icon.as_str())))
-            .collect();
+        let mut entries: Vec<(&str, &str, &str)> =
+            SECTIONS.iter().map(|(id, portuguese, english, icon)| (*id, pick(locale_code, portuguese, english), *icon)).collect();
+        let feature_position = entries.iter().position(|entry| entry.0 == SECTION_BEFORE_FEATURES).map_or(entries.len(), |index| index + 1);
+        entries.splice(
+            feature_position..feature_position,
+            feature_sections.iter().filter(|entry| entry.host_section.is_none()).map(|entry| (entry.id, entry.label.as_str(), entry.icon.as_str())),
+        );
         let title = entries.iter().find(|entry| entry.0 == section).map_or(section.clone(), |entry| entry.1.to_owned());
         let tabs = self.section_tabs(entries, &section, &theme, cx);
         let titled = !matches!(section.as_str(), "appearance" | "editor" | "voice" | "about");

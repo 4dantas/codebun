@@ -10,30 +10,35 @@ const urlCredentials = /:\/\/[^\s/@]+@/;
 function readDiagnosticText(detail: string): string {
   if (!/^\s*["[{]/.test(detail)) return detail;
   try {
-    const payload: unknown = JSON.parse(detail);
-    if (typeof payload === "string") return payload;
-    if (Array.isArray(payload) && payload.every((entry) => typeof entry === "number")) return detail;
-    if (Array.isArray(payload))
-      return payload.map((block) => {
-        const content = block?.type === "content" ? block.content : block;
-        return content?.type === "text" && typeof content.text === "string" ? content.text : "";
-      }).filter(Boolean).join("\n");
-    return readStructuredError(payload);
+    return readPayloadText(JSON.parse(detail), detail);
   } catch {
     return detail;
   }
 }
 
+function readPayloadText(payload: unknown, detail: string): string {
+  if (typeof payload === "string") return payload;
+  if (!Array.isArray(payload)) return readStructuredError(payload);
+  return payload.every((entry) => typeof entry === "number") ? detail : readContentBlocks(payload);
+}
+
+function readContentBlocks(blocks: any[]): string {
+  return blocks.map((block) => {
+    const content = block?.type === "content" ? block.content : block;
+    return content?.type === "text" && typeof content.text === "string" ? content.text : "";
+  }).filter(Boolean).join("\n");
+}
+
 function readStructuredError(payload: unknown): string {
   if (!payload || typeof payload !== "object") return "";
-  if ("stderr" in payload && typeof payload.stderr === "string") return payload.stderr;
-  if ("message" in payload && typeof payload.message === "string") return payload.message;
-  if (!("error" in payload)) return "";
-  const error = payload.error;
+  const { stderr, message, error } = payload as { stderr?: unknown; message?: unknown; error?: unknown };
+  return [stderr, message].find((text) => typeof text === "string") ?? readErrorField(error);
+}
+
+function readErrorField(error: unknown): string {
   if (typeof error === "string") return error;
-  if (error && typeof error === "object" && "message" in error && typeof error.message === "string")
-    return error.message;
-  return "";
+  const message = (error as { message?: unknown } | null | undefined)?.message;
+  return typeof message === "string" ? message : "";
 }
 
 export function toolFailureDetail(detail: string | undefined): string | undefined {

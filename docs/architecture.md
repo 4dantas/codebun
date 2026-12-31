@@ -187,6 +187,8 @@ Primary integration sources: [Codex App Server](https://learn.chatgpt.com/docs/a
 
 `desktop/src/host/native.ts` runs on Bun and starts one native interface process (`codebun-ui`, `desktop/native`) per window, each with its own `Host`. `Host` (`desktop/src/host/host.ts`) owns the `Coordinator`, `ControlServer` and agent connections and feature services for the open workspace. The CLI provides diagnostics, native login and the MCP bridge. The interface talks to its host over a local line-delimited JSON link (`desktop/src/host/windows/native-link.ts`) with the contract in `desktop/src/contracts/protocol.ts`:
 
+While an agent controls the computer (`Snapshot.computerControl`), the window starts a second `codebun-ui --computer-control-panel` process for the floating panel (`desktop/native/src/screens/computer_control`). It runs on X11 (XWayland in a Wayland session), the only way for the panel to stay above other applications without taking the keyboard from them. The window plays the host for it over the same line protocol, forwards only the fields the panel draws and relays `computerControlSet` and `computerControlAnswer`.
+
 - **Snapshot**: everything the interface shows except transcript rows, pushed as deltas on coordinator changes and skipped when nothing visible changed. Task patches are left out and fetched on demand.
 - **TranscriptDelta**: only the rows that are new or whose text changed since the last push, so a streaming reply costs one row per update, not the conversation.
 - **Commands**: one request per user intention. They resolve when the request is accepted; progress arrives as snapshots. Slash commands run through one executor (`src/presentation/commands/commands.ts`) and their menus travel as `modal` events.

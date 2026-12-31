@@ -1,5 +1,4 @@
-import type { BrowserErrorCode, BrowserStatus } from "../../domain/managed-tools";
-import { rethrowAsDiskError } from "../process/disk-error";
+import type { BrowserStatus } from "../../domain/managed-tools";
 import { t } from "../../i18n/core";
 import { join } from "node:path";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -11,12 +10,24 @@ import {
   downloadVerifiedReleaseAsset,
   fetchLatestRelease,
   findVerifiedReleaseAsset,
-  type VerifiedReleaseAsset,
 } from "../updates/verified-release-asset";
-import { run } from "../process/process";
 import { executableFingerprint } from "../engines/executable-fingerprint";
 import { hasUserLightpanda } from "./lightpanda-detection";
 export { hasLightpanda } from "./lightpanda-detection";
+import {
+  assetName,
+  createInstallError,
+  InstallError,
+  versionOf,
+  withDiskErrorCode,
+  type PublishedAsset,
+} from "./lightpanda-release";
+export { assetName } from "./lightpanda-release";
+import {
+  followInstall,
+  installDeadline,
+  interruptedInstall,
+} from "../updates/managed-install";
 
 
 export interface LightpandaOptions {
@@ -36,63 +47,14 @@ export interface LightpandaOptions {
 const officialRelease = githubRelease("lightpanda-io/browser");
 const serverName = "lightpanda";
 
-export function assetName(platform: string, arch: string) {
-  const os =
-    platform === "linux"
-      ? "linux"
-      : platform === "darwin"
-        ? "macos"
-        : undefined;
-  const cpu =
-    arch === "x64" ? "x86_64" : arch === "arm64" ? "aarch64" : undefined;
-  return os && cpu ? `lightpanda-${cpu}-${os}` : undefined;
+function installFailureOf(error: unknown): BrowserStatus["error"] {
+  if (error instanceof InstallError)
+    return {
+      code: error.code,
+      detail: error.message === error.code ? undefined : error.message,
+    };
+  return { code: "network", detail: error instanceof Error ? error.message : String(error) };
 }
-
-interface PublishedAsset extends VerifiedReleaseAsset {
-  name: string;
-  tag?: string;
-}
-
-class InstallError extends Error {
-  constructor(
-    readonly code: BrowserErrorCode,
-    detail?: string,
-  ) {
-    super(detail || code);
-  }
-}
-
-const createInstallError = (code: BrowserErrorCode, detail?: string) =>
-  new InstallError(code, detail);
-
-async function versionOf(
-  executable: string,
-  signal?: AbortSignal,
-  timeout = 10_000,
-) {
-  try {
-    const deadline = AbortSignal.timeout(timeout);
-    const abortSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const result = await run([executable, "version"], {
-      env: { LIGHTPANDA_DISABLE_TELEMETRY: "true" },
-      signal: abortSignal,
-      timeoutMs: Infinity,
-      maxOutput: 4096,
-    });
-    if (result.truncated) throw new Error("Output size limit exceeded");
-    const stdout = result.stdout.toString();
-    const { stderr, code } = result;
-    const version = /^\s*v?(\d+\.\d+\.\d+\S*)\s*$/.exec(stdout)?.[1];
-    return code === 0 && version
-      ? { version }
-      : { failure: (stderr || stdout).trim().slice(0, 300) };
-  } catch (error) {
-    return { failure: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-const withDiskErrorCode = <T>(operation: Promise<T>) =>
-  rethrowAsDiskError(operation, (message) => new InstallError("disk", message));
 
 export class Lightpanda implements ManagedTool<BrowserStatus> {
   static readonly id = "lightpanda";
@@ -145,10 +107,7 @@ export class Lightpanda implements ManagedTool<BrowserStatus> {
     }
   }
 
-  async detect(): Promise<
-    | { executable: string; version: string; source: "managed" | "path" }
-    | undefined
-  > {
+  private async candidates() {
     const candidates: [string, "managed" | "path"][] = [];
     if (await Bun.file(this.managedPath).exists())
       candidates.push([this.managedPath, "managed"]);
@@ -157,27 +116,35 @@ export class Lightpanda implements ManagedTool<BrowserStatus> {
         ? Bun.which("lightpanda")
         : this.options.executable;
     if (onPath) candidates.push([onPath, "path"]);
-    for (const [executable, source] of candidates) {
-      const identity = await executableFingerprint(executable);
-      if (!identity) {
-        this.versions.delete(executable);
-        continue;
-      }
-      const cached = this.versions.get(executable);
-      let version =
-        cached?.fingerprint === identity ? cached.version : undefined;
-      if (!version) {
-        const result = await versionOf(
-          executable,
-          undefined,
-          this.options.versionTimeoutMs,
-        );
-        if (!result.version) continue;
-        if (identity !== (await executableFingerprint(executable))) continue;
-        version = result.version;
-        this.versions.set(executable, { fingerprint: identity, version });
-      }
-      return { executable, version, source };
+    return candidates;
+  }
+
+  private async confirmedVersion(executable: string) {
+    const identity = await executableFingerprint(executable);
+    if (!identity) {
+      this.versions.delete(executable);
+      return;
+    }
+    const cached = this.versions.get(executable);
+    if (cached?.fingerprint === identity && cached.version) return cached.version;
+    const { version } = await versionOf(
+      executable,
+      undefined,
+      this.options.versionTimeoutMs,
+    );
+    if (!version) return;
+    if (identity !== (await executableFingerprint(executable))) return;
+    this.versions.set(executable, { fingerprint: identity, version });
+    return version;
+  }
+
+  async detect(): Promise<
+    | { executable: string; version: string; source: "managed" | "path" }
+    | undefined
+  > {
+    for (const [executable, source] of await this.candidates()) {
+      const version = await this.confirmedVersion(executable);
+      if (version) return { executable, version, source };
     }
     return undefined;
   }
@@ -263,48 +230,27 @@ export class Lightpanda implements ManagedTool<BrowserStatus> {
         new Error(t("extensions.uninstalling", { name: "Lightpanda" })),
       );
     if (this.completion) return this.completion;
-    const abort = new AbortController();
-    const deadline = AbortSignal.timeout(
-      this.options.installTimeoutMs ?? 300_000,
-    );
-    const signal = AbortSignal.any([abort.signal, deadline]);
-    const promise = this.download(signal)
-      .then(
-        () => {
-          this.store.setPreference("lightpanda", "1");
-          this.failure = undefined;
-        },
-        (error) => {
-          this.failure = abort.signal.aborted
-            ? { code: "cancelled" }
-            : deadline.aborted
-              ? { code: "network", detail: "Installation timed out" }
-              : error instanceof InstallError
-                ? {
-                    code: error.code,
-                    detail:
-                      error.message === error.code ? undefined : error.message,
-                  }
-                : {
-                    code: "network",
-                    detail:
-                      error instanceof Error ? error.message : String(error),
-                  };
-        },
-      )
-      .finally(() => {
+    const installation = installDeadline(this.options.installTimeoutMs);
+    const promise = followInstall(this.download(installation.signal), {
+      succeeded: () => {
+        this.store.setPreference("lightpanda", "1");
+        this.failure = undefined;
+      },
+      failed: (error) => {
+        this.failure =
+          interruptedInstall(installation) ?? installFailureOf(error);
+      },
+      settled: () => {
         this.installing = undefined;
         this.progress = undefined;
-      })
-      .then(async () => {
-        const status = await this.status();
-        await this.changed();
-        return status;
-      })
-      .finally(() => {
+      },
+      readStatus: () => this.status(),
+      announce: () => this.changed(),
+      released: () => {
         this.completion = undefined;
-      });
-    this.installing = { abort };
+      },
+    });
+    this.installing = { abort: installation.abort };
     this.completion = promise;
     this.progress = { received: 0 };
     void this.changed();

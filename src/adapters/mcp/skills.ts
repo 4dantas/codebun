@@ -16,13 +16,35 @@ export function skillFrontmatter(markdown: string) {
   return /^---\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(markdown)?.[1];
 }
 
-export function parseFrontmatter(markdown: string): {
+interface SkillMetadata {
   name?: string;
   description?: string;
-} {
+}
+
+export function parseFrontmatter(markdown: string): SkillMetadata {
   const frontmatter = skillFrontmatter(markdown);
   if (!frontmatter) return {};
-  const meta: { name?: string; description?: string } = {};
+  return readYamlMetadata(frontmatter) ?? readMetadataLines(frontmatter);
+}
+
+function readYamlMetadata(frontmatter: string): SkillMetadata | undefined {
+  try {
+    const document = Bun.YAML.parse(frontmatter);
+    if (!document || typeof document !== "object" || Array.isArray(document)) return undefined;
+    const fields = new Map(Object.entries(document).map(([key, field]) => [key.toLowerCase(), field]));
+    const readText = (key: keyof SkillMetadata) => {
+      const field: unknown = fields.get(key);
+      const text = typeof field === "string" || typeof field === "number" ? String(field).trim() : "";
+      return text ? { [key]: text } : {};
+    };
+    return { ...readText("name"), ...readText("description") };
+  } catch {
+    return undefined;
+  }
+}
+
+function readMetadataLines(frontmatter: string): SkillMetadata {
+  const meta: SkillMetadata = {};
   for (const line of frontmatter.split(/\r?\n/)) {
     const keyValueMatch = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line);
     if (!keyValueMatch) continue;
@@ -38,6 +60,8 @@ export function parseFrontmatter(markdown: string): {
 export function normalizeSkillName(name: string): string {
   const clean = name
     .trim()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
@@ -49,37 +73,57 @@ export function listManagedSkills(): Promise<ManagedSkill[]> {
   return withRegistryFile(skillRegistryFile(), readManagedSkillRegistry);
 }
 
-export async function readManagedSkillRegistry(): Promise<ManagedSkill[]> {
-  const indexedSkills = await readJsonArray<ManagedSkill>(skillRegistryFile());
-  const known = new Map(indexedSkills.map((skill) => [skill.name, skill]));
+async function describeSilentSkills(indexedSkills: ManagedSkill[]) {
+  const described: ManagedSkill[] = [];
+  for (const skill of indexedSkills) {
+    if (skill.description) continue;
+    const { description } = parseFrontmatter(await readFile(skill.path, "utf8").catch(() => ""));
+    if (description) described.push({ ...skill, description });
+  }
+  return described;
+}
+
+async function readLocalSkill(name: string): Promise<ManagedSkill | undefined> {
+  const skillMd = join(skillsDir(), name, "SKILL.md");
+  const fileStat = await stat(skillMd).catch(() => null);
+  if (!fileStat?.isFile()) return;
+  const markdown = await readFile(skillMd, "utf8").catch(() => "");
+  const { description } = parseFrontmatter(markdown);
+  return {
+    name,
+    ...(description ? { description } : {}),
+    enabled: true,
+    source: "local",
+    path: skillMd,
+    installedAt: new Date().toISOString(),
+  };
+}
+
+async function discoverLocalSkills(known: Map<string, ManagedSkill>) {
   const directories = await readdir(skillsDir(), { withFileTypes: true }).catch(
     () => [],
   );
-  let hasNewSkills = false;
+  const discovered: ManagedSkill[] = [];
   for (const entry of directories) {
     if (!entry.isDirectory() || known.has(entry.name)) continue;
-    const skillMd = join(skillsDir(), entry.name, "SKILL.md");
-    const fileStat = await stat(skillMd).catch(() => null);
-    if (!fileStat?.isFile()) continue;
-    const markdown = await readFile(skillMd, "utf8").catch(() => "");
-    const frontmatter = parseFrontmatter(markdown);
-    const added: ManagedSkill = {
-      name: entry.name,
-      ...(frontmatter.description
-        ? { description: frontmatter.description }
-        : {}),
-      enabled: true,
-      source: "local",
-      path: skillMd,
-      installedAt: new Date().toISOString(),
-    };
-    known.set(added.name, added);
-    hasNewSkills = true;
+    const skill = await readLocalSkill(entry.name);
+    if (skill) discovered.push(skill);
   }
+  return discovered;
+}
+
+export async function readManagedSkillRegistry(): Promise<ManagedSkill[]> {
+  const indexedSkills = await readJsonArray<ManagedSkill>(skillRegistryFile());
+  const known = new Map(indexedSkills.map((skill) => [skill.name, skill]));
+  const changed = [
+    ...(await describeSilentSkills(indexedSkills)),
+    ...(await discoverLocalSkills(known)),
+  ];
+  for (const skill of changed) known.set(skill.name, skill);
   const merged = [...known.values()].sort((left, right) =>
     left.name.localeCompare(right.name),
   );
-  if (hasNewSkills) await writeJson(skillRegistryFile(), merged);
+  if (changed.length) await writeJson(skillRegistryFile(), merged);
   return merged;
 }
 

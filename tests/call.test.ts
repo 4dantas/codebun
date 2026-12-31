@@ -26,7 +26,7 @@ async function setup() {
     await sandbox.cleanup();
   };
   const rows = () =>
-    store.messages(core.conversation.id, 400, undefined, core.attendant!.id);
+    store.messages(core.conversation.id, 400, { actorId: core.attendant!.id });
   const steps = (list: Message[] = rows()) =>
     list
       .filter((row) => row.role === "tool")
@@ -276,21 +276,18 @@ test("call rows are excluded before the handoff's recent context limit", async (
     const goal = harness.store.addMessage(
       conversationId,
       harness.core.main.id,
-      "user",
-      "Principal goal",
+      { role: "user", content: "Principal goal" },
     );
     const decision = harness.store.addMessage(
       conversationId,
       harness.core.main.id,
-      "assistant",
-      "Recent principal decision",
+      { role: "assistant", content: "Recent principal decision" },
     );
     for (let index = 0; index < 220; index++)
       harness.store.addMessage(
         conversationId,
         "call:old",
-        "assistant",
-        `Private call row ${index}`,
+        { role: "assistant", content: `Private call row ${index}` },
       );
     expect(harness.core.context(harness.core.main)).toContain("Recent principal decision");
     expect(harness.core.context(harness.core.main)).not.toContain("Private call row");
@@ -362,12 +359,12 @@ test("the attendant is a second, read-only session whose rows stay out of the pr
       new Store(join(harness.directory, "state/db")),
       harness.workspace,
       harness.adapters,
-      conversation,
+      { resumeId: conversation },
     );
     try {
       expect(core.attendant).toBeUndefined();
       expect(core.messages().map((row) => row.text)).not.toContain("SPOKEN_WORDS");
-      expect(core.store.messages(conversation, 400, undefined, actor.id)).toHaveLength(2);
+      expect(core.store.messages(conversation, 400, { actorId: actor.id })).toHaveLength(2);
       await core.reconcile();
     } finally {
       await core.shutdown();
@@ -537,7 +534,7 @@ test("a lookup of the attendant is analysis only, reports to the call and ends w
     expect(harness.core.main.inbox).toHaveLength(1);
     expect(
       harness.store
-        .messages(harness.core.conversation.id, 400, undefined, actor.id)
+        .messages(harness.core.conversation.id, 400, { actorId: actor.id })
         .filter((row) => row.role === "tool")
         .map((row) => JSON.parse(row.text).state),
     ).toEqual(["completed", "cancelled", "cancelled", "cancelled"]);
@@ -708,7 +705,7 @@ test("a call about a delegate knows who it is, hands work to it instead of the p
     expect(harness.steps()).toEqual([
       { title: "Also cover empty input", target: task.id, kind: "delegate", state: "queued" },
     ]);
-    expect(harness.store.messages(harness.core.conversation.id, 50, undefined, task.id).at(-1)).toMatchObject({
+    expect(harness.store.messages(harness.core.conversation.id, 50, { actorId: task.id }).at(-1)).toMatchObject({
       role: "user",
       text: `${t("call.request")}\nAlso cover empty input`,
     });

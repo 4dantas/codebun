@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::settings::ui::{SegmentSelection, SelectOptions, SettingsRequest};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -53,7 +55,7 @@ impl AddEnvironmentDialog {
         cx: &mut App,
     ) {
         let locale = model.read(cx).store.locale().to_owned();
-        let view = cx.new(|cx| Self::new(model, execution, &locale, window, cx));
+        let view = cx.new(|cx| Self::new(model, execution, &locale, WindowScope { window, cx }));
         let focus = view.read(cx).address.read(cx).focus_handle(cx);
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = Theme::global(cx);
@@ -81,8 +83,7 @@ impl AddEnvironmentDialog {
         model: Entity<Model>,
         execution: WeakEntity<Execution>,
         locale: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
     ) -> Self {
         let mut make_input = |placeholder: &'static str, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
@@ -118,18 +119,23 @@ impl AddEnvironmentDialog {
             error_status: None,
             _changes: changes,
         };
-        ui::request(&dialog.model, "machineOptions", Value::Null, window, cx, |dialog, answer, _, cx| {
-            if let Ok(options) = answer {
-                dialog.aliases = options["aliases"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(|alias| alias.to_owned().into())
-                    .collect();
-                cx.notify();
-            }
-        });
+        ui::request(
+            SettingsRequest { model: &dialog.model, command: "machineOptions", input: Value::Null },
+            window,
+            cx,
+            |dialog, answer, _, cx| {
+                if let Ok(options) = answer {
+                    dialog.aliases = options["aliases"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|alias| alias.to_owned().into())
+                        .collect();
+                    cx.notify();
+                }
+            },
+        );
         dialog
     }
 
@@ -172,7 +178,7 @@ impl AddEnvironmentDialog {
         let (command, input) = self.build_request(submission, cx);
         self.pending = Some(submission);
         self.error_status = None;
-        ui::request(&self.model, command, input, window, cx, move |dialog, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command, input }, window, cx, move |dialog, answer, window, cx| {
             dialog.pending = None;
             match answer {
                 Err(error) => ui::toast_error(error, window, cx),
@@ -255,7 +261,7 @@ impl AddEnvironmentDialog {
             cx.notify();
         });
         let selected = if self.uses_password { "password" } else { "key" };
-        let methods = ui::segmented("machine-auth", options, selected, on_pick, cx);
+        let methods = ui::segmented(SegmentSelection { id: "machine-auth", options, selected_key: selected }, on_pick, cx);
         div().flex().flex_col().gap(px(10.))
             .border_t_1().border_color(theme.line_subtle).pt(FIELD_GAP)
             .child(
@@ -282,7 +288,11 @@ impl AddEnvironmentDialog {
             }
             cx.notify();
         });
-        ui::select("add-machine-alias", options, "", self.pending.is_some(), on_pick, cx)
+        ui::select(
+            SelectOptions { id: "add-machine-alias", options, selected_key: "", is_disabled: self.pending.is_some() },
+            on_pick,
+            cx,
+        )
     }
 
     fn build_error_banner(&self, locale: &str, theme: &Theme) -> Option<Div> {

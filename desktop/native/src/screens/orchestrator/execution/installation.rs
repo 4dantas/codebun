@@ -16,7 +16,7 @@ pub(super) fn find_installation(settings: &Value, target: &EnvironmentTarget) ->
         .as_array()
         .into_iter()
         .flatten()
-        .find(|installation| installation["target"] == target.machine_id().unwrap_or("local"))
+        .find(|installation| installation["target"] == target.preference_value())
         .cloned()
         .unwrap_or_default()
 }

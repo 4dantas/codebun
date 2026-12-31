@@ -20,16 +20,23 @@ export function readSpaces(store: SpaceReader, strict = false): SpaceCatalog {
   if (saved) {
     try {
       const catalog: SpaceCatalog = JSON.parse(saved);
-      if (Array.isArray(catalog.spaces) && catalog.spaces.every(isSpace) &&
-          catalog.spaces.some((space) => space.id === defaultSpaceId) &&
-          catalog.membership && typeof catalog.membership === "object" &&
-          (!strict || (!Array.isArray(catalog.membership) && Object.values(catalog.membership).every(
-            (assigned) => catalog.spaces.some((space) => space.id === assigned),
-          )))) return catalog;
+      if (isSpaceCatalog(catalog) && (!strict || hasValidMembership(catalog))) return catalog;
     } catch {}
   }
   if (strict && saved !== undefined) throw new Error("Invalid project space membership");
   return { spaces: [{ ...defaultSpace }], membership: {} };
+}
+
+function isSpaceCatalog(catalog: SpaceCatalog) {
+  if (!Array.isArray(catalog.spaces) || !catalog.spaces.every(isSpace)) return false;
+  return catalog.spaces.some((space) => space.id === defaultSpaceId) &&
+    !!catalog.membership && typeof catalog.membership === "object";
+}
+
+function hasValidMembership({ spaces, membership }: SpaceCatalog) {
+  return !Array.isArray(membership) && Object.values(membership).every(
+    (assigned) => spaces.some((space) => space.id === assigned),
+  );
 }
 
 function isSpace(space: ProjectSpace) {

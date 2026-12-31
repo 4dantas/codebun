@@ -8,6 +8,18 @@ use crate::screens::files::model::type_ahead;
 
 const TYPE_AHEAD_PAUSE: Duration = Duration::from_millis(600);
 
+struct CursorMove {
+    position: isize,
+    shift: bool,
+    control: bool,
+}
+
+struct NavigationRow<'a> {
+    rows: &'a [Row],
+    index: Option<usize>,
+    row: Option<&'a Row>,
+}
+
 impl Explorer {
     pub(super) fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.is_focused(window) || self.busy || event.keystroke.modifiers.alt {
@@ -23,7 +35,7 @@ impl Explorer {
             cx.stop_propagation();
             return;
         }
-        if self.run_navigation_key(event, &rows, index, row.as_ref(), cx) {
+        if self.run_navigation_key(event, NavigationRow { rows: &rows, index, row: row.as_ref() }, cx) {
             cx.stop_propagation();
         }
     }
@@ -41,16 +53,14 @@ impl Explorer {
     fn run_navigation_key(
         &mut self,
         event: &KeyDownEvent,
-        rows: &[Row],
-        index: Option<usize>,
-        row: Option<&Row>,
+        NavigationRow { rows, index, row }: NavigationRow<'_>,
         cx: &mut Context<Self>,
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
         let control = modifiers.control || modifiers.platform;
         let key = event.keystroke.key.as_str();
         let shift = modifiers.shift;
-        let go = |this: &mut Self, position: isize, cx: &mut Context<Self>| this.move_cursor(rows, position, shift, control, cx);
+        let go = |this: &mut Self, position: isize, cx: &mut Context<Self>| this.move_cursor(rows, CursorMove { position, shift, control }, cx);
         let position = index.map_or(-1, |index| index as isize);
         let folder = row.filter(|row| row.kind != Kind::File && self.openable(row));
         let is_expanded = folder.is_some_and(|row| self.expanded.contains(&row.path));
@@ -109,7 +119,7 @@ impl Explorer {
         true
     }
 
-    fn move_cursor(&mut self, rows: &[Row], position: isize, shift: bool, control: bool, cx: &mut Context<Self>) {
+    fn move_cursor(&mut self, rows: &[Row], CursorMove { position, shift, control }: CursorMove, cx: &mut Context<Self>) {
         if rows.is_empty() {
             return;
         }

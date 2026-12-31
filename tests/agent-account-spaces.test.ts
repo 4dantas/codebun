@@ -19,8 +19,9 @@ test("a session follows the same agent's account when its space turns the origin
     membership: { [workspace.id]: "work" },
   }));
   store.setPreference("engine", "claude");
-  const original = createCoordinator(store, workspace, adapters(), undefined, undefined, undefined,
-    { engine: "claude", mode: "auto", model: "claude-opus-5-5", effort: "high" });
+  const original = createCoordinator(store, workspace, adapters(), {
+    initialConversation: { engine: "claude", mode: "auto", model: "claude-opus-5-5", effort: "high" },
+  });
   const conversationId = original.conversation.id;
   let restored: ReturnType<typeof createCoordinator> | undefined;
   let fresh: ReturnType<typeof createCoordinator> | undefined;
@@ -34,7 +35,7 @@ test("a session follows the same agent's account when its space turns the origin
 
     const reopened = new Store(databasePath);
     reopened.saveConversation({ ...reopened.conversation(conversationId)!, engine: "claude" });
-    restored = createCoordinator(reopened, workspace, adapters(), conversationId);
+    restored = createCoordinator(reopened, workspace, adapters(), { resumeId: conversationId });
     expect(restored.conversation.engine).toBe(account);
     expect(restored.main.engine).toBe(account);
     expect(reopened.conversation(conversationId)?.engine).toBe(account);

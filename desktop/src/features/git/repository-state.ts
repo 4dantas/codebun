@@ -13,19 +13,28 @@ async function isGitStatePresent(path: string) {
   }
 }
 
-export async function readOperation({ git }: Commands): Promise<Operation | undefined> {
-  const gitDirectory = (await git(["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
-  const isPresent = (path: string) => isGitStatePresent(join(gitDirectory, path));
-  if (await isPresent("rebase-merge") || await isPresent("rebase-apply/rebasing")) return "rebase";
-  if (await isPresent("MERGE_HEAD")) return "merge";
-  if (await isPresent("CHERRY_PICK_HEAD")) return "cherry-pick";
-  if (await isPresent("REVERT_HEAD")) return "revert";
+const operationMarkers: [marker: string, operation: Operation][] = [
+  ["rebase-merge", "rebase"],
+  ["rebase-apply/rebasing", "rebase"],
+  ["MERGE_HEAD", "merge"],
+  ["CHERRY_PICK_HEAD", "cherry-pick"],
+  ["REVERT_HEAD", "revert"],
+];
+
+async function readSequencerOperation(gitDirectory: string): Promise<Operation | undefined> {
   const todo = await readFile(join(gitDirectory, "sequencer", "todo"), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return "";
   });
   if (todo.startsWith("pick ")) return "cherry-pick";
   if (todo.startsWith("revert ")) return "revert";
+}
+
+export async function readOperation({ git }: Commands): Promise<Operation | undefined> {
+  const gitDirectory = (await git(["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "");
+  for (const [marker, operation] of operationMarkers)
+    if (await isGitStatePresent(join(gitDirectory, marker))) return operation;
+  return readSequencerOperation(gitDirectory);
 }
 
 export async function readUpstream({ git }: Commands) {

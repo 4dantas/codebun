@@ -1,3 +1,4 @@
+use crate::shell::preview_controls::ToolbarTool;
 use super::*;
 use crate::conversation::agent::{context::text_attachment, signal};
 use crate::screens::files::model::language;
@@ -101,7 +102,7 @@ impl CodePreview {
             .when_some(self.location.clone(), |bar, location| bar.child(
                 kit::icon_button("snippet-file", "ExternalLink", open, theme)
                     .on_click(cx.listener(move |this, _, _, cx| signal(&this.model, "file", location.clone(), cx)))))
-            .child(previews::tool("snippet-wrap", "WrapText", wrap, self.is_wrapped, true, theme)
+            .child(previews::tool(ToolbarTool { id: "snippet-wrap", name: "WrapText", label: wrap, is_active: self.is_wrapped, is_enabled: true }, theme)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.is_wrapped = !this.is_wrapped;
                     this.editor.update(cx, |editor, cx| editor.set_soft_wrap(this.is_wrapped, window, cx));

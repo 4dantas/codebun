@@ -1,3 +1,4 @@
+use crate::screens::orchestrator::parts::{DisclosureLabel, HintIcon};
 use super::*;
 use crate::screens::orchestrator::parts::text_xs;
 
@@ -49,13 +50,13 @@ impl TaskDetail {
         row()
             .gap(px(6.))
             .text_color(theme.muted)
-            .child(parts::hint_icon(
-                "execution-target",
+            .child(parts::hint_icon(HintIcon {
+                id: "execution-target",
                 glyph,
-                theme.icon.sm,
-                theme.subtle,
-                reason,
-            ))
+                size: theme.icon.sm,
+                color: theme.subtle,
+                label: reason,
+            }))
             .child(text_xs(theme).min_w_0().truncate().child(name))
             .children(task.transfer_bytes.map(|bytes| {
                 parts::hinted("transfer-size", pick(locale, "Cópia enviada", "Snapshot sent"))
@@ -69,9 +70,7 @@ impl TaskDetail {
             return None;
         }
         let mut panel = col().gap(px(6.)).child(parts::disclosure(
-            "history",
-            self.is_history_open,
-            pick(locale, "Histórico", "History"),
+            DisclosureLabel { id: "history", open: self.is_history_open, title: pick(locale, "Histórico", "History") },
             theme,
             cx.listener(|detail, _, _, cx| {
                 detail.is_history_open = !detail.is_history_open;
@@ -97,13 +96,13 @@ impl TaskDetail {
                             .map(|bytes| mono_xs(theme).text_color(theme.subtle).child(transfer_size(bytes))),
                     )
                     .children(event.reason.as_ref().map(|reason| {
-                        parts::hint_icon(
-                            ("why", index),
-                            "Info",
-                            theme.icon.xs,
-                            theme.subtle,
-                            placement(reason, locale),
-                        )
+                        parts::hint_icon(HintIcon {
+                            id: ("why", index),
+                            glyph: "Info",
+                            size: theme.icon.xs,
+                            color: theme.subtle,
+                            label: placement(reason, locale),
+                        })
                     })),
             );
         }
@@ -145,13 +144,14 @@ impl TaskDetail {
             );
             panel = panel.child(
                 row()
-                    .child(parts::hint_icon(("check", index), icon, theme.icon.sm, color, tooltip))
-                    .child(
-                        text_xs(theme)
-                            .font_family(theme.mono.clone())
-                            .truncate()
-                            .child(check.command.clone()),
-                    ),
+                    .child(parts::hint_icon(HintIcon {
+                        id: ("check", index),
+                        glyph: icon,
+                        size: theme.icon.sm,
+                        color,
+                        label: tooltip,
+                    }))
+                    .child(text_xs(theme).font_family(theme.mono.clone()).truncate().child(check.command.clone())),
             );
         }
         for (index, path) in evidence.iter().enumerate() {

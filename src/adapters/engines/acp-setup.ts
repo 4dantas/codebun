@@ -1,14 +1,6 @@
 import { t } from "../../i18n/core";
-import { cursorEffort, cursorEffortConfig } from "./cursor-models";
-import type { ModelOption, SessionOptions } from "../../domain/types";
-import type { RpcProcess } from "./rpc";
-import { resolveSettings } from "./model-settings";
-import {
-  buildModelCatalog,
-  configChoices,
-  modelConfig,
-  thoughtConfig,
-} from "./acp-models";
+import type { SessionOptions } from "../../domain/types";
+import { buildModelCatalog } from "./acp-models";
 import type { AcpSessionState } from "./acp-state";
 import type { AcpAgent } from "./acp";
 import { acpMessageKey } from "./acp-messages";
@@ -112,97 +104,4 @@ export function acpSessionRequest(
     method: resume ? useResume ? "session/resume" : "session/load" : "session/new",
     params: { cwd: options.cwd, ...directories, ...(resume ? { sessionId: options.resume } : {}) },
   };
-}
-
-export async function configureOpenCodeMode(rpc: RpcProcess, state: AcpSessionState, options: SessionOptions) {
-  const mode = state.configOptions.find(option => option.category === "mode" || option.id === "mode");
-  if (!mode) return;
-  const wanted = options.readOnly || options.mode === "plan" ? "plan" : "build";
-  const choices = configChoices(mode);
-  if (!choices.some(choice => choice.value === wanted))
-    throw new Error(t(wanted === "plan" ? "acp.noPlanMode" : "opencode.noBuild"));
-  if (mode.currentValue !== wanted) {
-    await configSetter(rpc, state)(mode.id, wanted);
-    if (!state.configOptions.some(option => option.id === mode.id && option.currentValue === wanted))
-      throw new Error(t(wanted === "plan" ? "acp.noPlanMode" : "opencode.noBuild"));
-  }
-  return { hasPlan: choices.some(choice => choice.value === "plan") };
-}
-
-export async function selectMode(
-  rpc: RpcProcess,
-  agent: AcpAgent,
-  options: SessionOptions,
-  sessionId: string,
-  modes: any[],
-  modelsInModes: boolean,
-) {
-  const wanted =
-    options.mode === "plan" || (options.readOnly && isNativeAcpEngine(agent.engine)) ? "plan" : agent.defaultMode || "default";
-  const target = !modelsInModes && modes.find((mode) => mode.id === wanted);
-  if (target)
-    await rpc.request("session/set_mode", { sessionId, modeId: target.id });
-  else if (wanted === "plan")
-    throw new Error(t(acpMessageKey(agent.engine, "noPlanMode")));
-}
-
-export function configSetter(rpc: RpcProcess, acpState: AcpSessionState) {
-  return async (configId: string, value: string) => {
-    const changed = await rpc.request("session/set_config_option", {
-      sessionId: acpState.id,
-      configId,
-      value,
-    });
-    if (changed.configOptions) acpState.configOptions = changed.configOptions;
-  };
-}
-
-export async function selectModel(
-  rpc: RpcProcess,
-  agent: AcpAgent,
-  requested: string | undefined,
-  acpState: AcpSessionState,
-  init: any,
-) {
-  if (!requested) return;
-  const model = modelConfig(acpState.configOptions);
-  if (configChoices(model).some((choice) => choice.value === requested)) {
-    if (model.currentValue !== requested)
-      await configSetter(rpc, acpState)(model.id, requested);
-  } else if (
-    (!agent.modelFromCli || init.agentCapabilities?.dynamicModel) &&
-    acpState.legacyModels.some((legacy) => legacy.modelId === requested)
-  ) {
-    await rpc.request("session/set_model", {
-      sessionId: acpState.id,
-      modelId: requested,
-    });
-  } else if (!agent.modelFromCli)
-    throw new Error(t(acpMessageKey(agent.engine, "modelNotAnnounced")));
-}
-
-export async function applyEffort(
-  rpc: RpcProcess,
-  engine: AcpAgent["engine"],
-  options: SessionOptions,
-  acpState: AcpSessionState,
-  model: ModelOption | undefined,
-) {
-  const settings = resolveSettings(model, options);
-  if (settings.effort) {
-    const cursor = engine === "cursor";
-    const config = cursor ? cursorEffortConfig : thoughtConfig;
-    const thought = config(acpState.configOptions);
-    if (!thought) throw new Error(t(acpMessageKey(engine, "noEffortConfig")));
-    const value = cursor
-      ? configChoices(thought).find(
-          (choice) => cursorEffort(choice.value) === settings.effort,
-        )?.value
-      : settings.effort;
-    if (!value) throw new Error(t("settings.effortNotAnnounced"));
-    await configSetter(rpc, acpState)(thought.id, value);
-    if (config(acpState.configOptions)?.currentValue !== value)
-      throw new Error(t(acpMessageKey(engine, "effortUnconfirmed")));
-  }
-  return settings;
 }

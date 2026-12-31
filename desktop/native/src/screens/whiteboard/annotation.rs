@@ -1,3 +1,4 @@
+use crate::screens::whiteboard::scene::SvgOptions;
 use std::io::Cursor;
 
 use base64::Engine as _;
@@ -43,7 +44,7 @@ pub fn scene_over_image(base: &AnnotationBase) -> Scene {
 
 pub fn render_annotated(scene: &Scene, base: &AnnotationBase, dark: bool) -> Result<Vec<u8>, String> {
     let view = Area { x: 0., y: 0., width: f64::from(base.width), height: f64::from(base.height) };
-    let svg = scene.to_svg(view, view.width, view.height, dark, "none");
+    let svg = scene.to_svg(view, SvgOptions { width: view.width, height: view.height, dark, background: "none" });
     render(&tree(&svg)?, 1., [0, 0, 0, 0])?.0.png()
 }
 

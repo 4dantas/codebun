@@ -321,7 +321,7 @@ test("Cursor legacy catalogue reaches the coordinator with names and selection i
   });
   const core = createCoordinator(
     store, await loadWorkspace(repo.repo), { ...fakeAdapters(), cursor: harness.adapter },
-    undefined, undefined, undefined, undefined, [rtk],
+    { sessionTools: [rtk] },
   );
   try {
     await core.switch("cursor");
@@ -524,7 +524,7 @@ test("Cursor ACP tool calls become persisted conversation activity", async () =>
   });
   const core = createCoordinator(
     store, await loadWorkspace(repo.repo), { ...fakeAdapters(), cursor: sandbox.adapter },
-    undefined, undefined, undefined, undefined, [rtk],
+    { sessionTools: [rtk] },
   );
   try {
     await core.switch("cursor");
@@ -632,6 +632,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect((await session.turn("go")).status).toBe("completed");
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ operation: { command: "bun test", directory: "/workspace", scope: "project" } });
+    expect(asked[0]).toMatchObject({ questions: [{ suggestFirstOption: false }] });
     expect(JSON.stringify(asked)).not.toContain("hidden");
     expect(sandbox.events.some((e) => e.type === "subagent" && e.id === "a1")).toBe(true);
   } finally {
@@ -702,6 +703,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       ],
     });
     expect(code.asked[1]).toMatchObject({ id: "cursor:plan:c2", title: "Fix", detail: "# Plan" });
+    expect(code.asked[1].questions[0].suggestFirstOption).toBe(false);
     const [answered, plan] = code.text.split("|").map((part) => JSON.parse(part));
     expect(answered).toEqual({
       outcome: {

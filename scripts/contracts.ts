@@ -18,7 +18,7 @@ const server = new ControlServer(core, {
 });
 try {
   await server.start();
-  await core.switch("codex", "plan");
+  await core.switch("codex", { mode: "plan" });
   const session = core.main.session!;
   const skills = await session.inspect?.("skill");
   const mcp = await session.inspect?.("mcp");
@@ -30,7 +30,7 @@ try {
       mcp: mcp?.map((server) => ({ name: server.name, status: server.status })),
     }),
   );
-  await core.switch("antigravity", "plan");
+  await core.switch("antigravity", { mode: "plan" });
   console.log(
     JSON.stringify({
       engine: "antigravity",

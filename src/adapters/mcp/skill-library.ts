@@ -1,15 +1,21 @@
 import type { SkillPreviewInput, SkillPreview } from "../../domain/skill-catalog";
 export type { SkillPreviewInput, SkillPreview } from "../../domain/skill-catalog";
-import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import type { ManagedSkill } from "../../domain/mcp-registry";
 import { t } from "../../i18n/core";
 import { registryRoot, skillRegistryFile, skillsDir, withRegistryFile, writeJson } from "./registry-files";
-import { validateSkillPath, fetchSkillPackage, type SkillPackage } from "./skill-package";
-import { listManagedSkills, normalizeSkillName, parseFrontmatter, readManagedSkillRegistry } from "./skills";
+import { fetchSkillPackage } from "./skill-package";
+import { listManagedSkills, readManagedSkillRegistry } from "./skills";
+import {
+  describePackage,
+  packageHash,
+  readDirectory,
+  stagePackage,
+  type SkillFiles,
+} from "./skill-package-files";
 
-type SkillFiles = SkillPackage["files"];
 interface ReviewedPackage {
   preview: SkillPreview;
   files: SkillFiles;
@@ -17,86 +23,11 @@ interface ReviewedPackage {
   replacedHash?: string;
 }
 
-const maxFiles = 1024;
-const maxPackageBytes = 32 * 1024 * 1024;
-const maxMarkdownBytes = 512 * 1024;
 const maxRetainedPackages = 3;
-const executableBits = 0o111;
-const privateMode = 0o600;
-const executableMode = 0o700;
 
-async function readDirectory(directory: string, importing = false): Promise<SkillFiles> {
-  if (!(await lstat(directory)).isDirectory()) throw new Error(t("registry.invalidPackage"));
-  const files: SkillFiles = [];
-  let totalBytes = 0;
-  let entries = 0;
-  async function collect(folder: string) {
-    for (const entry of await readdir(join(directory, folder), { withFileTypes: true })) {
-      if (++entries > maxFiles) throw new Error(t("registry.invalidPackage"));
-      if (importing && entry.name === ".git" && entry.isDirectory()) continue;
-      const path = folder ? folder + "/" + entry.name : entry.name;
-      validateSkillPath(path);
-      if (entry.isDirectory()) {
-        await collect(path);
-        continue;
-      }
-      const absolute = join(directory, path);
-      const metadata = await lstat(absolute);
-      totalBytes += metadata.size;
-      if (!metadata.isFile() || totalBytes > maxPackageBytes) throw new Error(t("registry.invalidPackage"));
-      files.push({ path, content: await readFile(absolute), executable: !!(metadata.mode & executableBits) });
-    }
-  }
-  await collect("");
-  return files;
-}
-
-function packageHash(files: SkillFiles) {
-  const digest = createHash("sha256");
-  let totalBytes = 0;
-  if (files.length > maxFiles) throw new Error(t("registry.invalidPackage"));
-  for (const file of files.slice().sort((left, right) => (left.path < right.path ? -1 : 1))) {
-    validateSkillPath(file.path);
-    totalBytes += file.content.byteLength;
-    if (totalBytes > maxPackageBytes) throw new Error(t("registry.invalidPackage"));
-    digest.update(
-      JSON.stringify([file.path, file.content.byteLength, process.platform !== "win32" && !!file.executable]),
-    );
-    digest.update(file.content);
-  }
-  return digest.digest("hex");
-}
-
-function describePackage(
-  files: SkillFiles,
-  source: string,
-  fallbackName: string,
-  directory?: string,
-): SkillPreview {
-  const document = files.find((file) => file.path === "SKILL.md");
-  if (!document || document.content.byteLength > maxMarkdownBytes) throw new Error(t("registry.invalidPackage"));
-  const markdown = new TextDecoder("utf-8", { fatal: true }).decode(document.content);
-  if (!markdown.trim()) throw new Error(t("registry.skillContentRequired"));
-  const { name, description } = parseFrontmatter(markdown);
-  const normalized = normalizeSkillName(fallbackName || name || (directory && basename(directory)) || "");
-  validateSkillPath(normalized);
-  return {
-    name: normalized,
-    description,
-    source,
-    markdown,
-    files: files.map((file) => file.path).sort(),
-    status: "installed",
-  };
-}
-
-async function stagePackage(directory: string, files: SkillFiles) {
-  await mkdir(directory);
-  for (const file of files) {
-    const target = join(directory, file.path);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, file.content, { flag: "wx", mode: file.executable ? executableMode : privateMode });
-  }
+function isInstallReviewed(review: ReviewedPackage, previous?: ManagedSkill) {
+  if (!previous || !review.replacedHash) return false;
+  return previous.source === review.preview.source && previous.packageHash === review.replacedHash;
 }
 
 async function checkDestination(review: ReviewedPackage, previous?: ManagedSkill) {
@@ -105,15 +36,8 @@ async function checkDestination(review: ReviewedPackage, previous?: ManagedSkill
     if (error.code !== "ENOENT") throw error;
   });
   if (!metadata && !previous && !review.replacedHash) return;
-  if (
-    metadata?.isDirectory() &&
-    previous &&
-    review.replacedHash &&
-    previous.source === review.preview.source &&
-    previous.packageHash === review.replacedHash &&
-    packageHash(await readDirectory(destination)) === review.replacedHash
-  )
-    return;
+  const isReviewedInstall = metadata?.isDirectory() && isInstallReviewed(review, previous);
+  if (isReviewedInstall && packageHash(await readDirectory(destination)) === review.replacedHash) return;
   throw new Error(t("registry.skillConflict"));
 }
 

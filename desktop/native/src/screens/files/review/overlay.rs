@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::component::input::{EditorState, RopeExt as _, Spacer};
 use gpui_kit::*;
 
@@ -37,15 +38,26 @@ pub(in crate::screens::files) fn overlay(tab: &FileTab, cx: &mut Context<FileTab
     let labels = [(pick(locale_code, "Manter", "Keep"), "Alt+Y"), (pick(locale_code, "Desfazer", "Undo"), "Alt+U")];
     let (prepaint_theme, paint_theme) = (theme.clone(), theme);
     let element = canvas(
-        move |_, window, cx| lay_out_blocks(&editor, (&hunks, &lens_rows), labels, &prepaint_theme, window, cx),
-        move |_, layout, window, cx| paint_blocks(layout, &paint_theme, &weak_tab, window, cx),
+        move |_, window, cx| lay_out_blocks(&editor, (&hunks, &lens_rows), OverlayLabels { labels, theme: &prepaint_theme, window }, cx),
+        move |_, layout, window, cx| paint_blocks(OverlayPaint { layout, theme: &paint_theme, weak_tab: &weak_tab }, window, cx),
     )
     .absolute()
     .inset_0();
     Some(element.into_any_element())
 }
 
-fn lay_out_blocks(editor: &Entity<EditorState>, (hunks, lens_rows): (&[Hunk], &[usize]), labels: [(&str, &str); 2], theme: &Theme, window: &mut Window, cx: &App) -> Layout {
+struct OverlayLabels<'a> {
+    labels: [(&'a str, &'a str); 2],
+    theme: &'a Theme,
+    window: &'a mut Window,
+}
+
+fn lay_out_blocks(
+    editor: &Entity<EditorState>,
+    (hunks, lens_rows): (&[Hunk], &[usize]),
+    OverlayLabels { labels, theme, window }: OverlayLabels<'_>,
+    cx: &App,
+) -> Layout {
     let font = gpui_kit::font(theme.mono.clone());
     let state = editor.read(cx);
     let (Some(line), Some(frame), Some(origin)) = (state.line_height(), state.text_bounds(), state.text_origin_offset()) else {
@@ -63,21 +75,27 @@ fn lay_out_blocks(editor: &Entity<EditorState>, (hunks, lens_rows): (&[Hunk], &[
             continue;
         }
         let removed = shape_removed_lines(hunk, &font, theme, window);
-        let buttons = place_buttons(labels, point(text_left, top), line, &font, theme, window);
+        let buttons = place_buttons(labels, ButtonPlacement { origin: point(text_left, top), line, font: &font, theme }, window);
         blocks.push(Block { index, top, removed, buttons });
     }
     Layout { blocks, frame, text_left, scroll, line }
 }
 
-fn paint_blocks(layout: Layout, theme: &Theme, weak_tab: &WeakEntity<FileTab>, window: &mut Window, cx: &mut App) {
+struct OverlayPaint<'a> {
+    layout: Layout,
+    theme: &'a Theme,
+    weak_tab: &'a WeakEntity<FileTab>,
+}
+
+fn paint_blocks(OverlayPaint { layout, theme, weak_tab }: OverlayPaint<'_>, window: &mut Window, cx: &mut App) {
     let Layout { blocks, frame, text_left, scroll, line } = layout;
     window.with_content_mask(Some(ContentMask { bounds: frame }), |window| {
         for block in blocks {
-            paint_removed_lines(&block, frame, text_left, scroll, line, theme, window, cx);
+            paint_removed_lines(&block, RemovedLineLayout { frame, text_left, scroll, line, theme }, window, cx);
             for (which, button) in block.buttons.into_iter().enumerate() {
                 let is_hovered = button.3.is_hovered(window);
-                paint_button(&button, is_hovered, theme, window, cx);
-                wire_button(button.3, which, block.index, is_hovered, weak_tab, window);
+                paint_button(&button, is_hovered, theme, WindowScope { window, cx });
+                wire_button(ButtonHit { hitbox: button.3, which, index: block.index, is_hovered }, weak_tab, window);
             }
         }
     });
@@ -123,7 +141,18 @@ fn shape_removed_lines(hunk: &Hunk, font: &Font, theme: &Theme, window: &mut Win
 
 type HunkButton = (Bounds<Pixels>, ShapedLine, Pixels, Hitbox);
 
-fn place_buttons(labels: [(&str, &str); 2], origin: Point<Pixels>, line: Pixels, font: &Font, theme: &Theme, window: &mut Window) -> [HunkButton; 2] {
+struct ButtonPlacement<'a> {
+    origin: Point<Pixels>,
+    line: Pixels,
+    font: &'a Font,
+    theme: &'a Theme,
+}
+
+fn place_buttons(
+    labels: [(&str, &str); 2],
+    ButtonPlacement { origin, line, font, theme }: ButtonPlacement<'_>,
+    window: &mut Window,
+) -> [HunkButton; 2] {
     let mut x = origin.x;
     labels.map(|(label, keys)| {
         let text: SharedString = format!("{label}  {keys}").into();
@@ -141,7 +170,20 @@ fn place_buttons(labels: [(&str, &str); 2], origin: Point<Pixels>, line: Pixels,
     })
 }
 
-fn paint_removed_lines(block: &Block, frame: Bounds<Pixels>, text_left: Pixels, scroll: Pixels, line: Pixels, theme: &Theme, window: &mut Window, cx: &mut App) {
+struct RemovedLineLayout<'a> {
+    frame: Bounds<Pixels>,
+    text_left: Pixels,
+    scroll: Pixels,
+    line: Pixels,
+    theme: &'a Theme,
+}
+
+fn paint_removed_lines(
+    block: &Block,
+    RemovedLineLayout { frame, text_left, scroll, line, theme }: RemovedLineLayout<'_>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let lines = block.removed.len() as f32;
     window.paint_quad(fill(
         Bounds::new(point(frame.left(), block.top + line), size(frame.size.width, line * lines)),
@@ -156,7 +198,7 @@ fn paint_removed_lines(block: &Block, frame: Bounds<Pixels>, text_left: Pixels, 
     });
 }
 
-fn paint_button(button: &HunkButton, is_hovered: bool, theme: &Theme, window: &mut Window, cx: &mut App) {
+fn paint_button(button: &HunkButton, is_hovered: bool, theme: &Theme, WindowScope { window, cx }: WindowScope<'_, App>) {
     let (bounds, shaped, keys_offset, _) = button;
     let (bounds, keys_offset) = (*bounds, *keys_offset);
     window.paint_quad(fill(bounds, if is_hovered { theme.hover } else { theme.raised }).corner_radii(theme.radius_sm));
@@ -169,7 +211,14 @@ fn paint_button(button: &HunkButton, is_hovered: bool, theme: &Theme, window: &m
     let _ = shaped.paint(point(bounds.left() + px(6.), y), theme.text_xs.line, TextAlign::Left, None, window, cx);
 }
 
-fn wire_button(hitbox: Hitbox, which: usize, index: usize, is_hovered: bool, weak_tab: &WeakEntity<FileTab>, window: &mut Window) {
+struct ButtonHit {
+    hitbox: Hitbox,
+    which: usize,
+    index: usize,
+    is_hovered: bool,
+}
+
+fn wire_button(ButtonHit { hitbox, which, index, is_hovered }: ButtonHit, weak_tab: &WeakEntity<FileTab>, window: &mut Window) {
     window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
     let weak_tab = weak_tab.clone();
     let click_target = hitbox.clone();

@@ -1,3 +1,6 @@
+use crate::design::WindowScope;
+use crate::design::art::EmptyState;
+use crate::screens::git::dialogs::GitOperation;
 use super::*;
 use crate::screens::git::repository::Operation;
 
@@ -9,10 +12,13 @@ impl GitView {
             .label(self.translate("initRepository"))
             .disabled(self.repository.is_busy || self.scope.switching)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.run_exclusive_request("init", json!({}), FollowUp::ShowOutput, window, cx);
+                this.run_exclusive_request("init", json!({}), FollowUp::ShowOutput, WindowScope { window, cx });
             }));
-        art::empty_state(Art::OpenFolder, self.translate("noRepository"), None, false, Theme::global(cx))
-            .child(init)
+        art::empty_state(
+            EmptyState { art: Art::OpenFolder, title: self.translate("noRepository"), text: None, is_compact: false },
+            Theme::global(cx),
+        )
+        .child(init)
     }
 
     pub(super) fn operation_banner(&self, status: &Status, cx: &mut Context<Self>) -> Option<Div> {
@@ -23,21 +29,20 @@ impl GitView {
             .label(self.translate("continueOperation"))
             .disabled(disabled || status.has_conflicts())
             .on_click(cx.listener(move |this, _, window, cx| this.continue_operation(operation, window, cx)));
-        let abort = Button::new("git-operation-abort")
-            .small()
-            .label(self.translate("abortOperation"))
-            .disabled(disabled)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let input = json!({"operation": operation, "action": "abort", "confirmed": true});
-                let title = this.translate("abortOperationQuestion").to_owned();
-                this.confirm(title, "operation", input, FollowUp::ShowOutput, window, cx);
-            }));
+        let abort =
+            Button::new("git-operation-abort").small().label(self.translate("abortOperation")).disabled(disabled).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    let input = json!({"operation": operation, "action": "abort", "confirmed": true});
+                    let title = this.translate("abortOperationQuestion").to_owned();
+                    this.confirm(title, GitOperation { name: "operation", input, after: FollowUp::ShowOutput }, window, cx);
+                }),
+            );
         Some(self.action_banner(self.translate(operation.label()), Theme::global(cx)).child(proceed).child(abort))
     }
 
     pub(in crate::screens::git) fn continue_operation(&mut self, operation: Operation, window: &mut Window, cx: &mut Context<Self>) {
         let input = json!({"operation": operation, "action": "continue"});
-        self.run_exclusive_request("operation", input, FollowUp::ShowOutput, window, cx);
+        self.run_exclusive_request("operation", input, FollowUp::ShowOutput, WindowScope { window, cx });
     }
 
     pub(super) fn remote_button(&self, action: &'static str, label: &str, disabled: bool, cx: &mut Context<Self>) -> Button {
@@ -46,7 +51,7 @@ impl GitView {
             .label(self.translate(label))
             .disabled(disabled)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.run_exclusive_request("remote", json!({"action": action}), FollowUp::ShowOutput, window, cx);
+                this.run_exclusive_request("remote", json!({"action": action}), FollowUp::ShowOutput, WindowScope { window, cx });
             }))
     }
 

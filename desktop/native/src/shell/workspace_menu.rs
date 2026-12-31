@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::shell::MenuLabel;
 use gpui_kit::*;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::menu::PopupMenuItem;
@@ -39,10 +41,12 @@ pub(crate) fn build_workspace_menu(
             menu = menu.item(
                 entry_with_icon_size(
                     icon_size,
-                    folder["name"].as_str().unwrap_or_default().to_owned(),
-                    abbreviate_home(folder["path"].as_str().unwrap_or_default()),
-                    None,
-                    move |window, cx| run_command(&model, "rootSelect", json!({ "id": id }), window, cx),
+                    MenuLabel {
+                        label: folder["name"].as_str().unwrap_or_default().to_owned(),
+                        hint: abbreviate_home(folder["path"].as_str().unwrap_or_default()),
+                        icon: None,
+                    },
+                    move |window, cx| run_command(&model, "rootSelect", json!({ "id": id }), WindowScope { window, cx }),
                 )
                 .checked(folder["id"] == active)
                 .disabled(folder["available"] == false),
@@ -53,16 +57,16 @@ pub(crate) fn build_workspace_menu(
         }
         for recent_entry in recent.into_iter().take(RECENT_IN_MENU) {
             let (model, path) = (model.clone(), recent_entry.path);
-            menu = menu.item(entry_with_icon_size(icon_size, recent_entry.name, recent_entry.place, None, move |window, cx| {
-                run_command(&model, "workspaceOpen", json!({ "path": path }), window, cx)
+            menu = menu.item(entry_with_icon_size(icon_size, MenuLabel { label: recent_entry.name, hint: recent_entry.place, icon: None }, move |window, cx| {
+                run_command(&model, "workspaceOpen", json!({ "path": path }), WindowScope { window, cx })
             }));
         }
         project_menu_actions(menu.separator(), &model, project, cx).item(entry_with_icon_size(
             icon_size,
-            pick(locale, "Abrir projeto…", "Open project…"),
-            "Ctrl+Shift+O",
-            Some("FolderOpen"),
-            move |window, cx| run_command(&model, "workspacePick", Value::Null, window, cx),
+            MenuLabel {
+                label: pick(locale, "Abrir projeto…", "Open project…"), hint: "Ctrl+Shift+O", icon: Some("FolderOpen")
+            },
+            move |window, cx| run_command(&model, "workspacePick", Value::Null, WindowScope { window, cx }),
         ))
     }
 }
@@ -79,17 +83,32 @@ pub(super) fn project_menu_actions(
     let edit_model = model.clone();
     let is_available = project.is_some();
     let add_path = project.as_ref().map(|project| project.path.clone());
-    menu.item(entry_with_icon_size(icon_size, edit_project_label(locale), "", Some("Pencil"), move |window, cx| {
-        if let Some(project) = &project {
-            open_project_editor(edit_model.clone(), project.clone(), window, cx);
-        }
-    }).disabled(!is_available))
-    .item(entry_with_icon_size(
-        icon_size, pick(locale, "Adicionar pasta ao projeto…", "Add folder to project…"), "", Some("FolderPlus"),
-        move |window, cx| {
-            if let Some(path) = &add_path {
-                run_command(&add_model, "projectFolderAdd", json!({ "path": path }), window, cx);
-            }
-        },
-    ).disabled(!is_available))
+    menu.item(
+        entry_with_icon_size(
+            icon_size,
+            MenuLabel { label: edit_project_label(locale), hint: "", icon: Some("Pencil") },
+            move |window, cx| {
+                if let Some(project) = &project {
+                    open_project_editor(edit_model.clone(), project.clone(), window, cx);
+                }
+            },
+        )
+        .disabled(!is_available),
+    )
+    .item(
+        entry_with_icon_size(
+            icon_size,
+            MenuLabel {
+                label: pick(locale, "Adicionar pasta ao projeto…", "Add folder to project…"),
+                hint: "",
+                icon: Some("FolderPlus"),
+            },
+            move |window, cx| {
+                if let Some(path) = &add_path {
+                    run_command(&add_model, "projectFolderAdd", json!({ "path": path }), WindowScope { window, cx });
+                }
+            },
+        )
+        .disabled(!is_available),
+    )
 }

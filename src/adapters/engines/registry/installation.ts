@@ -73,6 +73,11 @@ function packageCommand(launch: Extract<RegistryLaunch, { kind: "npx" | "uvx" }>
   return { command: "uvx", args: [launch.runner.package.replace("==", "@"), ...launch.runner.args] };
 }
 
+interface InstallDirectories {
+  staging: string;
+  versionDirectory: string;
+}
+
 export class RegistryInstallation {
   readonly directory: string;
 
@@ -108,7 +113,7 @@ export class RegistryInstallation {
       let installed: InstalledRegistryAgent;
       if ("local" in launch) installed = this.describeInstall(agent, "binary", launch.local);
       else if (launch.kind === "binary")
-        installed = await this.installBinary(agent, launch.target, staging, versionDirectory, signal);
+        installed = await this.installBinary(agent, launch.target, { staging, versionDirectory }, signal);
       else installed = this.describeInstall(agent, launch.kind, { ...packageCommand(launch), env: launch.runner.env });
       signal.throwIfAborted();
       await this.activate(agentDirectory, staging, versionDirectory, installed);
@@ -127,8 +132,7 @@ export class RegistryInstallation {
   private async installBinary(
     agent: RegistryAgent,
     target: RegistryBinaryTarget,
-    staging: string,
-    versionDirectory: string,
+    { staging, versionDirectory }: InstallDirectories,
     signal: AbortSignal,
   ) {
     const kind = archiveKind(target.archive);

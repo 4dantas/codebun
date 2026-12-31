@@ -1,0 +1,9 @@
+{
+  "DeveloperToolsAvailability": 0,
+  "ExtensionSettings": { "*": { "installation_mode": "blocked" } },
+  "URLBlocklist": ["javascript:*", "file:*", "chrome://*", "view-source:*", "devtools://*", "chrome-devtools://*"],
+  "URLAllowlist": ["chrome://omnibox-popup.top-chrome"],
+  "NewTabPageLocation": "about:blank",
+  "PasswordManagerEnabled": false,
+  "SavingBrowserHistoryDisabled": true
+}

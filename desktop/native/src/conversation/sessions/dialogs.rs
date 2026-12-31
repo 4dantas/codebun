@@ -1,10 +1,10 @@
+use crate::design::WindowScope;
 use super::*;
 
 pub fn confirm_delete(
     title: &str,
     locale: &str,
-    window: &mut Window,
-    cx: &mut App,
+    WindowScope { window, cx }: WindowScope<'_, App>,
     delete: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let text = pick(
@@ -38,8 +38,7 @@ pub(super) fn project_removal_text(project: &ProjectSummary, locale: &str) -> St
 pub(super) fn confirm_remove_project(
     project: &ProjectSummary,
     locale: &str,
-    window: &mut Window,
-    cx: &mut App,
+    WindowScope { window, cx }: WindowScope<'_, App>,
     remove: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let text = project_removal_text(project, locale);
@@ -103,8 +102,7 @@ fn confirm_destructive(
 pub(super) fn confirm_space_removal(
     text: String,
     locale: &str,
-    window: &mut Window,
-    cx: &mut App,
+    WindowScope { window, cx }: WindowScope<'_, App>,
     remove: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let confirmation = DestructiveConfirmation {

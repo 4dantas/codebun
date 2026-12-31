@@ -121,6 +121,14 @@ describe("isolated execution policy", () => {
     expect(mixed).toContain("--tmpfs=/work:rw,nosuid,nodev,mode=1777,size=64m");
   });
 
+  test.each([["krun", true], ["crun", false]] as const)("%s receives the virtualization device: %p", async (runtime, isPresent) => {
+    const args = await buildRunArguments(createJob(), { runtime, images, secrets: {} }, {
+      containerName: "test",
+      signal: new AbortController().signal,
+    });
+    expect(args.includes("--device=/dev/kvm")).toBe(isPresent);
+  });
+
   test("refuses to run without executor.json", async () => {
     await expect(runWith(undefined, createJob())).rejects.toThrow(
       "não configurada",

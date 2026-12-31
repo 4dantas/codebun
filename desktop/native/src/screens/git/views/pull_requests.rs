@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::orchestrator::parts::HintIcon;
 use super::*;
 
 fn check_state_icon(state: &str, theme: &Theme) -> (&'static str, Hsla) {
@@ -65,7 +67,7 @@ impl GitView {
             icon_action(
                 kit::IconButton::new(("git-checks", number as usize), "ListChecks", self.translate_with_name("prChecks", &number.to_string()), &theme),
                 is_busy,
-                cx.listener(move |this, _, window, cx| this.run_exclusive_request("checks", json!({"number": number}), FollowUp::ShowChecks(number), window, cx)),
+                cx.listener(move |this, _, window, cx| this.run_exclusive_request("checks", json!({"number": number}), FollowUp::ShowChecks(number), WindowScope { window, cx })),
             ),
             kit::icon_button(("git-open-pr", number as usize), "ExternalLink", self.translate_with_name("openPr", &number.to_string()), &theme)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_external(&url, window, cx)))
@@ -112,7 +114,13 @@ impl GitView {
                 .py(px(4.))
                 .text_size(theme.text_sm.size).line_height(theme.text_sm.line)
                 .child(truncated(check.name))
-                .child(hint_icon(("git-check", row), glyph, theme.icon.sm, tone, check.state))
+                .child(hint_icon(HintIcon {
+                    id: ("git-check", row),
+                    glyph,
+                    size: theme.icon.sm,
+                    color: tone,
+                    label: check.state,
+                }))
         }))
     }
 }

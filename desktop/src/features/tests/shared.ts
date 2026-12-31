@@ -34,6 +34,28 @@ export interface Notices {
   state: TestState;
 }
 
+const isUnsafeTestPath = (path: string) =>
+  !path ||
+  path.startsWith("-") ||
+  path.startsWith("/") ||
+  path.split(/[\\/]/).includes("..");
+
+const escapePattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const runnerFlags: Partial<Record<Runner, string[]>> = {
+  vitest: ["--run"],
+  jest: ["--watch=false"],
+};
+
+const directoryOf = (path: string) =>
+  path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+
+function singleGoTest({ command }: TestCommand, path: string, escapedName: string) {
+  const directory = directoryOf(path);
+  const packages = path.includes("/") ? "./" + directory + "/..." : "./...";
+  return [...command, packages, "-run", "^" + escapedName + "$"];
+}
+
 export function commandForSingleTest(
   detected: TestCommand,
   file: string | undefined,
@@ -43,118 +65,97 @@ export function commandForSingleTest(
   const name = testName?.trim() ?? "";
   if (!name || name.startsWith("-") || /[\r\n]/.test(name))
     throw new Error("Invalid test name");
-  if (
-    detected.runner !== "cargo" &&
-    (!path ||
-      path.startsWith("-") ||
-      path.startsWith("/") ||
-      path.split(/[\\/]/).includes(".."))
-  )
+  if (detected.runner !== "cargo" && isUnsafeTestPath(path))
     throw new Error("Invalid test file");
-  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (detected.runner === "cargo") return [...detected.command, name];
-  if (detected.runner === "go")
-    return [
-      ...detected.command,
-      path.includes("/") ? "./" + path.slice(0, path.lastIndexOf("/")) + "/..." : "./...",
-      "-run",
-      "^" + escapedName + "$",
-    ];
-  if (detected.runner === "pytest") return [...detected.command, `${path}::${name}`];
-  if (detected.runner === "script") throw new Error("Unsupported runner");
-  const flags =
-    detected.runner === "vitest"
-      ? ["--run"]
-      : detected.runner === "jest"
-        ? ["--watch=false"]
-        : [];
+  return singleRunnerCommand(detected, path, name);
+}
+
+function singleRunnerCommand(detected: TestCommand, path: string, name: string) {
+  const escapedName = escapePattern(name);
+  switch (detected.runner) {
+    case "cargo":
+      return [...detected.command, name];
+    case "go":
+      return singleGoTest(detected, path, escapedName);
+    case "pytest":
+      return [...detected.command, `${path}::${name}`];
+    case "script":
+      throw new Error("Unsupported runner");
+    default:
+      return [
+        ...detected.command,
+        ...(detected.separator ? ["--"] : []),
+        ...(runnerFlags[detected.runner] ?? []),
+        path,
+        "-t",
+        escapedName,
+      ];
+  }
+}
+
+export interface FailedTests {
+  files?: string[];
+  names?: string[];
+}
+
+type SuiteMode = Exclude<TestRunMode, "single">;
+
+function selectTestFiles(mode: SuiteMode, file: string | undefined, failedFiles: string[]) {
+  if (mode === "file") return [file?.trim() ?? ""];
+  if (mode === "failed") return [...new Set(failedFiles)];
+  return [];
+}
+
+function rerunByName({ runner, command }: TestCommand, names: string[]) {
+  if (!names.length) return;
+  if (runner === "cargo") return [...command, "--", "--exact", ...names];
+  if (runner !== "go") return;
+  const patterns = names.map((name) => escapePattern(name.split(" ")[0]!));
+  return [...command, "./...", "-run", "^(" + patterns.join("|") + ")$"];
+}
+
+function cargoFileCommand({ command }: TestCommand, files: string[]) {
+  return [
+    ...command,
+    ...files.flatMap((path) => [
+      "--test",
+      path.split("/").at(-1)!.replace(/\.rs$/, ""),
+    ]),
+  ];
+}
+
+function goFileCommand({ command }: TestCommand, files: string[]) {
+  const packages = files.map((path) => "./" + directoryOf(path));
+  return [...command, ...(files.length ? [...new Set(packages)] : ["./..."])];
+}
+
+function suiteCommand(detected: TestCommand, files: string[]) {
+  if (detected.runner === "cargo") return cargoFileCommand(detected, files);
+  if (detected.runner === "go") return goFileCommand(detected, files);
+  const flags = runnerFlags[detected.runner] ?? [];
+  const hasArguments = files.length > 0 || flags.length > 0;
   return [
     ...detected.command,
-    ...(detected.separator ? ["--"] : []),
+    ...(hasArguments && detected.separator ? ["--"] : []),
     ...flags,
-    path,
-    "-t",
-    escapedName,
+    ...files,
   ];
 }
 
 export function commandFor(
   detected: TestCommand,
-  mode: Exclude<TestRunMode, "single">,
+  mode: SuiteMode,
   file?: string,
-  failed: string[] = [],
-  failedNames: string[] = [],
+  failed: FailedTests = {},
 ) {
-  const files =
-    mode === "file"
-      ? [file?.trim() ?? ""]
-      : mode === "failed"
-        ? [...new Set(failed)]
-        : [];
-  if (
-    files.some(
-      (path) =>
-        !path ||
-        path.startsWith("-") ||
-        path.startsWith("/") ||
-        path.split(/[\\/]/).includes(".."),
-    )
-  )
-    throw new Error("Invalid test file");
-  if (mode === "failed" && failedNames.length && detected.runner === "cargo")
-    return [...detected.command, "--", "--exact", ...failedNames];
-  if (mode === "failed" && failedNames.length && detected.runner === "go")
-    return [
-      ...detected.command,
-      "./...",
-      "-run",
-      "^(" +
-        failedNames
-          .map((name) =>
-            name.split(" ")[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-          )
-          .join("|") +
-        ")$",
-    ];
-  if (mode === "failed" && !files.length)
-    throw new Error("No failed test files");
-  if (detected.runner === "cargo")
-    return [
-      ...detected.command,
-      ...files.flatMap((path) => [
-        "--test",
-        path.split("/").at(-1)!.replace(/\.rs$/, ""),
-      ]),
-    ];
-  if (detected.runner === "go")
-    return [
-      ...detected.command,
-      ...(files.length
-        ? [
-            ...new Set(
-              files.map(
-                (path) =>
-                  "./" +
-                  (path.includes("/")
-                    ? path.slice(0, path.lastIndexOf("/"))
-                    : ""),
-              ),
-            ),
-          ]
-        : ["./..."]),
-    ];
-  const flags =
-    detected.runner === "vitest"
-      ? ["--run"]
-      : detected.runner === "jest"
-        ? ["--watch=false"]
-        : [];
-  return [
-    ...detected.command,
-    ...((files.length || flags.length) && detected.separator ? ["--"] : []),
-    ...flags,
-    ...files,
-  ];
+  const files = selectTestFiles(mode, file, failed.files ?? []);
+  if (files.some(isUnsafeTestPath)) throw new Error("Invalid test file");
+  if (mode === "failed") {
+    const rerun = rerunByName(detected, failed.names ?? []);
+    if (rerun) return rerun;
+    if (!files.length) throw new Error("No failed test files");
+  }
+  return suiteCommand(detected, files);
 }
 
 export function parseResults(rawOutput: string): TestCase[] {

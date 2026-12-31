@@ -56,25 +56,29 @@ function findWavChunk(wave: Buffer, chunkId: string, riffEnd: number) {
   return undefined;
 }
 
+function isRiffWave(wave: Buffer) {
+  return (
+    wave.length >= riffHeaderBytes &&
+    wave.toString("latin1", 0, 4) === "RIFF" &&
+    wave.toString("latin1", 8, riffHeaderBytes) === "WAVE"
+  );
+}
+
+function isSupportedPcmFormat(format: Buffer) {
+  return (
+    format.length >= pcmFormatBytes &&
+    format.readUInt16LE(0) === linearPcmFormatCode &&
+    format.readUInt16LE(14) === pcmSampleBits
+  );
+}
+
 export function readWavPcm(wave: Buffer) {
-  if (
-    wave.length < riffHeaderBytes ||
-    wave.toString("latin1", 0, 4) !== "RIFF" ||
-    wave.toString("latin1", 8, riffHeaderBytes) !== "WAVE"
-  )
-    return undefined;
+  if (!isRiffWave(wave)) return undefined;
   const riffEnd = riffChunkHeaderBytes + wave.readUInt32LE(4);
   if (riffEnd > wave.length) return undefined;
   const format = findWavChunk(wave, "fmt ", riffEnd);
   const samples = findWavChunk(wave, "data", riffEnd);
-  if (
-    !format ||
-    format.length < pcmFormatBytes ||
-    !samples ||
-    format.readUInt16LE(0) !== linearPcmFormatCode ||
-    format.readUInt16LE(14) !== pcmSampleBits
-  )
-    return undefined;
+  if (!format || !samples || !isSupportedPcmFormat(format)) return undefined;
   const channelCount = format.readUInt16LE(2);
   const sampleRate = format.readUInt32LE(4);
   if (!channelCount || !sampleRate) return undefined;
@@ -147,16 +151,26 @@ export class Segmenter {
     this.continuationUntilFrame = this.speechFrames + continuationSpeechMs / PCM_FRAME_MS;
   }
 
+  private get isAwaitingContinuation() {
+    return this.speechFrames < this.continuationUntilFrame;
+  }
+
   private get pauseLimitMs() {
-    return this.silenceMs + (this.speechFrames < this.continuationUntilFrame ? hesitationGraceMs : 0);
+    return this.silenceMs + (this.isAwaitingContinuation ? hesitationGraceMs : 0);
+  }
+
+  private get hasSaidEnoughToAcknowledge() {
+    return (
+      this.speechFrames * PCM_FRAME_MS >= minimumSpeechForAcknowledgementMs ||
+      this.isAwaitingContinuation
+    );
   }
 
   get isListeningPause() {
     const quietMs = this.consecutiveQuietFrames * PCM_FRAME_MS;
     return (
       this.heard &&
-      (this.speechFrames * PCM_FRAME_MS >= minimumSpeechForAcknowledgementMs ||
-        this.speechFrames < this.continuationUntilFrame) &&
+      this.hasSaidEnoughToAcknowledge &&
       quietMs >= acknowledgementPauseMs &&
       quietMs + acknowledgementWindowMs <= this.pauseLimitMs
     );

@@ -1,3 +1,4 @@
+use crate::design::format::CompactSuffix;
 fn format_grouped_number(value: f64, locale: &str, min_decimals: usize, max_decimals: usize) -> String {
     let (group_separator, decimal_separator) = crate::design::format::separators(locale);
     let scale = 10f64.powi(max_decimals as i32);
@@ -31,7 +32,7 @@ pub fn compact_through_trillions(value: f64, locale: &str) -> String {
     let (scale, english, portuguese) = compact_unit(value.abs(), COMPACT_UNIT_PROMOTION_THRESHOLD, true)
         .unwrap_or((1000., "K", "mil"));
     let scaled = format_grouped_number(value / scale, locale, 0, 1);
-    format_compact_suffix(&scaled, locale, english, portuguese, '\u{a0}')
+    format_compact_suffix(&scaled, locale, CompactSuffix { english, portuguese, portuguese_space: '\u{a0}' })
 }
 
 pub fn format_integer(value: f64, locale: &str) -> String {

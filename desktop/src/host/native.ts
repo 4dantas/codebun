@@ -1,4 +1,3 @@
-import { createDesktopAnalytics } from "./services/desktop-analytics";
 import { AgentUpdateActivity } from "./services/agent-update-activity";
 import { defaultInterface } from "./native-interface";
 export { defaultInterface } from "./native-interface";
@@ -154,7 +153,6 @@ function nativeWindowPorts(
   const bundledAssets = join(import.meta.dir, "../remote");
   return {
     version: CODEBUN_VERSION,
-    analytics: createDesktopAnalytics(process.env.CODEBUN_ANALYTICS_URL),
     updates: Bun.env.CODEBUN_NO_UPDATE
       ? undefined
       : {
@@ -219,8 +217,7 @@ export async function launchNative(
     activationAddress(
       stateDirectory(),
       buildChannel(resolve(import.meta.dir, "../..")),
-      env,
-      process.getuid!(),
+      { env, uid: process.getuid!() },
     ),
 ): Promise<"forwarded" | NativeApp> {
   const initialIntent = launchIntent(argv, env);
@@ -232,9 +229,7 @@ export async function launchNative(
   const appReady = Promise.withResolvers<NativeApp>();
   void appReady.promise.catch(() => {});
   const activation = await activate(
-    address(),
-    process.getuid!(),
-    initialIntent,
+    { address: address(), uid: process.getuid!(), intent: initialIntent },
     async (intent) => (await appReady.promise).open(intent),
   );
   if (activation.forwarded) return "forwarded";

@@ -1,3 +1,5 @@
+use crate::design::ViewStyle;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -30,7 +32,7 @@ impl Files {
             frame(dialog, fill(text::trash_title(ui_locale), &[("count", &trash.paths.len().to_string())]), 480., &theme)
                 .overlay_closable(!busy)
                 .child(trash_body(trash, &unsaved, ui_locale, &theme))
-                .footer(trash_footer(&files, busy, !unsaved.is_empty(), ui_locale, &theme))
+                .footer(trash_footer(&files, busy, !unsaved.is_empty(), ViewStyle { locale: ui_locale, theme: &theme }))
         });
     }
 
@@ -42,30 +44,14 @@ impl Files {
     }
 
     pub(super) fn run_trash(&mut self, save_first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(trash) = &mut self.trash else { return };
-        if trash.busy { return; }
-        trash.busy = true;
-        trash.error = None;
-        let paths = trash.paths.clone();
+        let Some((paths, affected, saves)) = self.prepare_trash(save_first, window, cx) else { return };
         let ui_locale = self.ui_locale(cx);
-        let affected = self.unsaved_for_trash(&paths);
-        if save_first && affected.iter().any(|path| !self.tabs.contains_key(path)) {
-            self.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx);
-            return;
-        }
-        let saves: Vec<Task<bool>> = if save_first {
-            affected.iter().map(|path| self.tabs[path].update(cx, |tab, cx| tab.save(None, window, cx))).collect()
-        } else {
-            Vec::new()
-        };
         cx.notify();
         let model = self.model.clone();
         cx.spawn_in(window, async move |this, cx| {
-            for task in saves {
-                if !task.await {
-                    this.update(cx, |this, cx| this.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx)).ok();
-                    return;
-                }
+            if !Self::finish_trash_saves(saves).await {
+                this.update(cx, |this, cx| this.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx)).ok();
+                return;
             }
             for path in paths {
                 if save_first && this.read_with(cx, |this, _| !this.unsaved_for_trash(std::slice::from_ref(&path)).is_empty()).unwrap_or(true) {
@@ -78,16 +64,7 @@ impl Files {
                     return;
                 }
                 this.update_in(cx, |this, window, cx| {
-                    let mut gone = tabs_under(this.panes.all_tabs().iter(), std::slice::from_ref(&path));
-                    if !save_first {
-                        gone.extend(tabs_under(affected.iter(), std::slice::from_ref(&path)));
-                        gone.sort();
-                        gone.dedup();
-                    }
-                    if let Some(trash) = &mut this.trash {
-                        trash.paths.retain(|pending| *pending != path);
-                    }
-                    this.close_tabs(gone, !save_first, window, cx);
+                    this.close_trashed_tabs(&path, (!save_first).then_some(affected.as_slice()), window, cx);
                 })
                 .ok();
             }
@@ -99,6 +76,55 @@ impl Files {
             .ok();
         })
         .detach();
+    }
+
+    fn prepare_trash(
+        &mut self,
+        save_first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Vec<String>, Vec<String>, Vec<Task<bool>>)> {
+        let trash = self.trash.as_mut()?;
+        if trash.busy {
+            return None;
+        }
+        trash.busy = true;
+        trash.error = None;
+        let paths = trash.paths.clone();
+        let ui_locale = self.ui_locale(cx);
+        let affected = self.unsaved_for_trash(&paths);
+        if save_first && affected.iter().any(|path| !self.tabs.contains_key(path)) {
+            self.fail_trash(text::trash_failed_save(ui_locale).to_owned(), cx);
+            return None;
+        }
+        let saves: Vec<Task<bool>> = if save_first {
+            affected.iter().map(|path| self.tabs[path].update(cx, |tab, cx| tab.save(None, window, cx))).collect()
+        } else {
+            Vec::new()
+        };
+        Some((paths, affected, saves))
+    }
+
+    async fn finish_trash_saves(saves: Vec<Task<bool>>) -> bool {
+        for save in saves {
+            if !save.await {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn close_trashed_tabs(&mut self, path: &String, discard: Option<&[String]>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut gone = tabs_under(self.panes.all_tabs().iter(), std::slice::from_ref(path));
+        if let Some(affected) = discard {
+            gone.extend(tabs_under(affected.iter(), std::slice::from_ref(path)));
+            gone.sort();
+            gone.dedup();
+        }
+        if let Some(trash) = &mut self.trash {
+            trash.paths.retain(|pending| pending != path);
+        }
+        self.close_tabs(gone, discard.is_some(), window, cx);
     }
 
     fn fail_trash(&mut self, error: String, cx: &mut Context<Self>) {
@@ -142,7 +168,12 @@ fn path_list(paths: &[String], theme: &Theme) -> Stateful<Div> {
         .children(paths.iter().map(|path| div().py(px(4.)).child(abbreviate_home(path))))
 }
 
-fn trash_footer(files: &Entity<Files>, busy: bool, has_unsaved: bool, ui_locale: &'static str, theme: &Theme) -> Div {
+fn trash_footer(
+    files: &Entity<Files>,
+    busy: bool,
+    has_unsaved: bool,
+    ViewStyle { locale: ui_locale, theme }: ViewStyle<'static, '_>,
+) -> Div {
     let run = |save_first: bool| {
         let files = files.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -158,16 +189,23 @@ fn trash_footer(files: &Entity<Files>, busy: bool, has_unsaved: bool, ui_locale:
             }
         }
     };
-    let footer = div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap(px(8.))
-        .child(button("trash-cancel", text::cancel(ui_locale), Tone::Ghost, false, theme).when(!busy, |this| this.on_click(cancel)));
+    let footer = div().flex().flex_wrap().justify_end().gap(px(8.)).child(
+        button("trash-cancel", text::cancel(ui_locale), ButtonStyle { tone: Tone::Ghost, is_compact: false, theme })
+            .when(!busy, |this| this.on_click(cancel)),
+    );
     if !has_unsaved {
-        return footer.child(button("trash-do", text::trash_do(ui_locale), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(true))));
+        return footer.child(
+            button("trash-do", text::trash_do(ui_locale), ButtonStyle { tone: Tone::Danger, is_compact: false, theme })
+                .when(!busy, |this| this.on_click(run(true))),
+        );
     }
     footer
-        .child(button("trash-save", text::trash_save(ui_locale), Tone::Default, false, theme).when(!busy, |this| this.on_click(run(true))))
-        .child(button("trash-discard", text::trash_discard(ui_locale), Tone::Danger, false, theme).when(!busy, |this| this.on_click(run(false))))
+        .child(
+            button("trash-save", text::trash_save(ui_locale), ButtonStyle { tone: Tone::Default, is_compact: false, theme })
+                .when(!busy, |this| this.on_click(run(true))),
+        )
+        .child(
+            button("trash-discard", text::trash_discard(ui_locale), ButtonStyle { tone: Tone::Danger, is_compact: false, theme })
+                .when(!busy, |this| this.on_click(run(false))),
+        )
 }

@@ -135,6 +135,39 @@ test("a Goal refuses false evidence, then completes only after a real local chec
   }
 });
 
+test.each(["stopMain", "removeGoal", "clearGoalForNew", "shutdown", "blocked", "steps"] as const)(
+  "%s cancels outstanding checks when the verified Goal is superseded",
+  async (action) => {
+    const sandbox = await environment();
+    const release = Promise.withResolvers<void>();
+    try {
+      const { core, store, repo, recipe } = sandbox;
+      await writeFile(recipe, JSON.stringify({ goal: { checks: [["git", "status"]] } }));
+      approveRecipe(store, repo, previewRecipe(store, repo)!.fingerprint);
+      await core.configure({ mode: "goal" });
+      core.conversation.goal = startGoal("Check the project", new Date());
+      const started = Promise.withResolvers<AbortSignal>();
+      core.changes.verifyGoal = async (_root, _commands, signal) => {
+        started.resolve(signal);
+        await release.promise;
+        return [];
+      };
+      const checking = core.verifyAndCompleteGoal(core.main.id, "tested");
+      const signal = await started.promise;
+      if (action === "blocked") core.updateGoal(core.main.id, "blocked", "Missing input");
+      else if (action === "steps") core.updateGoalSteps(core.main.id, [{ title: "Review", status: "pending" }]);
+      else await core[action]();
+      release.resolve();
+      await expect(checking).rejects.toThrow();
+      expect(signal.aborted).toBe(true);
+      expect(core.goalStatus()?.status).not.toBe("complete");
+    } finally {
+      release.resolve();
+      await sandbox.close();
+    }
+  },
+);
+
 test("Goal budgets stop at the boundary of every configured unit", () => {
   const goal = {
     ...startGoal("Limits", new Date(0)),

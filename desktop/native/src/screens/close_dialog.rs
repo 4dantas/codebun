@@ -1,4 +1,5 @@
 
+use crate::design::WindowScope;
 use std::rc::{Rc, Weak};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -74,7 +75,11 @@ pub fn ask(window: &mut Window, cx: &mut App) {
             .title(pick(&locale, "Alterações não salvas", "Unsaved changes"))
             .child(div().text_color(theme.muted).child(text))
             .child(div().mt(px(12.)).font_family(theme.mono.clone()).text_size(theme.text_sm.size).children(rows))
-            .footer(footer_buttons(&participant, saving.clone(), Rc::downgrade(&open), busy, &locale, theme))
+            .footer(footer_buttons(
+                SaveState { participant: &participant, saving: saving.clone(), dialog: Rc::downgrade(&open), busy },
+                &locale,
+                theme,
+            ))
     });
 }
 
@@ -97,7 +102,14 @@ fn discard_and_close(participant: &Participant, locale: &str, window: &mut Windo
     }
 }
 
-fn footer_buttons(participant: &Participant, saving: Entity<bool>, dialog: Weak<()>, busy: bool, locale: &str, theme: &Theme) -> Div {
+struct SaveState<'a> {
+    participant: &'a Participant,
+    saving: Entity<bool>,
+    dialog: Weak<()>,
+    busy: bool,
+}
+
+fn footer_buttons(SaveState { participant, saving, dialog, busy }: SaveState<'_>, locale: &str, theme: &Theme) -> Div {
     let (discard, save) = (participant.clone(), participant.clone());
     let discard_locale = locale.to_owned();
     div()
@@ -129,7 +141,7 @@ fn footer_buttons(participant: &Participant, saving: Entity<bool>, dialog: Weak<
                 .small()
                 .h(theme.control.xs)
                 .label(pick(locale, "Salvar tudo e fechar", "Save all and close"))
-                .on_click(move |_, window, cx| save_and_close(save.clone(), saving.clone(), dialog.clone(), window, cx)),
+                .on_click(move |_, window, cx| save_and_close(save.clone(), saving.clone(), dialog.clone(), WindowScope { window, cx })),
         )
 }
 
@@ -145,7 +157,12 @@ fn unsaved_row(file_path: &str, theme: &Theme) -> Div {
         .child(div().flex_1().min_w_0().truncate().text_right().text_color(theme.muted).child(dir.to_owned()))
 }
 
-fn save_and_close(participant: Participant, saving: Entity<bool>, dialog: Weak<()>, window: &mut Window, cx: &mut App) {
+fn save_and_close(
+    participant: Participant,
+    saving: Entity<bool>,
+    dialog: Weak<()>,
+    WindowScope { window, cx }: WindowScope<'_, App>,
+) {
     if *saving.read(cx) {
         return;
     }

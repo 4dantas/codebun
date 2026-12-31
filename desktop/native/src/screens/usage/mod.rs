@@ -2,6 +2,10 @@ pub mod format;
 
 mod reports;
 
+use crate::design::{ViewStyle, WindowScope};
+use crate::design::art::EmptyState;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::usage::reports::EngineEntry;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -164,10 +168,16 @@ impl UsageView {
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.last_refresh_time = Some(Instant::now());
-        ui::run(&self.model, "usageRefresh", Value::Null, window, cx);
+        ui::run(&self.model, "usageRefresh", Value::Null, WindowScope { window, cx });
     }
 
-    fn usage_row(&self, index: usize, row: &SessionUsageRow, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn usage_row(
+        &self,
+        index: usize,
+        row: &SessionUsageRow,
+        ViewStyle { locale, theme }: ViewStyle<'_, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let tokens = |value: f64| token_count(value, locale);
         let cost = |value: f64| usd(value, locale, 4);
         let usage_metric = |key: &str| row.usage[key].as_f64();
@@ -217,7 +227,7 @@ impl UsageView {
         let cost = |value: f64| usd(value, locale, 4);
         let mut table = panel.child(usage_head(locale, &theme));
         for (index, row) in rows.iter().enumerate() {
-            table = table.child(self.usage_row(index, row, locale, &theme, cx));
+            table = table.child(self.usage_row(index, row, ViewStyle { locale, theme: &theme }, cx));
         }
         if rows.len() > 1 {
             let usage_rows: Vec<UsageRow> = rows.iter().map(|row| UsageRow { id: &row.id, engine: row.engine.as_deref(), usage: &row.usage }).collect();
@@ -252,7 +262,18 @@ impl Render for UsageView {
         let empty = |cx: &mut Context<Self>| {
             let open_plugins = ui::primary("open-plugins", pick(locale, "Conectar agentes", "Connect agents"))
                 .on_click(cx.listener(|this, _, _, cx| this.model.update(cx, |model, cx| model.navigate("plugins", cx))));
-            art::empty_state(Art::Usage, pick(locale, "Sem dados de uso", "No usage data"), None, false, &theme).h_auto().flex_shrink_0().child(open_plugins)
+            art::empty_state(
+                EmptyState {
+                    art: Art::Usage,
+                    title: pick(locale, "Sem dados de uso", "No usage data"),
+                    text: None,
+                    is_compact: false,
+                },
+                &theme,
+            )
+            .h_auto()
+            .flex_shrink_0()
+            .child(open_plugins)
         };
         if !has_connected_engine && rows.is_empty() {
             let page = kit::page("usage", kit::READABLE_PAGE_WIDTH, empty(cx)).h_auto().max_h_full();
@@ -270,7 +291,13 @@ impl Render for UsageView {
                 .child(title)
         };
         let refresh = ui::icon_action(
-            "usage-refresh", "RefreshCw", pick(locale, "Atualizar", "Refresh"), !has_connected_engine || is_refreshing, &theme,
+            "usage-refresh",
+            IconButtonLabel {
+                name: "RefreshCw",
+                label: pick(locale, "Atualizar", "Refresh"),
+                is_disabled: !has_connected_engine || is_refreshing,
+                theme: &theme,
+            },
             cx.listener(|this, _, window, cx| this.refresh(window, cx)),
         );
         let header = kit::page_header(pick(locale, "Uso", "Usage"), &theme).child(refresh);
@@ -281,7 +308,7 @@ impl Render for UsageView {
         }
         for (index, plugin) in plugins.iter().enumerate() {
             if plugin["connected"] == true || has_connected_engine {
-                column = column.child(self.engine_card(index, plugin, locale, &snapshot, cx));
+                column = column.child(self.engine_card(EngineEntry { index, plugin }, locale, &snapshot, cx));
             }
         }
         column = column

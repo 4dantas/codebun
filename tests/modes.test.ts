@@ -15,10 +15,7 @@ async function setup(engine: EngineId = "codex") {
     new Store(path),
     workspace,
     adapters,
-    undefined,
-    undefined,
-    undefined,
-    { engine, mode: "auto" },
+    { initialConversation: { engine, mode: "auto" } },
   );
   return { ...f, workspace, path, adapters, core };
 }
@@ -75,7 +72,7 @@ test("modes can be selected offline without opening a native session, and persis
     }
     const id = f.core.conversation.id;
     await f.core.shutdown();
-    restored = createCoordinator(new Store(f.path), f.workspace, f.adapters, id);
+    restored = createCoordinator(new Store(f.path), f.workspace, f.adapters, { resumeId: id });
     expect(restored.conversation.mode).toBe("plan");
     f.adapters.codex.failOpen = false;
     await restored.send("Analyze the change");

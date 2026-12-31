@@ -39,14 +39,8 @@ export async function openConfiguredBrowser(directory = defaultDirectory, requir
 
 export function workerAddress(address: string) {
   const endpoint = new URL(address);
-  if (
-    endpoint.protocol !== "wss:" ||
-    endpoint.pathname !== "/" ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.search ||
-    endpoint.hash
-  )
+  const hasExtras = [endpoint.username, endpoint.password, endpoint.search, endpoint.hash].some(Boolean);
+  if (endpoint.protocol !== "wss:" || endpoint.pathname !== "/" || hasExtras)
     throw new Error("Expected wss://host:port");
   return endpoint;
 }

@@ -89,6 +89,8 @@ test("the host registry preserves native feature view order", async () => {
       "dashboard",
       "git",
       "lsp",
+      "computer-control",
+      "autopilot",
       "excalidraw",
     ]);
     const nativeViewIds = [...manifests, hello]
@@ -101,6 +103,47 @@ test("the host registry preserves native feature view order", async () => {
     expect(nativeViewIds).toEqual(["git", "hello", "dashboard"]);
   } finally {
     await setupFixture.done();
+  }
+});
+
+test("computer control stays in the catalog and remembers explicit activation across restarts", async () => {
+  const setupFixture = await setup();
+  const id = "computer-control";
+  try {
+    const settings = () => setupFixture.call(id, "settings");
+    const extension = setupFixture.host.snapshot().featureManifests?.find((manifest) => manifest.id === id);
+    expect(extension?.name.pt).toBe("Copiloto");
+    expect(extension?.description?.pt).toContain("@Copiloto");
+    expect(setupFixture.host.snapshot().features?.[id]).toBe(false);
+    await expect(settings()).rejects.toThrow();
+    expect(setupFixture.made).toEqual([]);
+    await setupFixture.host.handlers.extensionInstall({ id: "feature:computer-control" });
+    await setupFixture.restart();
+    expect(setupFixture.host.snapshot().features?.[id]).toBe(true);
+    expect(await settings()).toMatchObject({ mode: "ask" });
+    await setupFixture.host.handlers.extensionUninstall({ id: "feature:computer-control" });
+    await setupFixture.restart();
+    expect(setupFixture.host.snapshot().features?.[id]).toBe(false);
+    await expect(settings()).rejects.toThrow();
+  } finally {
+    await setupFixture.done();
+  }
+});
+
+test("the permanent permission of Copiloto survives a restart until the person goes back to asking", async () => {
+  const desktop = await setup();
+  const feature = "computer-control";
+  try {
+    await desktop.host.handlers.extensionInstall({ id: "feature:computer-control" });
+    await desktop.call(feature, "setMode", { mode: "auto" });
+    await desktop.restart();
+    expect(await desktop.call(feature, "settings")).toMatchObject({ mode: "auto" });
+    expect(await desktop.call(feature, "setMode", { mode: "ask" })).toMatchObject({ mode: "ask" });
+    await desktop.restart();
+    expect(await desktop.call(feature, "settings")).toMatchObject({ mode: "ask" });
+    expect(desktop.host.snapshot().features?.[feature]).toBe(true);
+  } finally {
+    await desktop.done();
   }
 });
 
@@ -153,10 +196,9 @@ test("test plugin detects a package script, executes it, parses failures and ref
       }),
     ).rejects.toThrow();
     expect(
-      commandFor(before.detected!, "failed", undefined, [
-        "tests/cart.test.ts",
-        "tests/cart.test.ts",
-      ]),
+      commandFor(before.detected!, "failed", undefined, {
+        files: ["tests/cart.test.ts", "tests/cart.test.ts"],
+      }),
     ).toEqual(["bun", "run", "test", "tests/cart.test.ts"]);
   } finally {
     await setupFixture.done();
@@ -198,8 +240,7 @@ test("native runners repeat failed names instead of treating them as filenames",
       { runner: "cargo", command: ["cargo", "test"] },
       "failed",
       undefined,
-      [],
-      ["cart::total"],
+      { names: ["cart::total"] },
     ),
   ).toEqual(["cargo", "test", "--", "--exact", "cart::total"]);
   expect(
@@ -207,8 +248,7 @@ test("native runners repeat failed names instead of treating them as filenames",
       { runner: "go", command: ["go", "test"] },
       "failed",
       undefined,
-      [],
-      ["TestTotal (0.01s)"],
+      { names: ["TestTotal (0.01s)"] },
     ),
   ).toEqual(["go", "test", "./...", "-run", "^(TestTotal)$"]);
 });

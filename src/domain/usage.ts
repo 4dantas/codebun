@@ -17,47 +17,94 @@ export function addUsage(left: UsageTotals, right: UsageTotals): UsageTotals {
   return total;
 }
 
-export function normalizeUsage(
-  usage: Usage,
-  previous:
-    | Pick<
-        UsageRecord,
-        | "sessionTotal"
-        | "modelTotals"
-        | "approximate"
-        | "contextTokens"
-        | "contextWindow"
-        | "model"
-      >
-    | undefined,
-  metadata: Pick<
-    UsageRecord,
-    "engine" | "projectId" | "model" | "effort" | "nativeId"
-  >,
-): UsageRecord {
+type PreviousUsage = Pick<
+  UsageRecord,
+  | "sessionTotal"
+  | "modelTotals"
+  | "approximate"
+  | "contextTokens"
+  | "contextWindow"
+  | "model"
+>;
+
+type UsageMetadata = Pick<
+  UsageRecord,
+  "engine" | "projectId" | "model" | "effort" | "nativeId"
+>;
+
+function createDeltaCalculator(cumulative: boolean | undefined) {
   let countersReset = false;
+  const amountSince = (reportedAmount: number, priorAmount: number) => {
+    if (!cumulative) return reportedAmount;
+    if (reportedAmount >= priorAmount) return reportedAmount - priorAmount;
+    countersReset = true;
+    return reportedAmount;
+  };
   const calculateDelta = (reportedTotals: UsageTotals, priorTotals: UsageTotals = {}) => {
     const delta: UsageTotals = {};
     for (const key of tokenFields) {
       const reportedAmount = reportedTotals[key];
-      if (!isUsageAmount(reportedAmount)) continue;
-      const priorAmount = priorTotals[key] ?? 0;
-      if (usage.cumulative && reportedAmount < priorAmount) countersReset = true;
-      delta[key] = usage.cumulative && reportedAmount >= priorAmount ? reportedAmount - priorAmount : reportedAmount;
+      if (isUsageAmount(reportedAmount))
+        delta[key] = amountSince(reportedAmount, priorTotals[key] ?? 0);
     }
     return delta;
   };
-  const delta = calculateDelta(usage, previous?.sessionTotal);
+  return { calculateDelta, didCountersReset: () => countersReset };
+}
+
+function totalSoFar(usage: Usage, previous: PreviousUsage | undefined, delta: UsageTotals) {
   const sessionTotal = addUsage(previous?.sessionTotal ?? {}, delta);
   if (usage.cumulative)
     for (const key of tokenFields)
       if (isUsageAmount(usage[key])) sessionTotal[key] = usage[key];
-  const hasUnknownModelBaseline =
-    !!usage.models &&
-    !!previous &&
-    tokenFields.some((key) => previous.sessionTotal[key] !== undefined) &&
-    !previous.modelTotals &&
-    !!usage.cumulative;
+  return sessionTotal;
+}
+
+function lacksModelBaseline(usage: Usage, previous: PreviousUsage | undefined) {
+  if (!usage.models || !previous || !usage.cumulative || previous.modelTotals) return false;
+  return tokenFields.some((key) => previous.sessionTotal[key] !== undefined);
+}
+
+function accumulateModelTotals(usage: Usage, previous: PreviousUsage | undefined) {
+  if (usage.models)
+    return Object.fromEntries(
+      Object.entries(usage.models).map(([model, total]) => [
+        model,
+        usage.cumulative
+          ? { ...total }
+          : addUsage(previous?.modelTotals?.[model] ?? {}, total),
+      ]),
+    );
+  const hasUnattributedUse = !usage.cumulative && tokenFields.some((key) => (usage[key] ?? 0) > 0);
+  return hasUnattributedUse ? undefined : previous?.modelTotals;
+}
+
+function usageSource(usage: Usage) {
+  if (usage.source) return usage.source;
+  if (usage.estimated) return "estimated";
+  return usage.cumulative ? "cumulative" : "measured";
+}
+
+function contextFields(usage: Usage, previous: PreviousUsage | undefined, model: UsageRecord["model"]) {
+  const isWindowReported = isUsageAmount(usage.contextWindow) && usage.contextWindow > 0;
+  const rememberedWindow = previous?.model === model ? previous?.contextWindow : undefined;
+  return {
+    contextTokens: isUsageAmount(usage.contextTokens)
+      ? usage.contextTokens
+      : previous?.contextTokens,
+    contextWindow: isWindowReported ? usage.contextWindow : rememberedWindow,
+  };
+}
+
+export function normalizeUsage(
+  usage: Usage,
+  previous: PreviousUsage | undefined,
+  metadata: UsageMetadata,
+): UsageRecord {
+  const { calculateDelta, didCountersReset } = createDeltaCalculator(usage.cumulative);
+  const delta = calculateDelta(usage, previous?.sessionTotal);
+  const sessionTotal = totalSoFar(usage, previous, delta);
+  const hasUnknownModelBaseline = lacksModelBaseline(usage, previous);
   const models =
     !hasUnknownModelBaseline && usage.models
       ? Object.fromEntries(
@@ -67,25 +114,14 @@ export function normalizeUsage(
           ]),
         )
       : undefined;
-  const modelTotals = usage.models
-    ? Object.fromEntries(
-        Object.entries(usage.models).map(([model, total]) => [
-          model,
-          usage.cumulative
-            ? { ...total }
-            : addUsage(previous?.modelTotals?.[model] ?? {}, total),
-        ]),
-      )
-    : !usage.cumulative && tokenFields.some((key) => (usage[key] ?? 0) > 0)
-      ? undefined
-      : previous?.modelTotals;
-  const source =
-    usage.source ??
-    (usage.estimated
-      ? "estimated"
-      : usage.cumulative
-        ? "cumulative"
-        : "measured");
+  const source = usageSource(usage);
+  const isApproximate = [
+    source === "estimated",
+    usage.estimated,
+    previous?.approximate,
+    didCountersReset(),
+    hasUnknownModelBaseline,
+  ].some(Boolean);
   return {
     version: 2,
     ...metadata,
@@ -93,22 +129,8 @@ export function normalizeUsage(
     delta,
     sessionTotal,
     models,
-    modelTotals,
-    contextTokens: isUsageAmount(usage.contextTokens)
-      ? usage.contextTokens
-      : previous?.contextTokens,
-    contextWindow:
-      isUsageAmount(usage.contextWindow) && usage.contextWindow > 0
-        ? usage.contextWindow
-        :
-          previous?.model === metadata.model
-          ? previous?.contextWindow
-          : undefined,
-    approximate:
-      source === "estimated" ||
-      !!usage.estimated ||
-      !!previous?.approximate ||
-      countersReset ||
-      hasUnknownModelBaseline,
+    modelTotals: accumulateModelTotals(usage, previous),
+    ...contextFields(usage, previous, metadata.model),
+    approximate: isApproximate,
   };
 }

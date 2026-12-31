@@ -1,11 +1,8 @@
 import { inspectNativeResource } from "../../application/native-inspection";
 import { mcpSessionState, type McpSessionState } from "../../domain/mcp-status";
 import { mcpStatusLabel } from "./mcp-status";
-import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { Coordinator } from "../../application/coordinator";
 import { t } from "../../i18n/core";
-import type { WorkspaceDiscovery } from "../../ports/workspace-discovery";
 import type { CommandInvocation } from "./commands";
 
 export function showSkills(invocation: CommandInvocation) {
@@ -24,39 +21,13 @@ export async function openMcp(invocation: CommandInvocation) {
   await core.importMcp(resolve(file));
 }
 
-export async function showNativeCommands({ argumentText, core, interfaceActions, runReportingErrors }: CommandInvocation) {
-  if (!core.main.session) await core.switch(core.conversation.engine);
-  const commands = (await core.main.session?.inspect?.("command")) || [];
-  if (argumentText) {
-    const name = argumentText.split(" ")[0];
-    if (!commands.some((nativeCommand) => nativeCommand.name === name))
-      throw new Error(t("cmd.nativeNotAnnounced"));
-    await core.send(`/${argumentText}`, true);
-    return;
-  }
-  interfaceActions.modal({
-    title: t("cmd.nativeTitle"),
-    text: commands.length ? undefined : t("cmd.noResources"),
-    choices: commands.map((nativeCommand) => ({
-      name: nativeCommand.name,
-      description: nativeCommand.origin,
-      value: nativeCommand.command || `/${nativeCommand.name}`,
-    })),
-    choose: (value) => runReportingErrors(() => core.send(value, true)),
-  });
-}
-
 type ResourceKind = "skill" | "plugin" | "mcp";
 
 async function listResources(
   kind: ResourceKind,
   { core, interfaceActions }: CommandInvocation,
 ) {
-  if (!core.main.session) {
-    const probe = await core.adapters[core.conversation.engine].probe();
-    if (probe.available && probe.authenticated !== false)
-      await core.switch(core.conversation.engine).catch(() => {});
-  }
+  await openSessionIfSignedIn(core);
   const files = (
     await interfaceActions.workspaceDiscovery.inventory(core.conversation.workspace, core.conversation.engine, kind)
   ).filter((file) => file.kind === kind);
@@ -69,17 +40,40 @@ async function listResources(
   ];
   if (kind !== "mcp") return resources;
   const inventory = new Map(files.map((file) => [file.name, file]));
-  return resources.map((resource) => {
-    const file = inventory.get(resource.name);
-    const state: McpSessionState = file?.isMcpActive === false ? "disabled"
-      : file?.signIn === "needs-sign-in" ? "needs-auth"
-      : core.main.pendingMcpChanges?.has(resource.name) ? "reload" : mcpSessionState(resource);
-    if (state === "unknown" && file?.isMcpActive === undefined && !file?.signIn) return resource;
-    const status = state === "unknown" && file?.signIn === "signed-in"
-      ? [mcpStatusLabel(state), t("mcp.signedIn")].join(" · ")
-      : mcpStatusLabel(state);
-    return { ...resource, state, status };
-  });
+  return resources.map((resource) =>
+    withMcpStatus(core, resource, inventory.get(resource.name)));
+}
+
+async function openSessionIfSignedIn(core: CommandInvocation["core"]) {
+  if (core.main.session) return;
+  const probe = await core.adapters[core.conversation.engine].probe();
+  if (probe.available && probe.authenticated !== false)
+    await core.switch(core.conversation.engine).catch(() => {});
+}
+
+type McpFile = { isMcpActive?: boolean; signIn?: string };
+
+function mcpResourceState(
+  core: CommandInvocation["core"],
+  resource: Parameters<typeof mcpSessionState>[0] & { name: string },
+  file: McpFile | undefined,
+): McpSessionState {
+  if (file?.isMcpActive === false) return "disabled";
+  if (file?.signIn === "needs-sign-in") return "needs-auth";
+  return core.main.pendingMcpChanges?.has(resource.name) ? "reload" : mcpSessionState(resource);
+}
+
+function withMcpStatus<Resource extends Parameters<typeof mcpResourceState>[1]>(
+  core: CommandInvocation["core"],
+  resource: Resource,
+  file: McpFile | undefined,
+) {
+  const state = mcpResourceState(core, resource, file);
+  if (state === "unknown" && file?.isMcpActive === undefined && !file?.signIn) return resource;
+  const status = state === "unknown" && file?.signIn === "signed-in"
+    ? [mcpStatusLabel(state), t("mcp.signedIn")].join(" · ")
+    : mcpStatusLabel(state);
+  return { ...resource, state, status };
 }
 
 async function showResources(kind: ResourceKind, invocation: CommandInvocation) {
@@ -119,55 +113,4 @@ async function showResources(kind: ResourceKind, invocation: CommandInvocation) 
         });
     },
   });
-}
-
-export async function useSkillFile({ argumentText, core }: CommandInvocation) {
-  const path = resolve(argumentText);
-  if (!argumentText || (await stat(path)).isDirectory()) throw new Error(t("cmd.skillUsage"));
-  await readFile(path, "utf8");
-  await core.send(
-    `Use the skill at ${path}. Read it in full and resolve relative resources against its original package. Follow its workflow.`,
-  );
-}
-
-export async function runNativeShortcut(
-  core: Coordinator,
-  line: string,
-  commandName: string,
-  argumentText: string,
-  inventory: WorkspaceDiscovery["inventory"],
-): Promise<void> {
-  const slashName = commandName.slice(1);
-  const nativeCommands =
-    (await core.main.session?.inspect?.("command").catch(() => [])) || [];
-  if (nativeCommands.some((resource) => resource.name === slashName)) {
-    await core.send(line.trim(), true);
-    return;
-  }
-  const nativeSkills =
-    (await core.main.session?.inspect?.("skill").catch(() => [])) || [];
-  const diskSkills = (
-    await inventory(core.conversation.workspace, core.conversation.engine).catch(
-      () => [],
-    )
-  ).filter((resource) => resource.kind === "skill");
-  const matchedSkill =
-    nativeSkills.find((resource) => resource.name === slashName) ??
-    diskSkills.find((resource) => resource.name === slashName);
-  if (matchedSkill) {
-    if ("command" in matchedSkill && matchedSkill.command) {
-      await core.send(
-        argumentText ? `${matchedSkill.command} ${argumentText}` : matchedSkill.command,
-        true,
-      );
-      return;
-    }
-    if (matchedSkill.path) {
-      await core.send(
-        `Use the skill at ${join(matchedSkill.path, "SKILL.md")}. Read the complete file, preserving the original package directory for all relative references. Follow its workflow.${argumentText ? `\n\n${argumentText}` : ""}`,
-      );
-      return;
-    }
-  }
-  throw new Error(t("cmd.notFound"));
 }

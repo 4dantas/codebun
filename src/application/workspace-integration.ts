@@ -4,23 +4,15 @@ import { t } from "../i18n/core";
 import { type TaskKind, type Tier } from "../domain/models/types";
 import type { Actor } from "./actor";
 import { normalizeGroup, type BestOfNChoice } from "./best-of-n";
-import type {
-  ChangeIntegration,
-  Checkpoint,
-  CheckpointRestore,
-} from "../ports/change-integration";
+import type { ChangeIntegration } from "../ports/change-integration";
 import type { CoordinatorStore } from "../ports/persistence";
-import { openFindings, type Finding } from "../domain/review-findings";
-import type {
-  ChangeSet,
-  Conversation,
-  EngineId,
-  Message,
-  RootFolder,
-  Task,
-} from "../domain/types";
-import { errorMessage, isEngine, settledStates, terminalStates } from "../domain/types";
+import type { ChangeSet, Conversation, EngineId, Task } from "../domain/types";
+import { isEngine, settledStates } from "../domain/types";
 import { activeRoot } from "../domain/workspace";
+import { review } from "./delivery-review-view";
+
+export { review } from "./delivery-review-view";
+export { listCheckpoints, restoreCheckpoint, reconcile, acknowledgeReconciliation } from "./workspace-recovery";
 
 export interface WorkspaceIntegrationContext {
   requireActor: (actorId: string) => Actor;
@@ -75,83 +67,11 @@ export interface WorkspaceIntegrationContext {
     text: string,
     role?: "system" | "user" | "tool" | "assistant",
     engine?: EngineId,
-    sender?: Message["sender"],
   ) => void;
   unclosedCandidate: Actor | undefined;
   closePrincipalSession: (actor: Actor) => Promise<void>;
   readonly actors: Map<string, Actor>;
   notice: string;
-}
-
-type ReviewFinding = Omit<Finding, "line"> & { line: number | undefined };
-type ReviewProgress =
-  | { reviewing?: undefined; findings?: undefined }
-  | { reviewing: boolean; findings: ReviewFinding[] };
-
-type DeliveryReview = {
-  outcome?: Task["outcome"];
-  integrationError?: string;
-  evidence?: string[];
-  history?: Task["history"];
-  task: string;
-  revision: string;
-  result: string | undefined;
-  diff: string | undefined;
-  repository: string;
-  worktreeFinishLog?: string;
-  didWorktreeFinishFail?: boolean;
-  status: ChangeSet["status"];
-} & ReviewProgress;
-
-export function review(
-  coordinator: WorkspaceIntegrationContext,
-  actorId: string,
-  taskId: string,
-): DeliveryReview {
-  const actor = coordinator.requireActor(actorId);
-  if (actor !== coordinator.main) throw new Error(t("core.reviewOnlyPrincipal"));
-  const task = coordinator.tasks.find((candidate) => candidate.id === taskId);
-  if (task?.awaitingAuthentication) throw new Error(t("core.taskAwaitsLogin"));
-  if (!task?.changeSet?.resultCommit)
-    throw new Error(t("core.diffUnavailable"));
-  coordinator.reviews.set(task.id, task.changeSet.resultCommit);
-  return {
-    task: task.id,
-    revision: task.changeSet.resultCommit,
-    outcome: task.outcome,
-    integrationError: task.changeSet.error,
-    history: task.history,
-    evidence: task.changeSet.evidence,
-    result: task.result,
-    diff: task.changeSet.patch,
-    repository: task.changeSet.repository,
-    status: task.changeSet.status,
-    worktreeFinishLog: task.changeSet.worktreeFinishLog,
-    didWorktreeFinishFail: task.changeSet.didWorktreeFinishFail,
-    ...reviewOf(coordinator, task.id),
-  };
-}
-
-function reviewOf(
-  coordinator: WorkspaceIntegrationContext,
-  taskId: string,
-): ReviewProgress {
-  const review = coordinator.latestReview(taskId);
-  if (!review?.review) return {};
-  return {
-    reviewing: !terminalStates.includes(review.state),
-    findings: openFindings(review.review.findings).map(
-      ({ id, severity, file, line, title, explanation, state }) => ({
-        id,
-        severity,
-        file,
-        line,
-        title,
-        explanation,
-        state,
-      }),
-    ),
-  };
 }
 
 export async function apply(
@@ -168,11 +88,7 @@ export async function apply(
   const task = coordinator.tasks.find((candidate) => candidate.id === taskId);
   if (isComparisonChoiceUnavailable(coordinator, task))
     throw new Error(t("core.changeDiscarded"));
-  if (
-    !task?.changeSet ||
-    coordinator.reviews.get(taskId) !== revision ||
-    task.changeSet.resultCommit !== revision
-  )
+  if (!task?.changeSet || !isReviewedRevision(coordinator, task, revision))
     throw new Error(t("core.reviewBeforeApply"));
   const { group } = task;
   if (group) coordinator.choosingComparisonGroups.add(group);
@@ -183,14 +99,19 @@ export async function apply(
   }
 }
 
+const isReviewedRevision = (coordinator: WorkspaceIntegrationContext, task: Task, revision: string) =>
+  coordinator.reviews.get(task.id) === revision && task.changeSet?.resultCommit === revision;
+
 function isComparisonChoiceUnavailable(coordinator: WorkspaceIntegrationContext, task?: Task): boolean {
   if (task?.discarded || task?.changeSet?.status === "discarded") return true;
   const group = task?.group;
-  return !!group && (
-    coordinator.choosingComparisonGroups.has(group) ||
-    coordinator.tasks.some((other) =>
-      other.group === group && other.id !== task.id && other.changeSet?.status === "applied")
-  );
+  return !!group &&
+    (coordinator.choosingComparisonGroups.has(group) || isGroupDecided(coordinator, task));
+}
+
+function isGroupDecided(coordinator: WorkspaceIntegrationContext, task: Task) {
+  return coordinator.tasks.some((other) =>
+    other.group === task.group && other.id !== task.id && other.changeSet?.status === "applied");
 }
 
 async function incorporateReviewedChange(
@@ -203,7 +124,7 @@ async function incorporateReviewedChange(
     coordinator.integrationSignal.throwIfAborted();
     if (coordinator.conversation.mode === "plan") throw new Error(t("core.applyNotInPlan"));
     if (coordinator.reviewsStarting.has(`${task.rootId}:${task.id}`)) throw new Error(t("review.running"));
-    if (coordinator.reviews.get(task.id) !== revision || task.changeSet?.resultCommit !== revision)
+    if (!isReviewedRevision(coordinator, task, revision))
       throw new Error(t("core.reviewBeforeApply"));
     const blocker = integrationBlocker(task, coordinator.latestReview(task.id), coordinator.reviewDeliveries);
     if (blocker) throw new Error(blocker);
@@ -312,137 +233,4 @@ export async function choose(
 ): Promise<ChangeSet> {
   const reviewed = review(coordinator, coordinator.main.id, taskId);
   return apply(coordinator, coordinator.main.id, taskId, reviewed.revision);
-}
-
-function checkpointRoot(
-  coordinator: WorkspaceIntegrationContext,
-  rootId: string,
-): RootFolder {
-  const root = coordinator.conversation.workspace.folders.find(
-    (root) => root.id === rootId,
-  );
-  if (!root?.available) throw new Error(t("core.folderUnavailable"));
-  return root;
-}
-
-export async function listCheckpoints(
-  coordinator: WorkspaceIntegrationContext,
-  rootId = coordinator.conversation.workspace.activeRootId,
-): Promise<Checkpoint[]> {
-  const root = checkpointRoot(coordinator, rootId);
-  return root.repository
-    ? coordinator.changes.listCheckpoints(root.repository, coordinator.conversation.id)
-    : [];
-}
-
-export async function restoreCheckpoint(
-  coordinator: WorkspaceIntegrationContext,
-  ref: string,
-  rootId = coordinator.conversation.workspace.activeRootId,
-): Promise<CheckpointRestore> {
-  if (
-    coordinator.restoring ||
-    coordinator.main.busy ||
-    coordinator.switching ||
-    coordinator.closing ||
-    coordinator.applying.size
-  )
-    throw new Error(t("core.processRunning"));
-  if (coordinator.main.state === "unknown")
-    throw new Error(t("core.reconcileBeforeRun"));
-  if (coordinator.conversation.mode === "plan")
-    throw new Error(t("changes.restoreNotInPlan"));
-  const root = checkpointRoot(coordinator, rootId);
-  if (!root.repository) throw new Error(t("changes.checkpointNeedsGit"));
-  coordinator.restoring = true;
-  const principalOperation = `principal:${coordinator.conversation.id}`;
-  coordinator.store.saveOperation(principalOperation, {
-    status: "running",
-    checkpoint: ref,
-  });
-  const restore = coordinator.changes.restoreCheckpoint(
-    root.repository,
-    coordinator.conversation.id,
-    ref,
-    `restore:${randomUUID()}`,
-  );
-  coordinator.applying.add(restore);
-  try {
-    const restoration = await restore;
-    if (restoration.status === "unknown") coordinator.main.state = "unknown";
-    else coordinator.store.saveOperation(principalOperation, { status: "settled" });
-    return restoration;
-  } catch (error) {
-    coordinator.store.saveOperation(principalOperation, {
-      status: "settled-error",
-      message: errorMessage(error),
-    });
-    throw error;
-  } finally {
-    coordinator.restoring = false;
-    coordinator.applying.delete(restore);
-    coordinator.notify();
-  }
-}
-
-export async function reconcile(
-  coordinator: WorkspaceIntegrationContext,
-): Promise<string | undefined> {
-  const lines: string[] = [];
-  for (const root of coordinator.conversation.workspace.folders.filter(
-    (root) => root.repository,
-  )) {
-    const status = await coordinator.changes.status(root.repository!).catch(() => "");
-    lines.push(`${root.name}:\n${status}`);
-  }
-  const repositoryLineCount = lines.length;
-  for (const task of coordinator.tasks.filter((task) => task.state === "unknown"))
-    lines.push(
-      t("core.reconcileTask", {
-        id: task.id,
-        worktree: task.changeSet?.worktree || t("core.noWorktree"),
-        short: task.id.slice(0, 8),
-      }),
-    );
-  const changeIds = new Set(
-    coordinator.tasks.map((task) => task.changeSet?.id).filter(Boolean),
-  );
-  for (const operation of coordinator.store
-    .operations()
-    .filter(
-      (operation) =>
-        (changeIds.has(operation.changeId) ||
-          operation.conversationId === coordinator.conversation.id) &&
-        operation.status !== "applied",
-    ))
-    lines.push(
-      t("core.reconcileOperation", {
-        id: operation.changeId || operation.checkpoint,
-        status: operation.status,
-        count: (operation.applied || []).length,
-        files: (operation.before || []).map((file: { path: string }) => file.path).join(", "),
-      }),
-    );
-  if (coordinator.main.state !== "unknown" && lines.length === repositoryLineCount) return;
-  const report = lines.join("\n");
-  coordinator.log(coordinator.main, report || t("core.noGitChanges"));
-  return report;
-}
-
-export async function acknowledgeReconciliation(
-  coordinator: WorkspaceIntegrationContext,
-): Promise<void> {
-  if (coordinator.main.busy) throw new Error(t("core.processRunning"));
-  if (coordinator.unclosedCandidate) {
-    await coordinator.closePrincipalSession(coordinator.unclosedCandidate);
-    coordinator.actors.delete(coordinator.unclosedCandidate.id);
-    coordinator.unclosedCandidate = undefined;
-  }
-  await coordinator.closePrincipalSession(coordinator.main);
-  coordinator.main.state = "idle";
-  coordinator.store.saveOperation(`principal:${coordinator.conversation.id}`, {
-    status: "reconciled-by-user",
-  });
-  coordinator.notice = t("core.reconciled");
-  coordinator.notify();
 }

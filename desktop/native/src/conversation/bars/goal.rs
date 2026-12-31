@@ -1,3 +1,6 @@
+mod progress;
+
+use crate::conversation::bars::PromptCommand;
 use gpui_kit::*;
 use crate::design::kit;
 use crate::design::key_badge::tooltip;
@@ -13,6 +16,25 @@ use super::items_of;
 use super::text_of;
 use super::BarsView;
 use gpui_kit::prelude::FluentBuilder as _;
+
+#[derive(Default)]
+pub(super) struct GoalPanel {
+    expanded_goal: Option<String>,
+}
+
+fn goal_key(goal: &Value) -> &str {
+    goal["startedAt"].as_str().unwrap_or_else(|| text_of(&goal["objective"]))
+}
+
+impl GoalPanel {
+    fn is_expanded(&self, goal: &Value) -> bool {
+        self.expanded_goal.as_deref() == Some(goal_key(goal))
+    }
+
+    fn toggle_steps(&mut self, goal: &Value) {
+        self.expanded_goal = (!self.is_expanded(goal)).then(|| goal_key(goal).to_owned());
+    }
+}
 
 fn current_step(goal: &Value) -> Option<&Value> {
     let status = match text_of(&goal["status"]) {
@@ -61,7 +83,7 @@ impl BarsView {
         let theme = Theme::global(cx).clone();
         let goal = &self.cards.goal;
         let complete = goal["status"] == "complete";
-        let open = !self.folded.contains("goal");
+        let open = self.goal_panel.is_expanded(goal);
         let mut card_view = card(&theme).child(self.goal_header(open, cx));
         if !open && let Some(step) = current_step(goal) {
             card_view = card_view.child(compact_step(step, &theme, cx));
@@ -81,103 +103,27 @@ impl BarsView {
                     .pb(px(8.))
                     .child(div().flex_1().min_w_0().truncate().child(text_of(&goal["evidence"]).to_owned()))
                     .child(
-                        self.command_button("goal.toAuto", "goalAction", json!({"action":"remove"}), false, cx)
-                            .icon(button_icon("Undo2", &theme)),
+                        self.command_button(
+                            PromptCommand {
+                                key: "goal.toAuto",
+                                name: "goalAction",
+                                input: json!({"action":"remove"}),
+                                primary: false,
+                            },
+                            cx,
+                        )
+                        .icon(button_icon("Undo2", &theme)),
                     )
                     .child(
-                        self.command_button("goal.new", "goalAction", json!({"action":"new"}), true, cx)
-                            .icon(button_icon("Plus", &theme)),
+                        self.command_button(
+                            PromptCommand { key: "goal.new", name: "goalAction", input: json!({"action":"new"}), primary: true },
+                            cx,
+                        )
+                        .icon(button_icon("Plus", &theme)),
                     ),
             );
         }
         card_view
-    }
-
-    fn goal_header(&self, open: bool, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::global(cx).clone();
-        let goal = &self.cards.goal;
-        let active = goal["status"] == "active";
-        let mut title = row()
-            .gap(px(8.))
-            .px(px(8.))
-            .min_h(theme.control.md)
-            .child(kit::icon("Target", theme.icon.sm, theme.accent))
-            .child(
-                div()
-                    .id("goal-objective")
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .tooltip(tooltip(goal["evidence"].as_str().unwrap_or(text_of(&goal["objective"])).to_owned()))
-                    .child(text_of(&goal["objective"]).to_owned()),
-            );
-        if !active {
-            let status = match text_of(&goal["status"]) {
-                "blocked" => Some(("goal.blocked", theme.error)),
-                "paused" => Some(("goal.paused", theme.warning)),
-                "complete" => Some(("goal.complete", theme.success)),
-                _ => None,
-            };
-            if let Some((key, color)) = status {
-                title = title.child(div().text_color(color).child(self.label(key)));
-            }
-        }
-        if let Some(limits) = budget_label(goal) {
-            title = title.child(div().id("goal-limits").flex().tooltip(tooltip(limits))
-                .child(kit::icon("Gauge", theme.icon.sm, theme.muted)));
-        }
-        title = self.goal_progress(title, &theme);
-        if !items_of(&goal["steps"]).is_empty() {
-            title = title.child(
-                kit::icon_button(
-                    "goal-fold",
-                    if open { "ChevronUp" } else { "ChevronDown" },
-                    self.label(if open { "goal.collapse" } else { "goal.expand" }),
-                    &theme,
-                )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle("goal", cx))),
-            );
-        }
-        self.goal_actions(title, cx)
-    }
-
-    fn goal_progress(&self, mut title: Div, theme: &Theme) -> Div {
-        let goal = &self.cards.goal;
-        let steps = items_of(&goal["steps"]);
-        let done = steps.iter().filter(|step| step["status"] == "done").count();
-        let (count, count_hint) = if steps.is_empty() {
-            let turns = goal["turns"].as_u64().unwrap_or(0);
-            let count_hint =
-                self.label(if turns == 1 { "goal.turn" } else { "goal.turns" }).replace("{count}", &turns.to_string());
-            title = title.child(kit::icon("RefreshCw", theme.icon.xs, theme.subtle));
-            (turns.to_string(), count_hint)
-        } else {
-            let bar_color = if goal["status"] == "complete" { theme.success } else { theme.accent };
-            title = title.child(
-                div()
-                    .w(px(64.))
-                    .h(px(6.))
-                    .rounded(theme.radius_pill)
-                    .overflow_hidden()
-                    .bg(theme.raised)
-                    .child(div().h_full().w(relative(done as f32 / steps.len() as f32)).bg(bar_color)),
-            );
-            let count_hint = self
-                .label("goal.stepsCount")
-                .replace("{done}", &done.to_string())
-                .replace("{total}", &steps.len().to_string());
-            (format!("{done}/{}", steps.len()), count_hint)
-        };
-        title.child(
-            div()
-                .id("goal-count")
-                .font_family(theme.mono.clone())
-                .text_color(theme.subtle)
-                .text_size(theme.text_xs.size)
-                .line_height(theme.text_xs.line)
-                .tooltip(tooltip(count_hint))
-                .child(count),
-        )
     }
 
     fn goal_actions(&self, mut title: Div, cx: &mut Context<Self>) -> Div {
@@ -246,7 +192,25 @@ impl BarsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{current_step, json};
+    use super::{GoalPanel, current_step, json};
+
+    #[test]
+    fn each_goal_starts_folded_and_keeps_manual_expansion_during_progress() {
+        let mut panel = GoalPanel::default();
+        let mut goal = json!({"objective":"Release","startedAt":"first"});
+        assert!(!panel.is_expanded(&goal));
+        goal["steps"] = json!([{"title":"Check","status":"in_progress"}]);
+        assert!(!panel.is_expanded(&goal));
+        panel.toggle_steps(&goal);
+        goal["steps"][0]["status"] = json!("done");
+        assert!(panel.is_expanded(&goal));
+        goal["startedAt"] = json!("second");
+        assert!(!panel.is_expanded(&goal));
+        panel.toggle_steps(&goal);
+        assert!(panel.is_expanded(&goal));
+        panel.toggle_steps(&goal);
+        assert!(!panel.is_expanded(&goal));
+    }
 
     #[test]
     fn folded_goal_tracks_the_current_state_without_stale_work() {

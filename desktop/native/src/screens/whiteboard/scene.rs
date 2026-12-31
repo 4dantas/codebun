@@ -1,9 +1,17 @@
+mod geometry;
+pub use geometry::bounds;
+use geometry::intersects;
+
+mod svg;
+
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
 use super::geometry::screen_bounds;
+use super::text_layout::{BOUND_TEXT_PADDING, font_size, line_height};
 use super::rough::{self, StrokeStyle};
 
 const PEN_DOT_LENGTH: f64 = 0.01;
@@ -87,22 +95,6 @@ pub(super) fn linear(kind: &str) -> bool {
     matches!(kind, "line" | "arrow" | "freedraw")
 }
 
-pub fn bounds(element: &Value) -> Area {
-    let (origin_x, origin_y) = (num(element, "x"), num(element, "y"));
-    if linear(text(element, "type")) {
-        let relative_points = points(element);
-        if !relative_points.is_empty() {
-            let (mut left, mut top, mut right, mut bottom) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for (point_x, point_y) in relative_points {
-                (left, top, right, bottom) = (left.min(point_x), top.min(point_y), right.max(point_x), bottom.max(point_y));
-            }
-            return Area { x: origin_x + left, y: origin_y + top, width: right - left, height: bottom - top };
-        }
-    }
-    let (signed_width, signed_height) = (num(element, "width"), num(element, "height"));
-    Area { x: origin_x + signed_width.min(0.), y: origin_y + signed_height.min(0.), width: signed_width.abs(), height: signed_height.abs() }
-}
-
 pub fn paint(color: &str, dark: bool) -> String {
     let color = color.trim();
     if color.is_empty() || color == "transparent" {
@@ -142,6 +134,13 @@ fn css_font_family(code: f64) -> &'static str {
     }
 }
 
+pub(crate) struct SvgOptions<'a> {
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) dark: bool,
+    pub(crate) background: &'a str,
+}
+
 impl Scene {
     pub fn empty() -> Self {
         let Value::Object(properties) = json!({
@@ -154,20 +153,6 @@ impl Scene {
             unreachable!()
         };
         Scene { properties, elements: Vec::new() }
-    }
-
-    pub(super) fn visible_drawing_json(&self) -> String {
-        let mut drawing = Self::empty();
-        drawing.properties.insert("appState".into(), self.properties.get("appState").cloned().unwrap_or_else(|| json!({})));
-        let mut files = Map::new();
-        for (_, element) in self.live() {
-            if let Some(id) = element["fileId"].as_str() && let Some(file) = self.file(id) {
-                files.entry(id).or_insert_with(|| file.clone());
-            }
-            drawing.elements.push(element.clone());
-        }
-        drawing.add_files(&files);
-        drawing.to_json()
     }
 
     pub fn to_json(&self) -> String {
@@ -208,7 +193,7 @@ impl Scene {
         let area = self.extent().ok_or("empty drawing")?;
         let view = Area { x: area.x - 24., y: area.y - 24., width: area.width + 48., height: area.height + 48. };
         let background = self.background().map_or_else(|| background.to_owned(), |color| paint(color, dark));
-        let svg = self.to_svg(view, view.width, view.height, dark, &background);
+        let svg = self.to_svg(view, SvgOptions { width: view.width, height: view.height, dark, background: &background });
         render(&tree(&svg)?, 1., [0, 0, 0, 0])?.0.png()
     }
 
@@ -291,20 +276,25 @@ impl Scene {
     }
 
     pub fn add_text(&mut self, x: f64, y: f64, content: &str, stroke: &str) -> usize {
+        let index = self.create_text(x, y, content, stroke);
+        self.layout_edited_text(index);
+        self.elements[index]["version"] = json!(1);
+        index
+    }
+
+    pub(super) fn create_text(&mut self, x: f64, y: f64, content: &str, stroke: &str) -> usize {
         let index = self.add("text", x, y, stroke);
         let size = 20.;
         let element = &mut self.elements[index];
         element["text"] = json!(content);
         element["originalText"] = json!(content);
         element["fontSize"] = json!(size);
-        element["fontFamily"] = json!(5);
+        element["fontFamily"] = json!(6);
         element["textAlign"] = json!("left");
         element["verticalAlign"] = json!("top");
         element["containerId"] = Value::Null;
         element["autoResize"] = json!(true);
         element["lineHeight"] = json!(1.25);
-        self.layout_text(index);
-        self.elements[index]["version"] = json!(1);
         index
     }
 
@@ -354,100 +344,6 @@ impl Scene {
         true
     }
 
-    pub fn to_svg(&self, view: Area, width: f64, height: f64, dark: bool, background: &str) -> String {
-        self.to_svg_where(view, width, height, dark, background, |_| true)
-    }
-
-    pub fn to_svg_where(&self, view: Area, width: f64, height: f64, dark: bool, background: &str, keep: impl Fn(usize) -> bool) -> String {
-        let mut svg = String::new();
-        let _ = write!(
-            svg,
-            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="{} {} {} {}">"#,
-            view.x, view.y, view.width, view.height
-        );
-        let _ = write!(svg, r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{background}"/>"#, view.x, view.y, view.width, view.height);
-        for (_, element) in self.live().filter(|(index, _)| keep(*index)) {
-            let mut paint_bounds = bounds(element);
-            let slack = paint_bounds.width.max(paint_bounds.height) * 0.25 + 16.;
-            paint_bounds = Area { x: paint_bounds.x - slack, y: paint_bounds.y - slack, width: paint_bounds.width + 2. * slack, height: paint_bounds.height + 2. * slack };
-            if !intersects(paint_bounds, view) {
-                continue;
-            }
-            self.element_svg(element, dark, &mut svg);
-        }
-        svg.push_str("</svg>");
-        svg
-    }
-
-    fn image_svg(&self, element: &Value, line: &str, svg: &mut String) {
-        let (origin_x, origin_y, width, height) = (num(element, "x"), num(element, "y"), num(element, "width"), num(element, "height"));
-        let url = element
-            .get("fileId")
-            .and_then(Value::as_str)
-            .and_then(|file| self.properties.get("files")?.get(file)?.get("dataURL")?.as_str());
-        match url.filter(|url| url.starts_with("data:image/")) {
-            Some(url) => {
-                let _ = write!(svg, r#"<image x="{origin_x}" y="{origin_y}" width="{width}" height="{height}" preserveAspectRatio="none" xlink:href="{}"/>"#, escape(url));
-            }
-            None => {
-                let _ = write!(svg, r#"<rect x="{origin_x}" y="{origin_y}" width="{width}" height="{height}" fill="none" {line}/>"#);
-            }
-        }
-    }
-
-    fn element_svg(&self, element: &Value, dark: bool, svg: &mut String) {
-        let kind = text(element, "type");
-        let (origin_x, origin_y, shape_width, shape_height) = (num(element, "x"), num(element, "y"), num(element, "width"), num(element, "height"));
-        let stroke = paint(text(element, "strokeColor"), dark);
-        let stroke_width = element.get("strokeWidth").and_then(Value::as_f64).unwrap_or(2.);
-        let dash = match text(element, "strokeStyle") {
-            "dashed" => format!(r#" stroke-dasharray="{} {}""#, stroke_width * 4., stroke_width * 3.),
-            "dotted" => format!(r#" stroke-dasharray="{} {}""#, stroke_width, stroke_width * 2.5),
-            _ => String::new(),
-        };
-        let opacity = element.get("opacity").and_then(Value::as_f64).unwrap_or(100.) / 100.;
-        let fill = paint(text(element, "backgroundColor"), dark);
-        let angle = num(element, "angle").to_degrees();
-        let _ = write!(svg, r#"<g opacity="{opacity}" transform="rotate({angle} {} {})">"#, origin_x + shape_width / 2., origin_y + shape_height / 2.);
-        let line = format!(r#"stroke="{stroke}" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round"{dash}"#);
-        let has_roundness = !element.get("roundness").is_none_or(Value::is_null);
-        let ink = StrokeStyle { stroke: &stroke, fill: &fill, width: stroke_width, dash: &dash };
-        match kind {
-            "rectangle" => {
-                let radius = if has_roundness { (shape_width.abs().min(shape_height.abs()) * 0.25).min(32.) } else { 0. };
-                rough::draw(element, &rough::polygon(&[(origin_x, origin_y), (origin_x + shape_width, origin_y), (origin_x + shape_width, origin_y + shape_height), (origin_x, origin_y + shape_height)], radius), &ink, svg);
-            }
-            "frame" | "magicframe" | "embeddable" | "iframe" => {
-                let radius = if has_roundness { 8 } else { 0 };
-                let _ = write!(svg, r#"<rect x="{origin_x}" y="{origin_y}" width="{shape_width}" height="{shape_height}" rx="{radius}" fill="none" {line}/>"#);
-                let name = escape(element.get("name").and_then(Value::as_str).unwrap_or(kind));
-                let _ = write!(svg, r#"<text x="{origin_x}" y="{}" font-size="14" font-family="{}" fill="{stroke}">{name}</text>"#, origin_y - 6., css_font_family(2.));
-            }
-            "diamond" => {
-                let corners = [(origin_x + shape_width / 2., origin_y), (origin_x + shape_width, origin_y + shape_height / 2.), (origin_x + shape_width / 2., origin_y + shape_height), (origin_x, origin_y + shape_height / 2.)];
-                let radius = if has_roundness { (shape_width.abs().min(shape_height.abs()) * 0.15).min(24.) } else { 0. };
-                rough::draw(element, &rough::polygon(&corners, radius), &ink, svg);
-            }
-            "ellipse" => rough::draw(element, &rough::ellipse(origin_x, origin_y, shape_width, shape_height), &ink, svg),
-            "freedraw" => {
-                let path: String = points(element).iter().map(|(local_x, local_y)| format!("{},{} ", origin_x + local_x, origin_y + local_y)).collect();
-                let _ = write!(
-                    svg,
-                    r#"<polyline points="{path}" fill="none" stroke="{stroke}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"#,
-                    stroke_width * 1.5
-                );
-            }
-            "line" | "arrow" => draw_linear_element(element, kind, (origin_x, origin_y), has_roundness, &ink, &line, svg),
-            "text" => text_svg(element, &stroke, svg),
-            "image" => self.image_svg(element, &line, svg),
-            _ => {}
-        }
-        svg.push_str("</g>");
-    }
-}
-
-fn intersects(first_area: Area, second_area: Area) -> bool {
-    first_area.x <= second_area.x + second_area.width && second_area.x <= first_area.x + first_area.width && first_area.y <= second_area.y + second_area.height && second_area.y <= first_area.y + first_area.height
 }
 
 pub(super) fn now() -> u64 {
@@ -477,65 +373,24 @@ pub(super) fn new_id() -> String {
         .collect()
 }
 
-fn text_svg(element: &Value, stroke: &str, svg: &mut String) {
-    let (origin_x, origin_y, width) = (num(element, "x"), num(element, "y"), num(element, "width"));
-    let font_size = element.get("fontSize").and_then(Value::as_f64).unwrap_or(20.);
-    let line_height = element.get("lineHeight").and_then(Value::as_f64).unwrap_or(1.25) * font_size;
-    let (anchor, left) = match text(element, "textAlign") {
-        "center" => ("middle", origin_x + width / 2.),
-        "right" => ("end", origin_x + width),
-        _ => ("start", origin_x),
-    };
-    let font = css_font_family(num(element, "fontFamily"));
-    for (line_index, content) in text(element, "text").split('\n').enumerate() {
-        let baseline = origin_y + line_height * line_index as f64 + (line_height + font_size * 0.7) / 2.;
-        let _ = write!(
-            svg,
-            r#"<text x="{left}" y="{baseline}" font-size="{font_size}" font-family="{font}" text-anchor="{anchor}" fill="{stroke}" xml:space="preserve">{}</text>"#,
-            escape(content)
-        );
-    }
+struct StrokeOutput<'a> {
+    has_roundness: bool,
+    ink: &'a StrokeStyle<'a>,
+    line: &'a str,
+    svg: &'a mut String,
 }
 
-fn draw_linear_element(
-    element: &Value, kind: &str, (origin_x, origin_y): (f64, f64), has_roundness: bool,
-    ink: &StrokeStyle, line: &str, svg: &mut String,
-) {
-    let line_points: Vec<(f64, f64)> = points(element).iter().map(|(local_x, local_y)| (origin_x + local_x, origin_y + local_y)).collect();
-    let is_closed = kind == "line" && line_points.len() > 2 && line_points.first() == line_points.last();
-    let shaft = StrokeStyle { fill: if is_closed { ink.fill } else { "none" }, ..*ink };
-    rough::draw(element, &rough::polyline(&line_points, has_roundness), &shaft, svg);
-    if kind == "arrow" && line_points.len() >= 2 {
-        draw_arrowheads(element, &line_points, ink, line, svg);
-    }
+struct ArrowStroke<'a> {
+    ink: &'a StrokeStyle<'a>,
+    line: &'a str,
 }
 
-fn draw_arrowheads(element: &Value, line_points: &[(f64, f64)], ink: &StrokeStyle, line: &str, svg: &mut String) {
-    let count = line_points.len();
-    if let Some(style) = element.get("endArrowhead").and_then(Value::as_str) {
-        draw_arrowhead(element, line_points[count - 1], line_points[count - 2], style, ink, line, svg);
-    }
-    if let Some(style) = element.get("startArrowhead").and_then(Value::as_str) {
-        draw_arrowhead(element, line_points[0], line_points[1], style, ink, line, svg);
-    }
-}
-
-fn draw_arrowhead(element: &Value, tip: (f64, f64), previous_point: (f64, f64), style: &str, ink: &StrokeStyle, line: &str, svg: &mut String) {
-    let (stroke, width) = (ink.stroke, ink.width);
-    let angle = (tip.1 - previous_point.1).atan2(tip.0 - previous_point.0);
-    let size = (width * 6.).max(12.);
-    let wing = |wing_angle: f64| (tip.0 - size * (angle + wing_angle).cos(), tip.1 - size * (angle + wing_angle).sin());
-    let (left_wing, right_wing) = (wing(0.45), wing(-0.45));
-    let open = StrokeStyle { fill: "none", dash: "", ..*ink };
-    let solid = StrokeStyle { fill: &stroke, dash: "", ..*ink };
-    match style {
-        "triangle" => rough::draw(element, &rough::polygon(&[left_wing, tip, right_wing], 0.), &solid, svg),
-        "dot" | "circle" => {
-            let _ = write!(svg, r#"<circle cx="{}" cy="{}" r="{}" fill="{stroke}" {line}/>"#, tip.0, tip.1, size / 3.);
-        }
-        "bar" => rough::draw(element, &rough::polyline(&[left_wing, right_wing], false), &open, svg),
-        _ => rough::draw(element, &rough::polyline(&[left_wing, tip, right_wing], false), &open, svg),
-    }
+struct ArrowHead<'a> {
+    tip: (f64, f64),
+    previous_point: (f64, f64),
+    style: &'a str,
+    ink: &'a StrokeStyle<'a>,
+    line: &'a str,
 }
 
 #[cfg(test)]
@@ -559,14 +414,14 @@ mod tests {
     }
 
     #[test]
-    fn editable_chat_attachment_includes_only_live_shapes_and_their_assets() {
+    fn chat_image_renders_visible_elements_and_leaves_the_editable_drawing_intact() {
         let mut scene = parse(SAMPLE).unwrap();
-        scene.add_files(json!({"unused": {"id":"unused"}}).as_object().unwrap());
-        let attachment = parse(&scene.visible_drawing_json()).unwrap();
-        assert_eq!(attachment.elements.len(), scene.live().count());
-        assert!(attachment.elements.iter().all(|element| element["id"] != "old"));
-        assert_eq!(attachment.file("img1"), scene.file("img1"));
-        assert!(attachment.file("unused").is_none());
+        let saved = scene.to_json();
+        let image = scene.png(false, "#ffffff").unwrap();
+        assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(scene.to_json(), saved);
+        scene.elements.retain(|element| !super::deleted(element));
+        assert_eq!(scene.png(false, "#ffffff").unwrap(), image);
     }
 
     #[test]
@@ -645,7 +500,7 @@ mod tests {
     fn svg_has_every_kind_and_escapes_text() {
         let scene = parse(SAMPLE).unwrap();
         let area = scene.extent().unwrap();
-        let svg = scene.to_svg(area, 400., 300., false, "#ffffff");
+        let svg = scene.to_svg(area, super::SvgOptions { width: 400., height: 300., dark: false, background: "#ffffff" });
         for tag in ["<rect", "<path", "<text", "<image"] {
             assert!(svg.contains(tag), "{tag} missing");
         }
@@ -658,8 +513,8 @@ mod tests {
         let scene = parse(SAMPLE).unwrap();
         let view = scene.extent().unwrap();
         let rectangle_index = scene.index_of("rect").unwrap();
-        let shape_layer = scene.to_svg_where(view, 400., 300., false, "none", |index| index == rectangle_index);
-        let background_layer = scene.to_svg_where(view, 400., 300., false, "#fff", |index| index != rectangle_index);
+        let shape_layer = scene.to_svg_where(view, super::SvgOptions { width: 400., height: 300., dark: false, background: "none" }, |index| index == rectangle_index);
+        let background_layer = scene.to_svg_where(view, super::SvgOptions { width: 400., height: 300., dark: false, background: "#fff" }, |index| index != rectangle_index);
         assert!(!shape_layer.contains("<image") && shape_layer.contains("<path"));
         assert!(background_layer.contains("<image"));
     }
@@ -670,7 +525,8 @@ mod tests {
         let scene = parse(SAMPLE).unwrap();
         let area = scene.extent().unwrap();
         let view = Area { x: area.x - 20., y: area.y - 20., width: area.width + 40., height: area.height + 40. };
-        let svg = scene.to_svg(view, view.width, view.height, true, "#08090a");
+        let svg =
+            scene.to_svg(view, super::SvgOptions { width: view.width, height: view.height, dark: true, background: "#08090a" });
         let (pixels, _) = render(&tree(&svg).unwrap(), 2., [8, 9, 10, 255]).unwrap();
         let bright_pixels = pixels.rgba.chunks(4).filter(|pixel| pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180).count();
         assert!(bright_pixels > 300, "dark mode draws the black text and arrow light ({bright_pixels})");

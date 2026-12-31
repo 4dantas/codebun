@@ -1,3 +1,5 @@
+import { disconnectPrivateServer, dropPrivateServers, forwardPrivateRequest } from "./private-relay";
+import { clearPrivateApprovals } from "./private-approval";
 import { canUseProjectPanel } from "./project-panel";
 import { t } from "../../i18n/core";
 import { createServer, type Server, type Socket } from "node:net";
@@ -82,6 +84,8 @@ export class ControlServer {
         CODEBUN_CONTROL_TOKEN: token,
         CODEBUN_CONTROL_ENGINE: actor.engine,
         ...(canUseProjectPanel(this.core, actor.id) ? { CODEBUN_CONTROL_PROJECTS: "1" } : {}),
+        ...(this.core.autopilot?.canUse(actor.id) ? { CODEBUN_CONTROL_AUTOPILOT: "1" } : {}),
+        ...(this.core.computerControl?.canUse(actor.id) ? { CODEBUN_CONTROL_COMPUTER: "1" } : {}),
         ...(actor === this.core.attendant
           ? { CODEBUN_CONTROL_ROLE: attendantRole(actor) }
           : {}),
@@ -137,16 +141,20 @@ export class ControlServer {
       !attendantAllowedTools(actor).includes(method)
     )
       throw new Error(t("control.unknownOperation"));
+    if (method === "private_mcp_disconnect") return disconnectPrivateServer(actor, params.token, params.connectionId);
+    if (method === "private_mcp_rpc") return await forwardPrivateRequest(actor, params.token, params.connectionId, params.request);
     return await runControlOperation(this.core, actorId, method, params);
   }
   async close() {
     this.credentials.clear();
+    for (const actor of this.core.actors.values()) dropPrivateServers(actor);
+    clearPrivateApprovals(this.core);
     for (const socket of this.connections) socket.destroy();
     await new Promise<void>((resolve) =>
       this.server ? this.server.close(() => resolve()) : resolve(),
     );
     if (this.directory)
       await rm(this.directory, { recursive: true, force: true });
-    await clearMcpSecretReferences(this.core);
+    clearMcpSecretReferences(this.core);
   }
 }

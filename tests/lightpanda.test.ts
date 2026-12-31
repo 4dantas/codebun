@@ -833,7 +833,7 @@ test("the coordinator gives the principal and its delegates the browser, each it
   const browser = new Lightpanda(harness.store, { ...harness.options, executable: onPath });
   const core = createCoordinator(
     harness.store, await loadWorkspace(harness.repo), adapters,
-    undefined, undefined, undefined, undefined, [browser],
+    { sessionTools: [browser] },
   );
   try {
     await core.switch("claude");

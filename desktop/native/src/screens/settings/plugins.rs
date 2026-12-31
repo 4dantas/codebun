@@ -1,3 +1,6 @@
+use crate::design::ViewStyle;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::SettingsRequest;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -74,9 +77,14 @@ impl Hello {
                 cx.notify();
             }
         });
-        ui::request(&model, "plugin", json!({"id": "hello", "name": "count"}), window, cx, |this, answer, _, _| {
-            this.count = answer.ok().and_then(|value| value.as_u64()).unwrap_or(0);
-        });
+        ui::request(
+            SettingsRequest { model: &model, command: "plugin", input: json!({"id": "hello", "name": "count"}) },
+            window,
+            cx,
+            |this, answer, _, _| {
+                this.count = answer.ok().and_then(|value| value.as_u64()).unwrap_or(0);
+            },
+        );
         Self { model, count: 0, _changes }
     }
 }
@@ -87,12 +95,18 @@ impl Render for Hello {
         let locale = self.model.read(cx).store.locale().to_owned();
         let locale_code = locale.as_str();
         let text = pick(locale_code, "{count} cumprimentos", "{count} greetings").replace("{count}", &self.count.to_string());
-        let reset = ui::button("hello-reset", pick(locale_code, "Zerar", "Reset")).on_click(cx.listener(|this, _, window, cx| {
-            ui::request(&this.model, "plugin", json!({"id": "hello", "name": "reset"}), window, cx, |this, answer, window, cx| match answer {
-                Ok(_) => this.count = 0,
-                Err(error) => ui::toast_error(error, window, cx),
-            });
-        }));
+        let reset =
+            ui::button("hello-reset", pick(locale_code, "Zerar", "Reset")).on_click(cx.listener(|this, _, window, cx| {
+                ui::request(
+                    SettingsRequest { model: &this.model, command: "plugin", input: json!({"id": "hello", "name": "reset"}) },
+                    window,
+                    cx,
+                    |this, answer, window, cx| match answer {
+                        Ok(_) => this.count = 0,
+                        Err(error) => ui::toast_error(error, window, cx),
+                    },
+                );
+            }));
         ui::panel(&theme)
             .child(ui::panel_header(pick(locale_code, "Olá", "Hello"), None, &theme))
             .child(div().p(px(12.)).flex().items_center().gap(px(12.)).child(div().flex_1().child(text)).child(reset))
@@ -149,7 +163,7 @@ impl LanguageServers {
     }
 
     fn send_lsp_request(&mut self, input: Value, added: bool, window: &mut Window, cx: &mut Context<Self>) {
-        ui::request(&self.model, "plugin", input, window, cx, move |this, answer, window, cx| match answer {
+        ui::request(SettingsRequest { model: &self.model, command: "plugin", input }, window, cx, move |this, answer, window, cx| match answer {
             Ok(Value::Array(servers)) => {
                 this.servers = servers;
                 if added {
@@ -175,7 +189,13 @@ impl LanguageServers {
 }
 
 impl LanguageServers {
-    fn language_server_row(&self, index: usize, server: &Value, locale_code: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn language_server_row(
+        &self,
+        index: usize,
+        server: &Value,
+        ViewStyle { locale: locale_code, theme }: ViewStyle<'_, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let text = |key: &str| server[key].as_str().unwrap_or_default().to_owned();
         let join = |key: &str| server[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
         let (label, color) = if server["running"] == true {
@@ -195,7 +215,8 @@ impl LanguageServers {
         if server["builtin"] != true {
             let id = id.clone();
             row = row.child(ui::icon_action(
-                ("lsp-remove", index), "Trash2", pick(locale_code, "Remover", "Remove"), false, theme,
+                ("lsp-remove", index),
+                IconButtonLabel { name: "Trash2", label: pick(locale_code, "Remover", "Remove"), is_disabled: false, theme },
                 cx.listener(move |this, _, window, cx| this.configure(json!({"id": id, "remove": true}), false, window, cx)),
             ));
         }
@@ -211,7 +232,7 @@ impl Render for LanguageServers {
         let locale_code = locale.as_str();
         let mut panel = ui::panel(&theme).child(ui::panel_header(pick(locale_code, "Servidores de linguagem", "Language servers"), None, &theme));
         for (index, server) in self.servers.iter().enumerate() {
-            panel = panel.child(self.language_server_row(index, server, locale_code, &theme, cx));
+            panel = panel.child(self.language_server_row(index, server, ViewStyle { locale: locale_code, theme: &theme }, cx));
         }
         let is_valid = self.draft_server_input(cx).is_some();
         let [name, extensions, command] = &self.draft_inputs;

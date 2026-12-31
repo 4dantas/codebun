@@ -4,8 +4,8 @@ A feature is a folder in `src/features/<id>/` with what the host needs: a manife
 messages it exchanges with its screen (`shared.ts`) and a service in the main process (`host.ts`).
 The screen itself, with its tabs, status items and palette commands, is native Rust/GPUI in
 `native/src/screens/`. Most screens reach their service through the `plugin` host command, which
-creates the service on its first request. The whiteboard uses its dedicated `planWhiteboardDrawing`
-command and the `whiteboardRequest` event. Every feature is compiled in.
+creates the service on its first request. The whiteboard uses its dedicated `planWhiteboardDrawing`,
+`readWhiteboardDrawing` and `saveWhiteboardDrawing` commands and the `whiteboardRequest` event. Every feature is compiled in.
 
 ```
 src/features/
@@ -18,6 +18,7 @@ src/features/
   lsp/              language servers over stdio (host.ts, server-catalog.ts, client.ts); tests in `tests/lsp.test.ts` against `tests/lsp-server.ts`
   dashboard/        host.ts: the numbers behind the Dashboard
   tests/            test-runner service (the interface runs project scripts through Commands instead)
+  computer-control/ when agents may use the screen, mouse and keyboard (host.ts); the control itself is in `src/host/computer-control`
   excalidraw/       whiteboard drawing service (host.ts, speech.ts)
 ```
 
@@ -35,6 +36,10 @@ Where each feature's screen lives:
 and Settings read presentation metadata from `Snapshot.featureManifests`. The native
 [Extensions catalog](../../native/src/screens/extensions/catalog.rs) also reads those manifests
 and uses `Snapshot.features` for each feature's enabled state.
+
+Features that require an explicit installation set `requiresInstallation: true`
+on their registry entry. Their services stay off until the user installs the extension.
+The manifest flag `requiresEnabledFlag` controls how the native UI treats a missing snapshot entry.
 
 ## Writing one
 
@@ -108,6 +113,7 @@ a drawing command in a chat message or in call speech and plans the shapes in a 
 - **Isolation**: a feature imports only `features/api` and its own folder; the host imports a feature
   only in `registry.host.ts`. The service imports nothing of the interface.
 - **Agents keep their autonomy**: no feature adds an approval or a review step to their work.
+  [Copiloto](../../../docs/computer-control.md) is the exception, because it uses the person's own screen, mouse and keyboard.
 - **Text**: pt and en, minimal; an icon or a word, not both.
 - **On and off**: the Extensions screen lists features under "Features"; off, the
   feature's screens leave the shell and its requests are refused (`featureEnable` command,

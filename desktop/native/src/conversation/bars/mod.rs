@@ -7,6 +7,8 @@ mod queue;
 mod tests;
 mod widgets;
 
+use crate::design::{ViewStyle, WindowScope};
+use crate::shell::SessionObserver;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::Button;
@@ -18,7 +20,9 @@ use serde_json::{Value, json};
 
 use crate::conversation::chat::markdown::MarkdownView;
 use crate::conversation::composer::Composer;
+use crate::conversation::autopilot_notice::{ScreenNotice, notice_rows, read_notice};
 use crate::host::model::{Model, ModelEvent};
+use crate::shell::dialogs::Dialogs;
 use crate::shell::dialogs::questions::Drafts;
 use crate::shell::{active_tasks, watch};
 use crate::host::store::Store;
@@ -29,6 +33,7 @@ use queue::queued_draft;
 use widgets::button;
 
 pub use btw::BtwPanel;
+pub(crate) use widgets::button as approval_button;
 
 fn items_of(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -52,12 +57,17 @@ struct Cards {
     logins: Value,
     goal: Value,
     plan: Value,
+    screen_notice: Option<ScreenNotice>,
 }
 fn read_cards(store: &Store) -> Cards {
     let snapshot = &store.snapshot;
+    let conversation = store.conversation_id().unwrap_or_default();
+    let screen_notice = read_notice(snapshot, conversation);
+    let screen_requests = screen_notice.iter().flat_map(|notice| &notice.requests).map(|request| request.permission_id.as_str());
+    let shown_elsewhere: Vec<_> = snapshot["computerControl"]["permission"]["id"].as_str().into_iter().chain(screen_requests).map(str::to_owned).collect();
     Cards {
         locale: store.locale().into(),
-        conversation: store.conversation_id().unwrap_or_default().into(),
+        conversation: conversation.into(),
         main_id: text_of(&snapshot["principal"]["id"]).into(),
         unknown: snapshot["principal"]["state"] == "unknown",
         busy: store.busy(),
@@ -70,6 +80,7 @@ fn read_cards(store: &Store) -> Cards {
         permissions: Value::Array(items_of(&snapshot["permissions"])
             .iter()
             .filter(|request| request["kind"] != "secret")
+            .filter(|request| !shown_elsewhere.iter().any(|id| request["id"] == *id))
             .cloned()
             .collect()),
         logins: snapshot["loginRequests"].clone(),
@@ -79,6 +90,7 @@ fn read_cards(store: &Store) -> Cards {
         } else {
             Value::Null
         },
+        screen_notice,
     }
 }
 
@@ -105,22 +117,33 @@ pub struct BarsView {
     model: Entity<Model>,
     cards: Cards,
     rendered_conversation: String,
+    goal_panel: goal::GoalPanel,
     folded: HashSet<String>,
     answer_fields: HashMap<String, AnswerField>,
     answering: HashSet<String>,
     plan_summary: Option<(String, Entity<MarkdownView>)>,
     deferred: HashMap<String, Vec<Value>>,
     _subs: [Subscription; 3],
+    _questions: Option<Subscription>,
 }
+pub(crate) struct PromptCommand {
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) input: Value,
+    pub(crate) primary: bool,
+}
+
 impl BarsView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| Composer::new(model.clone(), window, cx));
         let initial_cards = read_cards(&model.read(cx).store);
-        let cards_sub = watch(&model, cx, false, read_cards, |this: &mut Self| &mut this.cards);
+        let cards_sub =
+            watch(&model, cx, SessionObserver { sessions: false, read: read_cards, state: |this: &mut Self| &mut this.cards });
         let changes = cx.subscribe(&model, |this: &mut Self, model, event: &ModelEvent, cx| {
             let ModelEvent::Changed(changed) = event else {
                 return;
             };
+            if changed.ui { cx.notify(); }
             if !changed.snapshot {
                 return;
             }
@@ -137,12 +160,18 @@ impl BarsView {
             model,
             cards: initial_cards,
             rendered_conversation: String::new(),
+            goal_panel: Default::default(),
             folded: Default::default(),
             answer_fields: Default::default(),
             answering: Default::default(),
             plan_summary: None,
             deferred: Default::default(),
-            _subs: [cards_sub, changes, cx.observe_global::<Drafts>(|_, cx| cx.notify())],
+            _questions: Dialogs::in_window(window, cx).map(|dialogs| cx.observe(&dialogs, |_, _, cx| cx.notify())),
+            _subs: [
+                cards_sub,
+                changes,
+                cx.observe_global::<Drafts>(|_, cx| cx.notify()),
+            ],
         }
     }
 
@@ -175,7 +204,7 @@ impl BarsView {
                     let current = &store.snapshot["goal"];
                     if store.conversation_id() == Some(&conversation)
                         && current["startedAt"] == goal["startedAt"] && current["objective"] == goal["objective"] {
-                        crate::shell::run_view_command(&bars.model, name, input.clone(), window, cx);
+                        crate::shell::run_view_command(&bars.model, name, input.clone(), WindowScope { window, cx });
                     }
                 });
             });
@@ -184,7 +213,7 @@ impl BarsView {
         if name == "answerPermission" || (name == "goalAction" && input["action"] == "new") {
             self.composer.update(cx, |composer, cx| composer.focus(window, cx));
         }
-        crate::shell::run_view_command(&self.model, name, input, window, cx);
+        crate::shell::run_view_command(&self.model, name, input, WindowScope { window, cx });
     }
 
     fn edit_queued(&self, queued: &Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -220,14 +249,7 @@ impl BarsView {
         }
         cx.notify();
     }
-    fn command_button(
-        &self,
-        key: &'static str,
-        name: &'static str,
-        input: Value,
-        primary: bool,
-        cx: &mut Context<Self>,
-    ) -> Button {
+    fn command_button(&self, PromptCommand { key, name, input, primary }: PromptCommand, cx: &mut Context<Self>) -> Button {
         button(key, self.label(key), primary, Theme::global(cx))
             .on_click(cx.listener(move |this, _, window, cx| this.run_command(name, input.clone(), window, cx)))
     }
@@ -237,6 +259,7 @@ impl BarsView {
     fn forget_other_conversations(&mut self) {
         if self.rendered_conversation != self.cards.conversation {
             self.rendered_conversation.clone_from(&self.cards.conversation);
+            self.goal_panel = Default::default();
             self.folded.clear();
             self.answer_fields.clear();
             self.plan_summary = None;
@@ -244,9 +267,11 @@ impl BarsView {
     }
 
     fn has_cards(&self) -> bool {
-        self.cards.unknown
+        let has_pending_requests = self.cards.unknown
+            || self.cards.screen_notice.is_some()
             || !items_of(&self.cards.logins).is_empty()
-            || !items_of(&self.cards.permissions).is_empty()
+            || !items_of(&self.cards.permissions).is_empty();
+        has_pending_requests
             || !self.cards.plan.is_null()
             || !self.cards.goal.is_null()
             || !items_of(&self.cards.queue).is_empty()
@@ -279,6 +304,14 @@ impl BarsView {
     }
 }
 
+impl BarsView {
+    fn screen_notices(&self, theme: &Theme, cx: &App) -> Vec<Div> {
+        let Some(notice) = &self.cards.screen_notice else { return Vec::new() };
+        let shown_screen = self.model.read(cx).store.ui.autopilot.as_ref().map(|panel| panel.screen_id.as_str());
+        notice_rows(&self.model, notice, shown_screen, ViewStyle { locale: &self.cards.locale, theme })
+    }
+}
+
 impl Render for BarsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
@@ -294,12 +327,15 @@ impl Render for BarsView {
         if self.cards.unknown {
             content = content.child(self.reconcile(cx));
         }
+        content = content.children(self.screen_notices(&theme, cx));
         content = self.prompt_cards(content, window, cx);
         if !self.cards.plan.is_null() {
             content = content.child(self.plan(primary_plan, cx));
         }
         if !self.cards.goal.is_null() {
             content = content.child(self.goal(cx));
+        } else {
+            self.goal_panel = Default::default();
         }
         if !items_of(&self.cards.queue).is_empty() {
             content = content.child(self.queue(cx));

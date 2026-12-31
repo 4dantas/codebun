@@ -1,0 +1,21 @@
+FROM docker.io/library/rust:1.100-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+LABEL org.codebun.autopilot.stage=build
+WORKDIR /build
+COPY guest/Cargo.toml guest/Cargo.lock ./
+COPY guest/src ./src
+RUN cargo build --release --locked
+
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
+LABEL org.codebun.autopilot.stage=runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates chromium curl fonts-dejavu-core fonts-noto-color-emoji fonts-wqy-zenhei git openbox python3 xterm xvfb \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/share/codebun/autopilot-devtools \
+    && groupadd --gid 1000 agent && useradd --uid 1000 --gid 1000 --home-dir /home/agent --shell /bin/bash agent \
+    && groupadd --gid 1001 browser && useradd --uid 1001 --gid 1001 --home-dir /home/browser browser
+COPY chromium-policy.json /etc/chromium/policies/managed/autopilot.json
+COPY openbox.xml /etc/xdg/openbox/rc.xml
+
+FROM runtime
+COPY --from=build /build/target/release/codebun-autopilot-guest /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/codebun-autopilot-guest"]

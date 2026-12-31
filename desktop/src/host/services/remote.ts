@@ -16,18 +16,19 @@ export function privateAddress(address: string) {
     .replace(/^::ffff:/, "")
     .split(".")
     .map(Number);
-  if (
-    octets.length !== 4 ||
-    octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
-  )
-    return false;
-  return (
-    octets[0] === 10 ||
-    octets[0] === 127 ||
-    (octets[0] === 192 && octets[1] === 168) ||
-    (octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31) ||
-    (octets[0] === 169 && octets[1] === 254)
-  );
+  if (octets.length !== 4 || !octets.every(isOctet)) return false;
+  return isPrivateRange(octets[0]!, octets[1]!);
+}
+
+function isOctet(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 255;
+}
+
+function isPrivateRange(first: number, second: number) {
+  if (first === 10 || first === 127) return true;
+  if (first === 192) return second === 168;
+  if (first === 172) return second >= 16 && second <= 31;
+  return first === 169 && second === 254;
 }
 const virtualInterfaceName =
   /^(docker|veth|br-|virbr|podman|tun|tap|wg|ppp|zt|tailscale|utun)/;
@@ -66,6 +67,23 @@ const headers = {
 const failure = (error: string, status: number) =>
   Response.json({ error }, { status, headers });
 
+async function readRemoteRequest(request: Request): Promise<RemoteRequest | Response> {
+  let remoteRequest: RemoteRequest;
+  try {
+    remoteRequest = await request.json();
+  } catch {
+    return failure("Invalid JSON", 400);
+  }
+  if (!remoteRequest || !remoteCommands.includes(remoteRequest.name))
+    return failure("Command unavailable remotely", 403);
+  if (
+    typeof remoteRequest.requestId !== "string" ||
+    !/^[a-zA-Z0-9-]{16,80}$/.test(remoteRequest.requestId)
+  )
+    return failure("Invalid request id", 400);
+  return remoteRequest;
+}
+
 export class RemoteConnection {
   private server?: Bun.Server<undefined>;
   private token?: string;
@@ -95,11 +113,11 @@ export class RemoteConnection {
     };
   }
   start(address: string): Promise<RemoteStatus> {
-    if (this.server) return Promise.resolve(this.status());
     if (this.pending) return this.pending;
+    if (this.server) return Promise.resolve(this.status());
     const generation = ++this.generation;
     this.pending = this.open(address, generation).finally(() => {
-      this.pending = undefined;
+      if (generation === this.generation) this.pending = undefined;
     });
     return this.pending;
   }
@@ -138,13 +156,14 @@ export class RemoteConnection {
       if (generation === this.generation)
         this.qr = `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
     } catch (error) {
-      this.stop();
+      if (generation === this.generation) this.stop();
       throw error;
     }
     return this.status();
   }
   stop() {
     this.generation++;
+    this.pending = undefined;
     this.server?.stop(true);
     this.server = undefined;
     this.token = this.url = this.qr = undefined;
@@ -184,21 +203,13 @@ export class RemoteConnection {
         this.localized("remoteHost.scan"),
         401,
       );
-    let remoteRequest: RemoteRequest;
-    try {
-      remoteRequest = await request.json();
-    } catch {
-      return failure("Invalid JSON", 400);
-    }
-    if (!remoteRequest || !remoteCommands.includes(remoteRequest.name))
-      return failure("Command unavailable remotely", 403);
-    if (
-      typeof remoteRequest.requestId !== "string" ||
-      !/^[a-zA-Z0-9-]{16,80}$/.test(remoteRequest.requestId)
-    )
-      return failure("Invalid request id", 400);
+    const generation = this.generation;
+    const remoteRequest = await readRemoteRequest(request);
+    if (generation !== this.generation)
+      return failure(this.localized("remoteHost.scan"), 401);
+    if (remoteRequest instanceof Response) return remoteRequest;
     return (
-      await this.respondOnce(remoteRequest, remoteRequest.requestId)
+      await this.respondOnce(remoteRequest, remoteRequest.requestId!)
     ).clone();
   }
   private respondOnce(

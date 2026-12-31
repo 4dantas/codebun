@@ -1,3 +1,4 @@
+use crate::screens::files::explorer::move_picker::MoveSelection;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -20,8 +21,24 @@ impl Explorer {
                     .gap(px(16.))
                     .text_size(theme.text_sm.size)
                     .line_height(theme.text_sm.line)
-                    .child(preference_checkbox("follow-active", text::follow(ui_locale), preferences.follow_active, |preferences| preferences.follow_active = !preferences.follow_active, &theme))
-                    .child(preference_checkbox("preview-tabs", text::preview_tabs(ui_locale), preferences.preview_tabs, |preferences| preferences.preview_tabs = !preferences.preview_tabs, &theme))
+                    .child(preference_checkbox(
+                        PreferenceToggle {
+                            id: "follow-active",
+                            label: text::follow(ui_locale),
+                            is_on: preferences.follow_active,
+                        },
+                        |preferences| preferences.follow_active = !preferences.follow_active,
+                        &theme,
+                    ))
+                    .child(preference_checkbox(
+                        PreferenceToggle {
+                            id: "preview-tabs",
+                            label: text::preview_tabs(ui_locale),
+                            is_on: preferences.preview_tabs,
+                        },
+                        |preferences| preferences.preview_tabs = !preferences.preview_tabs,
+                        &theme,
+                    ))
                     .child(div().text_color(theme.muted).child(text::preview_help(ui_locale))),
             )
         });
@@ -36,13 +53,23 @@ impl Explorer {
         let start = self.active_root().map(|root| root.path.clone()).or_else(|| self.roots.first().map(|root| root.path.clone()));
         let Some(start) = start else { return };
         let explorer = cx.entity().downgrade();
-        let picker = cx.new(|cx| MovePicker::new(self.model.clone(), self.roots.clone(), start, paths.clone(), explorer, cx));
+        let picker = cx.new(|cx| MovePicker::new(self.model.clone(), MoveSelection { roots: self.roots.clone(), folder: start, paths: paths.clone() }, explorer, cx));
         let title = fill(text::move_title(ui_locale), &[("count", &paths.len().to_string())]);
         window.open_dialog(cx, move |dialog, _, _| frame(dialog, title.clone(), 480., &theme).child(picker.clone()));
     }
 }
 
-fn preference_checkbox(id: &'static str, label: &str, is_on: bool, flip: fn(&mut ExplorerPreferences), theme: &Theme) -> Stateful<Div> {
+struct PreferenceToggle<'a> {
+    id: &'static str,
+    label: &'a str,
+    is_on: bool,
+}
+
+fn preference_checkbox(
+    PreferenceToggle { id, label, is_on }: PreferenceToggle<'_>,
+    flip: fn(&mut ExplorerPreferences),
+    theme: &Theme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()

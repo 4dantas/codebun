@@ -1,3 +1,4 @@
+use crate::screens::extensions::catalog::ExtensionMetadata;
 use serde_json::{Value, json};
 
 use crate::design::i18n::pick;
@@ -97,9 +98,11 @@ fn language_extension(server: &Value, profile: &BuiltinProfile, locale: &str) ->
     let mut extension = Extension::new(
         format!("{ID_PREFIX}{}", profile.server_id),
         Kind::Language,
-        &text(server, "name").unwrap_or_else(|| profile.server_id.to_owned()),
-        profile.publisher,
-        &description(profile, &details.file_extensions, locale),
+        ExtensionMetadata {
+            name: &text(server, "name").unwrap_or_else(|| profile.server_id.to_owned()),
+            publisher: profile.publisher,
+            description: &description(profile, &details.file_extensions, locale),
+        },
     );
     extension.state = state_of(server, &details);
     extension.actions = Actions {

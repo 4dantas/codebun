@@ -33,6 +33,9 @@ One term per concept across the desktop interface, features and shared core mess
 | Voice conversation | **Ligação** | **Call** | chamada de voz, telefonema |
 | Voice-to-text in composer | **Ditado** (`Ditar`) | **Dictation** (`Dictate`) | gravação de voz, transcrição |
 | On-device speech stack | **Voz local** | **Local voice** | motor de voz local |
+| Extension for using the screen, mouse and keyboard | **Copiloto** | **Copiloto** | computer control, controle do computador, acesso remoto |
+| Machine on this computer where an agent has its own screen | **Autopiloto** | **Autopiloto** | VM, sandbox, segunda tela, máquina local |
+| What the person sees of that machine | **Tela** (`Ver tela`) | **Screen** (`View screen`) | desktop, live, stream |
 | Saved file state in chat | **Ponto de retorno** | **Checkpoint** | snapshot, backup |
 | Isolated Git checkout | **o worktree** (masculine in pt) | **worktree** | a worktree, árvore de trabalho |
 | Group of sessions in the list | **Grupo** | **Group** | pasta de sessões, categoria ("pasta" is a folder of the project) |
@@ -54,7 +57,7 @@ One term per concept across the desktop interface, features and shared core mess
 | One task in a folder of an SSH machine | **Tarefa direta** | **Direct task** | tarefa SSH, tarefa dirigida |
 | Machine connected by certificates | **Máquina pareada** | **Paired machine** | worker, executor |
 | Agents running in a container | **Isolamento** / **Agente isolado** | **Isolation** / **Isolated agent** | ambiente, sandbox |
-| Settings levels | **Global** / **Espaço** / **Projeto** | **Global** / **Space** / **Project** | geral |
+| Settings levels | **Global** / **Espaço** / **Projeto** / **Sessão** | **Global** / **Space** / **Project** / **Session** | geral, este projeto, esta sessão |
 | Remote permissions | **Internet**, **Rede local**, **Credenciais** | **Internet**, **Local network**, **Credentials** | LAN |
 | Summary of where the next turn runs | **Próxima mensagem** | **Next message** | prévia da política |
 

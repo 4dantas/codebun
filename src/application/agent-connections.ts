@@ -6,6 +6,8 @@ import {
   errorMessage,
   type EngineAdapter,
   type EngineId,
+  type EventSink,
+  type NativeSession,
   type Probe,
   type SessionOptions,
 } from "../domain/types";
@@ -78,19 +80,20 @@ export class AgentConnections {
   private refusal(id: EngineId) {
     return new Error(t("plugins.notConnected", { name: this.manifest(id).name }));
   }
+  private whenConnected<Args extends unknown[], Result>(
+    id: EngineId,
+    call: ((...args: Args) => Promise<Result>) | undefined,
+  ) {
+    return call &&
+      ((...args: Args) =>
+        this.connected(id) ? call(...args) : Promise.reject(this.refusal(id)));
+  }
+  private ensurePermitted(id: EngineId) {
+    if (this.canStart && !this.canStart(id))
+      throw new Error(t("core.agentUnavailable", { name: this.manifest(id).name }));
+  }
   private gate(adapter: EngineAdapter): EngineAdapter {
     const id = adapter.id;
-    const refusal = () => this.refusal(id);
-    const ensurePermitted = () => {
-      if (this.canStart && !this.canStart(id))
-        throw new Error(t("core.agentUnavailable", { name: this.manifest(id).name }));
-    };
-    const whenConnected = <Args extends unknown[], Result>(
-      call: ((...args: Args) => Promise<Result>) | undefined,
-    ) =>
-      call &&
-      ((...args: Args) =>
-        this.connected(id) ? call(...args) : Promise.reject(refusal()));
     return {
       id,
       probe: () =>
@@ -100,45 +103,60 @@ export class AgentConnections {
               engine: id,
               available: false,
               auth: "",
-              error: refusal().message,
+              error: this.refusal(id).message,
             }),
-      readUsage: whenConnected(adapter.readUsage?.bind(adapter)),
-      listModels: whenConnected(adapter.listModels?.bind(adapter)),
-      seedModels: whenConnected(adapter.seedModels?.bind(adapter)),
-      open: async (options, sink) => {
-        if (!this.connected(id)) throw refusal();
-        ensurePermitted();
-        const selection = this.execution?.(id, options);
-        if (options.requireIsolation && !selection?.open) throw new Error(t("core.executionChanged"));
-        const open = selection?.open ?? adapter.open.bind(adapter);
-        const session = await runAsActor(options.actorId, () => open(options, sink));
-        if (selection) session.isExecutionCurrent = () => this.execution?.(id, options).key === selection.key;
-        const checkExecution = () => {
-          ensurePermitted();
-          if (session.isExecutionCurrent?.() === false) throw new Error(t("core.executionChanged"));
-        };
-        if (session.steer) {
-          const steer = session.steer.bind(session);
-          session.steer = async (text) => {
-            checkExecution();
-            await steer(text);
-          };
-        }
-        if (!this.connected(id)) {
-          await session.close().catch(() => {});
-          throw refusal();
-        }
-        const connectedTurn = whenConnected(session.turn.bind(session))!;
-        session.turn = async (prompt) => {
-          checkExecution();
-          return runAsActor(options.actorId, () => connectedTurn(prompt));
-        };
-        const listModels = whenConnected(session.listModels?.bind(session));
-        if (listModels) session.listModels = listModels;
-        const readUsage = whenConnected(session.readUsage?.bind(session));
-        if (readUsage) session.readUsage = readUsage;
-        return session;
-      },
+      readUsage: this.whenConnected(id, adapter.readUsage?.bind(adapter)),
+      listModels: this.whenConnected(id, adapter.listModels?.bind(adapter)),
+      seedModels: this.whenConnected(id, adapter.seedModels?.bind(adapter)),
+      open: (options, sink) => this.openGatedSession(adapter, options, sink),
     };
+  }
+  private async openGatedSession(
+    adapter: EngineAdapter,
+    options: SessionOptions,
+    sink: EventSink,
+  ): Promise<NativeSession> {
+    const id = adapter.id;
+    if (!this.connected(id)) throw this.refusal(id);
+    this.ensurePermitted(id);
+    const selection = this.execution?.(id, options);
+    if (options.requireIsolation && !selection?.open) throw new Error(t("core.executionChanged"));
+    const open = selection?.open ?? adapter.open.bind(adapter);
+    const session = await runAsActor(options.actorId, () => open(options, sink));
+    if (selection) session.isExecutionCurrent = () => this.execution?.(id, options).key === selection.key;
+    const checkExecution = () => {
+      this.ensurePermitted(id);
+      if (session.isExecutionCurrent?.() === false) throw new Error(t("core.executionChanged"));
+    };
+    this.guardSteering(session, checkExecution);
+    if (!this.connected(id)) {
+      await session.close().catch(() => {});
+      throw this.refusal(id);
+    }
+    this.guardSessionCalls(id, session, { actorId: options.actorId, checkExecution });
+    return session;
+  }
+  private guardSteering(session: NativeSession, checkExecution: () => void) {
+    if (!session.steer) return;
+    const steer = session.steer.bind(session);
+    session.steer = async (text) => {
+      checkExecution();
+      await steer(text);
+    };
+  }
+  private guardSessionCalls(
+    engine: EngineId,
+    session: NativeSession,
+    guard: { actorId: SessionOptions["actorId"]; checkExecution: () => void },
+  ) {
+    const connectedTurn = this.whenConnected(engine, session.turn.bind(session))!;
+    session.turn = async (prompt) => {
+      guard.checkExecution();
+      return runAsActor(guard.actorId, () => connectedTurn(prompt));
+    };
+    const listModels = this.whenConnected(engine, session.listModels?.bind(session));
+    if (listModels) session.listModels = listModels;
+    const readUsage = this.whenConnected(engine, session.readUsage?.bind(session));
+    if (readUsage) session.readUsage = readUsage;
   }
 }

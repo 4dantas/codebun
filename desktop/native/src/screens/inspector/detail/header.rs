@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::orchestrator::parts::{DisclosureLabel, TintedIcon};
 use super::*;
 
 impl TaskDetail {
@@ -31,23 +33,39 @@ impl TaskDetail {
         let mut actions = row().gap(px(2.)).flex_shrink_0().child(self.details_popover(locale, theme, cx));
         if task.state == "unknown" && task.recovery_id.is_some() {
             let (model, id) = (self.model.clone(), task.id.clone());
-            actions = actions.child(kit::icon_button("recover", "RefreshCw", pick(locale, "Recuperar resultado", "Recover result"), theme)
-                .on_click(move |_, window, cx| parts::fire(&model, "taskRecover", json!({"id":id}), window, cx)));
+            actions = actions.child(
+                kit::icon_button("recover", "RefreshCw", pick(locale, "Recuperar resultado", "Recover result"), theme).on_click(
+                    move |_, window, cx| parts::fire(&model, "taskRecover", json!({"id":id}), WindowScope { window, cx }),
+                ),
+            );
         }
         if model::is_active(task) {
             let (model, id) = (self.model.clone(), task.id.clone());
             actions = actions.child(
-                parts::tinted_icon_button("task-stop", "CircleStop", pick(locale, "Interromper", "Stop"), theme.error, theme)
-                    .on_click(move |_, window, cx| parts::fire(&model, "taskStop", json!({ "id": id }), window, cx)),
+                parts::tinted_icon_button(
+                    TintedIcon {
+                        id: "task-stop",
+                        glyph: "CircleStop",
+                        label: pick(locale, "Interromper", "Stop"),
+                        color: theme.error,
+                    },
+                    theme,
+                )
+                .on_click(move |_, window, cx| parts::fire(&model, "taskStop", json!({ "id": id }), WindowScope { window, cx })),
             );
         }
         let (host, prompt) = (self.model.clone(), review_prompt(&task.id, locale));
         actions = actions.child(
-            kit::icon_button("task-review", "ScanSearch", pick(locale, "Pedir revisão ao principal", "Ask the principal to review"), theme)
-                .on_click(move |_, window, cx| {
-                    parts::fire(&host, "submit", json!({ "text": prompt }), window, cx);
-                    host.update(cx, |model, cx| model.navigate("agent", cx));
-                }),
+            kit::icon_button(
+                "task-review",
+                "ScanSearch",
+                pick(locale, "Pedir revisão ao principal", "Ask the principal to review"),
+                theme,
+            )
+            .on_click(move |_, window, cx| {
+                parts::fire(&host, "submit", json!({ "text": prompt }), WindowScope { window, cx });
+                host.update(cx, |model, cx| model.navigate("agent", cx));
+            }),
         );
         actions
     }
@@ -65,9 +83,7 @@ impl TaskDetail {
                     .px(px(4.))
                     .min_w_0()
                     .child(parts::disclosure(
-                        "prompt",
-                        open,
-                        "Prompt",
+                        DisclosureLabel { id: "prompt", open, title: "Prompt" },
                         theme,
                         cx.listener(|this, _, _, cx| {
                             this.is_prompt_open = !this.is_prompt_open;

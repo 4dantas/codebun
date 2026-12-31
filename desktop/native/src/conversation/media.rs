@@ -1,6 +1,7 @@
 mod clipboard;
 mod viewer;
 
+use crate::design::WindowScope;
 use std::sync::Arc;
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
@@ -149,7 +150,10 @@ pub(crate) struct LinkMenu {
 
 impl LinkMenu {
     pub(crate) fn open<V: 'static>(
-        model: &Entity<Model>, file: &FileLink, slot: fn(&mut V) -> &mut Option<Self>, window: &mut Window, cx: &mut Context<V>,
+        model: &Entity<Model>,
+        file: &FileLink,
+        slot: fn(&mut V) -> &mut Option<Self>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, V>>,
     ) -> Self {
         let media = Media::new(model, &file.path);
         let target = json!({"path": file.path, "line": file.line});

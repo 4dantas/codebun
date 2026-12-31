@@ -150,6 +150,54 @@ test("Lightpanda and CodeGraph share vendor home environment resolution unless c
   );
 });
 
+test("MCP detection checks the original project when running in a worktree", async () => {
+  const home = await createSandboxDirectory("codebun-manifest-project-");
+  const originCwd = join(home, "project");
+  const cwd = join(home, "worktree");
+  await writeFile(
+    join(home, ".claude.json"),
+    JSON.stringify({
+      projects: {
+        [originCwd]: {
+          mcpServers: {
+            browser: { command: "lightpanda" },
+            graph: { command: "codegraph" },
+          },
+        },
+      },
+    }),
+  );
+  for (const hasServer of [hasUserCodegraph, hasUserLightpanda]) {
+    expect(await hasServer("claude", { cwd, originCwd }, home)).toBe(true);
+    expect(await hasServer("claude", { cwd, originCwd: cwd }, home)).toBe(false);
+  }
+});
+
+test("Lightpanda skips invalid TOML while CodeGraph reports it", async () => {
+  const home = await createSandboxDirectory("codebun-manifest-toml-");
+  const cwd = join(home, "project");
+  const session = { cwd, originCwd: cwd };
+  await mkdir(join(home, ".codex"));
+  await mkdir(join(cwd, ".codex"), { recursive: true });
+  await writeFile(join(home, ".codex/config.toml"), "[invalid");
+  await writeFile(join(cwd, ".codex/config.toml"), "[mcp_servers.lightpanda]");
+  expect(await hasUserLightpanda("codex", session, home)).toBe(true);
+  await expect(hasUserCodegraph("codex", session, home)).rejects.toThrow();
+});
+
+test("an explicit MCP server takes precedence over malformed JSON configuration", async () => {
+  const home = await createSandboxDirectory("codebun-manifest-json-");
+  const session = { cwd: home, originCwd: home };
+  await mkdir(join(home, ".claude"));
+  await writeFile(join(home, ".claude/settings.json"), "{");
+  expect(await hasUserLightpanda("claude", session, home)).toBe(false);
+  await expect(hasUserCodegraph("claude", session, home)).rejects.toThrow(
+    "Cannot inspect agent MCP configuration",
+  );
+  const mcp = { codegraph: { type: "stdio" as const, command: "codegraph" } };
+  expect(await hasUserCodegraph("claude", { ...session, mcp }, home)).toBe(true);
+});
+
 test("profile instruction files omit personal overrides while worktree inheritance preserves them", async () => {
   const sandbox = await createSandboxDirectory("codebun-manifest-instructions-");
   const origin = join(sandbox, "origin");

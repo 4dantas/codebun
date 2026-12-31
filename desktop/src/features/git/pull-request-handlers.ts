@@ -44,7 +44,10 @@ export function createRemoteHandlers(session: GitSession) {
           typeof body === "string" ? body : "",
           "--base",
           baseBranch,
-        ]);
+        ]).catch((error: unknown) => {
+          if (error instanceof Error && error.message.includes("must first push")) return fail("pullRequestNeedsPublishedBranch");
+          throw error;
+        });
         return output.trim();
       }),
   } satisfies Partial<Handlers<Requests>>;

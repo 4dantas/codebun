@@ -124,14 +124,9 @@ impl Files {
         let model = self.model.clone();
         cx.spawn_in(window, async move |files, cx| {
             let mut written = Vec::new();
-            let outcome = write_batch(&files, &workspace, &mut batch, &mut written, cx).await;
+            let outcome = write_batch(&files, &workspace, BatchProgress { batch: &mut batch, written: &mut written }, cx).await;
             if let Err(mut error) = outcome {
-                for index in written.into_iter().rev() {
-                    let mut rollback = batch[index].clone().reverse();
-                    if let Err(failure) = rollback.write(&model, cx).await {
-                        error.push_str(&format!(" · {} ({failure})", rollback.path));
-                    }
-                }
+                error.push_str(&Self::rollback_edits(&batch, written, &model, cx).await);
                 files.update_in(cx, |_, window, cx| window.push_notification(Notification::error(error), cx)).ok();
             } else {
                 files.update(cx, |files, _| {
@@ -153,6 +148,22 @@ impl Files {
         cx.notify();
     }
 
+    async fn rollback_edits(
+        batch: &[Replacement],
+        written: Vec<usize>,
+        model: &Entity<Model>,
+        cx: &mut AsyncWindowContext,
+    ) -> String {
+        let mut error = String::new();
+        for index in written.into_iter().rev() {
+            let mut rollback = batch[index].clone().reverse();
+            if let Err(failure) = rollback.write(model, cx).await {
+                error.push_str(&format!(" · {} ({failure})", rollback.path));
+            }
+        }
+        error
+    }
+
     pub(super) fn undo_refactoring(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_batch(self.refactoring.undo.clone(), true, window, cx);
     }
@@ -170,7 +181,17 @@ impl Files {
     }
 }
 
-async fn write_batch(files: &WeakEntity<Files>, workspace: &str, batch: &mut [Replacement], written: &mut Vec<usize>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+struct BatchProgress<'a> {
+    batch: &'a mut [Replacement],
+    written: &'a mut Vec<usize>,
+}
+
+async fn write_batch(
+    files: &WeakEntity<Files>,
+    workspace: &str,
+    BatchProgress { batch, written }: BatchProgress<'_>,
+    cx: &mut AsyncWindowContext,
+) -> Result<(), String> {
     for (index, change) in batch.iter_mut().enumerate() {
         if change.disk_mtime.is_none() { continue }
         let model = files.read_with(cx, |files, cx| {

@@ -76,6 +76,14 @@ test("file maintenance preserves protected data, symlink targets, current and le
     for (const name of ["current", "old", "leased"])
       await utimes(join(root, "codegraph/versions", name), stale, stale);
     await symlink("versions/current", join(root, "codegraph/current"));
+    for (const staging of ["codegraph/.install-a", "rtk/.install-b", "agents/sample/.staging-c"]) {
+      removed.push(await createStateFile(`${staging}/download`));
+      await utimes(join(root, staging), stale, stale);
+    }
+    kept.push(
+      await createStateFile("rtk/.install-running/download", false),
+      await createStateFile("agents/sample/1.0.0/agent"),
+    );
     await symlink(join(directory, "external"), join(root, "clipboard/link"));
     await cleanStateFiles(root);
     for (const path of [...removed, oldBundle]) expect(await stat(path).catch(() => null)).toBeNull();
@@ -146,7 +154,10 @@ test("expired attachments stay while a message, draft or queue of an existing se
     }
     const cited = (name: string) => JSON.stringify([{ kind: "file", path: join(clipboard, name) }]);
     store.db.query("INSERT INTO conversations VALUES(?,?,?)").run("kept", "workspace", "{}");
-    store.addMessage("kept", "principal:0", "user", `look\n\n- ${JSON.stringify(join(clipboard, "sent.png"))}`);
+    store.addMessage("kept", "principal:0", {
+      role: "user",
+      content: `look\n\n- ${JSON.stringify(join(clipboard, "sent.png"))}`,
+    });
     store.setPreference("attachments:kept", cited('draft "quoted".png'));
     store.setPreference("queue:kept", JSON.stringify([{ text: cited("queued.png") }]));
     store.setPreference("attachments:gone", cited("deleted.png"));

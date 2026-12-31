@@ -1,3 +1,4 @@
+import type { Conversation } from "../domain/types";
 import type { ChangeIntegration } from "../ports/change-integration";
 import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { ReadReviewGuide } from "../ports/review-guide";
@@ -22,10 +23,19 @@ export interface CoordinatorInfrastructure {
   readonly proposeMemory: ProposeMemory;
 }
 
+export interface CoordinatorSetup extends CoordinatorInfrastructure {
+  readonly resumeId?: string;
+  readonly maxActors?: number;
+  readonly maxDepth?: number;
+  readonly initialConversation?: Pick<Conversation, "engine" | "mode" | "model" | "effort" | "ultracode">;
+}
+
 export function goalTurnsContext(
   owner: Coordinator,
 ): goalTurns.GoalTurnsContext {
   return {
+    canUseAutopilot: () => !!owner.autopilot?.canUse(owner.main.id),
+    canControlComputer: () => !!owner.computerControl?.canUse(owner.main.id),
     remotePrincipal: () => owner.executionMode?.("principal") === "isolated",
     get writes() {
       return owner.writes;
@@ -312,6 +322,7 @@ export function delegationContext(
     resetTurn: (...args) => owner.resetTurn(...args),
     runActorTurn: (...args) => owner.runActorTurn(...args),
     log: (...args) => owner.log(...args),
+    logAuthored: (...args) => owner.logAuthored(...args),
     get flush() {
       return owner.flush;
     },
@@ -644,6 +655,8 @@ export function sessionOpeningContext(
     allowedModels: (...args) => owner.allowedModels(...args),
     orchestration: (...args) => owner.orchestration(...args),
     executionMode: (role) => owner.executionMode?.(role) ?? "standard",
+    canUseAutopilot: (actor) => !!owner.autopilot?.canUse(actor.id),
+    canControlComputer: (actor) => !!owner.computerControl?.canUse(actor.id),
     get hasTaskBrowser() {
       return !!owner.taskBrowsers;
     },

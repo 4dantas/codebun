@@ -2,71 +2,21 @@ import { githubProjectPrefix } from "../../../../src/application/github-accounts
 import { MACHINE_WORKSPACE_ID, MACHINE_WORKSPACE_SOURCE } from "../../../../src/domain/workspace-scope";
 import { removeSessionGitArtifacts, sessionGitArtifacts } from "../../../../src/adapters/workspace/session-artifacts";
 import { projectPolicyKey } from "../../../../src/application/execution-settings";
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
-import {
-  canonical,
-  identity,
-  loadWorkspace,
-  readWorkspaceFolder,
-  within,
-} from "../../../../src/adapters/workspace/load";
-import { settledStates, type RootFolder, type Workspace } from "../../../../src/domain/types";
+import { readWorkspaceFolder } from "../../../../src/adapters/workspace/load";
 import { t } from "../../../../src/i18n/core";
-import type { CommandInput, ProjectFolder, ProjectSummary } from "../../contracts/protocol";
+import type { CommandInput } from "../../contracts/protocol";
 import {
   projectSpace, assignProject, defaultSpaceId, readSpaces, spacesKey, allProjectsId, type WindowSpaces,
 } from "./project-spaces";
 import { derivedT } from "./derived-conversation";
 import { working } from "./session-activity";
 import type { HostCommandsContext } from "../ports/host-command-context";
-import { projectsKey, recentsKey, workspaceKey, type Handlers } from "../ports/host-ports";
+import { workspaceKey, type Handlers } from "../ports/host-ports";
 import type { DesktopSession } from "../ports/session-port";
-
-interface SavedProject {
-  path: string;
-  id?: string;
-  archived?: boolean;
-}
-
-type PreferenceStore = Pick<
-  DesktopSession["store"],
-  "preference" | "setPreference" | "deletePreference" | "hasImportedWorkspaceFile"
->;
-
-function savedProjects(store: Pick<PreferenceStore, "preference">): SavedProject[] {
-  try {
-    const saved: unknown = JSON.parse(store.preference(projectsKey) || "[]");
-    return Array.isArray(saved)
-      ? saved.filter((project) => typeof project?.path === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveProjects(store: PreferenceStore, projects: SavedProject[]) {
-  store.setPreference(projectsKey, JSON.stringify(projects));
-}
-
-function setProjectArchived(
-  store: PreferenceStore,
-  path: string,
-  archived: boolean,
-) {
-  saveProjects(
-    store,
-    savedProjects(store).map((project) =>
-      project.path === path ? { ...project, archived } : project,
-    ),
-  );
-}
-
-const savedProjectId = (project: SavedProject) => project.id ?? identity(project.path);
-
-export function projectIdsByPath(store: Pick<PreferenceStore, "preference">) {
-  return new Map(savedProjects(store).map((project) => [project.path, savedProjectId(project)]));
-}
+import { type SavedProject, type PreferenceStore, savedProjects, saveProjects, setProjectArchived, savedProjectId, projectIdsByPath, projectIdAt, projectPathOf, recentPaths, saveRecentPaths, replaceProjectPath } from "./project-records";
+import { loadProject, projectFolders, liveSessionsOf, replaceWorkspaceOf, requireNoOverlap, addProjectFolder, removeProjectFolder } from "./project-folders";
+export { loadProject } from "./project-folders";
+export { projectIdsByPath, projectIdAt, projectPathOf, addProject, projectSummaries, recentPaths } from "./project-records";
 
 export function projectsInSpace(core: Pick<DesktopSession, "conversation" | "store">, spaces?: WindowSpaces) {
   const workspaceId = core.conversation.workspace.id;
@@ -85,74 +35,43 @@ export function sessionWorkspaceId(store: PreferenceStore, source: string) {
   return source === MACHINE_WORKSPACE_SOURCE ? MACHINE_WORKSPACE_ID : projectIdAt(store, source);
 }
 
-export function projectIdAt(store: PreferenceStore, path: string) {
-  const projects = savedProjects(store);
-  const savedProject = projects.find((project) => project.path === path);
-  if (savedProject) return savedProjectId(savedProject);
-  const takenIds = new Set(projects.map(savedProjectId));
-  let projectId = identity(path);
-  while (takenIds.has(projectId)) projectId = identity(`${projectId}:${path}`);
-  return projectId;
-}
+type ReorderRequest = CommandInput<"projectReorder">;
 
-export function projectPathOf(store: PreferenceStore, workspaceId: string) {
-  return savedProjects(store).find((project) => savedProjectId(project) === workspaceId)?.path;
-}
-
-export function addProject(store: PreferenceStore, path: string) {
-  if (savedProjects(store).some((project) => project.path === path))
-    return setProjectArchived(store, path, false);
-  const id = projectIdAt(store, path);
-  saveProjects(store, [...savedProjects(store), id === identity(path) ? { path } : { path, id }]);
-}
-
-function isProjectMissing(store: PreferenceStore, project: SavedProject) {
-  return !existsSync(project.path) && !store.hasImportedWorkspaceFile(savedProjectId(project));
-}
-
-export function projectSummaries(
-  store: PreferenceStore,
-  openWorkspaceId: string | undefined,
-): ProjectSummary[] {
-  return savedProjects(store)
-    .map((project) => {
-      const workspaceId = savedProjectId(project);
-      return {
-        path: project.path,
-        workspaceId,
-        name: basename(project.path).replace(/\.code-workspace$/, ""),
-        archived: !!project.archived,
-        current: workspaceId === openWorkspaceId,
-        missing: isProjectMissing(store, project) || undefined,
-      };
-    })
-    .sort((first, second) => Number(first.archived) - Number(second.archived));
+function moveVisibleProject(
+  projects: SavedProject[],
+  isVisible: (project: SavedProject) => boolean,
+  { workspaceId, targetWorkspaceId }: ReorderRequest,
+) {
+  const positions: number[] = [];
+  const visible: SavedProject[] = [];
+  for (const [index, project] of projects.entries()) {
+    if (!isVisible(project)) continue;
+    positions.push(index);
+    visible.push(project);
+  }
+  const source = visible.findIndex((project) => savedProjectId(project) === workspaceId);
+  const target = visible.findIndex((project) => savedProjectId(project) === targetWorkspaceId);
+  if (source < 0 || target < 0) return false;
+  const [dragged] = visible.splice(source, 1);
+  visible.splice(target, 0, dragged);
+  visible.forEach((project, index) => { projects[positions[index]] = project; });
+  return true;
 }
 
 function reorderProjects<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
-  { workspaceId, targetWorkspaceId, spaceId }: CommandInput<"projectReorder">,
+  request: ReorderRequest,
 ) {
+  const { workspaceId, targetWorkspaceId, spaceId } = request;
   if (workspaceId === targetWorkspaceId) return;
   const { store, conversation } = context.core;
   const changed = store.writeSessionChanges(() => {
     const catalog = readSpaces(store);
     if (context.spaces.selectedId(catalog, conversation.workspace.id) !== spaceId) return false;
     const projects = savedProjects(store);
-    const positions: number[] = [];
-    const visible: SavedProject[] = [];
-    for (const [index, project] of projects.entries()) {
-      if (project.archived) continue;
-      if (spaceId !== allProjectsId && projectSpace(catalog, savedProjectId(project)) !== spaceId) continue;
-      positions.push(index);
-      visible.push(project);
-    }
-    const source = visible.findIndex((project) => savedProjectId(project) === workspaceId);
-    const target = visible.findIndex((project) => savedProjectId(project) === targetWorkspaceId);
-    if (source < 0 || target < 0) return false;
-    const [dragged] = visible.splice(source, 1);
-    visible.splice(target, 0, dragged);
-    visible.forEach((project, index) => { projects[positions[index]] = project; });
+    const isVisible = (project: SavedProject) => !project.archived &&
+      (spaceId === allProjectsId || projectSpace(catalog, savedProjectId(project)) === spaceId);
+    if (!moveVisibleProject(projects, isVisible, request)) return false;
     saveProjects(store, projects);
     return true;
   });
@@ -182,143 +101,6 @@ export function sidebarProjectCommands<Session extends DesktopSession>(
     projectFolderAdd: (input) => addProjectFolder(context, input?.path),
     projectFolderRemove: ({ path, id }) => removeProjectFolder(context, id, path),
   } satisfies Partial<Handlers>;
-}
-
-export function loadProject<Session extends DesktopSession>(
-  context: HostCommandsContext<Session>,
-  projectPath = context.currentWorkspaceSource(),
-) {
-  const store = context.core.store;
-  if (projectPath === MACHINE_WORKSPACE_SOURCE) throw new Error(t("host.noFolder"));
-  return loadWorkspace(projectPath, {
-    allowUnavailable: true,
-    allowMissingSource: true,
-    savedFolders: store,
-    workspaceIdAt: (source) => projectIdAt(store, source),
-  });
-}
-
-function isPrimaryFolder(workspace: Workspace, folder: RootFolder) {
-  return !workspace.source && folder.id === workspace.folders[0]!.id;
-}
-
-function projectFolders(workspace: Workspace): ProjectFolder[] {
-  return workspace.folders.map((folder) => {
-    const primary = isPrimaryFolder(workspace, folder);
-    return {
-      id: folder.id,
-      name: folder.name,
-      path: folder.path,
-      available: folder.available,
-      primary,
-      removable: !primary && workspace.folders.length > 1,
-    };
-  });
-}
-
-function liveSessionsOf<Session extends DesktopSession>(
-  context: HostCommandsContext<Session>,
-  workspaceId: string,
-) {
-  return [...context.liveSessions()].filter(
-    (session) => session.conversation.workspace.id === workspaceId && !session.closing,
-  );
-}
-
-function replaceWorkspaceOf(session: DesktopSession, workspace: Workspace) {
-  session.conversation.workspace = workspace;
-  session.store.saveConversation(session.conversation);
-  session.notify();
-}
-
-function requireNoOverlap(projectFolders: RootFolder[], folder: RootFolder) {
-  const overlappingFolder = projectFolders.find(
-    (root) =>
-      root.id !== folder.id &&
-      (within(folder.path, root.path) || within(root.path, folder.path)),
-  );
-  if (overlappingFolder)
-    throw new Error(
-      t("core.folderOverlapsProject", {
-        folder: folder.path,
-        other: overlappingFolder.path,
-      }),
-    );
-}
-
-function availableRootId(folders: RootFolder[], activeRootId: string) {
-  const active = folders.find((folder) => folder.id === activeRootId);
-  if (active?.available) return activeRootId;
-  return (folders.find((folder) => folder.available) ?? active ?? folders[0]!).id;
-}
-
-async function addProjectFolder<Session extends DesktopSession>(
-  context: HostCommandsContext<Session>,
-  projectPath = context.currentWorkspaceSource(),
-) {
-  if (context.isWelcomeScreen || projectPath === MACHINE_WORKSPACE_SOURCE) return false;
-  const pickedPath = await context.options.pickFolder();
-  if (!pickedPath) return false;
-  const folder = await readWorkspaceFolder(pickedPath);
-  if (!folder.available) throw new Error(t("core.folderUnavailable"));
-  const workspace = await loadProject(context, projectPath);
-  const isListed = workspace.folders.some((root) => root.id === folder.id);
-  requireNoOverlap(workspace.folders, folder);
-  if (!isListed) context.core.store.addWorkspaceFolder(workspace.id, folder.path);
-  for (const session of liveSessionsOf(context, workspace.id)) {
-    const current = session.conversation.workspace;
-    const folders = current.folders.some((root) => root.id === folder.id)
-      ? current.folders.map((root) => (root.id === folder.id ? { ...folder, name: root.name } : root))
-      : [...current.folders, folder];
-    replaceWorkspaceOf(session, { ...current, folders, activeRootId: availableRootId(folders, current.activeRootId) });
-  }
-  context.schedule();
-  return !isListed;
-}
-
-function isWorkingIn(session: DesktopSession, folderId: string) {
-  const isActiveRootBusy =
-    session.conversation.workspace.activeRootId === folderId &&
-    (!!session.main.session || session.main.busy || session.switching);
-  return (
-    isActiveRootBusy ||
-    session.tasks.some((task) => task.rootId === folderId && !settledStates.includes(task.state))
-  );
-}
-
-async function savedPathsOfFolder(savedPaths: string[], folderId: string) {
-  const canonicalPaths = await Promise.all(savedPaths.map(canonical));
-  return savedPaths.filter((_, position) => identity(canonicalPaths[position]!) === folderId);
-}
-
-async function removeProjectFolder<Session extends DesktopSession>(
-  context: HostCommandsContext<Session>,
-  folderId: string,
-  projectPath = context.currentWorkspaceSource(),
-) {
-  const workspace = await loadProject(context, projectPath);
-  const folder = workspace.folders.find((root) => root.id === folderId);
-  if (!folder) throw new Error(t("cmd.folderNotFound"));
-  const remainingFolders = workspace.folders.filter((root) => root.id !== folderId);
-  if (isPrimaryFolder(workspace, folder) || !remainingFolders.length)
-    throw new Error(t("core.folderRequired"));
-  const sessions = liveSessionsOf(context, workspace.id);
-  if (sessions.some((session) => isWorkingIn(session, folderId)))
-    throw new Error(t("core.folderInUse", { folder: folder.name }));
-  const store = context.core.store;
-  store.removeWorkspaceFolders(
-    workspace.id,
-    await savedPathsOfFolder(
-      store.savedWorkspaceFolders(workspace.id).map((saved) => saved.path),
-      folderId,
-    ),
-  );
-  for (const session of sessions) {
-    const current = session.conversation.workspace;
-    const folders = current.folders.filter((root) => root.id !== folderId);
-    replaceWorkspaceOf(session, { ...current, folders, activeRootId: availableRootId(folders, current.activeRootId) });
-  }
-  context.schedule();
 }
 
 function requireSavedProject(store: PreferenceStore, path: string, expectedId?: string) {
@@ -406,19 +188,6 @@ function deleteProjectRecords<Session extends DesktopSession>(
   return artifacts;
 }
 
-export function recentPaths(store: Pick<PreferenceStore, "preference">): string[] {
-  try {
-    const paths: unknown = JSON.parse(store.preference(recentsKey) || "[]");
-    return Array.isArray(paths) ? paths.filter((path) => typeof path === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveRecentPaths(store: PreferenceStore, paths: string[]) {
-  store.setPreference(recentsKey, JSON.stringify(paths));
-}
-
 async function relocateProject<Session extends DesktopSession>(
   context: HostCommandsContext<Session>,
   projectPath: string,
@@ -441,20 +210,4 @@ async function relocateProject<Session extends DesktopSession>(
     replaceWorkspaceOf(session, { ...relocatedWorkspace });
   context.schedule();
   return { path: folder.path };
-}
-
-function replaceProjectPath(store: PreferenceStore, project: SavedProject, relocatedPath: string) {
-  saveProjects(
-    store,
-    savedProjects(store).map((saved) =>
-      saved.path === project.path
-        ? { ...saved, path: relocatedPath, id: savedProjectId(project) }
-        : saved,
-    ),
-  );
-  saveRecentPaths(
-    store,
-    recentPaths(store).map((recentPath) => (recentPath === project.path ? relocatedPath : recentPath)),
-  );
-  if (store.preference(workspaceKey) === project.path) store.setPreference(workspaceKey, relocatedPath);
 }

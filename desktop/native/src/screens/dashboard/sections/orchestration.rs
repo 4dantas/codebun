@@ -1,3 +1,5 @@
+use crate::screens::dashboard::IconFigure;
+use crate::screens::dashboard::sections::rows::LabelStyle;
 use super::super::*;
 use super::super::model::{EngineOutcomes, Orchestration, Outcomes};
 
@@ -90,9 +92,7 @@ impl DashboardPainter<'_> {
             self.row_label(
                 Some(&row.engine),
                 theme.agents.name(&row.engine).to_owned(),
-                None,
-                outcomes.approximate,
-                false,
+                LabelStyle { chip: None, approximate: outcomes.approximate, mono: false },
             )
             .font_weight(FontWeight::MEDIUM),
             figures,
@@ -111,7 +111,7 @@ impl DashboardPainter<'_> {
     fn delegation_outcome_figures(&self, engine: &str, outcomes: &Outcomes) -> Div {
         let (theme, locale) = (self.theme, self.locale);
         let figure = |key: &str, name, label: &str, value: String, color| {
-            self.icon_figure(format!("{}-{key}", engine), name, label, value, color)
+            self.icon_figure(IconFigure { id: format!("{}-{key}", engine), name, label, value, color })
         };
         let total = format_integer(outcomes.total as f64, locale);
         let done = self.translate("Concluídas", "Done");
@@ -142,7 +142,8 @@ impl DashboardPainter<'_> {
         let metrics = &snapshot.metrics;
         let mut figures: Vec<Stateful<Div>> = Vec::new();
         let mut add_figure = |key: &str, name, label: &str, value: String, color| {
-            figures.push(self.icon_figure(format!("extra-{key}"), name, label, value, color).text_color(color));
+            figures
+                .push(self.icon_figure(IconFigure { id: format!("extra-{key}"), name, label, value, color }).text_color(color));
         };
         if metrics.permissions.asked > 0 {
             let label = self.translate("Permissões aceitas/pedidas", "Permissions allowed/asked");

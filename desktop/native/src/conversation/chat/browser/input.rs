@@ -1,8 +1,6 @@
 use gpui_kit::{Keystroke, Modifiers};
 use serde_json::{Value, json};
 
-use super::PreviewMode;
-
 const SEARCH_URL: &str = "https://duckduckgo.com/?q=";
 const LOCAL_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "0.0.0.0"];
 const ALT_FLAG: u8 = 1;
@@ -106,7 +104,15 @@ pub enum PageKey {
     Paste,
 }
 
-fn press(key: &str, virtual_key: u32, text: Option<&str>, flags: u8, commands: &[&str]) -> [Value; 2] {
+struct KeyPress<'a> {
+    key: &'a str,
+    virtual_key: u32,
+    text: Option<&'a str>,
+    flags: u8,
+    commands: &'a [&'a str],
+}
+
+fn press(KeyPress { key, virtual_key, text, flags, commands }: KeyPress<'_>) -> [Value; 2] {
     let mut down = json!({ "type": if text.is_some() { "keyDown" } else { "rawKeyDown" }, "key": key, "windowsVirtualKeyCode": virtual_key, "modifiers": flags });
     if let Some(text) = text {
         down["text"] = text.into();
@@ -118,13 +124,10 @@ fn press(key: &str, virtual_key: u32, text: Option<&str>, flags: u8, commands: &
     [down, up]
 }
 
-pub(super) fn preview_key(keystroke: &Keystroke, mode: PreviewMode) -> Option<[Value; 2]> {
+pub(super) fn preview_key(keystroke: &Keystroke) -> Option<[Value; 2]> {
     let key = keystroke.key.as_str();
     let modifiers = &keystroke.modifiers;
-    if mode == PreviewMode::Static && !matches!(key, "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end" | "space") {
-        return None;
-    }
-    if mode != PreviewMode::Static && (modifiers.control || modifiers.platform || modifiers.alt || key == "tab") {
+    if modifiers.control || modifiers.platform || modifiers.alt || key == "tab" {
         return None;
     }
     let text = if key == "space" { Some(" ") } else { keystroke.key_char.as_deref() };
@@ -155,14 +158,26 @@ pub fn page_key(key: &str, key_char: Option<&str>, modifiers: &Modifiers) -> Opt
         return Some(PageKey::Paste);
     }
     if let Some((command, virtual_key)) = editing_command(key, modifiers) {
-        return Some(PageKey::Press(press(key, virtual_key, None, flags, &[command])));
+        return Some(PageKey::Press(press(KeyPress { key, virtual_key, text: None, flags, commands: &[command] })));
     }
     if let Some(named) = named_key(key) {
-        return Some(PageKey::Press(press(named.key, named.virtual_key, named.text, flags, &[])));
+        return Some(PageKey::Press(press(KeyPress {
+            key: named.key,
+            virtual_key: named.virtual_key,
+            text: named.text,
+            flags,
+            commands: &[],
+        })));
     }
     let is_plain = !modifiers.control && !modifiers.platform;
     let text = key_char.filter(|text| is_plain && !text.is_empty())?;
-    Some(PageKey::Press(press(text, character_key_code(text), Some(text), flags, &[])))
+    Some(PageKey::Press(press(KeyPress {
+        key: text,
+        virtual_key: character_key_code(text),
+        text: Some(text),
+        flags,
+        commands: &[],
+    })))
 }
 
 fn character_key_code(text: &str) -> u32 {
@@ -175,13 +190,13 @@ fn character_key_code(text: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PageKey, PreviewMode, address_url, is_web_url, modifier_flags, page_key, preview_key};
+    use super::{PageKey, address_url, is_web_url, modifier_flags, page_key, preview_key};
     use gpui_kit::{Keystroke, Modifiers};
 
     #[test]
     fn preview_arrows_have_matching_key_and_code_on_press_and_release() {
         for (key, expected) in [("left", "ArrowLeft"), ("up", "ArrowUp"), ("right", "ArrowRight"), ("down", "ArrowDown")] {
-            let [down, up] = preview_key(&Keystroke::parse(key).unwrap(), PreviewMode::Interactive).unwrap();
+            let [down, up] = preview_key(&Keystroke::parse(key).unwrap()).unwrap();
             assert_eq!(down["type"], "rawKeyDown");
             assert_eq!(up["type"], "keyUp");
             for event in [down, up] {
@@ -194,10 +209,9 @@ mod tests {
     #[test]
     fn preview_keys_leave_app_shortcuts_and_clipboard_alone() {
         let letter = Keystroke { key: "w".into(), key_char: Some("w".into()), ..Default::default() };
-        assert!(preview_key(&letter, PreviewMode::Static).is_none());
-        assert_eq!(preview_key(&letter, PreviewMode::Interactive).unwrap()[0]["code"], "KeyW");
+        assert_eq!(preview_key(&letter).unwrap()[0]["code"], "KeyW");
         for key in ["ctrl-c", "ctrl-v", "ctrl-a", "alt-left", "tab"] {
-            assert!(preview_key(&Keystroke::parse(key).unwrap(), PreviewMode::Interactive).is_none());
+            assert!(preview_key(&Keystroke::parse(key).unwrap()).is_none());
         }
     }
 

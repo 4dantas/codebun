@@ -110,14 +110,14 @@ async function extractRtkExecutable(
   signal: AbortSignal,
 ) {
   try {
-    await extractBundle(
+    await extractBundle({
       archive,
-      stage,
-      undefined,
+      destination: stage,
+      root: undefined,
       signal,
-      maxExtractedBytes,
-      maxArchiveEntries,
-    );
+      maxBytes: maxExtractedBytes,
+      maxEntries: maxArchiveEntries,
+    });
     return join(stage, "rtk");
   } catch (error) {
     signal.throwIfAborted();
@@ -170,4 +170,12 @@ export async function installRtkExecutable(request: InstallRtkRequest) {
   } finally {
     await withRtkDiskError(rm(stage, { force: true, recursive: true }));
   }
+}
+
+export function installationFailure(error: unknown, abort: AbortSignal, deadline: AbortSignal): RtkStatus["error"] {
+  if (abort.aborted) return { code: "cancelled" };
+  if (deadline.aborted) return { code: "network", detail: "Installation timed out" };
+  if (error instanceof RtkInstallError)
+    return { code: error.code, detail: error.message === error.code ? undefined : error.message };
+  return { code: "network", detail: error instanceof Error ? error.message : String(error) };
 }

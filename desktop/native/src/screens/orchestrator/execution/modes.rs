@@ -1,3 +1,4 @@
+use crate::screens::extensions::ui::IconButtonLabel;
 use super::*;
 use crate::design::art::{self, Art};
 
@@ -116,7 +117,9 @@ impl ExecutionPage<'_> {
                 row.child(ui::note(inherited_notice, theme))
             })
             .when(scope != GLOBAL && !self.own()["mode"].is_null(), |row| {
-                row.child(div().flex_1()).child(ui::icon_action("execution-inherit-mode", "Undo2", inherit_label, self.is_saving, theme,
+                row.child(div().flex_1()).child(ui::icon_action(
+                    "execution-inherit-mode",
+                    IconButtonLabel { name: "Undo2", label: inherit_label, is_disabled: self.is_saving, theme },
                     cx.listener(move |view, _, window, cx| {
                         view.save_settings(scope, Change::Field("mode", None), window, cx);
                     })))

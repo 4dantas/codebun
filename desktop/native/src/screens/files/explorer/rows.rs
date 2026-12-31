@@ -1,3 +1,6 @@
+mod badges;
+
+use crate::design::WindowScope;
 use crate::design::glyph::Glyph;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
@@ -8,14 +11,39 @@ use super::*;
 use crate::design::kit;
 use crate::screens::files::ui::{file_icon, fill, selection_marker};
 
+pub(crate) struct RowDecorations<'a> {
+    pub(crate) marks: &'a HashMap<String, char>,
+    pub(crate) folders: &'a HashMap<String, usize>,
+    pub(crate) this: &'a Entity<Explorer>,
+}
+
+struct ChildEntry<'a> {
+    row: &'a Row,
+    open: bool,
+    mark: Option<char>,
+    changed_count: usize,
+    badge: Option<Div>,
+}
+
+struct RootEntry<'a> {
+    index: usize,
+    row: &'a Row,
+    open: bool,
+    badge: Option<Div>,
+}
+
+struct RowChanges<'a> {
+    row: &'a Row,
+    mark: Option<char>,
+    changed_count: usize,
+}
+
 impl Explorer {
     pub(super) fn line(
         &self,
         index: usize,
         line: &ListLine,
-        marks: &HashMap<String, char>,
-        folders: &HashMap<String, usize>,
-        this: &Entity<Self>,
+        RowDecorations { marks, folders, this }: RowDecorations<'_>,
         cx: &App,
     ) -> AnyElement {
         let theme = Theme::global(cx);
@@ -52,22 +80,22 @@ impl Explorer {
                 .child(kit::icon(if *folder { "Folder" } else { "FileText" }, theme.icon.sm, theme.subtle))
                 .when_some(self.name.clone(), |this, input| this.child(div().flex_1().min_w_0().child(Input::new(&input).xsmall())))
                 .into_any_element(),
-            ListLine::Row(row) => self.row(index, row, marks, folders, this, cx),
+            ListLine::Row(row) => self.row(index, row, RowDecorations { marks, folders, this }, cx),
         }
     }
 
-    fn row(&self, index: usize, row: &Row, marks: &HashMap<String, char>, folders: &HashMap<String, usize>, this: &Entity<Self>, cx: &App) -> AnyElement {
+    fn row(&self, index: usize, row: &Row, RowDecorations { marks, folders, this }: RowDecorations<'_>, cx: &App) -> AnyElement {
         let theme = Theme::global(cx).clone();
         let ui_locale = self.ui_locale(cx);
         let open = self.shows_tree(cx) && self.expanded.contains(&row.path);
         let mark = marks.get(&row.path).copied();
         let changed_count = folders.get(&row.path).copied().unwrap_or(0);
         let view = this.downgrade();
-        let badge = self.row_badge(index, row, mark, changed_count, &theme, ui_locale);
+        let badge = self.row_badge(index, RowChanges { row, mark, changed_count }, &theme, ui_locale);
         let frame = self.row_frame(index, row, &theme);
         let element = match row.kind {
-            Kind::Root => self.root_row(frame, index, row, open, badge, &theme, ui_locale),
-            Kind::Folder | Kind::File => self.entry_row(frame, row, open, mark, changed_count, badge, &theme),
+            Kind::Root => self.root_row(frame, RootEntry { index, row, open, badge }, &theme, ui_locale),
+            Kind::Folder | Kind::File => self.entry_row(frame, ChildEntry { row, open, mark, changed_count, badge }, &theme),
         };
         let menu_row = row.clone();
         let menu_view = view.clone();
@@ -87,66 +115,6 @@ impl Explorer {
                 }
             })
             .into_any_element()
-    }
-
-    fn row_badge(&self, index: usize, row: &Row, mark: Option<char>, changed_count: usize, theme: &Theme, ui_locale: &'static str) -> Option<Div> {
-        let problems = self.problems.get(&row.path).copied().filter(|(errors, warnings)| errors + warnings > 0);
-        let mut badge = div().flex().flex_shrink_0().items_center().gap(px(6.)).ml_auto().pl(px(4.));
-        let mut has_badge = false;
-        if let Some((errors, warnings)) = problems {
-            has_badge = true;
-            badge = badge.child(
-                div()
-                    .id(("problems", index))
-                    .tooltip(crate::design::key_badge::tooltip(fill(
-                        text::problems(ui_locale),
-                        &[("errors", &errors.to_string()), ("warnings", &warnings.to_string())],
-                    )))
-                    .child(kit::icon(if errors > 0 { "CircleAlert" } else { "TriangleAlert" }, theme.icon.xs, if errors > 0 { theme.error } else { theme.warning })),
-            );
-        }
-        if let Some(mark) = mark {
-            has_badge = true;
-            let (color, name) = match mark {
-                'M' => (theme.warning, text::mark_modified(ui_locale)),
-                'A' => (theme.success, text::mark_added(ui_locale)),
-                'U' => (theme.success, text::mark_untracked(ui_locale)),
-                'R' => (theme.info, text::mark_renamed(ui_locale)),
-                'D' => (theme.error, text::mark_deleted(ui_locale)),
-                _ => (theme.error, text::mark_conflict(ui_locale)),
-            };
-            badge = badge.child(
-                div()
-                    .id(("mark", index))
-                    .w(px(12.))
-                    .font_family(theme.mono.clone())
-                    .text_size(theme.text_xs.size)
-                    .line_height(theme.text_xs.line)
-                    .text_color(color)
-                    .tooltip(crate::design::key_badge::tooltip(name))
-                    .child(mark.to_string()),
-            );
-        } else if row.kind != Kind::File && changed_count > 0 {
-            has_badge = true;
-            let label = if changed_count == 1 { text::changed_one(ui_locale).to_owned() } else { fill(text::changed_many(ui_locale), &[("count", &changed_count.to_string())]) };
-            badge = badge.child(
-                div().id(("count", index)).tooltip(crate::design::key_badge::tooltip(label)).child(div().size(px(6.)).rounded_full().bg(theme.warning)),
-            );
-        }
-        has_badge.then_some(badge)
-    }
-
-    fn row_name(&self, row: &Row, mark: Option<char>, theme: &Theme) -> AnyElement {
-        let renaming = self.editing.as_ref().is_some_and(|(kind, path)| *kind == Editing::Rename && *path == row.path);
-        match (&self.name, renaming) {
-            (Some(input), true) => div().flex_1().min_w_0().child(Input::new(input).xsmall()).into_any_element(),
-            _ => div()
-                .truncate()
-                .when(self.current.as_deref() == Some(&row.path), |this| this.text_color(theme.accent))
-                .when(mark == Some('D'), |this| this.line_through())
-                .child(row.name.clone())
-                .into_any_element(),
-        }
     }
 
     fn row_frame(&self, index: usize, row: &Row, theme: &Theme) -> Stateful<Div> {
@@ -174,7 +142,13 @@ impl Explorer {
             .when(cut, |this| this.opacity(0.5))
     }
 
-    fn root_row(&self, frame: Stateful<Div>, index: usize, row: &Row, open: bool, badge: Option<Div>, theme: &Theme, ui_locale: &'static str) -> Stateful<Div> {
+    fn root_row(
+        &self,
+        frame: Stateful<Div>,
+        RootEntry { index, row, open, badge }: RootEntry<'_>,
+        theme: &Theme,
+        ui_locale: &'static str,
+    ) -> Stateful<Div> {
         let root = row.root.and_then(|index| self.roots.get(index));
         let available = root.is_some_and(|root| root.available);
         let active = root.is_some_and(|root| Some(&root.id) == self.active_root.as_ref());
@@ -212,7 +186,12 @@ impl Explorer {
             })
     }
 
-    fn entry_row(&self, frame: Stateful<Div>, row: &Row, open: bool, mark: Option<char>, changed_count: usize, badge: Option<Div>, theme: &Theme) -> Stateful<Div> {
+    fn entry_row(
+        &self,
+        frame: Stateful<Div>,
+        ChildEntry { row, open, mark, changed_count, badge }: ChildEntry<'_>,
+        theme: &Theme,
+    ) -> Stateful<Div> {
         let name = self.row_name(row, mark, theme);
         let ignored = self.ignored(&row.path);
         frame
@@ -289,7 +268,7 @@ impl Explorer {
         self.drop_target = None;
         let Some(folder) = self.folder_of(Some(row)) else { return };
         let paths = if self.selection.contains(&from) { self.selection_or_row(None) } else { vec![from] };
-        self.transfer(paths, folder, true, window, cx);
+        self.transfer(paths, folder, true, WindowScope { window, cx });
     }
 
     fn row_menu(&self, row: Row, menu: PopupMenu, cx: &App) -> PopupMenu {

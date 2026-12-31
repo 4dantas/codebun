@@ -42,13 +42,16 @@ export function currentActivity(messages: readonly Message[], state: string) {
     const message = messages[index]!;
     if (message.role === "user") break;
     if (message.sender && message.sender.id !== message.actorId) continue;
-    if (message.role === "reasoning") return t("activity.thinking");
-    if (message.role === "assistant") return t("activity.writing");
-    if (message.role === "activity") {
-      const step = parseStep(message.text);
-      if (stepStatus(step.state) === "running") return stepLabel(step);
-      return t("state.running");
-    }
+    const activity = messageActivity(message);
+    if (activity) return activity;
   }
   return t("state.running");
+}
+
+function messageActivity(message: Message): string | undefined {
+  if (message.role === "reasoning") return t("activity.thinking");
+  if (message.role === "assistant") return t("activity.writing");
+  if (message.role !== "activity") return;
+  const step = parseStep(message.text);
+  return stepStatus(step.state) === "running" ? stepLabel(step) : t("state.running");
 }

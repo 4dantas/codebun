@@ -54,9 +54,8 @@ export interface RemoteTranscriptCursor {
 export function isRemoteTranscriptCursor(cursor: unknown): cursor is RemoteTranscriptCursor {
   if (!cursor || typeof cursor !== "object") return false;
   const { generation, revision } = cursor as Partial<RemoteTranscriptCursor>;
-  return typeof generation === "string" &&
-    /^[a-f0-9-]{36}$/.test(generation) &&
-    typeof revision === "number" &&
+  const isGenerationValid = typeof generation === "string" && /^[a-f0-9-]{36}$/.test(generation);
+  return isGenerationValid && typeof revision === "number" &&
     Number.isSafeInteger(revision) &&
     revision >= 0;
 }

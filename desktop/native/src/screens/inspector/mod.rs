@@ -1,10 +1,17 @@
-mod avatar;
+mod clock;
+
+pub(crate) mod avatar;
+mod autopilot;
 mod board;
 mod detail;
 mod deliveries;
 mod findings;
 mod selection;
 
+use crate::design::{ViewStyle, WindowScope};
+use crate::design::art::EmptyState;
+use crate::screens::orchestrator::compare::ComparisonState;
+use crate::screens::orchestrator::parts::{ButtonSpec, DisclosureLabel, HintIcon, HostRequest, TintedIcon};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -31,6 +38,7 @@ pub fn view(model: Entity<Model>, window: &mut Window, cx: &mut App) -> AnyView 
 pub(crate) struct Inspector {
     model: Entity<Model>,
     detail: Option<(String, Entity<TaskDetail>)>,
+    autopilot: Entity<crate::screens::autopilot::AutopilotView>,
     is_monitoring: bool,
     previews: HashMap<String, Entity<detail::live::LiveView>>,
     palette: AvatarPalette,
@@ -56,7 +64,13 @@ fn agent_count_label(native_count: usize, locale: &str, theme: &Theme) -> Div {
     row()
         .flex_shrink_0()
         .gap(px(4.))
-        .child(parts::hint_icon("agents-label", "Bot", theme.icon.sm, theme.muted, pick(locale, "Agentes simultâneos", "Simultaneous agents")))
+        .child(parts::hint_icon(HintIcon {
+            id: "agents-label",
+            glyph: "Bot",
+            size: theme.icon.sm,
+            color: theme.muted,
+            label: pick(locale, "Agentes simultâneos", "Simultaneous agents"),
+        }))
         .when(native_count > 0, |label| {
             label.child(
                 parts::hinted("native-count", pick(locale, "Subagentes nativos", "Native subagents"))
@@ -75,6 +89,7 @@ impl Inspector {
             }
         });
         let mut this = Self {
+            autopilot: cx.new(|cx| crate::screens::autopilot::AutopilotView::new(model.clone(), window, cx)),
             model,
             detail: None,
             is_monitoring: false,
@@ -118,7 +133,7 @@ impl Inspector {
         {
             screens.push(principal.to_owned());
         }
-        self.sync_previews(screens, selected_task.is_some(), cx);
+        self.sync_previews(screens, selected_task.is_some() || store.ui.autopilot.is_some(), cx);
         self.palette.assign_agents(&tasks, &natives);
         let wanted = selection::selected_member(selected_task.as_deref(), &tasks, &natives).map(|member| {
             let selection = selection::select_detail(member, self.conversation.as_deref().unwrap_or_default(), &self.palette);
@@ -126,18 +141,6 @@ impl Inspector {
         });
         self.sync_prose_plan(plan, cx);
         self.sync_detail(wanted, window, cx);
-        if self.model.read(cx).pending_delivery.is_some() {
-            let pending = self.model.update(cx, |model, _| model.pending_delivery.take());
-            if let (Some((task_id, requested)), Some((selected, detail))) = (pending, &self.detail)
-                && selected == &task_id
-            {
-                let tab = match requested {
-                    crate::host::model::DeliveryTab::Review => Tab::Review,
-                    crate::host::model::DeliveryTab::Changes => Tab::Changes,
-                };
-                detail.update(cx, |detail, cx| detail.select_tab(tab, cx));
-            }
-        }
     }
 
     fn sync_previews(&mut self, screens: Vec<String>, inspecting: bool, cx: &mut Context<Self>) {
@@ -167,7 +170,10 @@ impl Inspector {
             this.sync_with_store(window, cx);
             cx.notify();
         });
-        parts::button("monitor", Some(glyph), label, parts::Variant::Secondary, true, toggle)
+        parts::button(
+            ButtonSpec { id: "monitor", glyph: Some(glyph), label, variant: parts::Variant::Secondary, enabled: true },
+            toggle,
+        )
     }
 
     fn sync_prose_plan(&mut self, plan: String, cx: &mut Context<Self>) {
@@ -187,7 +193,7 @@ impl Inspector {
                 _ => {
                     let initial_tab = self.initial_tab.take();
                     let model = self.model.clone();
-                    let detail = cx.new(|cx| TaskDetail::new(model, selection, initial_tab, window, cx));
+                    let detail = cx.new(|cx| TaskDetail::new(model, selection, initial_tab, WindowScope { window, cx }));
                     self.detail = Some((key, detail));
                     self.focus.focus(window, cx);
                 }
@@ -212,10 +218,15 @@ impl Inspector {
             return;
         }
         self.choosing = Some(id.clone());
-        parts::run(&self.model, "chooseComparisonTask", json!({ "id": id }), window, cx, |this, _, _, cx| {
-            this.choosing = None;
-            cx.notify();
-        });
+        parts::run(
+            HostRequest { model: &self.model, name: "chooseComparisonTask", input: json!({ "id": id }) },
+            window,
+            cx,
+            |this, _, _, cx| {
+                this.choosing = None;
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
@@ -223,9 +234,7 @@ impl Inspector {
         let items = model::plan_items(plan);
         let open = self.plan_open;
         let mut head = row().gap(px(6.)).child(parts::disclosure(
-            "plan",
-            open,
-            pick(locale, "Plano", "Plan"),
+            DisclosureLabel { id: "plan", open, title: pick(locale, "Plano", "Plan") },
             theme,
             cx.listener(|this, _, _, cx| {
                 this.plan_open = !this.plan_open;
@@ -286,7 +295,7 @@ impl Inspector {
                             .font_family(theme.mono.clone())
                             .child(div().when(active > 0, |this| this.text_color(theme.accent)).child(active.to_string()))
                             .child(div().text_color(theme.subtle).child("/"))
-                            .child(parts::limit_stepper(&self.model, "maxActors", locale, theme, cx)),
+                            .child(parts::limit_stepper(&self.model, "maxActors", ViewStyle { locale, theme }, cx)),
                     ),
             )
             .child(usage_row(session_usage_label(snapshot, locale), locale, theme))
@@ -303,15 +312,17 @@ impl Inspector {
             _ => format!("I want more agents. Re-evaluate what is done and what is left: split everything you can into independent parts and delegate them in parallel, up to {free} agents at once, setting task on each spawn_agent. Keep the critical path and the integration, and keep the quality (review and tests). Say in one sentence what you split, or why it cannot be split further."),
         };
         parts::tinted_icon_button(
-            "more-agents",
-            "Zap",
-            pick(locale, "Mais agentes, já", "More agents, now"),
-            if enabled { theme.accent } else { theme.disabled },
+            TintedIcon {
+                id: "more-agents",
+                glyph: "Zap",
+                label: pick(locale, "Mais agentes, já", "More agents, now"),
+                color: if enabled { theme.accent } else { theme.disabled },
+            },
             theme,
         )
         .on_click(move |_, window, cx| {
             if enabled {
-                parts::fire(&host, "steer", json!({ "text": prompt }), window, cx)
+                parts::fire(&host, "steer", json!({ "text": prompt }), WindowScope { window, cx })
             }
         })
     }
@@ -364,32 +375,18 @@ fn usage_row(used: String, locale: &str, theme: &Theme) -> Div {
         .px(px(12.))
         .border_t_1()
         .border_color(theme.line_subtle)
-        .child(parts::hint_icon("usage-label", "Gauge", theme.icon.sm, theme.muted, pick(locale, "Uso da sessão", "Session usage")))
+        .child(parts::hint_icon(HintIcon {
+            id: "usage-label",
+            glyph: "Gauge",
+            size: theme.icon.sm,
+            color: theme.muted,
+            label: pick(locale, "Uso da sessão", "Session usage"),
+        }))
         .child(div().flex_1())
         .child(mono_xs(theme).text_color(theme.muted).child(used))
 }
 
 impl Inspector {
-    fn sync_clock_tick(&mut self, is_live: bool, cx: &mut Context<Self>) {
-        if !is_live {
-            self.clock_tick = None;
-        } else if self.clock_tick.is_none() {
-            self.clock_tick = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let alive = this.update(cx, |this, cx| {
-                        if is_inspector_visible(&this.model, cx) {
-                            cx.notify();
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-    }
-
     fn header(&self, locale: &'static str, theme: &Theme) -> Div {
         row()
             .min_h(theme.control.lg)
@@ -429,13 +426,19 @@ impl Inspector {
     fn nothing_running(&self, locale: &'static str, theme: &Theme) -> Div {
         col().size_full().child(
             art::empty_state(
-                Art::Delegates,
-                pick(locale, "Nada em andamento", "Nothing running"),
-                Some(
-                    pick(locale, "O plano e as tarefas em andamento aparecem aqui.", "The plan and the running tasks appear here.")
+                EmptyState {
+                    art: Art::Delegates,
+                    title: pick(locale, "Nada em andamento", "Nothing running"),
+                    text: Some(
+                        pick(
+                            locale,
+                            "O plano e as tarefas em andamento aparecem aqui.",
+                            "The plan and the running tasks appear here.",
+                        )
                         .into(),
-                ),
-                true,
+                    ),
+                    is_compact: true,
+                },
                 theme,
             )
             .child(compare::compact_compare_button(&self.model, locale)),
@@ -445,10 +448,7 @@ impl Inspector {
     fn board_body(&self, content: BoardContent, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let plan = (!content.plan.is_empty()).then(|| self.plan_section(&content.plan, locale, theme, cx));
         let comparison = compare::comparison_board(
-            &content.snapshot,
-            self.choosing.as_deref(),
-            content.now,
-            theme,
+            ComparisonState { snapshot: &content.snapshot, choosing: self.choosing.as_deref(), now: content.now, theme },
             cx,
             Self::choose_participant,
             Self::open_diff,
@@ -489,7 +489,8 @@ impl Render for Inspector {
         let tasks: Vec<model::Task> = model::read_snapshot_list(snapshot, "/tasks");
         let natives: Vec<model::NativeAgent> = model::read_snapshot_list(snapshot, "/nativeAgents");
         let busy = self.model.read(cx).store.busy();
-        let live = busy || tasks.iter().any(model::is_live) || model::running_native(&natives) > 0;
+        let has_screens = crate::conversation::autopilot_notice::has_screens(snapshot, self.conversation.as_deref().unwrap_or_default());
+        let live = busy || has_screens || tasks.iter().any(model::is_live) || model::running_native(&natives) > 0;
         self.sync_clock_tick(live, cx);
         let root = col().size_full().text_size(theme.text_base.size).line_height(theme.text_base.line).track_focus(&self.focus).on_key_down(cx.listener(
             |this, event: &KeyDownEvent, window, cx| {
@@ -501,6 +502,10 @@ impl Render for Inspector {
                 }
             },
         ));
+        if let Some(panel) = &self.model.read(cx).store.ui.autopilot {
+            let header = self.screen_header(panel.maximized, locale, &theme);
+            return root.child(header).child(div().flex_1().min_h_0().child(self.autopilot.clone()));
+        }
         if let Some((_, detail)) = &self.detail {
             return root.child(detail.clone());
         }
@@ -527,4 +532,3 @@ impl Render for Inspector {
             .child(self.footer(locale, &theme, cx))
     }
 }
-

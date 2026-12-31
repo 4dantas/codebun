@@ -32,12 +32,16 @@ export function savedLimits(store: Preferences): Partial<Limits> {
   }
   return limits;
 }
+interface LimitSources {
+  requested: number | undefined;
+  saved: Partial<Limits>;
+  environmentVariable: string;
+  fallback: number;
+}
+
 export function initialLimit(
   key: keyof Limits,
-  requested: number | undefined,
-  saved: Partial<Limits>,
-  environmentVariable: string,
-  fallback: number,
+  { requested, saved, environmentVariable, fallback }: LimitSources,
 ): number {
   const sources = [
     requested,

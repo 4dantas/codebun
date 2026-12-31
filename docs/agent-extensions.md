@@ -19,7 +19,7 @@ Installation and indexing start no paid tasks and leave the provider, model and 
 
 ## MCP and skill registry
 
-CodeBun writes `mcps.json` and `skills.json` with mode `0600`. The [secret store](../src/adapters/mcp/secret-store.ts) keeps literal environment variables and header values in the system keychain or a private file when the keychain is unavailable. The registry JSON retains the key names and empty fields. Opening an old registry migrates its literal values. When editing through the host API, leave a stored value blank to retain it. OAuth client secrets use the same store. Pass `null` to delete a client secret.
+CodeBun writes `mcps.json` and `skills.json` with mode `0600`. The [secret store](../src/adapters/mcp/secret-store.ts) uses the system keychain for literal environment variables and header values. If storage is unavailable, new writes fail. CodeBun can still read an older private file. Explicitly setting `CODEBUN_SECRET_STORE=file` selects the legacy file backend for ordinary registry operations. The registry JSON retains the key names and empty fields. Opening an old registry migrates its literal values. When editing through the host API, leave a stored value blank to retain it. OAuth client secrets use the same store. Pass `null` to delete a client secret.
 
 Commands, arguments, URLs, environment variables and headers accept `${NAME}`, `${NAME:-default}`, `${env:NAME}` and `${workspaceFolder}`. CodeBun resolves them when a session opens. A missing required variable skips that server and produces a system warning. Disabling a server or skill for a project also applies to its worktrees.
 
@@ -55,7 +55,28 @@ In **Settings**, keep a stored value's mask to retain it, enter a replacement, o
 
 The principal and delegates can use `update_mcp_server` to add, edit or remove managed servers. For `project` scope, omitting `projectPath` selects the agent session's project root. Additions and removals appear as system messages. New sessions pick up the configuration.
 
-When a server needs credentials, `request_secret` opens a private card in the native window. Type into the masked field and choose **Save securely** or **Cancel**. The value goes to the secret store and stays out of chat history. Only the requesting agent can redeem the returned reference, once, within 30 minutes, in `env` or `headers` of `update_mcp_server`. A failed registration can retry until expiry. References live only in the current CodeBun instance.
+For a private credential, pass `secret:ask` as the value of an `env` or `headers` entry to `update_mcp_server`. A new private registration defaults to project scope. Check the server, command or URL, keys, directory and scope on the native card. For multiple credentials, call `request_secret` for each field and pass its `secret-ref:` reference. The requesting agent can redeem each reference once in this conversation within 30 minutes. A failed registration can retry until expiry. The references and pending values live in memory. CodeBun asks for authorization before applying them.
+
+**Once** allows a single MCP connection, which can serve multiple tool calls. **This conversation** allows the requesting agent to reconnect in the same conversation. Both modes need an unused server name and take effect on the next session opening. **Save to system** registers the server for the displayed scope and stores each credential through the operating system. Removing the server removes those credentials. The agent receives a relay configuration. The selected server receives the values and can save them or include them in its output. Approve only servers you trust.
+
+## Private actions
+
+Ask the agent to use a credential and wait for the masked card on the desktop. Keep the value out of chat, command arguments, URLs, labels and request bodies. Only the private input is protected. Review the destination and the full operation, then choose **Authorize** or **Cancel**.
+
+The `use_secret` tool accepts a label and one action.
+
+| Action | Where the credential goes | What the agent receives |
+| --- | --- | --- |
+| `command` | Standard input, without an added newline, on the principal’s computer or an enabled direct SSH target | Exit code |
+| `https` | One header on the displayed HTTPS request, with no redirects | HTTP status |
+| `browser` | One visible input on the approved HTTPS origin in the editing delegate’s [local live browser](live-browser.md) | Fill confirmation |
+| `autopilot` | One text or password field of the approved HTTPS page on the [Autopiloto](autopilot.md) screen, which is submitted at once | Fill confirmation |
+
+The card shows the request and the masked field first, then **Keep**, then **Where it goes** with the destination, the full operation and what the receiver can do with the value. **Just now** applies to a single operation. **This conversation** keeps the value in memory while the conversation stays open. **Save** stores it in the local OS credential store under a name, for the **Project**, the **Space** or **Global**, and fails if that store is unavailable, even with the legacy file backend selected. The agent can suggest the name with the optional `name` argument (`UPPER_SNAKE_CASE`).
+
+A later request lists the saved secrets the project can use: its own, those of its space and the global ones. The one with the requested name is already chosen, so **Authorize** is enough. Every use still needs an authorization with the destination and operation in view. The process, site or service you authorize can read and store what it receives.
+
+**Settings › Secrets** lists the saved names by scope with the last use and its destinations, never the values. **Add secret** saves one before an agent asks for it. Editing a secret replaces its value, changes where it is available or both, and never overwrites another secret with the same name. A secret whose project or space was removed stays in the list until you choose another place for it or remove it. The [named secret store](../src/adapters/mcp/named-secrets.ts) keeps the names in `named-secrets.json` with mode `0600`. A credential saved by an older version, which was bound to one exact operation, becomes a project secret named after its label the next time that operation is requested.
 
 ## How MCP calls appear in chat
 

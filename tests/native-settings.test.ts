@@ -684,6 +684,7 @@ test("Antigravity receives option ids and write-in answers before the Goal conti
     const exchanges = messages.filter((message) => message.method === "session/prompt" || message.id === "native-question");
     expect(exchanges).toHaveLength(3);
     expect(exchanges[0].params.prompt[0].text).toContain('ToolName "ask_user"');
+    expect(exchanges[0].params.prompt[0].text).toContain("put the option you recommend first");
     expect(exchanges[1].result).toEqual({
       action: "accept",
       content: { q1: "2", q2: ["1", "2"], q3_other: "After lunch" },
@@ -764,6 +765,7 @@ test("native MCP elicitation submits the requested field names and preserves neg
     expect(
       requests[0].questions.map((question: any) => question.question),
     ).toEqual(["approved", "retries", "scope"]);
+    expect(requests[0].questions[0].suggestFirstOption).toBe(false);
   } finally {
     await session?.close();
     await harness.cleanup();

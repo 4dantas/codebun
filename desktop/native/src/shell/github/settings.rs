@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::collections::HashMap;
 
 use gpui_kit::component::WindowExt as _;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use crate::design::i18n::pick;
 use crate::host::model::Model;
 
-use super::accounts::{AccountProfile, AuthorProblem, CommitAuthor, GitHubAccount, GitHubChoice, Permission, read_profiles};
+use super::accounts::{AccountProfile, AccountsProblem, AuthorProblem, CommitAuthor, GitHubAccount, GitHubChoice, Permission, read_profiles};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum ScopeKind {
@@ -35,6 +36,7 @@ pub(super) struct GitHubSettings {
     model: Entity<Model>,
     locale: String,
     pub(super) accounts: Vec<String>,
+    pub(super) accounts_problem: Option<AccountsProblem>,
     pub(super) profiles: HashMap<String, AccountProfile>,
     pub(super) drafts: Vec<ScopeDraft>,
     pub(super) active: usize,
@@ -69,7 +71,7 @@ impl GitHubSettings {
             }
         })).collect();
         let mut settings = Self {
-            model, locale, accounts: Vec::new(), profiles: HashMap::new(), active: drafts.len().saturating_sub(1), drafts,
+            model, locale, accounts: Vec::new(), accounts_problem: None, profiles: HashMap::new(), active: drafts.len().saturating_sub(1), drafts,
             is_account_expanded: false, is_loaded: false, error: None, is_busy: false, _field_changes,
         };
         settings.load(window, cx);
@@ -89,7 +91,10 @@ impl GitHubSettings {
     }
 
     fn request(
-        &self, command: &str, input: Value, window: &mut Window, cx: &mut Context<Self>,
+        &self,
+        command: &str,
+        input: Value,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
         receive: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let reply = self.model.read(cx).call(command, input, cx);
@@ -104,7 +109,7 @@ impl GitHubSettings {
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scopes: Vec<_> = self.drafts.iter().map(|draft| draft.scope.request.clone()).collect();
-        self.request("githubSettings", json!({ "scopes": scopes }), window, cx, |settings, answer, window, cx| {
+        self.request("githubSettings", json!({ "scopes": scopes }), WindowScope { window, cx }, |settings, answer, window, cx| {
             match answer {
                 Ok(answer) => settings.apply_saved_settings(&answer, window, cx),
                 Err(error) => settings.error = Some(error),
@@ -114,16 +119,24 @@ impl GitHubSettings {
 
     fn apply_saved_settings(&mut self, answer: &Value, window: &mut Window, cx: &mut Context<Self>) {
         self.accounts = serde_json::from_value(answer["accounts"].clone()).unwrap_or_default();
+        self.accounts_problem = serde_json::from_value(answer["problem"].clone()).ok();
         for index in 0..self.drafts.len() {
             let choice: Option<GitHubChoice> = serde_json::from_value(answer["choices"][index].clone()).unwrap_or_default();
             self.drafts[index].saved_choice = choice.clone();
             self.set_choice(index, choice, window, cx);
         }
         self.is_loaded = true;
-        if self.accounts.is_empty() { return; }
-        self.request("githubProfiles", json!({ "logins": self.accounts }), window, cx, |settings, answer, _, _| {
-            settings.profiles = read_profiles(&answer.unwrap_or_default());
-        });
+        if self.accounts.is_empty() {
+            return;
+        }
+        self.request(
+            "githubProfiles",
+            json!({ "logins": self.accounts }),
+            WindowScope { window, cx },
+            |settings, answer, _, _| {
+                settings.profiles = read_profiles(&answer.unwrap_or_default());
+            },
+        );
     }
 
     fn set_choice(&mut self, index: usize, choice: Option<GitHubChoice>, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,7 +244,7 @@ impl GitHubSettings {
             }
         };
         self.is_busy = true;
-        self.request("githubSave", json!({ "changes": changes }), window, cx, |settings, answer, window, cx| {
+        self.request("githubSave", json!({ "changes": changes }), WindowScope { window, cx }, |settings, answer, window, cx| {
             settings.finish_request(answer, window, cx);
         });
     }
@@ -239,7 +252,7 @@ impl GitHubSettings {
     pub(super) fn connect_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy { return; }
         self.is_busy = true;
-        self.request("githubLogin", Value::Null, window, cx, |settings, answer, window, cx| {
+        self.request("githubLogin", Value::Null, WindowScope { window, cx }, |settings, answer, window, cx| {
             if settings.finish_request(answer, window, cx) {
                 crate::shell::open_terminal_panel(&settings.model, cx);
             }

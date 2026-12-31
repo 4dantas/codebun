@@ -75,7 +75,7 @@ pub(super) fn approval(mark: &str, title: impl Into<SharedString>, detail: &str,
             )
         })
 }
-pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, is_primary: bool, theme: &Theme) -> Button {
+pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, is_primary: bool, theme: &Theme) -> Button {
     let pill = kit::small_button(id, label)
         .rounded(ButtonRounded::Size(theme.control.sm))
         .h(theme.control.sm)

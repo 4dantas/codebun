@@ -42,9 +42,13 @@ export function queueMcpChanges(
   }
 }
 
+function isExcludedFromInspection(core: DesktopSession, actor: Actor) {
+  return !!(actor.sideQuestion || actor.task?.isolated || core.executionMode?.() === "isolated");
+}
+
 async function inspectActorMcps(core: DesktopSession, actor: Actor, servers: Registry["servers"]) {
   const { session, metrics, managedMcpNames } = actor;
-  if (!session || !metrics || actor.sideQuestion || actor.task?.isolated || core.executionMode?.() === "isolated") return [];
+  if (!session || !metrics || isExcludedFromInspection(core, actor)) return [];
   const names = servers.filter((server) =>
     isManagedMcpActive(server, metrics.origin) && server.signIn !== "needs-sign-in" &&
     (managedMcpNames?.includes(server.name) || actor.pendingMcpChanges?.has(server.name)));

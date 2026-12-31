@@ -1,3 +1,4 @@
+import { readPrivateCredential } from "./private-accounts";
 import { resolve } from "node:path";
 import type { ManagedMcp, McpWarning } from "../../domain/mcp-registry";
 import type { PortableMcp } from "../../domain/types";
@@ -27,8 +28,10 @@ async function resolveSecretField(
 ) {
   const entries = await Promise.all(Object.entries(server[field] ?? {}).map(async ([key, template]) => {
     if (!server.secrets?.[field]?.includes(key)) return [key, expand(template)] as const;
-    const storedSecret = await secretStore().read(mcpSecretAccount(server.name, field, key));
-    if (storedSecret === undefined) missingSecrets.add(key);
+    const storedSecret = server.privateBinding
+      ? await readPrivateCredential(server, field, key)
+      : await secretStore().read(mcpSecretAccount(server.name, field, key));
+    if (storedSecret == null) missingSecrets.add(key);
     return [key, storedSecret ?? ""] as const;
   }));
   return Object.fromEntries(entries);

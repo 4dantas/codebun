@@ -1,3 +1,7 @@
+mod notices;
+
+use crate::screens::files::IconToggle;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Editor, GoToDefinition, Input, ShowCompletions, ShowHover};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -128,7 +132,7 @@ impl FileTab {
                 Mode::Preview => "mode-preview",
             };
             group = group.child(
-                toggle_icon_button(id, name, label, self.mode == mode, theme)
+                toggle_icon_button(IconToggle { id, icon_name: name, label, is_selected: self.mode == mode }, theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx))),
             );
         }
@@ -207,132 +211,26 @@ impl FileTab {
             })
     }
 
-    fn notice_bars(&mut self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let plain = |message: String| bar(false, message, vec![], theme).into_any_element();
-        let mut bars: Vec<AnyElement> = Vec::new();
-        if self.has_draft_failure {
-            bars.push(bar(true, text::draft_storage(ui_locale), vec![], theme).into_any_element());
-        }
-        bars.extend(self.draft_bar(ui_locale, theme, cx));
-        bars.extend(self.missing_bar(ui_locale, theme, cx));
-        bars.extend(review::band(self, theme, cx));
-        if let Some(path) = &self.saved_as {
-            bars.push(plain(fill(text::saved_as(ui_locale), &[("path", path)])));
-        }
-        if self.mode != Mode::Preview && self.board_dirty(cx) {
-            bars.push(plain(text::drawing_pending(ui_locale).into()));
-        }
-        bars.extend(self.conflict_bar(ui_locale, theme, cx));
-        if let Load::Text { truncated: true, size } = self.load {
-            bars.push(plain(fill(text::truncated(ui_locale), &[("size", &file_size(size, ui_locale))])));
-        }
-        bars.extend(self.go_to_line_bar(ui_locale, theme));
-        bars
-    }
-
-    fn draft_bar(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let draft = self.recovery.as_ref()?;
-        let mut message = fill(text::draft_found(ui_locale), &[("date", &history_date(draft.updated_at))]);
-        if self.recovery_disk.as_ref().is_some_and(|disk| draft.changed(&disk.base())) {
-            message.push(' ');
-            message.push_str(text::draft_changed(ui_locale));
-        }
-        Some(bar(
-            true,
-            message,
-            vec![
-                button("draft-restore", text::draft_restore(ui_locale), Tone::Default, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.restore_draft(window, cx)))
-                    .into_any_element(),
-                button("draft-discard", text::draft_discard(ui_locale), Tone::Danger, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.drop_draft(window, cx)))
-                    .into_any_element(),
-            ],
-            theme,
-        )
-        .into_any_element())
-    }
-
-    fn missing_bar(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.missing || self.recovery.is_some() {
-            return None;
-        }
-        let (message, actions) = if self.is_access_lost {
-            (fill(text::outside_access_lost(ui_locale), &[("name", &self.name)]), vec![])
-        } else {
-            let save_copy = button("missing-save-as", text::save_as(ui_locale), Tone::Default, true, theme)
-                .on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))
-                .into_any_element();
-            (text::draft_missing(ui_locale).to_string(), vec![save_copy])
-        };
-        Some(bar(
-            true,
-            message,
-            actions,
-            theme,
-        )
-        .into_any_element())
-    }
-
-    fn conflict_bar(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let disk = self.conflict.as_ref()?;
-        let mtime = disk.mtime_ms;
-        Some(bar(
-            true,
-            text::conflict(ui_locale),
-            vec![
-                button("conflict-reload", text::reload(ui_locale), Tone::Default, true, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.reload_after_conflict(window, cx)))
-                    .into_any_element(),
-                button("conflict-keep", text::keep(ui_locale), Tone::Ghost, true, theme)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.conflict = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                button("conflict-overwrite", text::overwrite(ui_locale), Tone::Danger, true, theme)
-                    .on_click(cx.listener(move |this, _, window, cx| this.save(Some(mtime), window, cx).detach()))
-                    .into_any_element(),
-            ],
-            theme,
-        )
-        .into_any_element())
-    }
-
-    fn go_to_line_bar(&self, ui_locale: &'static str, theme: &Theme) -> Option<AnyElement> {
-        let input = self.go_to_line_input.as_ref()?;
-        Some(div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(4.))
-            .border_b_1()
-            .border_color(theme.line_subtle)
-            .text_size(theme.text_sm.size)
-            .line_height(theme.text_sm.line)
-            .child(text::goto_line(ui_locale))
-            .child(div().w(px(160.)).child(Input::new(input).small()))
-            .into_any_element())
-    }
-
     fn body(&mut self, ui_locale: &'static str, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.load {
             Load::Loading => loading_placeholder(theme),
             Load::Error(message) => {
                 let message = message.clone().unwrap_or_else(|| text::outside(ui_locale).to_owned());
                 empty(
-                    "CircleAlert",
-                    text::error_title(ui_locale),
-                    message,
-                    vec![button("retry", text::retry(ui_locale), Tone::Default, false, theme)
-                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
-                        .into_any_element()],
+                    EmptyMessage { icon_name: "CircleAlert", title: text::error_title(ui_locale), line: message },
+                    vec![
+                        button("retry", text::retry(ui_locale), ButtonStyle { tone: Tone::Default, is_compact: false, theme })
+                            .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
+                            .into_any_element(),
+                    ],
                     theme,
                 )
             }
-            Load::Binary { size } => empty("Binary", text::binary(ui_locale), file_size(*size, ui_locale), vec![], theme),
+            Load::Binary { size } => empty(
+                EmptyMessage { icon_name: "Binary", title: text::binary(ui_locale), line: file_size(*size, ui_locale) },
+                vec![],
+                theme,
+            ),
             Load::Image { viewer, size } => self.picture_view(viewer.clone(), *size, ui_locale, theme),
             Load::Document(Some(view)) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
             Load::Document(None) => self.no_preview(ui_locale, theme, cx),
@@ -513,17 +411,21 @@ impl FileTab {
             .child(summary)
     }
 
-fn no_preview(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-    empty(
-        "Eye",
-        text::no_preview(ui_locale),
-        abbreviate_home(&self.path),
-        vec![button("open-external", text::open_external(ui_locale), Tone::Default, false, theme)
-            .on_click(cx.listener(|this, _, _, cx| cx.open_with_system(std::path::Path::new(&this.path))))
-            .into_any_element()],
-        theme,
-    )
-}
+    fn no_preview(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        empty(
+            EmptyMessage { icon_name: "Eye", title: text::no_preview(ui_locale), line: abbreviate_home(&self.path) },
+            vec![
+                button(
+                    "open-external",
+                    text::open_external(ui_locale),
+                    ButtonStyle { tone: Tone::Default, is_compact: false, theme },
+                )
+                .on_click(cx.listener(|this, _, _, cx| cx.open_with_system(std::path::Path::new(&this.path))))
+                .into_any_element(),
+            ],
+            theme,
+        )
+    }
 }
 
 fn loading_placeholder(theme: &Theme) -> AnyElement {
@@ -537,23 +439,33 @@ div()
     .into_any_element()
 }
 
-fn empty(icon_name: &str, title: &str, line: impl Into<SharedString>, actions: Vec<AnyElement>, theme: &Theme) -> AnyElement {
-div()
-    .flex()
-    .flex_col()
-    .flex_1()
-    .items_center()
-    .justify_center()
-    .gap(px(8.))
-    .p(px(16.))
-    .child(match icon_name {
-        "CircleAlert" => crate::design::art::spot(crate::design::art::Art::Error, true, theme).into_any_element(),
-        _ => kit::icon(icon_name, theme.icon.lg, theme.subtle).into_any_element(),
-    })
-    .child(div().font_weight(FontWeight::MEDIUM).child(title.to_owned()))
-    .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(line.into()))
-    .when(!actions.is_empty(), |this| this.child(div().flex().gap(px(8.)).mt(px(4.)).children(actions)))
-    .into_any_element()
+struct EmptyMessage<'a, Line> {
+    icon_name: &'a str,
+    title: &'a str,
+    line: Line,
+}
+
+fn empty(
+    EmptyMessage { icon_name, title, line }: EmptyMessage<'_, impl Into<SharedString>>,
+    actions: Vec<AnyElement>,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .p(px(16.))
+        .child(match icon_name {
+            "CircleAlert" => crate::design::art::spot(crate::design::art::Art::Error, true, theme).into_any_element(),
+            _ => kit::icon(icon_name, theme.icon.lg, theme.subtle).into_any_element(),
+        })
+        .child(div().font_weight(FontWeight::MEDIUM).child(title.to_owned()))
+        .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(line.into()))
+        .when(!actions.is_empty(), |this| this.child(div().flex().gap(px(8.)).mt(px(4.)).children(actions)))
+        .into_any_element()
 }
 
 fn history_date(ms: f64) -> String {

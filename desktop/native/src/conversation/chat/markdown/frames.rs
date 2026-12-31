@@ -1,3 +1,4 @@
+use crate::conversation::chat::markdown::document::editing::DocumentTable;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,6 +30,13 @@ pub(super) struct Host {
     pub view: EntityId,
     pub model: Option<WeakEntity<Model>>,
     pub document: Option<Navigation>,
+}
+
+struct TableLayout {
+    id: SharedString,
+    source: SharedString,
+    columns: usize,
+    max_height: Pixels,
 }
 
 impl Host {
@@ -76,10 +84,7 @@ impl Host {
 
     fn table_body(
         &self,
-        id: SharedString,
-        source: SharedString,
-        columns: usize,
-        max_height: Pixels,
+        TableLayout { id, source, columns, max_height }: TableLayout,
         theme: &Theme,
         window: &Window,
     ) -> impl IntoElement {
@@ -179,8 +184,8 @@ impl MarkdownPlugin for CodeFrame {
         let panel = self.0.panel_button(node, open, move || json!({
             "kind":"code", "source":code.as_ref(), "language":syntax.as_ref()
         }), cx);
-        let copy = copy_button(self.0.id("copy-code", node), "Copy", pick(locale, "Copiar código", "Copy code"),
-            code_block.code.clone(), locale, window, cx);
+        let copy = copy_button(CopyAction { id: self.0.id("copy-code", node), icon: "Copy", label: pick(locale, "Copiar código", "Copy code"),
+            text: code_block.code.clone(), locale }, window, cx);
         let theme = Theme::global(cx);
         let label = if code_block.lang.is_empty() {
             pick(self.0.locale(cx), "Texto", "Text").into()
@@ -218,8 +223,15 @@ impl CodeFrame {
         let source_mode = window.use_keyed_state(self.0.id("diagram-mode", node), cx, |_, _| false);
         let is_source = *source_mode.read(cx);
         let copy = copy_button(
-            self.0.id("copy-mermaid", node), "Copy", pick(locale, "Copiar código", "Copy source"),
-            block.code.clone(), locale, window, cx,
+            CopyAction {
+                id: self.0.id("copy-mermaid", node),
+                icon: "Copy",
+                label: pick(locale, "Copiar código", "Copy source"),
+                text: block.code.clone(),
+                locale,
+            },
+            window,
+            cx,
         );
         let theme = Theme::global(cx);
         let mut header = bar(theme, theme.control.md, theme.radius)
@@ -419,20 +431,24 @@ impl MarkdownPlugin for TableFrame {
         let explore = host.panel_button(node, pick(locale, "Filtrar, ordenar e gerar gráfico", "Filter, sort and chart"),
             move || json!({"kind":"table", "rows":cells.as_ref()}), cx);
         let copy_markdown = copy_button(
-            self.0.id("copy-md", node),
-            "Code2",
-            pick(locale, "Copiar Markdown", "Copy Markdown"),
-            table_content.markdown.clone(),
-            locale,
+            CopyAction {
+                id: self.0.id("copy-md", node),
+                icon: "Code2",
+                label: pick(locale, "Copiar Markdown", "Copy Markdown"),
+                text: table_content.markdown.clone(),
+                locale,
+            },
             window,
             cx,
         );
         let copy_csv = copy_button(
-            self.0.id("copy-csv", node),
-            "Copy",
-            pick(locale, "Copiar CSV", "Copy CSV"),
-            table_content.csv.clone(),
-            locale,
+            CopyAction {
+                id: self.0.id("copy-csv", node),
+                icon: "Copy",
+                label: pick(locale, "Copiar CSV", "Copy CSV"),
+                text: table_content.csv.clone(),
+                locale,
+            },
             window,
             cx,
         );
@@ -461,45 +477,49 @@ impl MarkdownPlugin for TableFrame {
                 .on_click(move |_, window, cx| save_csv(csv.clone(), locale, window, cx)),
             )
             .child(
-                frame_button(
-                    self.0.id("expand", node),
-                    "Maximize2",
-                    pick(locale, "Expandir tabela", "Expand table"),
-                    cx,
-                )
-                .on_click(move |_, window, cx| {
-                    let host = host.clone();
-                    let id = expanded_id.clone();
-                    let source = expanded_source.clone();
-                    window.open_dialog(cx, move |dialog, window, cx| {
-                        let theme = Theme::global(cx);
-                        let viewport = window.viewport_size();
-                        dialog
-                            .w((viewport.width - px(80.)).clamp(px(0.), px(960.)))
-                            .centered()
-                            .title(pick(locale, "Tabela", "Table"))
-                            .bg(theme.overlay)
-                            .border_color(theme.line)
-                            .text_color(theme.fg)
-                            .child(
-                                frame(theme, theme.radius)
-                                    .child(host.table_body(
-                                        id.clone(),
-                                        source.clone(),
+                frame_button(self.0.id("expand", node), "Maximize2", pick(locale, "Expandir tabela", "Expand table"), cx)
+                    .on_click(move |_, window, cx| {
+                        let host = host.clone();
+                        let id = expanded_id.clone();
+                        let source = expanded_source.clone();
+                        window.open_dialog(cx, move |dialog, window, cx| {
+                            let theme = Theme::global(cx);
+                            let viewport = window.viewport_size();
+                            dialog
+                                .w((viewport.width - px(80.)).clamp(px(0.), px(960.)))
+                                .centered()
+                                .title(pick(locale, "Tabela", "Table"))
+                                .bg(theme.overlay)
+                                .border_color(theme.line)
+                                .text_color(theme.fg)
+                                .child(frame(theme, theme.radius).child(host.table_body(
+                                    TableLayout {
+                                        id: id.clone(),
+                                        source: source.clone(),
                                         columns,
-                                        viewport.height * 0.68,
-                                        theme,
-                                        window,
-                                    )),
-                            )
-                    });
-                }),
+                                        max_height: viewport.height * 0.68,
+                                    },
+                                    theme,
+                                    window,
+                                )))
+                        });
+                    }),
             );
         let id = self.0.id("table", node);
         let body = if let Some(document) = self.0.document.as_ref().and_then(|navigation| navigation.document.upgrade()) {
-            super::document::editing::table_fields(&document, id, &table_content.fields, window, cx)
+            super::document::editing::table_fields(
+                DocumentTable { document: &document, id, rows: &table_content.fields },
+                window,
+                cx,
+            )
         } else {
-            self.0.table_body(id, table_content.source.clone(), columns, MAX_TABLE_HEIGHT, theme, window).into_any_element()
+            self.0
+                .table_body(
+                    TableLayout { id, source: table_content.source.clone(), columns, max_height: MAX_TABLE_HEIGHT },
+                    theme,
+                    window,
+                )
+                .into_any_element()
         };
         frame(theme, theme.radius)
             .text_size(theme.text_sm.size)
@@ -532,15 +552,15 @@ pub(super) fn frame_button(id: SharedString, icon: &str, label: &'static str, cx
         .child(frame_icon(icon, theme))
 }
 
-fn copy_button(
+struct CopyAction<'a> {
     id: SharedString,
-    icon: &str,
+    icon: &'a str,
     label: &'static str,
     text: SharedString,
-    locale: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> Button {
+    locale: &'a str,
+}
+
+fn copy_button(CopyAction { id, icon, label, text, locale }: CopyAction<'_>, window: &mut Window, cx: &mut App) -> Button {
     let copy_confirmation = window.use_keyed_state(id.clone(), cx, |_, _| false);
     if *copy_confirmation.read(cx) {
         frame_button(id, "Check", pick(locale, "Copiado", "Copied"), cx)

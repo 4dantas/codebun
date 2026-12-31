@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -24,10 +25,28 @@ enum AiSessionRequest {
     Conflict(ConflictTarget),
 }
 
+pub(crate) struct GitOperation {
+    pub(crate) name: &'static str,
+    pub(crate) input: Value,
+    pub(crate) after: FollowUp,
+}
+
+struct ActionState<'a> {
+    ai: &'a AiDialog,
+    disabled: bool,
+    is_plan: bool,
+}
+
 impl GitView {
-    pub(super) fn confirm(&mut self, title: String, name: &'static str, input: Value, after: FollowUp, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm(
+        &mut self,
+        title: String,
+        GitOperation { name, input, after }: GitOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let request = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.run_exclusive_request(name, input.clone(), after.clone(), window, cx)
+            this.run_exclusive_request(name, input.clone(), after.clone(), WindowScope { window, cx })
         };
         self.ask_confirmation(title, Rc::new(request), window, cx);
     }
@@ -123,7 +142,7 @@ impl GitView {
             .child(muted(translate(ui_locale, "aiSessionHint").into()))
             .when(mode != "auto", |body| body.child(muted(translate(ui_locale, if is_plan { "aiPlanMode" } else { "aiGoalMode" }).into())))
             .when_some(session.filter(|_| is_running), |body, session| body.child(self.ai_notice(session, view, cx)))
-            .child(self.ai_action_list(status, ai, disabled, is_plan, view, theme))
+            .child(self.ai_action_list(status, ActionState { ai, disabled, is_plan }, view, theme))
             .child(
                 div()
                     .flex()
@@ -137,7 +156,13 @@ impl GitView {
         (body, self.ai_footer(ai, disabled, view, cx))
     }
 
-    fn ai_action_list(&self, status: &Status, ai: &AiDialog, disabled: bool, is_plan: bool, view: &WeakEntity<Self>, theme: &Theme) -> Div {
+    fn ai_action_list(
+        &self,
+        status: &Status,
+        ActionState { ai, disabled, is_plan }: ActionState<'_>,
+        view: &WeakEntity<Self>,
+        theme: &Theme,
+    ) -> Div {
         let ui_locale = self.scope.ui_locale;
         let actions = ["review", "prepare", "resolve"].into_iter().filter(|&action| match action {
             "resolve" => status.changes.iter().any(|change| change.conflict),
@@ -251,7 +276,8 @@ impl GitView {
     }
 
     pub(super) fn can_start_ai_session(&self) -> bool {
-        !self.repository.is_busy && !self.scope.switching && !self.repository.is_ai_running
+        let can_start_operation = !self.repository.is_busy && !self.scope.switching && !self.repository.is_ai_running;
+        can_start_operation
             && self.repository.commit_message_task.is_none() && self.repository.conflict_resolution.is_none()
             && self.ai.as_ref().is_none_or(|dialog| dialog.pending_action.is_none())
     }

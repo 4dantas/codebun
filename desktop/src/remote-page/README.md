@@ -8,7 +8,10 @@ The page shows a subset of what the native window shows (sessions, the conversat
 and usage), from the same snapshot and with the same rules. Its folders carry the names and the order
 of the native layers (`native/src`), so a screen is found in the same place on both sides.
 
-Phones use tabs. At 52 rem the conversation stays open beside a single panel. At 76 rem the session list
+Phones open the conversation selected on the computer. The back button opens Sessions, and the
+conversation menu opens Orchestrator or Usage. When the computer is on the welcome screen, the phone
+shows Sessions. At 52 rem the conversation stays open beside a single panel. Short touch screens
+under 30 rem tall keep the phone layout in landscape. At 76 rem the session list
 and the Orchestrator or Usage fit beside it. The conversation stays mounted when resizing. The model picker
 uses the host's catalogue for the selected agent and the existing `configure` command. See
 [Phone access](../../../docs/interface.md#phone-access) for controls and shortcuts.
@@ -29,10 +32,10 @@ host/           the link with the Bun host:
   store.ts          snapshot, transcript and `call`, fed by the bridge
   snapshot-delta.ts merges a pushed snapshot delta
   task-status.ts · exclusive-action.ts   what a task row shows; one request at a time per action
-shell/          app-chrome.tsx, workspace-layout.ts, viewport.ts (header, tabs, panels, connection banner, keyboard viewport)
-conversation/   chat-thread.tsx, thread-search.tsx, message-actions.tsx, composer.tsx, model-picker.tsx, rich.tsx
+shell/          app-chrome.tsx, workspace-layout.ts, viewport.ts (header, navigation, panels, connection banner, keyboard viewport)
+conversation/   chat-thread.tsx, thread-search.tsx, message-actions.tsx, composer.tsx, model-picker.tsx, rich.tsx, pending-question.tsx, option-preview.tsx
 screens/        sessions/, orchestrator/, usage/ — one folder per screen
-root/           RemoteApp.tsx composes the page; remote.css and workspace.css style the layout and controls under `.remote-client`
+root/           RemoteApp.tsx composes the page; remote.css, workspace.css and phone.css style the layout and controls under `.remote-client`
 remote.html, remote.tsx   entry: registers the agent icons, boots the store, loads the locale, mounts RemoteApp
                           (or a retry screen when boot fails)
 public/assets/  icon-licenses.txt
@@ -72,7 +75,7 @@ public/assets/  icon-licenses.txt
 
 ## Rules
 
-- **Strings**: each visible string has a key in `i18n/<area>.<locale>.ts` for every supported locale. The typecheck
+- **Strings**: each visible string has a key in `i18n/<area>.<locale>.json` for every supported locale. The typecheck
   compares keys with the Portuguese dictionary. Prefix keys with the area (`chat.send`). In components
   `const t = useT()`; outside React `import { t } from "../i18n"`. Placeholders: `"{count} na fila"` with
   `t(key, { count })`. A key no code reads fails `tests/remote-page-dictionary-use.test.ts`; a key built

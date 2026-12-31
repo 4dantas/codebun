@@ -91,16 +91,19 @@ pub fn group_rows(rows: &[Arc<Message>]) -> Vec<Block> {
     group_tail(Vec::new(), rows, None)
 }
 
+fn contains_only_subagents(block: &Block) -> bool {
+    match &block.body {
+        BlockBody::Steps(steps) => steps.iter().all(|row| is_subagent_to_principal(row)),
+        BlockBody::Row(_) | BlockBody::Retries(_) => false,
+    }
+}
+
 fn group_tail<'a>(
     mut blocks: Vec<Block>,
     rows: &'a [Arc<Message>],
     mut host_previous: Option<&'a Message>,
 ) -> Vec<Block> {
-    let mut subagents_only = blocks.last().is_some_and(|block| match &block.body {
-        BlockBody::Steps(steps) => steps.iter().all(|row| is_subagent_to_principal(row)),
-        BlockBody::Row(_) | BlockBody::Retries(_) => false,
-    });
-
+    let mut subagents_only = blocks.last().is_some_and(contains_only_subagents);
     for row in rows {
         if is_retry_notice(row) {
             append_retry(&mut blocks, row);
@@ -207,16 +210,16 @@ pub fn regroup_rows(previous: &[Block], rows: &[Arc<Message>]) -> Vec<Block> {
         return blocks;
     }
     let mut old_rows = previous[prefix..].iter().flat_map(Block::rows);
-    let same_structure = tail.iter().all(|row| {
+    let has_matching_rows = tail.iter().all(|row| {
         old_rows.next().is_some_and(|old| {
-            Arc::ptr_eq(old, row)
-                || (old.id == row.id
-                    && old.role == row.role
-                    && old.conversation_id == row.conversation_id
-                    && same_speaker(old, row)
-                    && is_retry_notice(old) == is_retry_notice(row))
+            if Arc::ptr_eq(old, row) {
+                return true;
+            }
+            let same_message = old.id == row.id && old.role == row.role && old.conversation_id == row.conversation_id;
+            same_message && same_speaker(old, row) && is_retry_notice(old) == is_retry_notice(row)
         })
-    }) && old_rows.next().is_none();
+    });
+    let same_structure = has_matching_rows && old_rows.next().is_none();
 
     if same_structure {
         for old in &previous[prefix..] {

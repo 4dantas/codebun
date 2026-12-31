@@ -1,3 +1,4 @@
+use crate::design::ViewStyle;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -224,7 +225,7 @@ impl FileTab {
         let theme = Theme::global(cx).clone();
         let locale = self.ui_locale(cx);
         let footer = footer_links(card.entry.severity, self.editable(), card.search)
-            .map(|links| self.footer(links, card.entry.range.clone(), locale, &theme, cx));
+            .map(|links| self.footer(links, card.entry.range.clone(), ViewStyle { locale, theme: &theme }, cx));
         let body = self.message_block(&card.entry, &theme).children(footer);
         let hover_surface = div()
             .id("diagnostic-card")
@@ -260,7 +261,13 @@ impl FileTab {
             .child(div().flex().gap(px(8.)).child(div().w(px(3.)).flex_shrink_0().rounded_full().bg(severity_color)).child(entry.message.to_string()))
     }
 
-    fn footer(&self, links: FooterLinks, range: Range<usize>, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn footer(
+        &self,
+        links: FooterLinks,
+        range: Range<usize>,
+        ViewStyle { locale, theme }: ViewStyle<'static, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut footer = div()
             .flex()
             .flex_wrap()

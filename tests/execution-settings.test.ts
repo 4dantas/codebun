@@ -40,7 +40,7 @@ const layers = (overrides: Partial<ExecutionLayers>): ExecutionLayers => ({
 });
 
 const read = (projectId = "project", conversationId = "conversation") =>
-  readExecutionSettings(store, projectId, conversationId, machines);
+  readExecutionSettings(store, projectId, conversationId, { machines });
 
 const update = (
   scope: ExecutionScope,
@@ -244,9 +244,11 @@ test("invalid fields, scopes and owners are refused without writing", () => {
 test("legacy virtual targets stay readable but cannot be added as remote machines", () => {
   const target = "virtual-1";
   const snapshot = () =>
-    readExecutionSettings(store, "project", "conversation", [
-      { id: target, name: "Sandbox", kind: "virtual" },
-    ]);
+    readExecutionSettings(store, "project", "conversation", {
+      machines: [
+        { id: target, name: "Sandbox", kind: "virtual" },
+      ],
+    });
   for (const settings of [{ target }, { remoteTargets: [target] }])
     expect(() => saveExecutionSettings(store, snapshot(), update("project", settings))).toThrow();
   store.setPreference("execution-settings:project:project", JSON.stringify({ mode: "isolated", target }));
@@ -256,7 +258,7 @@ test("legacy virtual targets stay readable but cannot be added as remote machine
 
 test("a saved machine that disappeared stays selected and can be saved again", () => {
   save("project", { target: "machine-1" });
-  const current = readExecutionSettings(store, "project", "conversation", []);
+  const current = readExecutionSettings(store, "project", "conversation", { machines: [] });
   expect(current.effective.target).toBe("machine-1");
   saveExecutionSettings(
     store,

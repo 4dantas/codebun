@@ -114,3 +114,21 @@ test("tool discovery displays the query with localized running and completed ver
   expect(stepLabel(stepFrom(english, "running"))).toBe("Searching for tools memory");
   expect(stepLabel(stepFrom(english, "completed"))).toBe("Searched for tools memory");
 });
+
+test("each Copiloto step says what it did and to what, running and done", () => {
+  const label = (args: Record<string, unknown>, state: string) =>
+    stepLabel(stepFrom(describeClaudeTool("mcp__codebun__control_computer", args), state));
+  const purpose = "Guardar o arquivo";
+  expect(label({ type: "click", target: "Salvar", purpose }, "running")).toBe("Clicando em Salvar");
+  expect(label({ type: "click", target: "Salvar", purpose }, "completed")).toBe("Clicou em Salvar");
+  expect(label({ type: "key", keys: "ctrl+s", purpose }, "completed")).toBe("Pressionou ctrl+s");
+  expect(label({ type: "text", text: "segredo", purpose: "Preencher o nome" }, "completed")).toBe("Digitou Preencher o nome");
+  expect(label({ type: "screenshot", purpose: "Ver o editor" }, "completed")).toBe("Viu a tela Ver o editor");
+  expect(label({ type: "point", target: "Entrar", purpose }, "completed")).toBe("Apontou para Entrar");
+  expect(label({ type: "wait", seconds: 2 }, "completed")).toBe("Aguardou");
+  expect(label({ type: "release" }, "completed")).toBe("Liberou o computador");
+  expect(label({ type: "unknown", purpose }, "completed")).toBe("Usou o computador");
+  expect(label({ name: "control_computer", arguments: { type: "drag", target: "Cartão" } }, "completed")).toBe("Usou o computador");
+  setCoreLocale("en");
+  expect(label({ type: "scroll", target: "Results", purpose }, "running")).toBe("Scrolling Results");
+});

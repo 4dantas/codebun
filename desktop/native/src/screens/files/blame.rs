@@ -276,7 +276,11 @@ impl GitLines {
         if let Some(blame) = self.blame_by_head_line.get(&line).cloned() {
             return self.show_label(Some(&blame), cx);
         }
-        let blame_request = self.call("gitBlameLine", json!({ "file": self.path, "head": base.head, "line": line + 1 }), cx);
+        self.request_blame(json!({ "file": self.path, "head": base.head, "line": line + 1 }), line, cx);
+    }
+
+    fn request_blame(&mut self, input: Value, line: usize, cx: &mut Context<Self>) {
+        let blame_request = self.call("gitBlameLine", input, cx);
         self.blaming = Some(cx.spawn(async move |this, cx| {
             let Some(blame) = blame_request.await.ok().and_then(|blame_json| serde_json::from_value::<Blame>(blame_json).ok()) else { return };
             this.update(cx, |this, cx| {
@@ -377,10 +381,14 @@ fn layout_blame_label(
     Some((InlineLabel { line, position }, hitbox))
 }
 
+pub(crate) struct InlineFeatures<'a> {
+    pub(crate) git: Option<&'a GitLines>,
+    pub(crate) show_diagnostics: bool,
+}
+
 pub(super) fn inline_label_ends(
     editor: &EditorState,
-    git: Option<&GitLines>,
-    show_diagnostics: bool,
+    InlineFeatures { git, show_diagnostics }: InlineFeatures<'_>,
     window: &Window,
     cx: &App,
 ) -> BTreeMap<usize, Pixels> {

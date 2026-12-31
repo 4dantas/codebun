@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -52,7 +53,7 @@ pub(super) fn copy_rendered(model: &Entity<Model>, picture: Arc<RenderImage>, wi
     let contents = cx.background_executor().spawn(async move {
         rendered_pixels(&picture).map(Contents::Image).ok_or_else(|| unavailable.to_owned())
     });
-    write_contents(contents, pick(&locale, "Imagem copiada", "Image copied"), &locale, window, cx);
+    write_contents(contents, pick(&locale, "Imagem copiada", "Image copied"), &locale, WindowScope { window, cx });
 }
 
 fn decode_pixels(bytes: &[u8], is_svg: bool) -> anyhow::Result<ImageData<'static>> {
@@ -126,7 +127,7 @@ pub(crate) fn copy_files(model: &Entity<Model>, paths: &[String], window: &mut W
         }
         Ok(Contents::Files(files))
     });
-    write_contents(contents, copied, locale, window, cx);
+    write_contents(contents, copied, locale, WindowScope { window, cx });
 }
 
 pub(super) fn copy_image(model: &Entity<Model>, path: &str, window: &mut Window, cx: &mut App) {
@@ -144,10 +145,15 @@ pub(super) fn copy_image(model: &Entity<Model>, path: &str, window: &mut Window,
             decode_pixels(&bytes, is_svg).map(Contents::Image).map_err(|_| unavailable.to_owned())
         }).await
     });
-    write_contents(contents, pick(&locale, "Imagem copiada", "Image copied"), &locale, window, cx);
+    write_contents(contents, pick(&locale, "Imagem copiada", "Image copied"), &locale, WindowScope { window, cx });
 }
 
-fn write_contents(contents: Task<Result<Contents, String>>, copied: &'static str, locale: &str, window: &mut Window, cx: &mut App) {
+fn write_contents(
+    contents: Task<Result<Contents, String>>,
+    copied: &'static str,
+    locale: &str,
+    WindowScope { window, cx }: WindowScope<'_, App>,
+) {
     let failure = pick(locale, "Não foi possível copiar para a área de transferência.", "Could not copy to the clipboard.");
     window.spawn(cx, async move |cx| {
         let outcome = match contents.await {

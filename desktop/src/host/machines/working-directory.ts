@@ -37,27 +37,45 @@ function agentCommand({ engine, readOnly }: DirectoryRequest) {
     return ["opencode", "run", "--standalone"];
 }
 
-export async function workInDirectory(
-  request: DirectoryRequest,
-  signal: AbortSignal,
-) {
-  const { directory, prompt } = request;
-  if (!isRemoteDirectory(directory)) return { problem: "directory" };
+async function resolveWorkingDirectory(directory: string) {
+  if (!isRemoteDirectory(directory)) return;
   const cwd = await realpath(directory).catch(() => undefined);
-  if (!cwd || cwd !== directory || !(await stat(cwd)).isDirectory())
-    return { problem: "directory" };
+  if (cwd && cwd === directory && (await stat(cwd)).isDirectory()) return cwd;
+}
+
+function resolveAgentCommand(request: DirectoryRequest) {
   const command = agentCommand(request);
   const executable =
     command && Bun.which(command[0]!, { PATH: process.env.PATH });
-  if (!command || !executable) return { problem: "agent" };
-  command[0] = executable;
+  if (command && executable) return [executable, ...command.slice(1)];
+}
+
+interface DirectoryReply {
+  problem?: string;
+  exitCode?: number | null;
+  detail?: string;
+  text?: string;
+}
+
+export async function workInDirectory(
+  request: DirectoryRequest,
+  signal: AbortSignal,
+): Promise<DirectoryReply> {
+  const cwd = await resolveWorkingDirectory(request.directory);
+  if (!cwd) return { problem: "directory" };
+  const command = resolveAgentCommand(request);
+  if (!command) return { problem: "agent" };
   const reply = await run(command, {
     cwd,
-    input: prompt,
+    input: request.prompt,
     signal,
     timeoutMs: DIRECTORY_TIMEOUT_MS,
     maxOutput: MAX_ANSWER_BYTES,
   });
+  return describeAgentRun(reply);
+}
+
+function describeAgentRun(reply: Awaited<ReturnType<typeof run>>): DirectoryReply {
   if (reply.timedOut) return { problem: "timeout" };
   if (reply.truncated) return { problem: "output" };
   if (reply.code !== 0)

@@ -1,3 +1,6 @@
+mod stream;
+
+use crate::screens::orchestrator::parts::ButtonSpec;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,13 +82,13 @@ fn decode_answer(answer: Value) -> Result<DecodedFrame, String> {
     Ok(DecodedFrame { answer, image })
 }
 
-fn status_chip(
+struct StatusIcon<'a> {
     id: &'static str,
-    glyph: &str,
+    glyph: &'a str,
     color: Hsla,
-    label: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
+}
+
+fn status_chip(StatusIcon { id, glyph, color }: StatusIcon<'_>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let label = label.into();
     parts::hinted(id, label.clone())
         .px(px(8.))
@@ -194,88 +197,6 @@ impl LiveView {
             }
             _ => {}
         }
-    }
-
-    fn start_polling(&mut self, cx: &mut Context<Self>) {
-        let is_preview = self.is_preview;
-        self.poll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let Ok((epoch, request)) = this.update(cx, |this, cx| {
-                    let request = this.session.frame_request();
-                    (this.session.control_epoch, this.model.read(cx).call("agentLiveFrame", request, cx))
-                }) else {
-                    return;
-                };
-                let decoded = match request.await {
-                    Ok(answer) => cx.background_spawn(async move { decode_answer(answer) }).await,
-                    Err(error) => Err(error),
-                };
-                let pause = if !is_preview && decoded.as_ref().is_ok_and(|frame| frame.answer.state == "live" && !frame.answer.desktop) {
-                    FRAME_POLL_INTERVAL
-                } else if decoded.as_ref().is_ok_and(|frame| frame.answer.state == "closed") {
-                    CLOSED_POLL_INTERVAL
-                } else {
-                    BACKGROUND_POLL_INTERVAL
-                };
-                if this.update(cx, |this, cx| this.apply_frame(decoded, epoch, cx)).is_err() {
-                    return;
-                }
-                cx.background_executor().timer(pause).await;
-            }
-        }));
-    }
-
-    fn apply_frame(&mut self, decoded: Result<DecodedFrame, String>, epoch: u64, cx: &mut Context<Self>) {
-        let DecodedFrame { answer, image } = match decoded {
-            Ok(decoded) => decoded,
-            Err(error) => return self.fail(error, cx),
-        };
-        if answer.jpeg.is_some() && image.is_none() {
-            let locale = self.model.read(cx).store.locale();
-            return self.fail(pick(locale, "Não foi possível decodificar a imagem da transmissão.", "Could not decode the live image.").into(), cx);
-        }
-        self.is_remote = answer.remote;
-        self.is_desktop = answer.desktop;
-        let had_error = self.error.take().is_some();
-        let had_frame = self.frame.is_some();
-        let previous = (self.session.phase, self.session.control);
-        let applied = self.session.apply(&answer, epoch);
-        self.send_control(applied.release, cx);
-        if applied.should_clear_frame {
-            self.clear_frame(cx);
-        }
-        let has_new_image = image.is_some() && self.session.phase == StreamPhase::Live;
-        if let Some(image) = image.filter(|_| has_new_image) {
-            self.show_frame(image, &answer, cx);
-        }
-        if has_new_image || had_error || had_frame != self.frame.is_some() || previous != (self.session.phase, self.session.control) {
-            cx.notify();
-        }
-    }
-
-    fn show_frame(&mut self, image: Arc<RenderImage>, answer: &FrameAnswer, cx: &mut Context<Self>) {
-        let pixels = image.size(0);
-        self.frame_size = size(
-            answer.width.unwrap_or(pixels.width.0 as f32),
-            answer.height.unwrap_or(pixels.height.0 as f32),
-        );
-        if let Some(old) = self.frame.replace(image) {
-            cx.drop_image(old, None);
-        }
-    }
-
-    fn clear_frame(&mut self, cx: &mut App) {
-        if let Some(old) = self.frame.take() {
-            cx.defer(move |cx| cx.drop_image(old, None));
-        }
-    }
-
-    fn stop(&mut self, cx: &mut App) {
-        self.poll = None;
-        let release = self.session.reset();
-        self.send_control(release, cx);
-        self.clear_frame(cx);
-        self.error = None;
     }
 
     fn send_control(&self, request: Option<Value>, cx: &mut App) {
@@ -436,7 +357,7 @@ impl LiveView {
             StreamPhase::Waiting => ("Clock", theme.warning, pick(locale, "Aguardando a tela", "Waiting for the screen")),
             StreamPhase::Closed => ("CircleStop", theme.subtle, pick(locale, "Transmissão encerrada", "Live view ended")),
         };
-        status_chip("live-phase", glyph, color, label, theme)
+        status_chip(StatusIcon { id: "live-phase", glyph, color }, label, theme)
     }
 
     fn control_bar(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -450,13 +371,11 @@ impl LiveView {
             .flex_wrap()
             .min_w_0()
             .gap(px(6.))
-            .child(status_chip("live-source", glyph, theme.muted, source, theme))
+            .child(status_chip(StatusIcon { id: "live-source", glyph, color: theme.muted }, source, theme))
             .child(self.phase_chip(locale, theme));
         if self.is_desktop {
             info = info.child(status_chip(
-                "live-readonly",
-                "Lock",
-                theme.muted,
+                StatusIcon { id: "live-readonly", glyph: "Lock", color: theme.muted },
                 pick(locale, "Somente visualização", "View only"),
                 theme,
             ));
@@ -466,12 +385,39 @@ impl LiveView {
             let button = match self.session.control {
                 ControlState::Watching => {
                     let take = cx.listener(|this, _, window, cx| this.take_control(window, cx));
-                    parts::button("live-control", Some("Hand"), pick(locale, "Assumir controle", "Take control"), Variant::Secondary, true, take)
+                    parts::button(
+                        ButtonSpec {
+                            id: "live-control",
+                            glyph: Some("Hand"),
+                            label: pick(locale, "Assumir controle", "Take control"),
+                            variant: Variant::Secondary,
+                            enabled: true,
+                        },
+                        take,
+                    )
                 }
-                ControlState::Requesting => parts::button("live-control", Some("Hand"), pick(locale, "Aguardando…", "Waiting…"), Variant::Secondary, false, |_, _, _| {}),
+                ControlState::Requesting => parts::button(
+                    ButtonSpec {
+                        id: "live-control",
+                        glyph: Some("Hand"),
+                        label: pick(locale, "Aguardando…", "Waiting…"),
+                        variant: Variant::Secondary,
+                        enabled: false,
+                    },
+                    |_, _, _| {},
+                ),
                 ControlState::Granted => {
                     let give_back = cx.listener(|this, _, _, cx| this.return_control(cx));
-                    parts::button("live-control", Some("Hand"), pick(locale, "Devolver controle", "Return control"), Variant::Primary, true, give_back)
+                    parts::button(
+                        ButtonSpec {
+                            id: "live-control",
+                            glyph: Some("Hand"),
+                            label: pick(locale, "Devolver controle", "Return control"),
+                            variant: Variant::Primary,
+                            enabled: true,
+                        },
+                        give_back,
+                    )
                 }
             };
             actions = actions.child(button);
@@ -567,11 +513,13 @@ impl LiveView {
                 crate::screens::orchestrator::show_execution(&this.model, cx);
             });
             content = content.child(parts::button(
-                "live-configure",
-                Some("Settings"),
-                pick(locale, "Configurar execução", "Configure execution"),
-                Variant::Secondary,
-                true,
+                ButtonSpec {
+                    id: "live-configure",
+                    glyph: Some("Settings"),
+                    label: pick(locale, "Configurar execução", "Configure execution"),
+                    variant: Variant::Secondary,
+                    enabled: true,
+                },
                 configure,
             ));
         }

@@ -1,3 +1,6 @@
+use crate::screens::files::IconToggle;
+use crate::screens::files::explorer::rows::RowDecorations;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -68,6 +71,12 @@ impl Render for Explorer {
     }
 }
 
+struct EntryAction {
+    is_folder: bool,
+    ui_locale: &'static str,
+    is_disabled: bool,
+}
+
 impl Explorer {
     fn options_menu(&self, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
@@ -128,14 +137,19 @@ impl Explorer {
             .when(have_roots, |this| {
                 let is_disabled = !active_available || self.busy;
                 this.children([
-                    self.create_entry_button(false, ui_locale, is_disabled, theme, cx),
-                    self.create_entry_button(true, ui_locale, is_disabled, theme, cx),
+                    self.create_entry_button(EntryAction { is_folder: false, ui_locale, is_disabled }, theme, cx),
+                    self.create_entry_button(EntryAction { is_folder: true, ui_locale, is_disabled }, theme, cx),
                 ])
             })
             .child(self.options_menu(ui_locale, theme, cx))
     }
 
-    fn create_entry_button(&self, is_folder: bool, ui_locale: &'static str, is_disabled: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn create_entry_button(
+        &self,
+        EntryAction { is_folder, ui_locale, is_disabled }: EntryAction,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (id, icon, label) = if is_folder {
             ("explorer-new-folder", "FolderPlus", text::new_folder(ui_locale))
         } else {
@@ -164,14 +178,24 @@ impl Explorer {
                     .py(px(16.))
                     .child(crate::design::art::spot(crate::design::art::Art::OpenFolder, true, theme).self_center())
                     .child(div().mb(px(8.)).font_weight(FontWeight::MEDIUM).child(text::none_title(ui_locale)))
-                    .child(button("open-folder", text::open_folder(ui_locale), Tone::Primary, false, theme).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        button(
+                            "open-folder",
+                            text::open_folder(ui_locale),
+                            ButtonStyle { tone: Tone::Primary, is_compact: false, theme },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.model.read(cx).call("workspacePick", json!({}), cx).detach();
-                        },
-                    )))
-                    .child(button("open-file", text::open_file(ui_locale), Tone::Default, false, theme).on_click(cx.listener(
-                        |_, _, window, cx| pick_files(window, cx),
-                    ))),
+                        })),
+                    )
+                    .child(
+                        button(
+                            "open-file",
+                            text::open_file(ui_locale),
+                            ButtonStyle { tone: Tone::Default, is_compact: false, theme },
+                        )
+                        .on_click(cx.listener(|_, _, window, cx| pick_files(window, cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -197,20 +221,45 @@ impl Explorer {
                 ),
             ))
             .when(self.git && !self.is_replacing, |this| {
-                this.child(toggle_icon_button("explorer-changed", "FileDiff", text::changed_toggle(ui_locale), self.changed_only, theme).on_click(cx.listener(
-                    |this, _, window, cx| this.toggle_changed_only(window, cx),
-                )))
+                this.child(
+                    toggle_icon_button(
+                        IconToggle {
+                            id: "explorer-changed",
+                            icon_name: "FileDiff",
+                            label: text::changed_toggle(ui_locale),
+                            is_selected: self.changed_only,
+                        },
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_changed_only(window, cx))),
+                )
                 .child(
-                    toggle_icon_button("explorer-ignored", if self.show_ignored { "Eye" } else { "EyeOff" }, text::ignored_toggle(ui_locale), self.show_ignored, theme)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_ignored = !this.show_ignored;
-                            this.rebuild(cx);
-                        })),
+                    toggle_icon_button(
+                        IconToggle {
+                            id: "explorer-ignored",
+                            icon_name: if self.show_ignored { "Eye" } else { "EyeOff" },
+                            label: text::ignored_toggle(ui_locale),
+                            is_selected: self.show_ignored,
+                        },
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_ignored = !this.show_ignored;
+                        this.rebuild(cx);
+                    })),
                 )
             })
             .child(
-                toggle_icon_button("explorer-search", "TextSearch", text::replace_toggle(ui_locale), self.is_replacing, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.replace(!this.is_replacing, window, cx))),
+                toggle_icon_button(
+                    IconToggle {
+                        id: "explorer-search",
+                        icon_name: "TextSearch",
+                        label: text::replace_toggle(ui_locale),
+                        is_selected: self.is_replacing,
+                    },
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.replace(!this.is_replacing, window, cx))),
             )
     }
 
@@ -244,7 +293,7 @@ impl Explorer {
         let this = cx.entity();
         uniform_list("explorer-rows", line_count, move |range, _window, cx| {
             let explorer = this.read(cx);
-            range.map(|index| explorer.line(index, &lines[index], &marks, &folders, &this, cx)).collect()
+            range.map(|index| explorer.line(index, &lines[index], RowDecorations { marks: &marks, folders: &folders, this: &this }, cx)).collect()
         })
         .track_scroll(&self.scroll)
         .flex_1()

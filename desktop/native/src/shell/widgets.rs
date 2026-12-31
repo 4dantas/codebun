@@ -7,12 +7,27 @@ use crate::design::key_badge::tooltip;
 
 const COUNT_TEXT_TO_BADGE_RATIO: f32 = 0.75;
 
-pub(crate) fn icon(name: &str, active: bool, size: impl Into<Pixels>, color: Hsla, hover: Hsla) -> Glyph {
+pub(crate) struct IconColors {
+    pub(crate) color: Hsla,
+    pub(crate) hover: Hsla,
+}
+
+pub(crate) fn icon(name: &str, active: bool, size: impl Into<Pixels>, IconColors { color, hover }: IconColors) -> Glyph {
     let active_glyph = active.then(|| format!("{name}.active"));
     kit::icon(active_glyph.as_deref().unwrap_or(name), size.into(), color).group_hover("button", move |style| style.text_color(hover))
 }
 
-pub(crate) fn ghost_button(id: &'static str, size: impl Into<Pixels>, active: bool, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+pub(crate) struct ButtonLabel<Label> {
+    pub(crate) active: bool,
+    pub(crate) label: Label,
+}
+
+pub(crate) fn ghost_button(
+    id: &'static str,
+    size: impl Into<Pixels>,
+    ButtonLabel { active, label }: ButtonLabel<impl Into<SharedString>>,
+    theme: &Theme,
+) -> Stateful<Div> {
     square_button(id, size.into(), active, theme).tooltip(tooltip(label.into()))
 }
 

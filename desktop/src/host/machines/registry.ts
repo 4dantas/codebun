@@ -128,92 +128,112 @@ async function saveMachine(
   }
 }
 
+function isValidPassword(password: unknown) {
+  return password === undefined || (typeof password === "string" && !!password && !/[\r\n\0]/.test(password));
+}
+
 async function registerMachine(
   profile: RemoteConnection,
   directory: string,
   root: string,
 ): Promise<MachineReport> {
   const { kind, address, password } = profile;
-  if (
-    password !== undefined &&
-    (typeof password !== "string" || !password || /[\r\n\0]/.test(password))
-  )
-    return { status: "invalid" };
+  if (!isValidPassword(password)) return { status: "invalid" };
   const name = machineName.safeParse(profile.name?.trim() || address);
   if (!name.success) return { status: "invalid" };
   const key = join(root, kind) + address;
   if (pending.has(key)) return { status: "duplicate" };
   pending.add(key);
   try {
-    const previous = listMachines(root).find(
-      (machine) => machine.address === address && machine.kind === kind,
-    );
-    if (previous) return { status: "duplicate", id: previous.id };
-    const report = await (
-      kind === "ssh"
-        ? connectSsh(
-            password
-              ? { address, readPassword: async () => password }
-              : address,
-            profile.prepareRuntime,
-          )
-        : checkClient(directory)
-    ).catch(machineProblem);
-    if (report.status !== "connected") return report;
-    const id = await saveMachine(
-      { ...profile, name: name.data },
-      directory,
-      root,
-    );
-    return id ? { ...report, id } : { status: "vaultUnavailable" };
+    return await connectAndSave({ ...profile, name: name.data }, directory, root);
   } finally {
     pending.delete(key);
   }
 }
 
+async function connectAndSave(
+  profile: RemoteConnection,
+  directory: string,
+  root: string,
+): Promise<MachineReport> {
+  const { kind, address, password } = profile;
+  const previous = listMachines(root).find(
+    (machine) => machine.address === address && machine.kind === kind,
+  );
+  if (previous) return { status: "duplicate", id: previous.id };
+  const report = await (
+    kind === "ssh"
+      ? connectSsh(
+          password
+            ? { address, readPassword: async () => password }
+            : address,
+          profile.prepareRuntime,
+        )
+      : checkClient(directory)
+  ).catch(machineProblem);
+  if (report.status !== "connected") return report;
+  const id = await saveMachine(profile, directory, root);
+  return id ? { ...report, id } : { status: "vaultUnavailable" };
+}
+
+type MachineInput =
+  | MachineConnection
+  | VirtualEnvironmentRequest
+  | { client: string; name?: string };
+
 export async function addMachine(
-  input:
-    | MachineConnection
-    | VirtualEnvironmentRequest
-    | { client: string; name?: string },
+  input: MachineInput,
   root = configurationRoot,
 ): Promise<MachineReport> {
   let directory: string | undefined;
   try {
     await mkdir(root, { recursive: true, mode: 0o700 });
     directory = await mkdtemp(join(root, ".pair-"));
-    if ("kind" in input) {
-      return await registerVirtualEnvironment(input.name, directory, root);
-    }
-    if ("client" in input) {
-      const address = await stageClient(input.client, directory).catch(
-        () => undefined,
-      );
-      if (!address) return { status: "invalidClient" };
-      return await registerMachine(
-        { kind: "tls", address, name: input.name },
-        directory,
-        root,
-      );
-    }
-    const address = connectionAddress(input);
-    if (!address) return { status: "invalid" };
-    return await registerMachine(
-      {
-        kind: "ssh",
-        address,
-        name: input.name,
-        password: input.password,
-        prepareRuntime: input.prepareRuntime,
-      },
-      directory,
-      root,
-    );
+    return await pairMachine(input, directory, root);
   } catch {
     return { status: "saveFailed" };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function pairMachine(
+  input: MachineInput,
+  directory: string,
+  root: string,
+): Promise<MachineReport> {
+  if ("kind" in input)
+    return registerVirtualEnvironment(input.name, directory, root);
+  if ("client" in input) return pairClient(input, directory, root);
+  const address = connectionAddress(input);
+  if (!address) return { status: "invalid" };
+  return registerMachine(
+    {
+      kind: "ssh",
+      address,
+      name: input.name,
+      password: input.password,
+      prepareRuntime: input.prepareRuntime,
+    },
+    directory,
+    root,
+  );
+}
+
+async function pairClient(
+  input: { client: string; name?: string },
+  directory: string,
+  root: string,
+): Promise<MachineReport> {
+  const address = await stageClient(input.client, directory).catch(
+    () => undefined,
+  );
+  if (!address) return { status: "invalidClient" };
+  return registerMachine(
+    { kind: "tls", address, name: input.name },
+    directory,
+    root,
+  );
 }
 
 export async function checkMachine(

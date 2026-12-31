@@ -90,25 +90,37 @@ export class CatalogueRefresh {
   refresh(engine: EngineId, store: Preferences, list: () => Promise<ModelOption[]>, force = false) {
     const inFlight = this.refreshesInFlight.get(engine);
     if (inFlight) return inFlight;
-    const lastCheckedAt = this.checkedAt.get(engine);
-    if (!force && lastCheckedAt !== undefined && this.now() - lastCheckedAt < this.ttl) return Promise.resolve(false);
+    if (!force && this.isFresh(engine)) return Promise.resolve(false);
     this.checkedAt.set(engine, this.now());
     const originalCatalogue = store.preference(modelsKey(engine));
     const refresh = Promise.resolve()
       .then(list)
-      .then((fetchedModels) => {
-        const models = fetchedModels.filter((model) => model && typeof model.id === "string" &&
-          typeof model.name === "string" && Array.isArray(model.efforts));
-        if (!models.length) return false;
-        const serializedCatalogue = JSON.stringify(models);
-        const currentCatalogue = store.preference(modelsKey(engine));
-        if (currentCatalogue !== originalCatalogue || serializedCatalogue === currentCatalogue) return false;
-        store.setPreference(modelsKey(engine), serializedCatalogue);
-        return true;
-      })
+      .then((fetchedModels) =>
+        saveCatalogueIfUnchanged(store, modelsKey(engine), originalCatalogue, fetchedModels))
       .catch(() => false)
       .finally(() => this.refreshesInFlight.delete(engine));
     this.refreshesInFlight.set(engine, refresh);
     return refresh;
   }
+
+  private isFresh(engine: EngineId) {
+    const lastCheckedAt = this.checkedAt.get(engine);
+    return lastCheckedAt !== undefined && this.now() - lastCheckedAt < this.ttl;
+  }
+}
+
+function saveCatalogueIfUnchanged(
+  store: Preferences,
+  key: string,
+  originalCatalogue: string | undefined | null,
+  fetchedModels: ModelOption[],
+) {
+  const models = fetchedModels.filter((model) => model && typeof model.id === "string" &&
+    typeof model.name === "string" && Array.isArray(model.efforts));
+  if (!models.length) return false;
+  const serializedCatalogue = JSON.stringify(models);
+  const currentCatalogue = store.preference(key);
+  if (currentCatalogue !== originalCatalogue || serializedCatalogue === currentCatalogue) return false;
+  store.setPreference(key, serializedCatalogue);
+  return true;
 }

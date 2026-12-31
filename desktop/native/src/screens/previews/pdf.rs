@@ -1,3 +1,4 @@
+use crate::shell::preview_controls::ToolbarTool;
 use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -300,26 +301,26 @@ impl PdfPreview {
         let percent = format!("{}%", (displayed_scale * 100.).round());
 
         bar(theme)
-            .child(tool("pdf-prev", "ArrowLeft", pick(locale, "Página anterior", "Previous page"), false, is_document_open && self.page > 0, theme)
+            .child(tool(ToolbarTool { id: "pdf-prev", name: "ArrowLeft", label: pick(locale, "Página anterior", "Previous page"), is_active: false, is_enabled: is_document_open && self.page > 0 }, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.show_page(this.page.saturating_sub(1), cx))))
             .child(div().font_family(theme.mono.clone()).text_color(theme.fg).child(format!("{} / {page_count}", if is_document_open { self.page + 1 } else { 0 })))
-            .child(tool("pdf-next", "ArrowRight", pick(locale, "Próxima página", "Next page"), false, is_document_open && self.page + 1 < page_count, theme)
+            .child(tool(ToolbarTool { id: "pdf-next", name: "ArrowRight", label: pick(locale, "Próxima página", "Next page"), is_active: false, is_enabled: is_document_open && self.page + 1 < page_count }, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.show_page(this.page + 1, cx))))
-            .child(tool("pdf-out", "Minus", pick(locale, "Diminuir zoom", "Zoom out"), false, is_document_open && displayed_scale > MIN_MANUAL_SCALE, theme)
+            .child(tool(ToolbarTool { id: "pdf-out", name: "Minus", label: pick(locale, "Diminuir zoom", "Zoom out"), is_active: false, is_enabled: is_document_open && displayed_scale > MIN_MANUAL_SCALE }, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(Zoom::Scale((displayed_scale - ZOOM_STEP).max(MIN_MANUAL_SCALE)), cx))))
             .child(div().font_family(theme.mono.clone()).text_color(theme.fg).child(percent))
-            .child(tool("pdf-in", "Plus", pick(locale, "Aumentar zoom", "Zoom in"), false, is_document_open && displayed_scale < MAX_PREVIEW_SCALE, theme)
+            .child(tool(ToolbarTool { id: "pdf-in", name: "Plus", label: pick(locale, "Aumentar zoom", "Zoom in"), is_active: false, is_enabled: is_document_open && displayed_scale < MAX_PREVIEW_SCALE }, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(Zoom::Scale((displayed_scale + ZOOM_STEP).min(MAX_PREVIEW_SCALE)), cx))))
-            .child(tool("pdf-fit", "FitWidth", pick(locale, "Ajustar à largura", "Fit width"), self.zoom == Zoom::Width, is_document_open, theme)
+            .child(tool(ToolbarTool { id: "pdf-fit", name: "FitWidth", label: pick(locale, "Ajustar à largura", "Fit width"), is_active: self.zoom == Zoom::Width, is_enabled: is_document_open }, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Width, cx))))
-            .child(tool("pdf-page", "Expand", pick(locale, "Ajustar à página", "Fit page"), self.zoom == Zoom::Page, is_document_open, theme)
+            .child(tool(ToolbarTool { id: "pdf-page", name: "Expand", label: pick(locale, "Ajustar à página", "Fit page"), is_active: self.zoom == Zoom::Page, is_enabled: is_document_open }, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Page, cx))))
             .child(tool(
-                "pdf-copy",
-                "Copy",
-                if self.is_copying_text { pick(locale, "Extraindo texto…", "Extracting text…") } else { pick(locale, "Copiar texto do documento", "Copy document text") },
-                false,
-                is_document_open && !self.is_copying_text,
+                ToolbarTool { id: "pdf-copy",
+                name: "Copy",
+                label: if self.is_copying_text { pick(locale, "Extraindo texto…", "Extracting text…") } else { pick(locale, "Copiar texto do documento", "Copy document text") },
+                is_active: false,
+                is_enabled: is_document_open && !self.is_copying_text },
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| this.copy_document_text(cx))))

@@ -1,10 +1,11 @@
 mod execution;
 mod editor;
 mod screens;
+mod secrets;
 mod workspace;
 
 fn lookup(english: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    execution::lookup(english).or_else(|| workspace::lookup(english)).or_else(|| screens::lookup(english)).or_else(|| editor::lookup(english))
+    execution::lookup(english).or_else(|| workspace::lookup(english)).or_else(|| screens::lookup(english)).or_else(|| editor::lookup(english)).or_else(|| secrets::lookup(english))
 }
 
 pub const LANGUAGES: [(&str, &str); 5] = [

@@ -95,12 +95,16 @@ export function selectedModel(
   );
 }
 
+export interface ClaudeMetadataTarget {
+  executable: string;
+  cwd: string;
+  model?: string;
+  environment?: NodeJS.ProcessEnv;
+}
+
 export async function readClaudeMetadata<T>(
-  executable: string,
-  cwd: string,
+  { executable, cwd, model, environment }: ClaudeMetadataTarget,
   read: (stream: Query, init: SDKControlInitializeResponse) => Promise<T>,
-  model?: string,
-  environment?: NodeJS.ProcessEnv,
 ) {
   const prompts = new ClaudePromptStream();
   const { query } = await claudeSdk();

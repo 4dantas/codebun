@@ -200,6 +200,7 @@ pub struct Commit {
 #[serde(rename_all = "camelCase")]
 pub struct Stash {
     pub stash_reference: String,
+    pub hash: String,
     pub subject: String,
 }
 

@@ -1,3 +1,7 @@
+mod sources;
+use sources::{github_source, skill_slug};
+
+use crate::screens::extensions::ui::{ButtonStyle, IconButtonStyle};
 use super::{Extension, ExtensionsScreen, Kind, ui};
 use crate::design::{
     format::{compact, date_time},
@@ -42,55 +46,6 @@ struct Document {
     expanded: bool,
     request: Option<Task<()>>,
     response: Option<Value>,
-}
-
-fn github_source(extension: &Extension) -> Option<String> {
-    let source = match extension.id.as_str() {
-        "agent:codex" => "openai/codex",
-        "agent:claude" => "anthropics/claude-code",
-        "tool:lightpanda" => "lightpanda-io/browser",
-        "tool:rtk" => "rtk-ai/rtk",
-        "language:typescript" => "typescript-language-server/typescript-language-server",
-        "language:rust" => "rust-lang/rust-analyzer",
-        "language:python" => "detachhead/basedpyright",
-        "language:go" => "golang/tools",
-        _ if extension.kind == Kind::Skill => &extension.publisher,
-        _ => extension.homepage.as_deref()?.strip_prefix("https://github.com/")?,
-    };
-    let (owner, suffix) = source.split_once('/')?;
-    if extension.kind == Kind::Skill && suffix.contains(['/', '?', '#']) {
-        return None;
-    }
-    let name = suffix.split(['/', '?', '#']).next()?;
-    let name = name.strip_suffix(".git").unwrap_or(name);
-    if owner.len() > 39
-        || !owner.starts_with(|letter: char| letter.is_ascii_alphanumeric())
-        || !owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        || matches!(name, "" | "." | "..")
-        || name.len() > 100
-        || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
-        return None;
-    }
-    Some(format!("{owner}/{name}"))
-}
-
-fn skill_slug(url: &str) -> String {
-    let name = url.rsplit('/').next().unwrap_or_default().trim().to_ascii_lowercase();
-    let mut slug = String::new();
-    let mut separator = false;
-    for letter in name.chars() {
-        if letter.is_ascii_alphanumeric() || "._-".contains(letter) {
-            if separator {
-                slug.push('-');
-            }
-            separator = false;
-            slug.push(letter);
-        } else {
-            separator = true;
-        }
-    }
-    slug.trim_matches('-').to_owned()
 }
 
 impl Repositories {
@@ -220,10 +175,7 @@ impl ExtensionsScreen {
             .child(ui::button(
                 "repository-retry",
                 pick(locale, "Tentar novamente", "Try again"),
-                ui::Variant::Ghost,
-                true,
-                false,
-                theme,
+                ButtonStyle { variant: ui::Variant::Ghost, is_small: true, is_disabled: false, theme },
                 cx.listener(|screen, _, _, cx| {
                     screen.request_repository(true, cx);
                     cx.notify();
@@ -244,17 +196,14 @@ impl ExtensionsScreen {
             .items_center()
             .gap(px(8.))
             .children(summary.and_then(|summary| summary.avatar.clone()).map(|avatar| img(avatar).size(px(22.)).rounded_full()))
-            .child(ui::button_icon("repository-source", "ExternalLink", source.clone(), ui::Variant::Ghost, false, theme, move |_, _, cx| {
+            .child(ui::button_icon("repository-source", IconButtonStyle { glyph: "ExternalLink", label: source.clone(), variant: ui::Variant::Ghost, is_disabled: false, theme }, move |_, _, cx| {
                 cx.open_url(&url)
             }))
             .child(div().flex_1())
             .child(ui::button(
                 "repository-readme",
                 label,
-                ui::Variant::Secondary,
-                true,
-                false,
-                theme,
+                ButtonStyle { variant: ui::Variant::Secondary, is_small: true, is_disabled: false, theme },
                 cx.listener(|screen, _, _, cx| screen.toggle_readme(cx)),
             ));
         let mut panel = div().flex().flex_col().gap(px(8.)).p(px(12.)).border_1().border_color(theme.line_subtle).rounded(px(10.)).child(header);
@@ -316,6 +265,7 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    use crate::screens::extensions::catalog::ExtensionMetadata;
     use super::{Extension, Kind, Repositories, github_source};
     use serde_json::json;
 
@@ -324,8 +274,13 @@ mod tests {
         let mut repositories = Repositories::default();
         let source = "org/repo";
         repositories.remember(source.into(), json!({"source":source,"repository":{"description":"Summary"}}));
-        repositories.remember(source.into(), json!({"source":source,"skills":[{"skillId":"ckm-design","description":"Specific"}]}));
-        let mut entries = [Extension::new("https://skills.sh/org/repo/ckm:design".into(), Kind::Skill, "Design", source, "")];
+        repositories
+            .remember(source.into(), json!({"source":source,"skills":[{"skillId":"ckm-design","description":"Specific"}]}));
+        let mut entries = [Extension::new(
+            "https://skills.sh/org/repo/ckm:design".into(),
+            Kind::Skill,
+            ExtensionMetadata { name: "Design", publisher: source, description: "" },
+        )];
         repositories.fill_descriptions(&mut entries);
         assert_eq!(entries[0].description, "Specific");
         assert_eq!(repositories.summaries[source].repository["description"], "Summary");
@@ -334,8 +289,14 @@ mod tests {
 
     #[test]
     fn resolves_only_known_repositories() {
-        let mut extension = Extension::new("feature:sample".into(), Kind::Feature, "Sample", "", "");
-        for url in ["https://github.com.example/org/repo", "https://github.com/../repo", "https://github.com/user/..", "file:///local"] {
+        let mut extension = Extension::new(
+            "feature:sample".into(),
+            Kind::Feature,
+            ExtensionMetadata { name: "Sample", publisher: "", description: "" },
+        );
+        for url in
+            ["https://github.com.example/org/repo", "https://github.com/../repo", "https://github.com/user/..", "file:///local"]
+        {
             extension.homepage = Some(url.into());
             assert_eq!(github_source(&extension), None);
         }
@@ -355,10 +316,26 @@ mod tests {
             json!({"source":source,"repository":{"description":"Summary"},"skills":[{"skillId":"one","description":"First"}]}),
         );
         let mut entries = [
-            Extension::new("https://skills.sh/org/repo/one".into(), Kind::Skill, "One", source, ""),
-            Extension::new("https://skills.sh/org/repo/two".into(), Kind::Skill, "Two", source, ""),
-            Extension::new("feature:example".into(), Kind::Feature, "Example", "", ""),
-            Extension::new("feature:local".into(), Kind::Feature, "Local", "", "Traduzido"),
+            Extension::new(
+                "https://skills.sh/org/repo/one".into(),
+                Kind::Skill,
+                ExtensionMetadata { name: "One", publisher: source, description: "" },
+            ),
+            Extension::new(
+                "https://skills.sh/org/repo/two".into(),
+                Kind::Skill,
+                ExtensionMetadata { name: "Two", publisher: source, description: "" },
+            ),
+            Extension::new(
+                "feature:example".into(),
+                Kind::Feature,
+                ExtensionMetadata { name: "Example", publisher: "", description: "" },
+            ),
+            Extension::new(
+                "feature:local".into(),
+                Kind::Feature,
+                ExtensionMetadata { name: "Local", publisher: "", description: "Traduzido" },
+            ),
         ];
         for entry in &mut entries[2..] {
             entry.homepage = Some("https://github.com/org/repo".into());

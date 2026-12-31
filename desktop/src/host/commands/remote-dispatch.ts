@@ -1,11 +1,7 @@
 import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { textIn, type CoreKey } from "../../../../src/i18n/core";
 import type { Locale } from "../../../../src/i18n";
-import {
-  errorMessage,
-  isEngine,
-  type RootFolder,
-} from "../../../../src/domain/types";
+import { errorMessage, type RootFolder } from "../../../../src/domain/types";
 import type { DesktopSession } from "../ports/session-port";
 import type { CommandInput, Snapshot } from "../../contracts/protocol";
 import {
@@ -18,6 +14,9 @@ import {
 } from "../../contracts/remote";
 import type { Handlers } from "../ports/host-ports";
 import { readRemoteTranscript } from "./remote-transcript";
+import { visiblePrompt } from "../sessions/message-mentions";
+import { maxRemoteIdLength, type RejectRemoteCall, type RemoteInput, validateRemoteSettings } from "./remote-input";
+import { needsThisComputer, isValidAnswer } from "./remote-answers";
 
 export interface RemoteDispatchContext {
   readonly swapQueue: Promise<unknown>;
@@ -32,12 +31,7 @@ export interface RemoteDispatchContext {
     { core: DesktopSession; settings: CommandInput<"configure"> } | undefined;
   project: (id?: string) => RootFolder;
 }
-
-const maxRemoteIdLength = 200;
-const maxRemoteEffortLength = 64;
 const maxRemotePathLength = 4096;
-
-type RejectRemoteCall = (key: CoreKey) => never;
 
 export async function remoteCall(
   context: RemoteDispatchContext,
@@ -59,21 +53,23 @@ export async function remoteCall(
     core.switching
   )
     return reject("remoteHost.changed");
-  return dispatchRemoteCommand(
-    context,
-    core,
-    request.name,
-    request.input as RemoteInput,
-    reject,
-  );
+  const input = request.input as RemoteInput;
+  return dispatchRemoteCommand({ context, core, input, reject }, request.name);
 }
-
-type RemoteInput = Record<string, unknown> | undefined;
 type RemoteSessionChange = Extract<
   RemoteCommand,
   "sessionRename" | "setSessionStarred" | "sessionArchive" | "sessionSnooze"
 >;
 type RequiredRemoteText = (key: string, maxLength?: number) => string;
+
+interface RemoteCall {
+  context: RemoteDispatchContext;
+  core: DesktopSession;
+  input: RemoteInput;
+  reject: RejectRemoteCall;
+}
+
+type RemoteCommandHandler = (call: RemoteCall, command: RemoteCommand) => unknown;
 
 function remoteReady(
   context: RemoteDispatchContext,
@@ -81,23 +77,56 @@ function remoteReady(
   request: RemoteRequest,
 ): RemoteState {
   const snapshot = context.snapshot();
+  const goal = summarizeRemoteGoal(snapshot.goal);
   return {
     snapshot: {
       ...snapshot,
+      conversation: { ...snapshot.conversation, goal },
+      goal,
       projectSpaces: undefined,
       execution: undefined,
-      tasks: (snapshot.tasks ?? []).map(({ recoveryId, recoveryTarget, recoveryDigest, sshDirectory, remoteChecks, ...task }) => ({
-        ...task,
-        ...(task.changeSet && {changeSet: {...task.changeSet,
-          evidence: task.changeSet.evidence?.map(path => path.split(/[\\/]/).at(-1)!),
-          finishChecks: undefined }}),
-        ...(task.review && { review: {...task.review, delta:undefined} }),
-        ...(task.outcome && {outcome: {...task.outcome, checks:task.outcome.checks?.map(({output, ...check}) => check)}}),
-      })),
-      permissions: snapshot.permissions.filter((permission) => permission.kind !== "secret"),
+      autopilotScreens: [],
+      autopilotSetup: undefined,
+      computerControl: undefined,
+      sideConversation: undefined,
+      terminals: [],
+      loginRequests: [],
+      queue: (snapshot.queue ?? []).map(summarizeRemoteQueueEntry),
+      tasks: (snapshot.tasks ?? []).map(summarizeRemoteTask),
+      permissions: snapshot.permissions.filter((permission) => !needsThisComputer(permission)),
       draft: { text: "", attachments: [] },
     },
     ...readRemoteTranscript(context, core, request),
+  };
+}
+
+function summarizeRemoteGoal(goal: Snapshot["goal"]) {
+  if (!goal) return;
+  const { mentionRanges, checks, ...summary } = goal;
+  return { ...summary, checks: checks?.map(({ output, ...check }) => check) };
+}
+
+function summarizeRemoteQueueEntry(message: Snapshot["queue"][number]) {
+  const { id, draft, attachments } = message;
+  const names = attachments?.map((attachment) => attachment.name).join(", ");
+  const text = draft?.trim() || names || visiblePrompt(message);
+  return { id, text, draft };
+}
+
+function summarizeRemoteTask(source: Snapshot["tasks"][number]) {
+  const { recoveryId, recoveryTarget, recoveryDigest, sshDirectory, remoteChecks, ...task } = source;
+  const { changeSet, review, outcome } = task;
+  return {
+    ...task,
+    ...(changeSet && { changeSet: {
+      ...changeSet,
+      evidence: changeSet.evidence?.map((path) => path.split(/[\\/]/).at(-1)!),
+      finishChecks: undefined,
+      setupLog: undefined,
+      worktreeFinishLog: undefined,
+    } }),
+    ...(review && { review: { ...review, delta: undefined } }),
+    ...(outcome && { outcome: { ...outcome, checks: outcome.checks?.map(({ output, ...check }) => check) } }),
   };
 }
 
@@ -118,95 +147,84 @@ function remoteTextReader(
   };
 }
 
-function dispatchRemoteCommand(
-  context: RemoteDispatchContext,
-  core: DesktopSession,
-  command: RemoteCommand,
-  input: RemoteInput,
-  reject: RejectRemoteCall,
-): unknown {
-  const requiredText = remoteTextReader(input, reject);
-  switch (command) {
-    case "configure":
-      return context.handlers.configure(
-        validateRemoteSettings(context, input, reject),
-      );
-    case "submit":
-      return submitRemoteMessage(context, core, requiredText("text"), reject);
-    case "steer":
-    case "queueSendNow": {
-      if (context.isWelcomeScreen || context.pendingSettings?.core === core ||
-          !core.main.busy || core.main.state !== "running" ||
-          typeof input?.startedAt !== "number" || input.startedAt !== core.main.startedAt)
-        return reject("remoteHost.turnChanged");
-      if (command === "queueSendNow")
-        return context.handlers.queueSendNow({ id: requiredText("id", maxRemoteIdLength) });
-      const text = requiredText("text");
-      if (!core.main.session?.steer || text.trimStart().startsWith("/"))
-        return reject("remoteHost.queue");
-      return core.steer(text);
-    }
-    case "stopSessionWork":
-      return core.stopMain();
-    case "sessionNew":
-      return context.handlers.sessionNew(undefined);
-    case "sessionOpen":
-      return openRemoteSession(
-        context,
-        core,
-        requiredText("id", maxRemoteIdLength),
-        reject,
-      );
-    case "rootSelect": {
-      const id = requiredText("id", maxRemoteIdLength);
-      context.project(id);
-      return context.handlers.rootSelect({ id });
-    }
-    case "workspaceOpen":
-      return openSavedProject(
-        context,
-        requiredText("path", maxRemotePathLength),
-        reject,
-      );
-    case "taskStop":
-      return context.handlers.taskStop({
-        id: requiredText("id", maxRemoteIdLength),
-      });
-    case "answerPermission":
-      return answerRemotePermission(
-        context,
-        core,
-        requiredText("id", maxRemoteIdLength),
-        input,
-        reject,
-      );
-    case "usageRefresh":
-      return context.handlers.usageRefresh(undefined);
-    case "goalAction":
-      return updateRemoteGoal(context, input, reject);
-    case "planDecision":
-      return decideRemotePlan(context, core, input, reject);
-    case "queueResume":
-      return context.handlers.queueResume(undefined);
-    case "queueRemove":
-      return context.handlers.queueRemove({
-        id: requiredText("id", maxRemoteIdLength),
-      });
-    case "sessionRename":
-    case "setSessionStarred":
-    case "sessionArchive":
-    case "sessionSnooze":
-      return changeRemoteSession(context, command, input, reject);
-    default:
-      return reject("remoteHost.unavailable");
-  }
+function requiredId({ input, reject }: RemoteCall, key = "id") {
+  return remoteTextReader(input, reject)(key, maxRemoteIdLength);
+}
+
+const sessionCommandHandlers: Partial<Record<RemoteCommand, RemoteCommandHandler>> = {
+  sessionNew: ({ context }) => context.handlers.sessionNew(undefined),
+  sessionOpen: (call) => openRemoteSession(call, requiredId(call)),
+  rootSelect: (call) => {
+    const id = requiredId(call);
+    call.context.project(id);
+    return call.context.handlers.rootSelect({ id });
+  },
+  workspaceOpen: ({ context, input, reject }) =>
+    openSavedProject(
+      context,
+      remoteTextReader(input, reject)("path", maxRemotePathLength),
+      reject,
+    ),
+  sessionRename: (call, command) => changeRemoteSession(call, command as RemoteSessionChange),
+  setSessionStarred: (call, command) => changeRemoteSession(call, command as RemoteSessionChange),
+  sessionArchive: (call, command) => changeRemoteSession(call, command as RemoteSessionChange),
+  sessionSnooze: (call, command) => changeRemoteSession(call, command as RemoteSessionChange),
+};
+
+const turnCommandHandlers: Partial<Record<RemoteCommand, RemoteCommandHandler>> = {
+  configure: ({ context, input, reject }) =>
+    context.handlers.configure(validateRemoteSettings(context, input, reject)),
+  submit: ({ context, core, input, reject }) =>
+    submitRemoteMessage(context, core, remoteTextReader(input, reject)("text"), reject),
+  steer: (call) => {
+    requireSteerableTurn(call);
+    return steerRemoteTurn(call);
+  },
+  queueSendNow: (call) => {
+    requireSteerableTurn(call);
+    return call.context.handlers.queueSendNow({ id: requiredId(call) });
+  },
+  stopSessionWork: ({ core }) => core.stopMain(),
+  taskStop: (call) => call.context.handlers.taskStop({ id: requiredId(call) }),
+  answerPermission: (call) => answerRemotePermission(call, requiredId(call)),
+  usageRefresh: ({ context }) => context.handlers.usageRefresh(undefined),
+  goalAction: ({ context, input, reject }) => updateRemoteGoal(context, input, reject),
+  planDecision: ({ context, core, input, reject }) =>
+    decideRemotePlan(context, core, input, reject),
+  queueResume: ({ context }) => context.handlers.queueResume(undefined),
+  queueRemove: (call) => call.context.handlers.queueRemove({ id: requiredId(call) }),
+};
+
+const remoteCommandHandlers = { ...turnCommandHandlers, ...sessionCommandHandlers };
+
+function dispatchRemoteCommand(call: RemoteCall, command: RemoteCommand): unknown {
+  const handler = Object.hasOwn(remoteCommandHandlers, command)
+    ? remoteCommandHandlers[command]
+    : undefined;
+  return handler ? handler(call, command) : call.reject("remoteHost.unavailable");
+}
+
+function requireSteerableTurn({ context, core, input, reject }: RemoteCall) {
+  if (context.isWelcomeScreen || context.pendingSettings?.core === core || !isCurrentTurn(core, input))
+    reject("remoteHost.turnChanged");
+}
+
+function isCurrentTurn(core: DesktopSession, input: RemoteInput) {
+  const { busy, state, startedAt } = core.main;
+  if (!busy || state !== "running") return false;
+  return typeof input?.startedAt === "number" && input.startedAt === startedAt;
+}
+
+function steerRemoteTurn({ core, input, reject }: RemoteCall) {
+  const text = remoteTextReader(input, reject)("text");
+  if (!core.main.session?.steer || text.trimStart().startsWith("/"))
+    return reject("remoteHost.queue");
+  return core.steer(text);
 }
 
 function changeRemoteSession(
-  context: RemoteDispatchContext,
+  { context, input, reject }: RemoteCall,
   command: RemoteSessionChange,
-  input: RemoteInput,
-  reject: RejectRemoteCall,
 ) {
   const requiredText = remoteTextReader(input, reject);
   const requiredFlag = (key: string) => {
@@ -233,16 +251,13 @@ function changeRemoteSession(
         archived: requiredFlag("archived"),
       });
     case "sessionSnooze":
-      return snoozeRemoteSession(context, id, requiredFlag("snoozed"), input, reject);
+      return snoozeRemoteSession({ context, input, reject }, { id, snoozed: requiredFlag("snoozed") });
   }
 }
 
 function snoozeRemoteSession(
-  context: RemoteDispatchContext,
-  id: string,
-  snoozed: boolean,
-  input: RemoteInput,
-  reject: RejectRemoteCall,
+  { context, input, reject }: Omit<RemoteCall, "core">,
+  { id, snoozed }: { id: string; snoozed: boolean },
 ) {
   const duration = remoteSnoozeDurations.find(
     (choice) => choice === input?.duration,
@@ -264,10 +279,8 @@ function isVisibleBackgroundSession(context: RemoteDispatchContext, id: string) 
 }
 
 function openRemoteSession(
-  context: RemoteDispatchContext,
-  core: DesktopSession,
+  { context, core, reject }: RemoteCall,
   id: string,
-  reject: RejectRemoteCall,
 ) {
   if (
     !core.store
@@ -296,13 +309,10 @@ function openSavedProject(
 }
 
 function answerRemotePermission(
-  context: RemoteDispatchContext,
-  core: DesktopSession,
+  { context, core, input, reject }: RemoteCall,
   id: string,
-  input: RemoteInput,
-  reject: RejectRemoteCall,
 ) {
-  if (!core.permissions.some((permission) => permission.id === id && permission.kind !== "secret"))
+  if (!core.permissions.some((permission) => permission.id === id && !needsThisComputer(permission)))
     return reject("remoteHost.answered");
   const answer = input?.answer as Record<string, unknown> | undefined;
   if (!isValidAnswer(answer))
@@ -345,48 +355,6 @@ function decideRemotePlan(
   return context.handlers.planDecision({ proposalId: proposal.id, mode, execute: mode !== "stay" });
 }
 
-function validateRemoteSettings(
-  context: RemoteDispatchContext,
-  input: RemoteInput,
-  reject: RejectRemoteCall,
-): CommandInput<"configure"> {
-  if (context.isWelcomeScreen)
-    return reject("remoteHost.configure");
-  const settings: CommandInput<"configure"> = {};
-  if (input?.engine !== undefined) {
-    if (typeof input.engine !== "string" || !isEngine(input.engine))
-      return reject("remoteHost.agent");
-    settings.engine = input.engine;
-  }
-  if (input?.mode !== undefined) {
-    if (input.mode !== "goal" && input.mode !== "plan" && input.mode !== "auto")
-      return reject("remoteHost.mode");
-    settings.mode = input.mode;
-  }
-  if (input?.model !== undefined) {
-    if (
-      typeof input.model !== "string" ||
-      input.model.length > maxRemoteIdLength
-    )
-      return reject("remoteHost.model");
-    settings.model = input.model;
-  }
-  if (input?.effort !== undefined) {
-    if (
-      typeof input.effort !== "string" ||
-      input.effort.length > maxRemoteEffortLength
-    )
-      return reject("remoteHost.effort");
-    settings.effort = input.effort;
-  }
-  if (input?.ultracode !== undefined) {
-    if (typeof input.ultracode !== "boolean")
-      return reject("remoteHost.option");
-    settings.ultracode = input.ultracode;
-  }
-  return settings;
-}
-
 async function submitRemoteMessage(
   context: RemoteDispatchContext,
   core: DesktopSession,
@@ -411,23 +379,4 @@ async function submitRemoteMessage(
     return;
   }
   if (!(await submitted)) throw new Error(core.notice);
-}
-
-function isValidAnswerText(value: unknown) {
-  return typeof value === "string" && value.length <= maxRemoteTextLength;
-}
-
-function isValidAnswer(
-  answer: Record<string, unknown> | undefined,
-): answer is Record<string, unknown> & CommandInput<"answerPermission">["answer"] {
-  if (!answer || typeof answer.allow !== "boolean" || "secret" in answer) return false;
-  if (answer.text !== undefined && !isValidAnswerText(answer.text))
-    return false;
-  const answers = answer.answers;
-  if (answers === undefined) return true;
-  return (
-    !!answers &&
-    typeof answers === "object" &&
-    Object.values(answers).every(isValidAnswerText)
-  );
 }

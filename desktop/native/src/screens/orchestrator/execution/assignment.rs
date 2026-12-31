@@ -1,3 +1,4 @@
+use crate::screens::settings::ui::SegmentSelection;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -69,9 +70,16 @@ pub(super) fn build_assignment_row(
         "Automático: o agente principal envia subagentes para esta máquina. Sob demanda: ela só recebe o que você pedir, citando a máquina com @ ou pedindo um trabalho nela.",
         "Automatic: the principal agent sends subagents to this machine. On request: it only gets what you ask for, by mentioning the machine with @ or asking for work on it.",
     );
-    let label = setting_label("Send", pick(locale, "Envio", "Placement"), theme)
-        .child(ui::info_hint(("env-assignment-hint", index), purpose, theme));
-    let choice = div().id(("env-assignment", index)).child(ui::segmented("env-assignment-choice", options, selected_key, save_choice, cx));
+    let label = setting_label("Send", pick(locale, "Envio", "Placement"), theme).child(ui::info_hint(
+        ("env-assignment-hint", index),
+        purpose,
+        theme,
+    ));
+    let choice = div().id(("env-assignment", index)).child(ui::segmented(
+        SegmentSelection { id: "env-assignment-choice", options, selected_key },
+        save_choice,
+        cx,
+    ));
     Some(setting_row(theme).child(label).child(choice))
 }
 

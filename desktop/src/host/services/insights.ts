@@ -23,7 +23,7 @@ function sessionData(store: Store, id: string): SessionData {
       )
       .all(id) as (Omit<MetricsEvent, "data"> & { data: string })[]
   ).map((row) => ({ ...row, data: JSON.parse(row.data) }) as MetricsEvent);
-  return { conversation, messages: store.messages(id, 100_000, undefined, undefined, true), tasks: store.tasks(id), events };
+  return { conversation, messages: store.messages(id, 100_000, { excludeCalls: true }), tasks: store.tasks(id), events };
 }
 
 export function savedInsights(store: Store, id: string): SavedInsights | undefined {

@@ -102,40 +102,44 @@ export class Rpc {
   private dispatch(message: any) {
     if (!message || typeof message !== "object") return;
     const { id, method } = message;
-    if (method === undefined && id !== undefined) {
-      const pending = this.pending.get(id);
-      if (!pending) return;
-      this.pending.delete(id);
-      clearTimeout(pending.timer);
-      if (message.error)
-        pending.reject(new Error(message.error.message ?? "request failed"));
-      else pending.resolve(message.result);
-      return;
-    }
+    if (method === undefined && id !== undefined) return this.settle(message);
     if (typeof method !== "string") return;
+    this.answer(message);
+  }
+
+  private settle({ id, error, result }: any) {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.pending.delete(id);
+    clearTimeout(pending.timer);
+    if (error) pending.reject(new Error(error.message ?? "request failed"));
+    else pending.resolve(result);
+  }
+
+  private refuse(id: unknown, code: number, text: string) {
+    if (id === undefined) return;
+    this.send({ jsonrpc: "2.0", id, error: { code, message: text } });
+  }
+
+  private answer({ id, method, params }: any) {
     const handler = this.handlers.get(method);
-    const refuse = (code: number, text: string) =>
-      id === undefined
-        ? undefined
-        : this.send({ jsonrpc: "2.0", id, error: { code, message: text } });
-    if (!handler) return refuse(-32601, `Method not found: ${method}`);
+    if (!handler) return this.refuse(id, -32601, `Method not found: ${method}`);
     let result: unknown;
     try {
-      result = handler(message.params);
+      result = handler(params);
     } catch (error) {
-      return refuse(
-        -32603,
-        error instanceof Error ? error.message : String(error),
-      );
+      return this.refuse(id, -32603, errorText(error));
     }
     if (id === undefined) return void Promise.resolve(result).catch(() => {});
     Promise.resolve(result).then(
-      (answer) => this.send({ jsonrpc: "2.0", id, result: answer ?? null }),
-      (error: unknown) =>
-        refuse(-32603, error instanceof Error ? error.message : String(error)),
+      (reply) => this.send({ jsonrpc: "2.0", id, result: reply ?? null }),
+      (error: unknown) => this.refuse(id, -32603, errorText(error)),
     );
   }
 }
+
+const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 function findHeaderEnd(bytes: Uint8Array) {
   for (let at = 0; at + 3 < bytes.length; at++)

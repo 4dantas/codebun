@@ -16,7 +16,7 @@ async function openedInstructions(workspaceId?: string) {
   );
   try {
     await core.send("EARLIER_REQUEST");
-    await core.switch("claude", "plan");
+    await core.switch("claude", { mode: "plan" });
     await core.send("Next request");
     await core.spawn(core.main.id, { prompt: "Look around", engine: "antigravity" });
     await until(() => !!adapters.antigravity.sessions[0]?.prompts.length);

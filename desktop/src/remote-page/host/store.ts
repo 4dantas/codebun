@@ -52,13 +52,9 @@ function lowerBound(sortedRows: readonly Message[], id: number) {
 }
 
 function isSameMessage(previous: Message | undefined, next: Message) {
-  return previous?.id === next.id &&
-    previous.text === next.text &&
-    previous.conversationId === next.conversationId &&
-    previous.actorId === next.actorId &&
-    previous.role === next.role &&
-    previous.engine === next.engine &&
-    previous.recordedAt === next.recordedAt &&
+  if (previous?.id !== next.id || previous.text !== next.text || previous.conversationId !== next.conversationId) return false;
+  const sameActor = previous.actorId === next.actorId && previous.role === next.role && previous.engine === next.engine;
+  return sameActor && previous.recordedAt === next.recordedAt &&
     JSON.stringify(previous.sender) === JSON.stringify(next.sender);
 }
 

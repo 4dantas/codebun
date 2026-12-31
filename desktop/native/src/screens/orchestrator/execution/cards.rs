@@ -1,3 +1,12 @@
+mod inventory;
+use inventory::read_environment_cards;
+pub(super) use inventory::{display_machine_name, read_string_list, is_machine_in_use, find_list_scope, enable_machine_request, selected_targets, read_environment_kind, read_environment_label};
+mod status;
+use status::{build_card_status_chip, health_indicator};
+pub(super) use status::find_machine;
+
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::IconButtonLabel;
 use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -45,6 +54,17 @@ impl EnvironmentTarget {
             Self::DefaultLocal => "local",
             Self::Machine(id) => id.as_str(),
         }
+    }
+
+    pub(super) fn is_active_in(&self, effective: &Value) -> bool {
+        let target = self.preference_value();
+        if effective["target"] == target {
+            return true;
+        }
+        if *self == Self::DefaultLocal {
+            return effective["target"] == "auto";
+        }
+        effective["remoteTargets"].as_array().is_some_and(|targets| targets.iter().any(|entry| entry == target))
     }
 }
 
@@ -110,46 +130,6 @@ impl TaskBlocker {
     }
 }
 
-fn read_task_blocker(settings: &Value, machine: &Value) -> Option<TaskBlocker> {
-    let (id, effective) = (&machine["id"], &settings["effective"]);
-    let is_enabled = effective["remoteTargets"].as_array().is_some_and(|targets| targets.contains(id));
-    let is_ready = settings["readyTargets"].as_array().is_none_or(|ready| ready.contains(id));
-    if !is_enabled || is_ready {
-        return None;
-    }
-    if machine["kind"] == "ssh" && ssh_access::lacks_remote_permission(settings) {
-        return Some(TaskBlocker::Permissions);
-    }
-    if machine["kind"] == "ssh" {
-        if ssh_access::is_isolation_optional(settings, machine) || ssh_access::is_offline(machine) {
-            return None;
-        }
-        if !ssh_access::has_isolation_setup(machine) || has_principal_account(settings, machine) {
-            return Some(TaskBlocker::IsolationMissing);
-        }
-    }
-    Some(TaskBlocker::AgentAccount)
-}
-
-fn has_principal_account(settings: &Value, machine: &Value) -> bool {
-    machine["accounts"].as_array().is_some_and(|accounts| {
-        settings["principalEngine"].as_str().map_or(!accounts.is_empty(), |engine| accounts.iter().any(|account| account == engine))
-    })
-}
-
-fn read_isolation(settings: &Value, machine: &Value, blocker: Option<TaskBlocker>) -> Isolation {
-    if ssh_access::has_isolation_setup(machine) {
-        if !has_principal_account(settings, machine) {
-            return Isolation::NeedsAccount;
-        }
-        if blocker == Some(TaskBlocker::IsolationMissing) || machine["health"]["status"] == "setup" {
-            return Isolation::NeedsSetup;
-        }
-        return Isolation::Configured;
-    }
-    if ssh_access::requires_remote_isolation(settings) { Isolation::RequiredMissing } else { Isolation::NotConfigured }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct EnvironmentCard {
     pub(super) target: EnvironmentTarget,
@@ -201,162 +181,6 @@ impl CardRenderContext<'_> {
 
     fn can_configure(&self, target: &EnvironmentTarget) -> bool {
         self.login_target != Some(target)
-    }
-}
-
-pub(super) fn display_machine_name(machine: &Value, locale: &str) -> String {
-    let id = machine["id"].as_str().unwrap_or_default();
-    let raw_name = machine["name"].as_str().unwrap_or_default();
-    if id == "live-browser" && (raw_name.is_empty() || raw_name == "live-browser") {
-        return pick(locale, "Navegador pareado", "Paired browser").to_owned();
-    }
-    if !raw_name.is_empty() {
-        return raw_name.to_owned();
-    }
-    id.to_owned()
-}
-
-fn describe_runtime(summary: &Value, locale: &str) -> Option<&'static str> {
-    match summary["runtime"].as_str() {
-        Some("krun") => Some(pick(locale, "MicroVM (krun)", "MicroVM (krun)")),
-        Some("crun") => Some(pick(locale, "Contêiner (crun)", "Container (crun)")),
-        _ => None,
-    }
-}
-
-pub(super) fn read_string_list(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
-fn read_machine_kind(machine: &Value) -> EnvironmentKind {
-    match machine["kind"].as_str() {
-        Some("virtual") => EnvironmentKind::NamedVirtual,
-        Some("ssh") => EnvironmentKind::Ssh,
-        _ => EnvironmentKind::Paired,
-    }
-}
-
-fn read_machine_subtitle(machine: &Value, kind: EnvironmentKind, name: &str, locale: &str) -> String {
-    match kind {
-        EnvironmentKind::LocalVirtual => describe_runtime(machine, locale)
-            .unwrap_or_else(|| pick(locale, "Ambiente local padrão", "Default local environment"))
-            .to_owned(),
-        EnvironmentKind::NamedVirtual => describe_runtime(machine, locale)
-            .unwrap_or_else(|| pick(locale, "Ambiente isolado neste computador", "Isolated environment on this computer"))
-            .to_owned(),
-        EnvironmentKind::Ssh => machine["address"]
-            .as_str()
-            .filter(|address| *address != name)
-            .unwrap_or("SSH")
-            .to_owned(),
-        EnvironmentKind::Paired => machine["address"]
-            .as_str()
-            .filter(|address| *address != name)
-            .map_or_else(|| pick(locale, "Conexão pareada", "Paired connection").to_owned(), str::to_owned),
-    }
-}
-
-pub(super) fn is_machine_in_use(settings: &Value, machine_id: &str) -> bool {
-    [GLOBAL, PROJECT, "space", "conversation", "effective"]
-        .iter()
-        .any(|level| settings[*level]["target"] == machine_id ||
-            read_string_list(&settings[*level]["remoteTargets"]).iter().any(|target| target == machine_id))
-}
-
-pub(super) fn find_list_scope(settings: &Value, scope: &str, list_field: &str) -> &'static str {
-    if scope == PROJECT && settings[PROJECT][list_field].is_array() {
-        PROJECT
-    } else if scope != GLOBAL && (scope == SPACE || settings["ignoresSpaceRules"] != true)
-        && settings[SPACE][list_field].is_array() {
-        SPACE
-    } else {
-        GLOBAL
-    }
-}
-
-fn find_targets_scope(settings: &Value, scope: &str) -> &'static str {
-    find_list_scope(settings, scope, "remoteTargets")
-}
-
-pub(super) fn enable_machine_request(settings: &Value, scope: &'static str, machine_id: &str) -> Option<Value> {
-    let supplier = find_targets_scope(settings, scope);
-    let mut targets = read_string_list(&settings[supplier]["remoteTargets"]);
-    if machine_id.is_empty() || targets.iter().any(|target| target == machine_id) {
-        return None;
-    }
-    targets.push(machine_id.to_owned());
-    let saved_scope = if super::scopes::available_scope(settings, supplier) == supplier { supplier } else { scope };
-    Some(Change::Field("remoteTargets", Some(json!(targets))).request(saved_scope, settings))
-}
-
-pub(super) fn selected_targets(settings: &Value, scope: &str) -> Vec<String> {
-    let selection = &settings[find_targets_scope(settings, scope)]["remoteTargets"];
-    let known = settings["machines"].as_array();
-    read_string_list(selection).into_iter().filter(|target| {
-        known.is_some_and(|machines| machines.iter().any(|machine|
-            machine["kind"] != "virtual" && machine["id"] == target.as_str()))
-    }).collect()
-}
-
-fn read_environment_cards(settings: &Value, locale: &str, scope: &str) -> Vec<EnvironmentCard> {
-    let selected = selected_targets(settings, scope);
-    let mut cards = Vec::new();
-    let machines = settings["machines"].as_array().map_or(&[][..], Vec::as_slice);
-    for machine in machines {
-        let id = machine["id"].as_str().unwrap_or_default();
-        if id.is_empty() || machine["kind"] == "virtual" {
-            continue;
-        }
-        let kind = read_machine_kind(machine);
-        let name = display_machine_name(machine, locale);
-        let is_in_use = is_machine_in_use(settings, id);
-        let blocker = read_task_blocker(settings, machine);
-        cards.push(EnvironmentCard {
-            target: EnvironmentTarget::Machine(id.to_owned()),
-            subtitle: read_machine_subtitle(machine, kind, &name, locale),
-            name,
-            kind,
-            configured: machine["configured"] == true,
-            installed: read_string_list(&machine["installed"]),
-            accounts: read_string_list(&machine["accounts"]),
-            is_active: selected.iter().any(|target| target == id),
-            is_in_use,
-            can_archive: !is_in_use && machine["kind"].is_string(),
-            blocker,
-            isolation: (kind == EnvironmentKind::Ssh).then(|| read_isolation(settings, machine, blocker)),
-        });
-    }
-    cards
-}
-
-pub(super) fn read_environment_kind(settings: &Value, target: &EnvironmentTarget) -> Option<EnvironmentKind> {
-    match target {
-        EnvironmentTarget::DefaultLocal => Some(EnvironmentKind::LocalVirtual),
-        EnvironmentTarget::Machine(id) => settings["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|machine| machine["id"] == id.as_str())
-            .map(read_machine_kind),
-    }
-}
-
-pub(super) fn read_environment_label(settings: &Value, target: &EnvironmentTarget, locale: &str) -> String {
-    match target {
-        EnvironmentTarget::DefaultLocal => pick(locale, "Este computador", "This computer").to_owned(),
-        EnvironmentTarget::Machine(id) => settings["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|machine| machine["id"] == id.as_str())
-            .map(|machine| display_machine_name(machine, locale))
-            .unwrap_or_else(|| id.clone()),
     }
 }
 
@@ -495,7 +319,14 @@ fn build_section_header(grid: &CardRenderContext, cx: &mut Context<Execution>) -
         .child(ui::info_hint("execution-machines-hint", purpose, theme))
         .child(div().flex_1())
         .when(has_target_override, |row| {
-            row.child(ui::icon_action("execution-inherit-target", if scope == GLOBAL { "Ban" } else { "Undo2" }, inherit_label, !grid.can_change_target(), theme,
+            row.child(ui::icon_action(
+                "execution-inherit-target",
+                IconButtonLabel {
+                    name: if scope == GLOBAL { "Ban" } else { "Undo2" },
+                    label: inherit_label,
+                    is_disabled: !grid.can_change_target(),
+                    theme,
+                },
                 cx.listener(move |view, _, window, cx| {
                     view.save_settings(scope, Change::Field("remoteTargets", None), window, cx);
                 })))
@@ -536,10 +367,7 @@ fn build_login_banner(
             .child(ui::note(guidance, theme).flex_1().min_w(px(180.)).text_color(color))
             .child(ui::icon_action(
                 "login-banner-dismiss",
-                "X",
-                pick(locale, "Fechar", "Close"),
-                false,
-                theme,
+                IconButtonLabel { name: "X", label: pick(locale, "Fechar", "Close"), is_disabled: false, theme },
                 cx.listener(|view, _, _, cx| view.dismiss_login_notice(cx)),
             ));
     }
@@ -567,114 +395,6 @@ struct CardStatus {
     explanation: Option<&'static str>,
 }
 
-fn read_card_status(card: &EnvironmentCard, grid: &CardRenderContext) -> CardStatus {
-    let (theme, locale) = (grid.page.theme, grid.page.locale);
-    let machine_id = card.target.machine_id();
-    let is_checking = machine_id.is_some_and(|id| grid.machines.pending.as_deref() == Some(id));
-    let report = machine_id.and_then(|id| grid.machines.reports.get(id));
-    let installation = installation::find_installation(grid.page.settings, &card.target);
-    let status = |glyph, label, color| CardStatus { glyph, label, color, explanation: None };
-    let attention = |explanation| CardStatus {
-        glyph: "TriangleAlert", label: pick(locale, "Atenção", "Attention"), color: theme.warning, explanation,
-    };
-    if installation::is_running(&installation) {
-        return status("Download", pick(locale, "Instalando…", "Installing…"), theme.info);
-    }
-    if is_checking {
-        return status("RefreshCw", pick(locale, "Verificando…", "Checking…"), theme.muted);
-    }
-    if installation::has_failed(&installation) {
-        return attention(Some(pick(locale, "A última instalação não terminou. Abra Configurar para ver o que fazer.",
-            "The last installation did not finish. Open Configure to see what to do.")));
-    }
-    let machine = machine_id.and_then(|id| find_machine(grid.page.settings, id));
-    let report = report.filter(|reply| machine.is_none_or(|machine| ssh_access::is_current(machine, reply)));
-    let access = machine.filter(|_| card.isolation.is_some()).map(|machine| ssh_access::read_access(machine, report));
-    if access == Some(Access::Failed) || report.is_some_and(|reply| reply["status"] != "connected") {
-        let problem = report.and_then(|reply| reply["status"].as_str()).unwrap_or("offline");
-        return attention(Some(messages::guidance(problem, locale)));
-    }
-    if let Some(blocker) = card.blocker {
-        return attention(Some(blocker.guidance(locale)));
-    }
-    if card.isolation == Some(Isolation::NotConfigured) {
-        let principal = machine.map(|machine| card_agents::read_principal_agent(grid.page.settings, machine));
-        let guidance = principal.filter(|_| card.is_active).and_then(|principal| principal.guidance(locale));
-        return match (guidance, access) {
-            (Some(guidance), _) => attention(Some(guidance)),
-            (None, Some(Access::Verified)) => status("CheckCircle2", pick(locale, "Conectado", "Connected"), theme.success),
-            (None, _) => status("Server", "SSH", theme.info),
-        };
-    }
-    if card.configured {
-        return status("CheckCircle2", pick(locale, "Pronto", "Ready"), theme.success);
-    }
-    if card.kind == EnvironmentKind::Paired {
-        if report.is_some_and(|reply| reply["status"] == "connected") {
-            return status("Plug", pick(locale, "Conectado", "Connected"), theme.success);
-        }
-        return status("Waypoints", pick(locale, "Pareado", "Paired"), theme.info);
-    }
-    CardStatus {
-        glyph: "CircleDashed",
-        label: pick(locale, "Sem agentes", "No agents"),
-        color: theme.muted,
-        explanation: Some(pick(locale, "Abra Configurar para escolher os agentes.", "Open Configure to choose agents.")),
-    }
-}
-
-pub(super) fn find_machine<'a>(settings: &'a Value, machine_id: &str) -> Option<&'a Value> {
-    settings["machines"].as_array()?.iter().find(|machine| machine["id"] == machine_id)
-}
-
-fn build_card_status_chip(index: usize, card: &EnvironmentCard, grid: &CardRenderContext) -> AnyElement {
-    let theme = grid.page.theme;
-    let status = read_card_status(card, grid);
-    let chip = ui::icon_badge(status.glyph, status.label, status.color, theme);
-    match status.explanation {
-        Some(explanation) => div().id(("env-status", index)).flex_shrink_0()
-            .tooltip(ui::wrapped_tooltip(explanation, theme)).child(chip).into_any_element(),
-        None => chip.into_any_element(),
-    }
-}
-
-fn health_indicator(index: usize, card: &EnvironmentCard, grid: &CardRenderContext) -> Option<Stateful<Div>> {
-    let (theme, locale) = (grid.page.theme, grid.page.locale);
-    let target = card.target.machine_id()?;
-    let machine = find_machine(grid.page.settings, target)?;
-    if card.isolation.is_some_and(|isolation| !isolation.is_set_up()) && machine["health"]["status"] == "setup" {
-        return None;
-    }
-    let health = &machine["health"];
-    let (glyph, color, state) = match health["status"].as_str()? {
-        "online" => ("Gauge", theme.success, pick(locale, "Disponível", "Available")),
-        "setup" => ("Settings", theme.warning, pick(locale, "Configurar", "Set up")),
-        _ => ("CircleAlert", theme.error, pick(locale, "Sem conexão", "Offline")),
-    };
-    let mut lines = vec![match health["latencyMs"].as_u64() {
-        Some(latency) => format!("{state} · {latency} ms"),
-        None => state.to_owned(),
-    }];
-    let resources: Vec<String> = [
-        health["architecture"].as_str().map(str::to_owned),
-        health["cpus"].as_u64().map(|cores| format!("{cores} CPU")),
-        health["freeMiB"].as_u64().map(|memory| format!("{memory} MiB RAM")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if !resources.is_empty() { lines.push(resources.join(" · ")); }
-    if let Some(disk) = health["freeDiskMiB"].as_u64() { lines.push(format!("{disk} MiB · {}", pick(locale, "Disco livre", "Free disk"))); }
-    for key in ["engines", "tools"] {
-        let labels = read_string_list(&health[key]);
-        if !labels.is_empty() { lines.push(labels.join(" · ")); }
-    }
-    if health["browser"] == true { lines.push(pick(locale, "Navegador", "Browser").to_owned()); }
-    Some(div().id(("machine-health", index)).flex_shrink_0()
-        .tooltip(ui::wrapped_tooltip(lines.join("\n"), theme))
-        .child(kit::icon(glyph, theme.icon.sm, color)))
-}
-
 fn build_card_header(
     index: usize,
     card: &EnvironmentCard,
@@ -690,20 +410,28 @@ fn build_card_header(
         .child(build_card_status_chip(index, card, grid))
         .when_some(active_ssh, |row, target| {
             let scope = grid.page.scope;
-            row.child(ui::button_with_icon(("ssh-task", index), "SquareTerminal", pick(locale, "Tarefa direta", "Direct task"))
-                .tooltip(pick(locale, "O agente trabalha direto em uma pasta desta máquina", "The agent works directly in a folder on this machine"))
-                .disabled(!grid.can_change_target())
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    super::ssh_task::open(view.model.clone(), target.clone(), scope, window, cx);
-                })))
+            row.child(
+                ui::button_with_icon(("ssh-task", index), "SquareTerminal", pick(locale, "Tarefa direta", "Direct task"))
+                    .tooltip(pick(
+                        locale,
+                        "O agente trabalha direto em uma pasta desta máquina",
+                        "The agent works directly in a folder on this machine",
+                    ))
+                    .disabled(!grid.can_change_target())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        super::ssh_task::open(view.model.clone(), target.clone(), scope, WindowScope { window, cx });
+                    })),
+            )
         })
         .when_some(test_id.filter(|_| card.kind.supports_remote_test()), |row, machine_id| {
             row.child(ui::icon_action(
                 ("env-test", index),
-                "Plug",
-                pick(locale, "Testar conexão", "Test connection"),
-                !grid.can_change_target(),
-                theme,
+                IconButtonLabel {
+                    name: "Plug",
+                    label: pick(locale, "Testar conexão", "Test connection"),
+                    is_disabled: !grid.can_change_target(),
+                    theme,
+                },
                 cx.listener(move |view, _, window, cx| view.check_machine(machine_id.clone(), false, window, cx)),
             ))
         })
@@ -758,148 +486,13 @@ fn build_configure_action(
             .on_click(open_configure)
             .into_any_element();
     }
-    ui::icon_action(("env-configure", index), "SlidersHorizontal", label, is_disabled, theme, open_configure).into_any_element()
+    ui::icon_action(
+        ("env-configure", index),
+        IconButtonLabel { name: "SlidersHorizontal", label, is_disabled, theme },
+        open_configure,
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        Agents, CardRenderContext, EnvironmentKind, EnvironmentTarget, ExecutionPage, GLOBAL, Isolation,
-        MachineState, PROJECT, SPACE, TaskBlocker, Theme, display_machine_name, enable_machine_request,
-        read_environment_cards,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn a_local_login_allows_adding_and_configuring_another_machine_without_switching() {
-        let settings = json!({
-            "effective": {"mode": "isolated", "target": "local"},
-            "local": {"configured": true},
-            "machines": [{"id": "worker", "kind": "ssh"}]
-        });
-        let cards = read_environment_cards(&settings, "pt", PROJECT);
-        let grid = CardRenderContext {
-            page: &ExecutionPage {
-                settings: &settings,
-                project: "demo",
-                scope: PROJECT,
-                locale: "pt",
-                theme: &Theme::default(),
-                is_saving: false,
-            },
-            agents: &Agents::default(),
-            machines: &MachineState::default(),
-            login_target: Some(&EnvironmentTarget::DefaultLocal),
-        };
-        assert!(grid.can_add_environment());
-        assert!(!grid.can_configure(&EnvironmentTarget::DefaultLocal));
-        assert!(!cards[0].is_active);
-        assert!(grid.can_configure(&cards[0].target));
-        assert!(!grid.can_change_target());
-        let idle = CardRenderContext { login_target: None, ..grid };
-        assert!(idle.can_change_target());
-        assert!(idle.can_configure(&cards[0].target));
-    }
-
-    #[test]
-    fn display_machine_name_replaces_internal_live_browser_id() {
-        assert_eq!(display_machine_name(&json!({"id":"live-browser","name":"live-browser"}), "pt"), "Navegador pareado");
-        assert_eq!(display_machine_name(&json!({"id":"live-browser"}), "en"), "Paired browser");
-        assert_eq!(display_machine_name(&json!({"id":"live-browser","name":"Escritório"}), "en"), "Escritório");
-    }
-
-    #[test]
-    fn only_remote_machines_can_be_enabled() {
-        let settings = json!({
-            "global": {"target": "worker"},
-            "project": {"remoteTargets":["worker","live-browser"]},
-            "space": {},
-            "conversation": {},
-            "effective": {"mode": "isolated", "target": "virtual-1"},
-            "local": {"configured": true, "installed": ["claude"], "accounts": ["claude"], "runtime": "krun"},
-            "machines": [
-                {"id": "virtual-1", "name": "Frontend", "kind": "virtual", "configured": true, "installed": ["codex", "claude"], "accounts": ["codex"], "runtime": "crun"},
-                {"id": "worker", "name": "Build VPS", "kind": "ssh", "address": "dev@vps", "configured": false, "installed": [], "accounts": []},
-                {"id": "live-browser", "name": "live-browser", "address": "192.168.0.10:9443"},
-            ],
-        });
-        let cards = read_environment_cards(&settings, "pt", PROJECT);
-        assert_eq!(cards.len(), 2);
-        assert_eq!(cards[0].kind, EnvironmentKind::Ssh);
-        assert_eq!(cards[0].subtitle, "dev@vps");
-        assert!(cards[0].is_active && cards[0].is_in_use);
-        assert_eq!(cards[1].name, "Navegador pareado");
-        assert_eq!(cards[1].kind, EnvironmentKind::Paired);
-        assert!(cards[1].is_active && !cards[1].can_archive);
-    }
-
-    #[test]
-    fn an_archived_environment_cannot_be_configured_as_a_local_machine() {
-        let settings = json!({"machines":[]});
-        assert_eq!(super::read_environment_kind(&settings, &EnvironmentTarget::Machine("archived".into())), None);
-        assert_eq!(super::read_environment_kind(&settings, &EnvironmentTarget::DefaultLocal), Some(EnvironmentKind::LocalVirtual));
-    }
-
-    #[test]
-    fn a_plain_ssh_machine_raises_no_isolation_warning_until_remote_agents_require_it() {
-        let mut settings = json!({
-            "effective": {"mode":"auto","remoteTargets":["vps"],"internet":true,"credentials":true},
-            "readyTargets": [],
-            "machines": [{"id":"vps","kind":"ssh","name":"VPS","configured":false,"installed":[]}]
-        });
-        let card = &read_environment_cards(&settings, "en", PROJECT)[0];
-        assert_eq!((card.blocker, card.isolation), (None, Some(Isolation::NotConfigured)));
-        let theme = Theme::default();
-        let page = ExecutionPage { settings: &settings, project: "demo", scope: PROJECT, locale: "en", theme: &theme, is_saving: false };
-        assert!(page.waiting_machine_names().is_empty());
-        settings["effective"]["mode"] = json!("isolated");
-        let card = &read_environment_cards(&settings, "en", PROJECT)[0];
-        assert_eq!((card.blocker, card.isolation), (Some(TaskBlocker::IsolationMissing), Some(Isolation::RequiredMissing)));
-        settings["effective"]["mode"] = json!("auto");
-        settings["machines"][0]["installed"] = json!(["codex"]);
-        let card = &read_environment_cards(&settings, "en", PROJECT)[0];
-        assert_eq!((card.blocker, card.isolation), (Some(TaskBlocker::AgentAccount), Some(Isolation::NeedsAccount)));
-    }
-
-    #[test]
-    fn machine_lists_respect_inheritance_and_explicit_empty_overrides() {
-        let mut settings = json!({
-            "global":{"remoteTargets":["one"]}, "space":{"remoteTargets":["two"]},
-            "project":{"remoteTargets":[]}, "machines":[{"id":"one"},{"id":"two"}]
-        });
-        assert!(read_environment_cards(&settings, "pt", SPACE)[1].is_active);
-        assert!(read_environment_cards(&settings, "pt", GLOBAL)[0].is_active);
-        assert!(!read_environment_cards(&settings, "pt", PROJECT).iter().any(|card| card.is_active));
-        settings["project"] = json!({});
-        assert!(read_environment_cards(&settings, "pt", PROJECT)[1].is_active);
-        settings["ignoresSpaceRules"] = json!(true);
-        assert!(read_environment_cards(&settings, "pt", PROJECT)[0].is_active);
-    }
-
-    #[test]
-    fn an_added_machine_receives_tasks_in_the_scope_that_supplies_the_list() {
-        let mut settings = json!({
-            "global":{"remoteTargets":["one"]}, "project":{},
-            "machines":[{"id":"one"},{"id":"added"}]
-        });
-        let inherited = enable_machine_request(&settings, PROJECT, "added").unwrap();
-        assert_eq!(inherited["scope"], GLOBAL);
-        assert_eq!(inherited["settings"]["remoteTargets"], json!(["one", "added"]));
-        settings["project"] = json!({"remoteTargets":[]});
-        let overridden = enable_machine_request(&settings, PROJECT, "added").unwrap();
-        assert_eq!(overridden["scope"], PROJECT);
-        assert_eq!(overridden["settings"]["remoteTargets"], json!(["added"]));
-        assert_eq!(enable_machine_request(&settings, GLOBAL, "one"), None);
-        assert_eq!(enable_machine_request(&settings, GLOBAL, ""), None);
-        settings["global"] = json!({"remoteTargets":["one", "unreadable"]});
-        let kept = enable_machine_request(&settings, GLOBAL, "added").unwrap();
-        assert_eq!(kept["settings"]["remoteTargets"], json!(["one", "unreadable", "added"]));
-        let independent = json!({
-            "projectId": "machine", "space": {"remoteTargets":["one"]}, "project": {},
-            "machines":[{"id":"one"},{"id":"added"}]
-        });
-        let unsaved_space = enable_machine_request(&independent, PROJECT, "added").unwrap();
-        assert_eq!(unsaved_space["scope"], PROJECT);
-        assert_eq!(unsaved_space["settings"]["remoteTargets"], json!(["one", "added"]));
-    }
-}
+mod tests;

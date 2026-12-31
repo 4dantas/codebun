@@ -93,11 +93,15 @@ function managedToolState(
   return status.enabled ? "enabled" : "disabled";
 }
 
+interface ManagedToolDetails {
+  id: ExtensionId;
+  name: string;
+  publisher: string;
+  homepage: string;
+}
+
 function managedToolExtension(
-  id: ExtensionId,
-  name: string,
-  publisher: string,
-  homepage: string,
+  { id, name, publisher, homepage }: ManagedToolDetails,
   status: ManagedToolStatus | undefined,
   description: LocalizedText,
 ): ExtensionInfo {
@@ -142,7 +146,11 @@ function rtkExtension(
     ...rtkStatus,
     state: rtkStatus.state ?? (rtkStatus.available ? "ready" : "absent"),
   };
-  return managedToolExtension("tool:rtk", "RTK", "rtk-ai", "https://www.rtk-ai.app/", status, description);
+  return managedToolExtension(
+    { id: "tool:rtk", name: "RTK", publisher: "rtk-ai", homepage: "https://www.rtk-ai.app/" },
+    status,
+    description,
+  );
 }
 
 function featureExtension(
@@ -208,18 +216,12 @@ function toolExtensions(
 ) {
   return [
     managedToolExtension(
-      "tool:lightpanda",
-      "Lightpanda",
-      "Lightpanda",
-      "https://lightpanda.io/",
+      { id: "tool:lightpanda", name: "Lightpanda", publisher: "Lightpanda", homepage: "https://lightpanda.io/" },
       sources.browser,
       describe("tool:lightpanda"),
     ),
     managedToolExtension(
-      "tool:codegraph",
-      "CodeGraph",
-      "colbymchenry",
-      "https://github.com/colbymchenry/codegraph",
+      { id: "tool:codegraph", name: "CodeGraph", publisher: "colbymchenry", homepage: "https://github.com/colbymchenry/codegraph" },
       sources.codegraph,
       describe("tool:codegraph"),
     ),

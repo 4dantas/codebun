@@ -1,7 +1,18 @@
 use super::super::*;
 
+pub(crate) struct LabelStyle {
+    pub(crate) chip: Option<String>,
+    pub(crate) approximate: bool,
+    pub(crate) mono: bool,
+}
+
 impl DashboardPainter<'_> {
-    pub(super) fn row_label(&self, engine: Option<&str>, text: String, chip: Option<String>, approximate: bool, mono: bool) -> Div {
+    pub(super) fn row_label(
+        &self,
+        engine: Option<&str>,
+        text: String,
+        LabelStyle { chip, approximate, mono }: LabelStyle,
+    ) -> Div {
         let theme = self.theme;
         div()
             .flex_1()

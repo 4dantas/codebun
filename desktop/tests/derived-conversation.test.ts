@@ -65,17 +65,15 @@ for (const locale of ["pt", "en"] as const)
       const principal = `principal:${source.id}`;
       const ids = store.writeSessionChanges(() =>
         Array.from({ length: 430 }, (_, index) =>
-          store.addMessage(source.id, principal, index % 2 ? "assistant" : "user", `visible-${index}`),
+          store.addMessage(source.id, principal, { role: index % 2 ? "assistant" : "user", content: `visible-${index}` }),
         ),
       );
       const cutoff = ids[420]!;
-      store.addMessage(source.id, principal, "reasoning", "private reasoning");
+      store.addMessage(source.id, principal, { role: "reasoning", content: "private reasoning" });
       store.saveNative(
         source.id,
         principal,
-        "claude",
-        "source-native",
-        source.workspace.folders[0]!.path,
+        { engine: "claude", nativeId: "source-native", cwd: source.workspace.folders[0]!.path },
       );
       store.setPreference(
         `queue:${source.id}`,
@@ -175,8 +173,7 @@ test("invalid boundaries and stale concurrent navigation never create a conversa
     const messageId = host.core.store.addMessage(
       source.id,
       `principal:${source.id}`,
-      "user",
-      "selected",
+      { role: "user", content: "selected" },
     );
     await host.handlers.saveDraft({ text: "keep source", attachments: [] });
     const before = host.core.store.conversations(source.workspace.id).length;
@@ -190,7 +187,7 @@ test("invalid boundaries and stale concurrent navigation never create a conversa
             messageId: id,
             draft: { text: "bad", attachments: [] },
           },
-          "en",
+          { locale: "en" },
         ),
       ).toThrow();
     }
@@ -216,15 +213,14 @@ test("invalid boundaries and stale concurrent navigation never create a conversa
     const foreignId = host.core.store.addMessage(
       host.core.conversation.id,
       host.core.main.id,
-      "user",
-      "foreign",
+      { role: "user", content: "foreign" },
     );
     expect(() =>
       createDerivedConversation(
         host.core.store,
         source,
         { conversationId: source.id, messageId: foreignId },
-        "en",
+        { locale: "en" },
       ),
     ).toThrow();
   } finally {
@@ -244,52 +240,39 @@ test("authored delegate reports remain in derived context through the exact cuto
       engine: "claude" as const,
       model: "fixture",
     };
-    store.addMessage(source.id, actor, "user", "Original question");
-    store.addMessage(source.id, actor, "activity", "Tool activity excluded");
-    store.addMessage(source.id, actor, "reasoning", "Reasoning excluded");
+    store.addMessage(source.id, actor, { role: "user", content: "Original question" });
+    store.addMessage(source.id, actor, { role: "activity", content: "Tool activity excluded" });
+    store.addMessage(source.id, actor, { role: "reasoning", content: "Reasoning excluded" });
     store.addMessage(
       source.id,
       actor,
-      "tool",
-      "Unauthored tool output excluded",
+      { role: "tool", content: "Unauthored tool output excluded" },
     );
     store.addMessage(
       source.id,
       actor,
-      "system",
-      "Visible authored message",
-      "claude",
-      sender,
+      { role: "system", content: "Visible authored message", engine: "claude", sender },
     );
     store.addMessage(
       source.id,
       "call:attendant",
-      "assistant",
-      "Call history excluded",
-      "claude",
-      sender,
+      { role: "assistant", content: "Call history excluded", engine: "claude", sender },
     );
     const cutoff = store.addMessage(
       source.id,
       actor,
-      "tool",
-      "Delegate decision included",
-      "claude",
-      sender,
+      { role: "tool", content: "Delegate decision included", engine: "claude", sender },
     );
     store.addMessage(
       source.id,
       actor,
-      "tool",
-      "Report after cutoff excluded",
-      "claude",
-      sender,
+      { role: "tool", content: "Report after cutoff excluded", engine: "claude", sender },
     );
     const created = createDerivedConversation(
       store,
       source,
       { conversationId: source.id, messageId: cutoff },
-      "en",
+      { locale: "en" },
     );
     const [context] = JSON.parse(
       store.preference(`attachments:${created.id}`)!,
@@ -323,16 +306,13 @@ test("duplicate keeps the whole history and the folder, starts a new native sess
       store.addMessage(
         source.id,
         principal,
-        i % 2 ? "assistant" : "user",
-        `m${i}`,
+        { role: i % 2 ? "assistant" : "user", content: `m${i}` },
       );
-    store.addMessage(source.id, principal, "reasoning", "private reasoning");
+    store.addMessage(source.id, principal, { role: "reasoning", content: "private reasoning" });
     store.saveNative(
       source.id,
       principal,
-      "claude",
-      "source-native",
-      source.workspace.folders[0]!.path,
+      { engine: "claude", nativeId: "source-native", cwd: source.workspace.folders[0]!.path },
     );
     const { id: folder } = await host.handlers.sessionFolderCreate({
       name: "Tries",

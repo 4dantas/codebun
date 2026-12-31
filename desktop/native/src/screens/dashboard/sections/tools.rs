@@ -1,3 +1,5 @@
+use crate::screens::dashboard::IconFigure;
+use crate::screens::dashboard::sections::rows::LabelStyle;
 use super::super::*;
 use super::super::model::ToolRow;
 
@@ -50,7 +52,14 @@ impl DashboardPainter<'_> {
         let failed = (row.failed > 0).then(|| {
             let count = format_integer(row.failed as f64, locale);
             let id = format!("tool-{}-failed", row.kind);
-            self.icon_figure(id, "CircleAlert", self.translate("Falhas", "Failed"), count, theme.error).text_color(theme.error)
+            self.icon_figure(IconFigure {
+                id,
+                name: "CircleAlert",
+                label: self.translate("Falhas", "Failed"),
+                value: count,
+                color: theme.error,
+            })
+            .text_color(theme.error)
         });
         let figures = div()
             .flex()
@@ -63,7 +72,7 @@ impl DashboardPainter<'_> {
         let width = row.ratio.max(0.01);
         let failed_width = if row.failed > 0 { width * row.failed_ratio } else { 0. };
         self.breakdown_row(
-            self.row_label(None, kind.to_owned(), None, row.approximate, false),
+            self.row_label(None, kind.to_owned(), LabelStyle { chip: None, approximate: row.approximate, mono: false }),
             figures,
             self.segmented_bar(6., [(width - failed_width, theme.info), (failed_width, theme.error)]),
         )

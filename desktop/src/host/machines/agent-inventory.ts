@@ -266,8 +266,7 @@ async function installRtk(
 
 async function installSelection(
   address: SshDestination,
-  requested: DirectTaskEngine[],
-  installsRtk: boolean,
+  { engines: requested, installsRtk }: { engines: DirectTaskEngine[]; installsRtk: boolean },
   reportStage: ReportStage,
   services: InventoryServices,
 ): Promise<MachineAgentsReport | undefined> {
@@ -294,7 +293,7 @@ export async function installMachineAgents(
 ): Promise<MachineAgentsReport> {
   const requested = DIRECT_TASK_ENGINES.filter((engine) => engines.includes(engine));
   if (!requested.length && !installsRtk) return { status: "invalid" };
-  const failure = await installSelection(address, requested, installsRtk, reportStage, services);
+  const failure = await installSelection(address, { engines: requested, installsRtk }, reportStage, services);
   return failure ?? inspectMachineAgents(address, services);
 }
 

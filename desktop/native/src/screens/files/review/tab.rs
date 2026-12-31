@@ -1,3 +1,4 @@
+use crate::screens::files::ui::ButtonStyle;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -285,18 +286,30 @@ pub(in crate::screens::files) fn band(tab: &FileTab, theme: &Theme, cx: &mut Con
         (_, count) => format!("{count} hunks"),
     };
     let actions = vec![
-        button("round-keep-all", pick(locale_code, "Manter tudo", "Keep all"), Tone::Ghost, true, theme)
-            .on_click(cx.listener(|tab, _, _, cx| keep_all(tab, cx)))
-            .into_any_element(),
-        button("round-undo-all", pick(locale_code, "Desfazer tudo", "Undo all"), Tone::Ghost, true, theme)
-            .on_click(cx.listener(|tab, _, window, cx| {
-                let count = up_to_date_hunks(tab, cx).len();
-                undo_hunks(tab, 0..count, window, cx);
-            }))
-            .into_any_element(),
-        button("round-open", pick(locale_code, "Abrir revisão", "Open review"), Tone::Default, true, theme)
-            .on_click(|_, window, cx| open_here(window, cx))
-            .into_any_element(),
+        button(
+            "round-keep-all",
+            pick(locale_code, "Manter tudo", "Keep all"),
+            ButtonStyle { tone: Tone::Ghost, is_compact: true, theme },
+        )
+        .on_click(cx.listener(|tab, _, _, cx| keep_all(tab, cx)))
+        .into_any_element(),
+        button(
+            "round-undo-all",
+            pick(locale_code, "Desfazer tudo", "Undo all"),
+            ButtonStyle { tone: Tone::Ghost, is_compact: true, theme },
+        )
+        .on_click(cx.listener(|tab, _, window, cx| {
+            let count = up_to_date_hunks(tab, cx).len();
+            undo_hunks(tab, 0..count, window, cx);
+        }))
+        .into_any_element(),
+        button(
+            "round-open",
+            pick(locale_code, "Abrir revisão", "Open review"),
+            ButtonStyle { tone: Tone::Default, is_compact: true, theme },
+        )
+        .on_click(|_, window, cx| open_here(window, cx))
+        .into_any_element(),
     ];
     Some(bar(false, format!("{title}: {hunk_count}"), actions, theme).into_any_element())
 }

@@ -1,19 +1,16 @@
-import type { RtkStatus, RtkSavingsReport, RtkDay, RtkSavings } from "../../domain/rtk";
-import { homedir } from "node:os";
+import type { RtkStatus, RtkSavingsReport } from "../../domain/rtk";
 import { dirname, join, resolve } from "node:path";
 import { rm } from "node:fs/promises";
-import { Database } from "bun:sqlite";
-import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { t } from "../../i18n/core";
 import type { ManagedTool } from "../../ports/managed-tool";
 import type { Preferences } from "../../ports/persistence";
 import { engines, providerEngine, type EngineId, type SessionOptions } from "../../domain/types";
 import { agentManifest, resolveEngineHome } from "../engines/manifest";
-import { run } from "../process/process";
 import { executableFingerprint } from "../engines/executable-fingerprint";
 import { stateDirectory } from "../storage/store";
 import { rtkDetectors } from "./engine-configuration";
 import {
+  installationFailure,
   installRtkExecutable,
   probeRtkVersion,
   rtkAssetName,
@@ -21,6 +18,10 @@ import {
   withRtkDiskError,
   type RtkInstallOptions,
 } from "./installation";
+import { readRtkSavings } from "./savings";
+
+export { claudeHook } from "./hook";
+export { filteredByDay } from "./savings";
 
 export interface RtkOptions extends RtkInstallOptions {
   executable?: string | null;
@@ -35,22 +36,6 @@ export const prefixCommandsInstruction =
 export const filteringHabitsInstruction =
   "Run test, lint, typecheck and build commands on their own, without piping them into `grep`, `head` or `tail` and without `2>&1 |`: rtk already condenses their output to the failures and a summary, and a pipe turns that off. `rtk exec` does not exist, and `rtk read` takes no line range (`--start-line`, `--end-line`): read part of a file with `sed -n '120,180p' file`.";
 
-const probeTimeoutMs = 5000;
-const maxInputTokensWithinAgentOutputCap = 7500;
-
-async function execWithDeadline(
-  command: string[],
-  input?: string,
-  cwd?: string,
-) {
-  const { stdout, code } = await run(command, {
-    input,
-    cwd,
-    timeoutMs: probeTimeoutMs,
-  });
-  return { text: stdout.toString().trim(), code };
-}
-
 interface RtkExecutable {
   executable: string;
   version: string;
@@ -58,59 +43,6 @@ interface RtkExecutable {
 }
 
 const defaultInstallTimeoutMs = 300_000;
-
-function installationFailure(error: unknown, abort: AbortSignal, deadline: AbortSignal): RtkStatus["error"] {
-  if (abort.aborted) return { code: "cancelled" };
-  if (deadline.aborted) return { code: "network", detail: "Installation timed out" };
-  if (error instanceof RtkInstallError)
-    return { code: error.code, detail: error.message === error.code ? undefined : error.message };
-  return { code: "network", detail: error instanceof Error ? error.message : String(error) };
-}
-
-export function filteredByDay(path: string, cwd?: string) {
-  try {
-    const db = new Database(path, { readonly: true });
-    try {
-      const rows = db
-        .query(
-          `SELECT substr(timestamp,1,10) AS day, sum(input_tokens) AS input, sum(saved_tokens) AS saved
-           FROM commands WHERE input_tokens <= ${maxInputTokensWithinAgentOutputCap}
-             AND rtk_cmd NOT LIKE 'rtk read%' AND rtk_cmd NOT LIKE 'rtk bypass%'
-             AND rtk_cmd NOT LIKE 'rtk proxy%' AND rtk_cmd NOT LIKE 'rtk:passthrough%'
-             AND rtk_cmd NOT LIKE 'rtk fallback%'
-             AND (?1 IS NULL OR project_path = ?1 OR substr(project_path, 1, length(?1) + 1) = ?1 || '/')
-           GROUP BY day`,
-        )
-        .all(cwd ?? null) as { day: string; input: number; saved: number }[];
-      return new Map(rows.map((row) => [row.day, row]));
-    } finally {
-      db.close();
-    }
-  } catch {
-    return undefined;
-  }
-}
-
-function reportedDays(
-  daily: unknown,
-  filtered: ReturnType<typeof filteredByDay>,
-): RtkDay[] {
-  if (!Array.isArray(daily)) return [];
-  return daily
-    .filter((day: any) => /^\d{4}-\d{2}-\d{2}$/.test(day.date))
-    .map((day: any) => ({
-      day: day.date,
-      commands: Number(day.commands) || 0,
-      inputTokens: Number(day.input_tokens) || 0,
-      outputTokens: Number(day.output_tokens) || 0,
-      tokens: Number(day.saved_tokens) || 0,
-      percent: Number(day.savings_pct) || 0,
-      ...(filtered && {
-        filteredInputTokens: filtered.get(day.date)?.input ?? 0,
-        filteredSavedTokens: filtered.get(day.date)?.saved ?? 0,
-      }),
-    }));
-}
 
 export class Rtk implements ManagedTool<RtkStatus> {
   static readonly id = "rtk";
@@ -250,7 +182,7 @@ export class Rtk implements ManagedTool<RtkStatus> {
       installation ? undefined : this.detect(),
       Promise.all(engines.map((engine) => this.configured(engine, cwd))),
     ]);
-    const savings = found && (await this.savings(found.executable));
+    const savings = found && (await readRtkSavings(found.executable, { home: this.options.home }));
     if (installation !== this.installing) return this.status(cwd);
     return {
       ...this.installationStatus(found),
@@ -278,52 +210,12 @@ export class Rtk implements ManagedTool<RtkStatus> {
   async readSavings(cwd: string): Promise<RtkSavingsReport> {
     const found = await this.detect();
     if (!found) return {};
+    const { home } = this.options;
     const [savings, project] = await Promise.all([
-      this.savings(found.executable, undefined, true),
-      this.savings(found.executable, cwd, true),
+      readRtkSavings(found.executable, { home, withHistory: true }),
+      readRtkSavings(found.executable, { home, cwd, withHistory: true }),
     ]);
     return { savings, project };
-  }
-
-  private historyPath() {
-    if (this.options.home)
-      return join(this.options.home, ".local/share/rtk/history.db");
-    const data =
-      process.platform === "darwin"
-        ? join(homedir(), "Library/Application Support")
-        : process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
-    return join(data, "rtk/history.db");
-  }
-
-  private async savings(
-    executable: string,
-    cwd?: string,
-    withHistory = false,
-  ): Promise<RtkSavings | undefined> {
-    try {
-      const filtered = withHistory
-        ? filteredByDay(this.historyPath(), cwd)
-        : undefined;
-      const historyArgs = withHistory
-        ? ["--all", ...(cwd ? ["-p"] : []), "--daily"]
-        : [];
-      const result = await execWithDeadline(
-        [executable, "gain", ...historyArgs, "--format", "json"],
-        undefined,
-        cwd,
-      );
-      if (result.code !== 0) return undefined;
-      const { summary, daily } = JSON.parse(result.text);
-      if (!Number.isFinite(summary?.total_saved) || summary.total_saved < 0)
-        return undefined;
-      return {
-        tokens: Number(summary.total_saved),
-        percent: Math.round(Number(summary.avg_savings_pct) || 0),
-        ...(withHistory ? { daily: reportedDays(daily, filtered) } : {}),
-      };
-    } catch {
-      return undefined;
-    }
   }
 
   async prepare(options: SessionOptions, engine: EngineId) {
@@ -349,30 +241,3 @@ export class Rtk implements ManagedTool<RtkStatus> {
     return [found.executable, "init", ...args];
   }
 }
-
-export const claudeHook =
-  (executable: string): HookCallback =>
-  async (event) => {
-    try {
-      if (event.hook_event_name !== "PreToolUse" || event.tool_name !== "Bash")
-        return {};
-      const input = event.tool_input as Record<string, unknown>;
-      const { text } = await execWithDeadline(
-        [executable, "hook", "claude"],
-        JSON.stringify(event),
-        event.cwd || undefined,
-      );
-      const command =
-        text && JSON.parse(text).hookSpecificOutput?.updatedInput?.command;
-      if (typeof command !== "string" || !command || command === input.command)
-        return {};
-      return {
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse" as const,
-          updatedInput: { ...input, command },
-        },
-      };
-    } catch {
-      return {};
-    }
-  };

@@ -1,3 +1,4 @@
+use crate::screens::extensions::catalog::ExtensionMetadata;
 use serde_json::Value;
 
 use crate::design::glyph::mcp_server_glyph;
@@ -20,7 +21,11 @@ pub(in crate::screens::extensions) fn mcp_glyph(server: &Value) -> &'static str 
 fn server_extension(server: &Value, curated: Option<&Value>, is_installed: bool) -> Extension {
     let name = text(server, "name").unwrap_or_default();
     let description = text(server, "description").or_else(|| curated.and_then(|suggested| text(suggested, "description")));
-    let mut extension = Extension::new(format!("{ID_PREFIX}{name}"), Kind::Mcp, &name, "", &description.unwrap_or_default());
+    let mut extension = Extension::new(
+        format!("{ID_PREFIX}{name}"),
+        Kind::Mcp,
+        ExtensionMetadata { name: &name, publisher: "", description: &description.unwrap_or_default() },
+    );
     let is_enabled = flag(server, "enabled");
     extension.state = match () {
         _ if !is_installed => State::NotInstalled,

@@ -21,20 +21,24 @@ import { gitChangeIntegration } from "../adapters/workspace/changes";
 import type { Store } from "../adapters/storage/store";
 import type { SessionTools } from "../ports/session-tools";
 
+interface CoordinatorOptions {
+  resumeId?: string;
+  maxActors?: number;
+  maxDepth?: number;
+  initialConversation?: Pick<Conversation, "engine" | "mode" | "model" | "effort" | "ultracode">;
+  sessionTools?: SessionTools;
+}
+
 export type LocalCoordinator = Coordinator<Store>;
 
 export function createCoordinator(
   store: Store,
   workspace: Workspace,
   adapters: Record<EngineId, EngineAdapter>,
-  resumeId?: string,
-  maxActors?: number,
-  maxDepth?: number,
-  initialConversation?: Pick<
-    Conversation,
-    "engine" | "mode" | "model" | "effort" | "ultracode"
-  >,
-  sessionTools: SessionTools = [new Rtk(store), new Lightpanda(store), new Codegraph(store)],
+  {
+    resumeId, maxActors, maxDepth, initialConversation,
+    sessionTools = [new Rtk(store), new Lightpanda(store), new Codegraph(store)],
+  }: CoordinatorOptions = {},
 ): LocalCoordinator {
   return new Coordinator(
     store,
@@ -54,10 +58,10 @@ export function createCoordinator(
         store, store,
       ),
       sessionTools,
+      resumeId,
+      maxActors,
+      maxDepth,
+      initialConversation,
     },
-    resumeId,
-    maxActors,
-    maxDepth,
-    initialConversation,
   );
 }

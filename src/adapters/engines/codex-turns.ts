@@ -3,61 +3,12 @@ import type { EventSink, TurnResult } from "../../domain/types";
 import { withTimeout } from "./model-settings";
 import { deferred, OutcomeUnknownError, RpcProcess } from "./rpc";
 import { codexSubagents } from "./subagents";
-import { describeCodexItem } from "./tool-activity";
-
-function toolEvent(method: string, item: any) {
-  const activity = describeCodexItem(item);
-  if (!activity) return;
-  const exitedWithError =
-    typeof item.exitCode === "number" && item.exitCode !== 0;
-  return {
-    type: "tool" as const,
-    id: item.id || "native",
-    ...activity,
-    state: exitedWithError ? "failed" : item.status || method.split("/")[1]!,
-    detail:
-      item.aggregatedOutput ||
-      item.output ||
-      item.error?.message ||
-      (exitedWithError ? `exit ${item.exitCode}` : undefined),
-  };
-}
-
-function usageEvent(params: any) {
-  const totals = params.tokenUsage?.total || params.tokenUsage?.last || {};
-  const last = params.tokenUsage?.last;
-  return {
-    type: "usage" as const,
-    usage: {
-      inputTokens: totals.inputTokens,
-      outputTokens: totals.outputTokens,
-      cacheReadTokens: totals.cachedInputTokens,
-      cumulative: !!params.tokenUsage?.total,
-      source: params.tokenUsage?.total
-        ? ("cumulative" as const)
-        : ("measured" as const),
-      contextTokens: last
-        ? last.inputTokens + (last.outputTokens || 0)
-        : undefined,
-      contextWindow: params.tokenUsage?.modelContextWindow ?? undefined,
-    },
-  };
-}
-
-function noticeText(method: string, params: any) {
-  if (method === "error" && params.willRetry)
-    return t("adapter.retrying", {
-      name: "Codex",
-      error: params.error?.message || "",
-    });
-  if (method === "warning" && params.message) return `Codex: ${params.message}`;
-  if (method === "model/rerouted")
-    return t("adapter.rerouted", {
-      name: "Codex",
-      from: params.fromModel,
-      to: params.toModel,
-    });
-}
+import {
+  noticeText,
+  savedImagePath,
+  toolEvent,
+  usageEvent,
+} from "./codex-events";
 
 export class CodexTurns {
   threadId = "";
@@ -192,14 +143,8 @@ export class CodexTurns {
     this.subagents.item(item);
     if (method === "item/completed" && item?.type === "contextCompaction")
       this.sink.emit({ type: "compacted" });
-    if (
-      method === "item/completed" &&
-      item?.type === "imageGeneration" &&
-      item.status === "completed" &&
-      typeof item.savedPath === "string" &&
-      item.savedPath.startsWith("/")
-    )
-      this.sink.emit({ type: "image", path: item.savedPath });
+    const imagePath = method === "item/completed" && savedImagePath(item);
+    if (imagePath) this.sink.emit({ type: "image", path: imagePath });
     const event = toolEvent(method, item);
     if (event) this.sink.emit(event);
   }

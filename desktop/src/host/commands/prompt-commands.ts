@@ -19,36 +19,34 @@ interface PromptSession {
   store: PromptStore;
 }
 
+function isRatio(score: number) {
+  return Number.isFinite(score) && score >= 0 && score <= 1;
+}
+
+function hasValidFingerprint({ fingerprint, features }: PromptFeedback) {
+  if (typeof fingerprint !== "string" || !/^[a-f0-9]{16}$/.test(fingerprint))
+    return false;
+  return Array.isArray(features) && features.length === FEATURE_COUNT && features.every(isRatio);
+}
+
+function isSavedCount(saved: number) {
+  return Number.isInteger(saved) && saved >= 0 && saved <= MAX_SAVED_CHARACTERS;
+}
+
 function validFeedback(signal: PromptFeedback) {
-  return (
-    typeof signal?.fingerprint === "string" &&
-    /^[a-f0-9]{16}$/.test(signal.fingerprint) &&
-    Array.isArray(signal.features) &&
-    signal.features.length === FEATURE_COUNT &&
-    signal.features.every((feature) => Number.isFinite(feature) && feature >= 0 && feature <= 1) &&
-    Number.isFinite(signal.retained) &&
-    signal.retained >= 0 &&
-    signal.retained <= 1 &&
-    Number.isInteger(signal.saved) &&
-    signal.saved >= 0 &&
-    signal.saved <= MAX_SAVED_CHARACTERS
-  );
+  if (!signal || !hasValidFingerprint(signal)) return false;
+  return isRatio(signal.retained) && isSavedCount(signal.saved);
+}
+
+function isCorrectionPhrase(phrase: unknown) {
+  if (typeof phrase !== "string" || !phrase.length) return false;
+  return phrase.length <= MAX_CORRECTION_LENGTH && !/[\r\n\0]/.test(phrase);
 }
 
 function validCorrection(pair: [string, string, number]) {
-  return (
-    Array.isArray(pair) &&
-    pair.length === 3 &&
-    Number.isSafeInteger(pair[2]) &&
-    pair[2] >= 0 &&
-    [pair[0], pair[1]].every(
-      (phrase) =>
-        typeof phrase === "string" &&
-        phrase.length > 0 &&
-        phrase.length <= MAX_CORRECTION_LENGTH &&
-        !/[\r\n\0]/.test(phrase),
-    )
-  );
+  if (!Array.isArray(pair) || pair.length !== 3) return false;
+  const count = pair[2];
+  return Number.isSafeInteger(count) && count >= 0 && [pair[0], pair[1]].every(isCorrectionPhrase);
 }
 
 function learningKey(rootId: string) {

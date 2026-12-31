@@ -1,3 +1,10 @@
+mod tree;
+pub use tree::board;
+#[cfg(test)]
+pub use tree::task_tree;
+mod selection;
+pub use selection::{agents_of, models_of, with_agent, with_no_models, with_model};
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -5,7 +12,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::design::format::format_duration;
+use crate::design::format::{format_duration, seed_hash};
 use crate::host::store::Message;
 
 pub use crate::design::format::{bytes_from_integer as bytes, compact_through_millions, usd_without_grouping};
@@ -103,58 +110,6 @@ impl Member<'_> {
 }
 
 pub type TreeRow<'a> = (Vec<Guide>, Member<'a>);
-
-pub fn task_tree<'a>(tasks: &[&'a Task], natives: &[&'a NativeAgent]) -> Vec<TreeRow<'a>> {
-    fn push_subtree_rows<'a>(
-        own: Vec<&'a NativeAgent>,
-        children: Vec<&'a Task>,
-        trail: &[Guide],
-        all: (&[&'a Task], &[&'a NativeAgent]),
-        rows: &mut Vec<TreeRow<'a>>,
-    ) {
-        let count = own.len() + children.len();
-        let first = own.len();
-        let with = |guide| trail.iter().copied().chain([guide]).collect::<Vec<_>>();
-        for (index, native) in own.into_iter().enumerate() {
-            let guide = if index + 1 == count { Guide::Elbow } else { Guide::Tee };
-            rows.push((with(guide), Member::Native(native)));
-        }
-        for (index, task) in children.into_iter().enumerate() {
-            let last = first + index + 1 == count;
-            rows.push((with(if last { Guide::Elbow } else { Guide::Tee }), Member::Task(task)));
-            push_subtree_rows(
-                all.1.iter().copied().filter(|agent| agent.actor_id == task.id).collect(),
-                all.0.iter().copied().filter(|child| child.parent_id == task.id && child.id != task.id).collect(),
-                &with(if last { Guide::Blank } else { Guide::Line }),
-                all,
-                rows,
-            );
-        }
-    }
-    let known = |id: &str| tasks.iter().any(|task| task.id == id);
-    let mut rows = Vec::new();
-    push_subtree_rows(
-        natives.iter().copied().filter(|agent| !known(&agent.actor_id)).collect(),
-        tasks.iter().copied().filter(|task| !known(&task.parent_id)).collect(),
-        &[],
-        (tasks, natives),
-        &mut rows,
-    );
-    rows
-}
-
-pub fn board<'a>(tasks: &'a [Task], natives: &'a [NativeAgent]) -> (Vec<TreeRow<'a>>, Vec<Member<'a>>) {
-    let live: Vec<&Task> = tasks.iter().filter(|task| is_live(task)).collect();
-    let running: Vec<&NativeAgent> = natives.iter().filter(|agent| agent.state == "running").collect();
-    let mut finished: Vec<Member> = tasks
-        .iter()
-        .filter(|task| !is_live(task))
-        .map(Member::Task)
-        .chain(natives.iter().filter(|agent| agent.state != "running").map(Member::Native))
-        .collect();
-    finished.sort_by_key(|member| std::cmp::Reverse(member.ended()));
-    (task_tree(&live, &running), finished)
-}
 
 pub fn model_label(model: Option<&str>, effort: Option<&str>) -> Option<String> {
     let parts: Vec<&str> = [model, effort].into_iter().flatten().filter(|part| !part.is_empty()).collect();
@@ -410,66 +365,11 @@ pub fn merge_rows(old: &[Arc<Message>], next: Vec<Message>) -> Option<Vec<Arc<Me
     (!same).then_some(rows)
 }
 
-pub fn agents_of(value: &Value) -> Option<Vec<&str>> {
-    value.get("agents")?.as_array().map(|list| list.iter().filter_map(Value::as_str).collect())
-}
-
-pub fn models_of<'a>(value: &'a Value, engine: &str) -> Option<Vec<&'a str>> {
-    value.get("models")?.get(engine)?.as_array().map(|list| list.iter().filter_map(Value::as_str).collect())
-}
-
-pub fn with_agent(value: &Value, engine: &str, on: bool, catalogue: &crate::design::agents::Agents) -> Value {
-    let kept = agents_of(value);
-    let agents: Vec<&str> = catalogue.ids().iter().map(|id| id.as_str())
-        .filter(|&id| if id == engine { on } else { kept.as_ref().is_none_or(|kept| kept.contains(&id)) })
-        .collect();
-    if agents.is_empty() {
-        return value.clone();
-    }
-    let mut next = value.as_object().cloned().unwrap_or_default();
-    next.remove("agents");
-    if agents.len() != catalogue.ids().len() {
-        next.insert("agents".into(), json!(agents));
-    }
-    Value::Object(next)
-}
-
-pub fn with_no_models(value: &Value, engine: &str) -> Value {
-    let mut next = value.clone();
-    next["models"][engine] = json!([]);
-    next
-}
-
-pub fn with_model(value: &Value, engine: &str, shown: &[String], id: Option<&str>, on: bool) -> Value {
-    let mut models: Map<String, Value> = value.get("models").and_then(Value::as_object).cloned().unwrap_or_default();
-    match id {
-        None if on => {
-            models.remove(engine);
-        }
-        None if !shown.is_empty() => {
-            models.insert(engine.into(), json!(shown));
-        }
-        None => {}
-        Some(id) => {
-            let kept = models_of(value, engine);
-            let list: Vec<&String> = shown
-                .iter()
-                .filter(|item| {
-                    if item.as_str() == id { on } else { kept.as_ref().is_none_or(|kept| kept.contains(&item.as_str())) }
-                })
-                .collect();
-            if list.is_empty() {
-                return value.clone();
-            }
-            models.insert(engine.into(), json!(list));
-        }
-    }
-    let mut next = value.as_object().cloned().unwrap_or_default();
-    next.remove("models");
-    if !models.is_empty() {
-        next.insert("models".into(), Value::Object(models));
-    }
-    Value::Object(next)
+pub(crate) struct ModelChange<'a> {
+    pub(crate) engine: &'a str,
+    pub(crate) shown: &'a [String],
+    pub(crate) id: Option<&'a str>,
+    pub(crate) on: bool,
 }
 
 const FIRST_NAMES: [&str; 32] = [
@@ -477,10 +377,6 @@ const FIRST_NAMES: [&str; 32] = [
     "Ivo", "Jade", "Lia", "Lina", "Luca", "Luna", "Maia", "Mila", "Nara", "Nico", "Noa", "Otto", "Ravi", "Rita",
     "Rosa", "Theo", "Tina", "Yuri",
 ];
-
-pub fn seed_hash(seed: &str) -> u32 {
-    seed.encode_utf16().fold(2166136261, |hash: u32, unit| (hash ^ u32::from(unit)).wrapping_mul(16777619))
-}
 
 pub fn agent_name(id: &str, name: Option<&str>) -> String {
     name.filter(|name| name.chars().count() <= 80 && !name.chars().any(char::is_control))

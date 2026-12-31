@@ -91,9 +91,6 @@ export async function bundleHost(outdir: string) {
 			join(desktop, "src/host", file),
 		),
 		target: "bun",
-		define: {
-			"process.env.CODEBUN_ANALYTICS_URL": JSON.stringify(process.env.CODEBUN_ANALYTICS_URL ?? ""),
-		},
 		outdir,
 		naming: "[name].[ext]",
 		plugins: [

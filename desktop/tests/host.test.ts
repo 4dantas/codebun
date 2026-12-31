@@ -732,8 +732,7 @@ test("searchText answers paths from the active root; searchSessions reads the op
     host.core.store.addMessage(
       id,
       "main",
-      "user",
-      "where is the coupon ceiling?",
+      { role: "user", content: "where is the coupon ceiling?" },
     );
     expect(
       wire(await host.handlers.searchSessions({ query: "COUPON" })).results,
@@ -1535,8 +1534,8 @@ test("streamed rows send only suffixes; edits and the sliding window keep full r
       events.findLast((event) => event.name === "transcript")?.payload ?? {
         rows: [],
       };
-    const reply = store.addMessage(id, actor, "assistant", "Olá 🧑");
-    const reasoning = store.addMessage(id, actor, "reasoning", "Lendo");
+    const reply = store.addMessage(id, actor, { role: "assistant", content: "Olá 🧑" });
+    const reasoning = store.addMessage(id, actor, { role: "reasoning", content: "Lendo" });
     host.core.notify();
     await until(() =>
       last().rows.some((row: { id: number }) => row.id === reply),
@@ -1566,7 +1565,7 @@ test("streamed rows send only suffixes; edits and the sliding window keep full r
 
     const addedRows = principalTranscriptRowLimit + 1;
     for (let index = 0; index < addedRows; index++)
-      store.addMessage(id, actor, "assistant", `row ${index}`);
+      store.addMessage(id, actor, { role: "assistant", content: `row ${index}` });
     store.updateMessage(reasoning, "Li! Fora da janela");
     host.core.notify();
     await until(() =>
@@ -1600,7 +1599,12 @@ test("a sender metadata change sends the full reply even when the text is unchan
     const { store, conversation, main } = host.core;
     const sender = { id: main.id, name: "Agent", engine: "codex" } as const;
     const replyText = "Resposta completa 🧑‍💻";
-    const replyId = store.addMessage(conversation.id, main.id, "assistant", replyText, sender.engine, sender);
+    const replyId = store.addMessage(conversation.id, main.id, {
+      role: "assistant",
+      content: replyText,
+      engine: sender.engine,
+      sender,
+    });
     const initial = await host.handlers.ready(undefined);
     const updatedSender = { ...sender, reply: { completed: true } };
     store.db.query("UPDATE messages SET sender=? WHERE id=?").run(JSON.stringify(updatedSender), replyId);
@@ -1630,14 +1634,14 @@ test("firstVisibleMessageId is the window's oldest row before 400 rows, and back
       events
         .filter((event) => event.name === "transcript")
         .map((event) => event.payload);
-    const first = store.addMessage(id, actor, "assistant", "first");
+    const first = store.addMessage(id, actor, { role: "assistant", content: "first" });
     host.core.notify();
     await until(() =>
       transcripts().some((delta) =>
         delta.rows.some((row: { id: number }) => row.id === first),
       ),
     );
-    const second = store.addMessage(id, actor, "assistant", "second");
+    const second = store.addMessage(id, actor, { role: "assistant", content: "second" });
     host.core.notify();
     await until(() =>
       transcripts().some((delta) =>
@@ -1650,12 +1654,11 @@ test("firstVisibleMessageId is the window's oldest row before 400 rows, and back
     const start = store.transcriptStart.bind(store);
     store.transcriptStart = (...args) => (starts++, start(...args));
     const count = transcripts().length;
-    store.addMessage(id, "call:x", "assistant", "said on a call");
+    store.addMessage(id, "call:x", { role: "assistant", content: "said on a call" });
     store.addMessage(
       "elsewhere",
       "principal:elsewhere",
-      "assistant",
-      "other session",
+      { role: "assistant", content: "other session" },
     );
     store.updateMessage(first, "edited first");
     host.core.notify();
@@ -1679,8 +1682,8 @@ test("transcript resync, journal overflow, and session changes publish complete 
     const conversationId = initial.snapshot.conversation.id;
     const actorId = host.core.main.id;
     const last = () => events.findLast((event) => event.name === "transcript")?.payload;
-    store.addMessage(conversationId, "user", "user", "pergunta");
-    const reply = store.addMessage(conversationId, actorId, "assistant", "início");
+    store.addMessage(conversationId, "user", { role: "user", content: "pergunta" });
+    const reply = store.addMessage(conversationId, actorId, { role: "assistant", content: "início" });
     await host.resyncTranscript();
     expect(last()).toMatchObject({ sequence: initial.transcript.sequence! + 1, reset: true });
     expect(last().rows).toEqual(host.core.messages());
@@ -2349,6 +2352,7 @@ test("sessions reports idle, running, waiting and finished states for the curren
       () => host.core.main.engine === "claude" && !host.core.switching,
     );
     const id = host.core.conversation.id;
+    expect(view().sessionState).toBe("idle");
     expect(
       (await host.handlers.sessions(undefined)).find(
         (session) => session.id === id,
@@ -2363,6 +2367,7 @@ test("sessions reports idle, running, waiting and finished states for the curren
     await until(
       () => !!native.claude.sessions.at(-1)?.wait && view().principal.busy,
     );
+    expect(view().sessionState).toBe("running");
     expect(
       (await host.handlers.sessions(undefined)).find(
         (session) => session.id === id,
@@ -2410,6 +2415,10 @@ test("sessions reports idle, running, waiting and finished states for the curren
     });
     expect(completed.running).toBeUndefined();
     expect(completed.unseen).toBeUndefined();
+    expect(view().sessionState).toBe(completed.state);
+    await host.handlers.submit({ text: "next turn" });
+    await until(() => view().principal.busy);
+    expect(view().sessionState).toBe("running");
   } finally {
     for (const session of native.claude.sessions)
       session.wait?.resolve({ text: "", status: "cancelled" });
@@ -2440,6 +2449,7 @@ test("answering a question after the turn ends leaves the session timer stopped"
     const current = (await host.handlers.sessions(undefined)).find((session) => session.current);
     expect(view().principal.state).toBe("idle");
     expect(current?.state).toBe("finished");
+    expect(view().sessionState).toBe(current?.state);
     expect(current?.running).toBeUndefined();
     expect(current?.startedAt).toBeUndefined();
   } finally {
@@ -3234,6 +3244,33 @@ test("a first message refused after the person switched conversations stays in t
     expect(host.core.conversation.id).not.toBe(destination.conversation.id);
     expect(last("restoreDraft")).toBeUndefined();
     expect(host.core.store.preference(`draft:${destination.conversation.id}`)).toBe("typed meanwhile\n\nfirst words");
+  } finally {
+    await done();
+  }
+});
+
+test("a rejected message cannot duplicate the whiteboard in a newer draft after switching conversations", async () => {
+  const { host, last, done } = await setup();
+  try {
+    await host.handlers.ready(undefined);
+    const destination = host.core;
+    const conversationId = destination.conversation.id;
+    const original = { id: "old", kind: "file", name: "old.png", path: "/old.png", source: "whiteboard" } as const;
+    const updated = { ...original, id: "new", name: "new.png", path: "/new.png" };
+    const document = { id: "notes", kind: "file", name: "notes.pdf", path: "/notes.pdf" } as const;
+    const accepted = deferred<boolean>();
+    const submission = spyOn(destination, "submitMessage").mockImplementation(() => accepted.promise);
+    await host.handlers.submit({ text: "first", attachments: [original, document] });
+    await until(() => submission.mock.calls.length === 1);
+    await host.handlers.saveDraft({ text: "newer", attachments: [updated] });
+    await host.handlers.sessionNew(undefined);
+    expect(host.core.conversation.id).not.toBe(conversationId);
+    accepted.resolve(false);
+    await until(() => host.core.store.preference(`draft:${conversationId}`) === "newer\n\nfirst");
+    expect(last("restoreDraft")).toBeUndefined();
+    await host.handlers.sessionOpen({ id: conversationId });
+    const { snapshot } = await host.handlers.ready(undefined);
+    expect(snapshot.draft.attachments).toEqual([updated, document]);
   } finally {
     await done();
   }
@@ -4181,10 +4218,12 @@ test("interrupting a goodbye cancels hang-up and leaves the next reply on the li
     native.codex.hold = false;
     heard(voice.mics[2]!, "Obrigado, mas como se diz tchau em inglês?");
     await until(() => voice.speeches.length === 3);
+    await until(() => view().voice.call?.state === "speaking");
     voice.speeches[2]!.done.resolve();
     await until(
       () => voice.mics.length === 4 && view().voice.call?.state === "listening",
     );
+    expect(host.snapshot().voice.call?.state).toBe("listening");
   } finally {
     await done();
   }
@@ -5660,7 +5699,7 @@ test("the session list is pushed by id: nothing while a turn streams, a row on a
     const reads = spyOn(host.core.store, "sessionRows");
 
     for (let i = 0; i < 5; i++) {
-      host.core.store.addMessage(id, "main", "assistant", `part ${i}`);
+      host.core.store.addMessage(id, "main", { role: "assistant", content: `part ${i}` });
       (host as any).push();
     }
     expect(pushed()).toHaveLength(0);
@@ -5697,8 +5736,7 @@ test("the session list is pushed by id: nothing while a turn streams, a row on a
       streaming.addMessage(
         "from-another-window",
         "main",
-        "assistant",
-        `elsewhere ${i}`,
+        { role: "assistant", content: `elsewhere ${i}` },
       );
     expect(streaming.sessionsVersion(host.core.conversation.workspace.id)).toBe(
       version,
@@ -5886,8 +5924,7 @@ test("Opening an archived session restores it to the list and deletion removes i
     host.core.store.addMessage(
       "other",
       "main",
-      "assistant",
-      "kept until deleted",
+      { role: "assistant", content: "kept until deleted" },
     );
 
     host.handlers.sessionArchive({ id: "other", archived: true });
@@ -5925,14 +5962,14 @@ test("A session that ends on a question needs you until opened, and a snoozed on
       id: "other",
       title: "Other",
     });
-    host.core.store.addMessage("other", "main", "assistant", "Done.\n\nShould I also change module X?");
+    host.core.store.addMessage("other", "main", { role: "assistant", content: "Done.\n\nShould I also change module X?" });
     const row = () => host.sessionList().find((summary) => summary.id === "other");
     expect(row()).toMatchObject({ needsYou: true });
 
     host.handlers.sessionSnooze({ id: "other", snoozed: true });
     expect(row()?.snoozed).toBeUndefined();
-    host.core.store.addMessage("other", "main", "user", "yes");
-    host.core.store.addMessage("other", "main", "assistant", "Applied.");
+    host.core.store.addMessage("other", "main", { role: "user", content: "yes" });
+    host.core.store.addMessage("other", "main", { role: "assistant", content: "Applied." });
     host.handlers.sessionSnooze({ id: "other", snoozed: true });
     expect(row()).toMatchObject({ snoozed: true });
     expect(row()?.needsYou).toBeUndefined();
@@ -6016,7 +6053,7 @@ test("the whiteboard planner reads the session context in a read-only turn on th
     const shapes = [{ kind: "ellipse", x: 0, y: 0, width: 120, height: 80, label: "Entrada" }];
     const conversationId = host.core.conversation.id;
     const request = "Um círculo chamado Entrada";
-    host.core.store.addMessage(conversationId, host.core.main.id, "user", "Vamos revisar o fluxo de login");
+    host.core.store.addMessage(conversationId, host.core.main.id, { role: "user", content: "Vamos revisar o fluxo de login" });
     native.claude.hold = true;
     const drawing = host.handlers.planWhiteboardDrawing({ conversationId, scene: [], request });
     await until(() => !!native.claude.sessions.at(-1)?.wait);
@@ -6033,6 +6070,24 @@ test("the whiteboard planner reads the session context in a read-only turn on th
     expect(await host.handlers.planWhiteboardDrawing({ conversationId: "closed", scene: [], request })).toEqual([]);
     host.handlers.featureEnable({ id: "excalidraw", enabled: false });
     expect(await host.handlers.planWhiteboardDrawing({ conversationId, scene: [], request })).toEqual([]);
+  } finally {
+    await done();
+  }
+});
+
+test("a conversation keeps its whiteboard drawing until it is cleared or the session is deleted", async () => {
+  const { host, done } = await setup();
+  try {
+    const { store } = host.core;
+    const saveFor = (conversationId: string) =>
+      host.handlers.saveWhiteboardDrawing({ conversationId, drawing: "{\"elements\":[]}" });
+    await saveFor("first");
+    await saveFor("second");
+    expect(await host.handlers.readWhiteboardDrawing({ conversationId: "first" })).toBe("{\"elements\":[]}");
+    await host.handlers.saveWhiteboardDrawing({ conversationId: "first", drawing: null });
+    expect(await host.handlers.readWhiteboardDrawing({ conversationId: "first" })).toBeNull();
+    store.deleteConversation("second");
+    expect(await host.handlers.readWhiteboardDrawing({ conversationId: "second" })).toBeNull();
   } finally {
     await done();
   }
@@ -6131,9 +6186,9 @@ test("moving the current session starts a new one, preserves its history and ope
     store.setSessionArchived(id, true);
     store.setSessionStar(id, true);
     store.setSessionSnoozed(id, true);
-    store.addMessage(id, "main", "assistant", "History survives.");
+    store.addMessage(id, "main", { role: "assistant", content: "History survives." });
     store.saveTask(historicalTask(conversation, "completed"));
-    store.saveNative(id, `principal:${workspace.activeRootId}`, "claude", "old-native", f.repo);
+    store.saveNative(id, `principal:${workspace.activeRootId}`, { engine: "claude", nativeId: "old-native", cwd: f.repo });
 
     await host.handlers.sessionMoveToProject({ id, path });
     expect(host.core.conversation).toMatchObject({ workspace: { id: workspace.id } });
@@ -6252,9 +6307,9 @@ test("the sweep works across projects and uses the latest stored activity and al
     store.saveConversation({ ...conversation, id: "recent", createdAt: recent });
 
     setSystemTime(new Date(cutoff));
-    store.addMessage("question", "main", "assistant", "Would you like to continue?");
+    store.addMessage("question", "main", { role: "assistant", content: "Would you like to continue?" });
     setSystemTime(new Date(recent));
-    store.addMessage("message", "main", "assistant", "Done.");
+    store.addMessage("message", "main", { role: "assistant", content: "Done." });
     store.db.query("INSERT INTO session_activity VALUES(?,?)").run("activity", recent);
     store.setSessionStar("starred", true);
     store.setSessionSnoozed("indefinite", true);
@@ -6476,7 +6531,7 @@ test("session state cancels dictation and discards delayed transcription on swit
     const recording = voice.mics[0]!;
     const stopped = host.handlers.dictationStop(undefined);
     const originalSession = host.core.conversation.id;
-    host.core.store.addMessage(originalSession, "main", "user", "Existing conversation");
+    host.core.store.addMessage(originalSession, "main", { role: "user", content: "Existing conversation" });
     await host.handlers.sessionNew(undefined);
     await until(() => view().conversation.id !== originalSession);
     const firstEvent = events.length;
@@ -6625,7 +6680,7 @@ esac`;
     await host.handlers.saveAgentAccount({ engine: account, tag: "Empresa" });
     await until(() => entry()?.accountTag === "Empresa");
     const original = host.core.conversation.id;
-    host.core.store.addMessage(original, host.core.main.id, "user", "private-original-message");
+    host.core.store.addMessage(original, host.core.main.id, { role: "user", content: "private-original-message" });
     await host.handlers.configure({ engine: account });
     await until(() => host.core.main.engine === account && !host.core.switching);
     expect(host.core.conversation.id).not.toBe(original);
@@ -6649,7 +6704,7 @@ test("earlier messages arrive one page at a time and the flag says when nothing 
     const { store, conversation, main } = host.core;
     const total = principalTranscriptRowLimit + 3;
     for (let index = 0; index < total; index++)
-      store.addMessage(conversation.id, main.id, "assistant", `row ${index}`);
+      store.addMessage(conversation.id, main.id, { role: "assistant", content: `row ${index}` });
     const initial = await host.handlers.ready(undefined);
     expect(initial.transcript.rows).toHaveLength(principalTranscriptRowLimit);
     expect(initial.transcript.hasEarlier).toBe(true);

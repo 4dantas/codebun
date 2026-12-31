@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::{ButtonStyle, IconButtonStyle};
 use std::collections::HashMap;
 
 use gpui_kit::component::{Disableable as _, switch::Switch};
@@ -154,7 +156,7 @@ impl ExtensionsScreen {
             return;
         }
         self.pending = Some(format!("mcp:{}", input["name"].as_str().unwrap_or_default()));
-        let answer = run_host_command(&self.model, command, input, window, cx);
+        let answer = run_host_command(&self.model, command, input, WindowScope { window, cx });
         cx.spawn(async move |this, cx| {
             let _ = answer.await;
             let _ = this.update(cx, |this, cx| {
@@ -238,15 +240,8 @@ impl ExtensionsScreen {
         let testing = matches!(self.tests.replies.get(&key), Some(ServerTest::Pending(_)));
         let mut actions = div().flex().gap(px(8.)).child(ui::button(
             "test-server",
-            if testing {
-                pick(locale, "Testando…", "Testing…")
-            } else {
-                pick(locale, "Testar", "Test")
-            },
-            ui::Variant::Secondary,
-            true,
-            testing,
-            theme,
+            if testing { pick(locale, "Testando…", "Testing…") } else { pick(locale, "Testar", "Test") },
+            ButtonStyle { variant: ui::Variant::Secondary, is_small: true, is_disabled: testing, theme },
             cx.listener(move |this, _, _, cx| this.test_server(test_key.clone(), cx)),
         ));
         if let Some((command, label)) = match server["signIn"].as_str() {
@@ -258,10 +253,7 @@ impl ExtensionsScreen {
             actions = actions.child(ui::button(
                 "oauth-server",
                 label,
-                ui::Variant::Secondary,
-                true,
-                self.pending.is_some(),
-                theme,
+                ButtonStyle { variant: ui::Variant::Secondary, is_small: true, is_disabled: self.pending.is_some(), theme },
                 cx.listener(move |this, _, window, cx| {
                     this.change_registry(command, json!({"name":name}), window, cx);
                 }),
@@ -333,11 +325,13 @@ impl ExtensionsScreen {
             .gap(px(4.))
             .child(ui::button_icon(
                 "expand-tools",
-                if expanded { "ChevronDown" } else { "ChevronRight" },
-                label,
-                ui::Variant::Ghost,
-                tools.is_empty(),
-                theme,
+                IconButtonStyle {
+                    glyph: if expanded { "ChevronDown" } else { "ChevronRight" },
+                    label,
+                    variant: ui::Variant::Ghost,
+                    is_disabled: tools.is_empty(),
+                    theme,
+                },
                 cx.listener(move |this, _, _, cx| {
                     this.tests.expanded = (!expanded).then(|| key.clone());
                     cx.notify();

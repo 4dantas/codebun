@@ -1,3 +1,4 @@
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -8,6 +9,18 @@ use super::ui::{self, Tone, button, file_icon, fill};
 use super::{Files, text};
 use crate::design::kit;
 use crate::design::theme::Theme;
+
+struct TabLabel<'a> {
+    position: usize,
+    path: &'a str,
+    name: &'a str,
+}
+
+struct TabPosition<'a> {
+    index: usize,
+    position: usize,
+    path: &'a str,
+}
 
 impl Files {
     pub(super) fn scroll_to_active_tabs(&mut self) {
@@ -37,7 +50,7 @@ impl Files {
             .overflow_x_scroll()
             .track_scroll(&self.tab_strips.get(index).cloned().unwrap_or_default());
         for (position, path) in group.tabs.iter().enumerate() {
-            let chip = self.tab_chip(index, position, path, ui_locale, &theme, cx);
+            let chip = self.tab_chip(TabPosition { index, position, path }, ui_locale, &theme, cx);
             strip = strip.child(with_tab_menu(chip, group.tabs.clone(), path.clone(), cx));
         }
         let close_bar = self
@@ -71,7 +84,13 @@ impl Files {
         self.reveal_current_in_explorer(cx);
     }
 
-    fn tab_chip(&self, index: usize, position: usize, path: &str, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tab_chip(
+        &self,
+        TabPosition { index, position, path }: TabPosition<'_>,
+        ui_locale: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let group = &self.panes.groups[index];
         let name = basename(path).to_owned();
         let active = group.active.as_deref() == Some(path);
@@ -116,7 +135,7 @@ impl Files {
             .when(dirty, |this| {
                 this.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme.warning))
             })
-            .child(self.tab_close_button(position, path, &name, ui_locale, theme, cx))
+            .child(self.tab_close_button(TabLabel { position, path, name: &name }, ui_locale, theme, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let panes = if event.click_count() >= 2 { this.panes.pin(&selected_path).show(&selected_path) } else { this.panes.show(&selected_path) };
                 this.apply_panes(panes, window, cx);
@@ -127,7 +146,13 @@ impl Files {
             }))
     }
 
-    fn tab_close_button(&self, position: usize, path: &str, name: &str, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tab_close_button(
+        &self,
+        TabLabel { position, path, name }: TabLabel<'_>,
+        ui_locale: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let path = path.to_owned();
         let label = fill(text::tab_close(ui_locale), &[("name", name)]);
         kit::icon_button(("tab-close", position), "X", label, theme)
@@ -142,13 +167,13 @@ impl Files {
             true,
             fill(text::close_text(ui_locale), &[("name", &name)]),
             vec![
-                button("close-save", text::close_save(ui_locale), Tone::Default, true, theme)
+                button("close-save", text::close_save(ui_locale), ButtonStyle { tone: Tone::Default, is_compact: true, theme })
                     .on_click(cx.listener(move |this, _, window, cx| this.save_then_close(save.clone(), window, cx)))
                 .into_any_element(),
-                button("close-discard", text::close_discard(ui_locale), Tone::Danger, true, theme)
+                button("close-discard", text::close_discard(ui_locale), ButtonStyle { tone: Tone::Danger, is_compact: true, theme })
                     .on_click(cx.listener(move |this, _, window, cx| this.close_tabs(vec![discard.clone()], true, window, cx)))
                     .into_any_element(),
-                button("close-cancel", text::cancel(ui_locale), Tone::Ghost, true, theme)
+                button("close-cancel", text::cancel(ui_locale), ButtonStyle { tone: Tone::Ghost, is_compact: true, theme })
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_close_question(window, cx)))
                     .into_any_element(),
             ],

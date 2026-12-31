@@ -102,11 +102,13 @@ pub(in crate::screens::extensions) fn command(id: &str, verb: Verb, purge: bool)
 
 #[cfg(test)]
 mod tests {
+    use crate::screens::extensions::catalog::ExtensionMetadata;
     use super::{Extension, Kind, State, Verb, needs_confirmation, state_label};
 
     #[test]
     fn a_disabled_mcp_server_is_labelled_in_the_masculine() {
-        let mut server = Extension::new("mcp:api".into(), Kind::Mcp, "api", "", "");
+        let mut server =
+            Extension::new("mcp:api".into(), Kind::Mcp, ExtensionMetadata { name: "api", publisher: "", description: "" });
         server.state = State::Disabled;
         assert_eq!(state_label(&server, "pt"), "Desativado");
     }

@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -110,6 +111,14 @@ struct PopupLocations {
     missing_paths: Vec<String>,
 }
 
+struct RecentFileList {
+    files: Vec<String>,
+    locations: PopupLocations,
+    has_active_file: bool,
+    show_locations: bool,
+    input: Entity<InputState>,
+}
+
 impl Files {
     fn recent_key(&self) -> String {
         format!("codebun.files.recent.{}", self.workspace)
@@ -143,8 +152,12 @@ impl Files {
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(crate::design::i18n::pick(ui_locale, "Filtrar por nome ou código", "Filter by name or code"))
         });
-        let popup = self.create_recent_popup(files, locations, active_path.is_some(), show_locations, input.clone(), ui_locale, cx);
-        open_recent_dialog(popup, input, ui_locale, window, cx);
+        let popup = self.create_recent_popup(
+            RecentFileList { files, locations, has_active_file: active_path.is_some(), show_locations, input: input.clone() },
+            ui_locale,
+            cx,
+        );
+        open_recent_dialog(popup, input, ui_locale, WindowScope { window, cx });
     }
 
     fn recent_popup_files(&self, active_path: Option<&str>) -> Vec<String> {
@@ -174,11 +187,7 @@ impl Files {
 
     fn create_recent_popup(
         &self,
-        files: Vec<String>,
-        locations: PopupLocations,
-        has_active_file: bool,
-        show_locations: bool,
-        input: Entity<InputState>,
+        RecentFileList { files, locations, has_active_file, show_locations, input }: RecentFileList,
         ui_locale: &'static str,
         cx: &mut Context<Self>,
     ) -> Entity<Popup> {
@@ -217,7 +226,12 @@ impl Files {
     }
 }
 
-fn open_recent_dialog(popup: Entity<Popup>, input: Entity<InputState>, ui_locale: &'static str, window: &mut Window, cx: &mut App) {
+fn open_recent_dialog(
+    popup: Entity<Popup>,
+    input: Entity<InputState>,
+    ui_locale: &'static str,
+    WindowScope { window, cx }: WindowScope<'_, App>,
+) {
     let theme = Theme::global(cx).clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         let focus = input.focus_handle(cx);
@@ -251,6 +265,12 @@ struct Popup {
     ui_locale: &'static str,
     scroll: ScrollHandle,
     _subscription: Subscription,
+}
+
+struct RecentPosition {
+    at: usize,
+    index: usize,
+    selected: bool,
 }
 
 impl Popup {
@@ -335,7 +355,12 @@ impl Popup {
         if folder == self.root { String::new() } else { abbreviate_home(relative(folder, &self.root)) }
     }
 
-    fn row(&self, at: usize, index: usize, selected: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row(
+        &self,
+        RecentPosition { at, index, selected }: RecentPosition,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let path = if self.locations { &self.places[index].at.path } else { &self.files[index] };
         let name = basename(path).to_owned();
         let head = div()
@@ -448,7 +473,11 @@ impl Render for Popup {
         let active = self.selected.min(shown.len().saturating_sub(1));
         let chips = self.mode_filters(&theme, cx);
         let empty = shown.is_empty().then(|| self.empty_message(cx));
-        let rows: Vec<Stateful<Div>> = shown.into_iter().enumerate().map(|(at, index)| self.row(at, index, at == active, &theme, cx)).collect();
+        let rows: Vec<Stateful<Div>> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(at, index)| self.row(RecentPosition { at, index, selected: at == active }, &theme, cx))
+            .collect();
         div()
             .key_context("Recent")
             .flex()

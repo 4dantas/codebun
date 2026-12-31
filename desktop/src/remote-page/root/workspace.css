@@ -6,11 +6,6 @@
   }
   .remote-app[data-desktop] {
     --sidebar-width: clamp(18rem, 24vw, 23rem);
-    max-width: none;
-    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
-  }
-  .remote-app[data-desktop] .remote-nav {
-    display: none;
   }
   .remote-app[data-desktop] .remote-top {
     padding-block: calc(var(--spacing) * 1.5 + env(safe-area-inset-top)) calc(var(--spacing) * 1.5);
@@ -82,6 +77,42 @@
   }
   .remote-side .card__description {
     font-size: var(--text-base);
+  }
+  .remote-session-search {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+  }
+  .remote-session-search > svg {
+    display: none;
+    position: absolute;
+    inset-inline-start: calc(var(--spacing) * 3);
+    z-index: 1;
+    pointer-events: none;
+    color: var(--color-muted);
+  }
+  .remote-session-activity {
+    overflow-wrap: anywhere;
+  }
+  .remote-session-detail {
+    display: contents;
+  }
+  .remote-sidebar :is(.remote-session-name, .remote-session-detail) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .remote-sidebar .remote-session-detail {
+    display: block;
+  }
+  .remote-sidebar .remote-session-activity {
+    flex-shrink: 0;
+    max-width: 90%;
+  }
+  .remote-sidebar .remote-status time::before {
+    content: " · ";
   }
   .remote-session-filter {
     display: flex;
@@ -280,12 +311,6 @@
       padding-inline: calc(var(--spacing) * 2);
       gap: var(--spacing);
     }
-    .remote-nav {
-      padding-inline: var(--spacing);
-    }
-    .remote-nav .tabs__tab {
-      font-size: var(--text-xs);
-    }
     .remote-client .remote-queued {
       flex-wrap: wrap;
     }
@@ -308,18 +333,6 @@
     .remote-client .remote-top {
       min-height: var(--touch-target);
       padding-block: env(safe-area-inset-top) 0;
-    }
-    .remote-nav {
-      padding-block: 0 env(safe-area-inset-bottom);
-    }
-    .remote-nav .tabs__list {
-      padding: 0;
-      border: 0;
-      border-radius: 0;
-    }
-    .remote-nav .tabs__tab {
-      height: var(--touch-target);
-      font-size: var(--text-xs);
     }
     .remote-client .remote-chat .remote-composer {
       padding: var(--spacing) calc(var(--spacing) * 2) max(var(--spacing), env(safe-area-inset-bottom));

@@ -308,8 +308,7 @@ test("a saved or exported limit that is not valid is skipped instead of stopping
       store,
       workspace,
       fakeAdapters(),
-      undefined,
-      ...args,
+      { maxActors: args[0], maxDepth: args[1] },
     );
     const { maxActors, maxDepth } = core;
     await core.shutdown();

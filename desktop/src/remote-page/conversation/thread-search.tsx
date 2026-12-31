@@ -1,3 +1,4 @@
+import { isCommandKey } from "../shell/keyboard-shortcuts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Input } from "@heroui/react";
 import { i18n, useT } from "../i18n";
@@ -16,9 +17,7 @@ export function useThreadSearch(conversationId: string, shown: boolean) {
     if (!shown || !isOpen) close();
     if (!shown) return;
     const focusSearch = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f" ||
-          event.altKey || event.shiftKey || event.isComposing || event.defaultPrevented ||
-          document.querySelector('[aria-modal="true"]')) return;
+      if (!isCommandKey(event, "f")) return;
       event.preventDefault();
       setSearchedId(conversationId);
       input.current?.focus();
@@ -37,6 +36,20 @@ export function matchingMessageIds(items: ThreadItem[], query: string, locale = 
     ? [entry.message.id] : []);
 }
 
+function useFoundMessage(current: number | undefined, end: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    if (current === undefined) return;
+    const thread = end.current?.parentElement;
+    const message = thread?.querySelector(`[data-message="${current}"]`);
+    if (!thread || !message) return;
+    message.setAttribute("data-found", "");
+    const bounds = message.getBoundingClientRect();
+    const margin = Math.max(0, (thread.clientHeight - bounds.height) / 2);
+    thread.scrollTop += bounds.top - thread.getBoundingClientRect().top - margin;
+    return () => message.removeAttribute("data-found");
+  }, [current, end]);
+}
+
 export function ThreadSearch({ search, items, end }: {
   search: ReturnType<typeof useThreadSearch>;
   items: ThreadItem[];
@@ -52,17 +65,7 @@ export function ThreadSearch({ search, items, end }: {
   const move = (step: number) => {
     if (matches.length) setSelected(matches[(position + step + matches.length) % matches.length]);
   };
-  useLayoutEffect(() => {
-    if (current === undefined) return;
-    const thread = end.current?.parentElement;
-    const message = thread?.querySelector(`[data-message="${current}"]`);
-    if (!thread || !message) return;
-    message.setAttribute("data-found", "");
-    const bounds = message.getBoundingClientRect();
-    const margin = Math.max(0, (thread.clientHeight - bounds.height) / 2);
-    thread.scrollTop += bounds.top - thread.getBoundingClientRect().top - margin;
-    return () => message.removeAttribute("data-found");
-  }, [current, end]);
+  useFoundMessage(current, end);
   return (
     <div className="remote-find" role="search" onKeyDown={(event) => {
       if (event.nativeEvent.isComposing) return;
@@ -85,27 +88,4 @@ export function ThreadSearch({ search, items, end }: {
   );
 }
 
-export function useMessageShortcuts(end: RefObject<HTMLElement | null>, shown: boolean) {
-  useEffect(() => {
-    if (!shown) return;
-    const jumpToMessage = (event: KeyboardEvent) => {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented ||
-          event.isComposing || !["PageUp", "PageDown"].includes(event.key) ||
-          document.querySelector('[aria-modal="true"]')) return;
-      const thread = end.current?.parentElement;
-      if (!thread) return;
-      const messages = [...thread.querySelectorAll<HTMLElement>(".remote-bubble, .remote-reply")];
-      const top = thread.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(thread).paddingTop);
-      const previous = event.key === "PageUp";
-      const destination = previous
-        ? messages.findLast((message) => message.getBoundingClientRect().top < top - 1)
-        : messages.find((message) => message.getBoundingClientRect().top > top + 1);
-      event.preventDefault();
-      thread.scrollTop = destination
-        ? thread.scrollTop + destination.getBoundingClientRect().top - top
-        : previous ? 0 : thread.scrollHeight;
-    };
-    window.addEventListener("keydown", jumpToMessage);
-    return () => window.removeEventListener("keydown", jumpToMessage);
-  }, [end, shown]);
-}
+export { useMessageShortcuts } from "./message-navigation";

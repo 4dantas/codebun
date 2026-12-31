@@ -41,12 +41,16 @@ export async function runCodegraph(
   };
 }
 
+export interface VersionProbe {
+  cwd: string;
+  timeout?: number;
+  signal?: AbortSignal;
+  env?: Record<string, string>;
+}
+
 export async function versionOf(
   executable: string,
-  cwd: string,
-  timeout = 10_000,
-  signal?: AbortSignal,
-  env?: Record<string, string>,
+  { cwd, timeout = 10_000, signal, env }: VersionProbe,
 ) {
   const deadline = AbortSignal.timeout(timeout);
   const probe = signal ? AbortSignal.any([signal, deadline]) : deadline;

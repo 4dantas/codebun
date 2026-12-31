@@ -32,7 +32,11 @@ export function sameMessageAuthor(
   leftMessage: Pick<Message, "actorId" | "engine" | "sender">,
   rightMessage: Pick<Message, "actorId" | "engine" | "sender">,
 ): boolean {
-  return leftMessage.actorId === rightMessage.actorId && leftMessage.sender?.id === rightMessage.sender?.id &&
+  return leftMessage.actorId === rightMessage.actorId &&
     (leftMessage.sender?.engine ?? leftMessage.engine) === (rightMessage.sender?.engine ?? rightMessage.engine) &&
-    leftMessage.sender?.model === rightMessage.sender?.model && leftMessage.sender?.effort === rightMessage.sender?.effort;
+    hasSameSenderProfile(leftMessage.sender, rightMessage.sender);
+}
+
+function hasSameSenderProfile(left: Message["sender"], right: Message["sender"]): boolean {
+  return left?.id === right?.id && left?.model === right?.model && left?.effort === right?.effort;
 }

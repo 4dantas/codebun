@@ -203,7 +203,7 @@ mod tests {
         use std::path::Path;
 
         let placeholder = Path::new("browser");
-        for mode in [None, Some(PreviewMode::Static), Some(PreviewMode::Interactive), Some(PreviewMode::Media)] {
+        for mode in [None, Some(PreviewMode::Interactive), Some(PreviewMode::Media)] {
             let command = build_chrome_command(placeholder, placeholder, mode);
             let has_flag = |flag: &str| command.get_args().any(|argument| argument == flag);
             assert_eq!(has_flag("--mute-audio"), mode != Some(PreviewMode::Media));

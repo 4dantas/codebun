@@ -297,7 +297,7 @@ test("the coordinator keeps each actor's latest tool step and drops it when the 
 
     await harness.core.interruptTask(task.id);
     expect(harness.core.activity.has(task.id)).toBe(false);
-    const delegateRow = harness.core.store.messages(harness.core.conversation.id, 10, undefined, task.id)
+    const delegateRow = harness.core.store.messages(harness.core.conversation.id, 10, { actorId: task.id })
       .find(({ role }) => role === "activity")!;
     expect(parseStep(delegateRow.text)).toEqual({ title: "Grep", kind: "search", target: "totals", state: "cancelled" });
     const principalRow = harness.core.messages().find(({ role }) => role === "activity")!;
@@ -389,7 +389,11 @@ test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and an
         ask: async (permission) => {
           permissions.push(permission);
           delivered = session?.subagentMessenger?.("agent-bg")?.("Check the API");
-          return { allow: true, answers: { "Which runner?": "bun" } };
+          return {
+            allow: true,
+            answers: { "Which runner?": "bun" },
+            notes: { "Which runner?": "Run in watch mode" },
+          };
         },
       },
     );
@@ -405,6 +409,7 @@ test("Claude SDK: subagents reach the sink and AskUserQuestion is offered and an
         header: "Runner",
         options: ["bun", "vitest"],
         descriptions: ["bun test", "vitest run"],
+        previews: [{ kind: "markdown", content: "```\nbun test\n```" }, undefined],
         allowsOtherAnswer: true,
       }],
     });

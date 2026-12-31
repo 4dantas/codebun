@@ -69,11 +69,15 @@ impl Bars {
     }
 }
 
+pub(crate) struct ChartColumn<'a> {
+    pub(crate) column: usize,
+    pub(crate) table: Entity<TableState<TableRows>>,
+    pub(crate) scroll: &'a UniformListScrollHandle,
+}
+
 pub(super) fn render_bars(
     bars: Rc<Bars>,
-    column: usize,
-    table: Entity<TableState<TableRows>>,
-    scroll: &UniformListScrollHandle,
+    ChartColumn { column, table, scroll }: ChartColumn<'_>,
     theme: &Theme,
 ) -> Stateful<Div> {
     let points = uniform_list("chat-chart-bars", bars.points.len(), move |range, _, cx| {
@@ -84,9 +88,11 @@ pub(super) fn render_bars(
                 let bar = &bars.points[index];
                 render_bar(
                     bar,
-                    bars.zero,
-                    table.chart_label(bar.row, column),
-                    table.chart_value(bar.row, column),
+                    BarLabel {
+                        zero: bars.zero,
+                        name: table.chart_label(bar.row, column),
+                        number: table.chart_value(bar.row, column),
+                    },
                     theme,
                 )
             })
@@ -107,13 +113,13 @@ pub(super) fn render_bars(
     )
 }
 
-fn render_bar(
-    bar: &Bar,
+struct BarLabel {
     zero: f32,
     name: SharedString,
     number: SharedString,
-    theme: &Theme,
-) -> Stateful<Div> {
+}
+
+fn render_bar(bar: &Bar, BarLabel { zero, name, number }: BarLabel, theme: &Theme) -> Stateful<Div> {
     let label = format!("{name} · {number}");
     div()
         .id(("chat-chart-bar", bar.row))

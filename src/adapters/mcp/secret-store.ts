@@ -107,18 +107,14 @@ function platformKeychain(): SecretStore | undefined {
   return undefined;
 }
 
-function keychainWithFileFallback(keychain: SecretStore): SecretStore {
+function keychainWithLegacyReads(keychain: SecretStore): SecretStore {
   return {
     async read(account) {
       return (await keychain.read(account).catch(() => undefined)) ?? (await fileStore.read(account));
     },
     async write(account, secret) {
-      try {
-        await keychain.write(account, secret);
-        await fileStore.remove(account);
-      } catch {
-        await fileStore.write(account, secret);
-      }
+      await keychain.write(account, secret);
+      await fileStore.remove(account);
     },
     async remove(account) {
       await keychain.remove(account).catch(() => {});
@@ -127,10 +123,21 @@ function keychainWithFileFallback(keychain: SecretStore): SecretStore {
   };
 }
 
+const systemStore: SecretStore = {
+  async read(name) {
+    return (await Bun.secrets.get({service: KEYCHAIN_SERVICE, name})) ?? undefined;
+  },
+  async write(name, secret) {
+    await Bun.secrets.set({service: KEYCHAIN_SERVICE, name, value: secret, persist: "local"});
+  },
+  async remove(name) {
+    await Bun.secrets.delete({service: KEYCHAIN_SERVICE, name});
+  },
+};
+
 export function secretStore(): SecretStore {
   if (requestedBackend() === "file") return fileStore;
-  const keychain = platformKeychain();
-  return keychain ? keychainWithFileFallback(keychain) : fileStore;
+  return keychainWithLegacyReads(platformKeychain() ?? systemStore);
 }
 
 export const mcpSecretPrefix = (serverName: string) => `mcp/${serverName}/`;

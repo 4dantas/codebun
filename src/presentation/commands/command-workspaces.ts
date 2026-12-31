@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import type { Coordinator } from "../../application/coordinator";
 import { formatDateTime } from "../../presentation/format";
 import { t } from "../../i18n/core";
+import type { Workspace } from "../../domain/types";
 import type { CommandInterface, CommandInvocation, LoadModal } from "./commands";
 
 export function selectWorkspace({ core, interfaceActions, argumentText, loadModal }: CommandInvocation) {
@@ -58,73 +59,75 @@ async function openWorkspacePicker(
     await interfaceActions.open(resolve(argumentText));
     return;
   }
-  const showCurrentWorkspace = (): Promise<void> =>
-    loadModal(
-      t("cmd.foldersTitle"),
-      t("cmd.checkingFolders"),
-      async () => {
-        const workspace = core.conversation.workspace;
-        const folders = await Promise.all(
-          workspace.folders.map(async (root) => ({
-            ...root,
-            available: await isFolderAccessible(root.path),
-          })),
-        );
-        const available = folders.filter((root) => root.available).length;
-        const unavailable = folders.length - available;
-        return {
-          text: [
-            workspace.id === MACHINE_WORKSPACE_ID ? workspace.name : t("cmd.projectName", { name: workspace.name }),
-            ...(workspace.source && workspace.id !== MACHINE_WORKSPACE_ID
-              ? [t("cmd.workspaceFile", { path: workspace.source })]
-              : []),
-            [
-              t(folders.length === 1 ? "cmd.folderOne" : "cmd.folderMany", {
-                count: folders.length,
-              }),
-              t(available === 1 ? "cmd.availableOne" : "cmd.availableMany", {
-                count: available,
-              }),
-              t(
-                unavailable === 1
-                  ? "cmd.unavailableOne"
-                  : "cmd.unavailableMany",
-                { count: unavailable },
-              ),
-            ].join(" · "),
-            t("cmd.chooseFolder"),
-          ].join("\n"),
-          selectedValue: `root:${workspace.activeRootId}`,
-          choices: [
-            ...folders.map((root) => ({
-              name: `${root.name}${root.id === workspace.activeRootId ? ` · ${t("cmd.active")}` : ""} · ${t(root.available ? "cmd.available" : "cmd.unavailable")}`,
-              description: root.path,
-              value: `root:${root.id}`,
-            })),
-          ],
-          choose: async (value: string) => {
-            const root = core.conversation.workspace.folders.find(
-              (root) => `root:${root.id}` === value,
-            );
-            if (!root) throw new Error(t("cmd.folderNotFound"));
-            const available = await isFolderAccessible(root.path);
-            root.available = available;
-            if (!available)
-              throw new Error(
-                t("cmd.folderUnavailable", { path: root.path }),
-              );
-            if (root.id === core.conversation.workspace.activeRootId) return;
-            await core.switch(
-              core.conversation.engine,
-              core.conversation.mode,
-              undefined,
-              root.id,
-            );
-          },
-        };
-      },
-    );
-  await showCurrentWorkspace();
+  await loadModal(
+    t("cmd.foldersTitle"),
+    t("cmd.checkingFolders"),
+    () => describeCurrentWorkspace(core),
+  );
+}
+
+async function describeCurrentWorkspace(core: Coordinator) {
+  const workspace = core.conversation.workspace;
+  const folders = await Promise.all(
+    workspace.folders.map(async (root) => ({
+      ...root,
+      available: await isFolderAccessible(root.path),
+    })),
+  );
+  return {
+    text: workspaceSummary(workspace, folders),
+    selectedValue: `root:${workspace.activeRootId}`,
+    choices: folders.map((root) => ({
+      name: `${root.name}${root.id === workspace.activeRootId ? ` · ${t("cmd.active")}` : ""} · ${t(root.available ? "cmd.available" : "cmd.unavailable")}`,
+      description: root.path,
+      value: `root:${root.id}`,
+    })),
+    choose: (value: string) => activateFolder(core, value),
+  };
+}
+
+function workspaceSummary(workspace: Workspace, folders: Workspace["folders"]): string {
+  const isMachine = workspace.id === MACHINE_WORKSPACE_ID;
+  return [
+    isMachine ? workspace.name : t("cmd.projectName", { name: workspace.name }),
+    ...(workspace.source && !isMachine
+      ? [t("cmd.workspaceFile", { path: workspace.source })]
+      : []),
+    folderCounts(folders),
+    t("cmd.chooseFolder"),
+  ].join("\n");
+}
+
+function folderCounts(folders: Workspace["folders"]): string {
+  const available = folders.filter((root) => root.available).length;
+  const unavailable = folders.length - available;
+  return [
+    t(folders.length === 1 ? "cmd.folderOne" : "cmd.folderMany", {
+      count: folders.length,
+    }),
+    t(available === 1 ? "cmd.availableOne" : "cmd.availableMany", {
+      count: available,
+    }),
+    t(unavailable === 1 ? "cmd.unavailableOne" : "cmd.unavailableMany", {
+      count: unavailable,
+    }),
+  ].join(" · ");
+}
+
+async function activateFolder(core: Coordinator, value: string): Promise<void> {
+  const root = core.conversation.workspace.folders.find(
+    (root) => `root:${root.id}` === value,
+  );
+  if (!root) throw new Error(t("cmd.folderNotFound"));
+  const available = await isFolderAccessible(root.path);
+  root.available = available;
+  if (!available)
+    throw new Error(t("cmd.folderUnavailable", { path: root.path }));
+  if (root.id === core.conversation.workspace.activeRootId) return;
+  await core.switch(
+    core.conversation.engine,
+    { mode: core.conversation.mode, rootId: root.id },
+  );
 }
 
 async function isFolderAccessible(path: string): Promise<boolean> {

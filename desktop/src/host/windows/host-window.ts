@@ -1,4 +1,3 @@
-import { MACHINE_WORKSPACE_ID } from "../../../../src/domain/workspace-scope";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { agentManifest } from "../../../../src/adapters/engines/manifest";
@@ -7,15 +6,8 @@ import {
   proposeDiscoveredModels,
   refreshPublicModels,
 } from "../../../../src/application/public-models";
-import {
-  errorMessage,
-  isAccountEngine,
-  terminalStates,
-  type EngineId,
-  type ModelOption,
-} from "../../../../src/domain/types";
+import { errorMessage, terminalStates, type EngineId } from "../../../../src/domain/types";
 import type { AgentUpdate, AppUpdate } from "../../../../src/domain/updates";
-import { activeRoot } from "../../../../src/domain/workspace";
 import { t } from "../../../../src/i18n/core";
 import { AgentConnections } from "../../../../src/application/agent-connections";
 import type { AgentConnectionStatus } from "../../../../src/domain/agent-connections";
@@ -27,12 +19,11 @@ import type { TerminalInfo } from "../../contracts/protocol";
 import { mcpActions } from "../services/mcp-connections";
 import { Btw } from "../sessions/btw";
 import type { HostOptions } from "../ports/host-ports";
-import { recentsKey, workspaceKey } from "../ports/host-ports";
-import { allProjectsId, assignProject, defaultSpaceId, projectSpace, readSpaces, spacesKey } from "../sessions/project-spaces";
-import { addProject, recentPaths, projectIdsByPath } from "../sessions/host-projects";
 import type { Parked } from "../sessions/session-activity";
-
-const maxRecentWorkspaces = 12;
+import { openWorkspace, currentWorkspaceSource } from "./window-workspaces";
+import { connectedEngines, refreshModels } from "./window-models";
+export { connectedEngines, refreshModels, pickerModels } from "./window-models";
+export { type WorkspaceTarget, openWorkspace, recentWorkspaces, currentWorkspaceSource, activeRootPath } from "./window-workspaces";
 
 export interface HostWindowContext<Session extends DesktopSession> {
   readonly liveSessions: () => Iterable<DesktopSession>;
@@ -70,27 +61,22 @@ export interface HostWindowContext<Session extends DesktopSession> {
   push: () => void;
 }
 
-export function connectedEngines<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-): EngineId[] {
-  return context.plugins.ids().filter((id) => !isAccountEngine(id) && context.plugins.connected(id));
-}
-
 export async function checkUpdates<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
   announce = false,
 ): Promise<void> {
+  if (context.stopping) return;
   const check = Symbol();
   context.latestUpdateCheck = check;
   await Promise.all([
     checkAppUpdate(context, announce, check),
     refreshModelKnowledge(context),
   ]);
-  if (context.latestUpdateCheck !== check) return;
+  if (context.stopping || context.latestUpdateCheck !== check) return;
   const available = await context.options.updates
     ?.available(connectedEngines(context))
     .catch(() => undefined);
-  if (!available || context.latestUpdateCheck !== check) return;
+  if (!available || context.stopping || context.latestUpdateCheck !== check) return;
   context.agentUpdates = available;
   context.schedule();
   if (announce && available.length)
@@ -116,7 +102,7 @@ async function refreshModelKnowledge<Session extends DesktopSession>(
     refreshPublicModels(core.store, publicModels, () => !core.closing),
     ...engines.map(async (engine) => refreshModels(context, core, engine)),
   ]);
-  if (core.closing) return;
+  if (context.stopping || core.closing) return;
   for (const engine of engines)
     proposeDiscoveredModels(core.store, engine, core.cachedModels(engine));
 }
@@ -129,7 +115,7 @@ async function checkAppUpdate<Session extends DesktopSession>(
   const update = await context.options.appUpdates
     ?.available()
     .catch(() => undefined);
-  if (context.latestUpdateCheck !== check) return;
+  if (context.stopping || context.latestUpdateCheck !== check) return;
   const isNewAnnouncement = update && update.latest !== context.appUpdate?.latest;
   context.appUpdate = update;
   context.schedule();
@@ -164,13 +150,14 @@ export function hasBusySession<Session extends DesktopSession>(
 export async function refreshAgentConnections<Session extends DesktopSession>(
   context: HostWindowContext<Session>,
 ): Promise<void> {
+  if (context.stopping) return;
   context.isInstallationStateRequested = true;
   const probeGeneration = ++context.probeRun;
   const [probes] = await Promise.all([
     context.plugins.status().catch(() => undefined),
     refreshRtk(context).catch(() => undefined),
   ]);
-  if (!probes || probeGeneration !== context.probeRun) return;
+  if (!probes || context.stopping || probeGeneration !== context.probeRun) return;
   context.probes = probes;
   context.schedule();
 }
@@ -185,7 +172,7 @@ export async function refreshRtk<Session extends DesktopSession>(
       (folder) => folder.id === workspace.activeRootId && folder.available,
     )?.path ?? dirname(currentWorkspaceSource(context));
   const status = await context.readRtkStatus(root);
-  if (rtkGeneration === context.rtkRun) {
+  if (!context.stopping && rtkGeneration === context.rtkRun) {
     context.rtkStatus = status;
     context.schedule();
   }
@@ -263,136 +250,4 @@ export function runSlashCommand<Session extends DesktopSession>(
     },
     files: () => context.options.emit("navigate", { view: "documents" }),
   });
-}
-
-export interface WorkspaceTarget {
-  focus?: string;
-  spaceId?: string;
-}
-
-export async function openWorkspace<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-  path: string,
-  resume: "last" | "new" | (string & {}),
-  target: WorkspaceTarget = {},
-): Promise<void> {
-  const current = context.core;
-  const selected = current && !context.isWelcomeScreen
-    ? context.spaces.selectedId(readSpaces(current.store), current.conversation.workspace.id)
-    : defaultSpaceId;
-  if (current && !context.isWelcomeScreen) context.spaces.remember(current);
-  await context.open(path, resume, target.focus);
-  const { store } = context.core;
-  store.writeSessionChanges(() => {
-    rememberProject(context, target.spaceId ?? selected);
-    if (target.spaceId) context.spaces.selectSpace(store, target.spaceId);
-  });
-  context.isWelcomeScreen = false;
-  if (context.isPageListening) context.push();
-  context.schedule();
-}
-
-function rememberProject<Session extends DesktopSession>(context: HostWindowContext<Session>, selected: string) {
-  const { store, conversation } = context.core;
-  const source = currentWorkspaceSource(context);
-  if (conversation.workspace.id === MACHINE_WORKSPACE_ID) {
-    store.setPreference(workspaceKey, source);
-    context.spaces.remember(context.core);
-    if (selected !== allProjectsId) context.spaces.browse(selected, conversation.workspace.id);
-    return;
-  }
-  const catalog = readSpaces(store);
-  const paths = projectIdsByPath(store);
-  if (!paths.has(source) && selected !== allProjectsId && selected !== defaultSpaceId &&
-      catalog.spaces.some((space) => space.id === selected)) {
-    assignProject(catalog, conversation.workspace.id, selected);
-    store.setPreference(spacesKey, JSON.stringify(catalog));
-  }
-  addProject(store, source);
-  store.setPreference(workspaceKey, source);
-  const recents = [source, ...recentPaths(store).filter((recent) => recent !== source)];
-  const counts = new Map<string, number>();
-  paths.set(source, conversation.workspace.id);
-  const retained = recents.filter((path) => {
-    const spaceId = projectSpace(catalog, paths.get(path) ?? "");
-    const count = (counts.get(spaceId) ?? 0) + 1;
-    counts.set(spaceId, count);
-    return count <= maxRecentWorkspaces;
-  });
-  store.setPreference(recentsKey, JSON.stringify(retained));
-  context.spaces.remember(context.core);
-}
-
-export function recentWorkspaces<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-): string[] {
-  const { store, conversation } = context.core;
-  const catalog = readSpaces(store);
-  const selected = context.spaces.selectedId(catalog, conversation.workspace.id);
-  const paths = projectIdsByPath(store);
-  return recentPaths(store)
-    .filter((path) => selected === allProjectsId || projectSpace(catalog, paths.get(path) ?? "") === selected)
-    .slice(0, maxRecentWorkspaces);
-}
-
-export function currentWorkspaceSource<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-): string {
-  const workspace = context.core.conversation.workspace;
-  return workspace.source || workspace.folders[0]!.path;
-}
-
-export function activeRootPath<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-): string {
-  return activeRoot(context.core.conversation.workspace).path;
-}
-
-export function refreshModels<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-  core: Session,
-  engine: EngineId,
-  force = false,
-): Promise<boolean> {
-  const adapter = context.plugins.adapters[engine];
-  const isPrincipal = core.main.engine === engine;
-  const session = isPrincipal ? core.main.session : undefined;
-  if (
-    !adapter ||
-    !context.plugins.connected(engine) ||
-    core.closing ||
-    (isPrincipal && core.main.busy && !session)
-  )
-    return Promise.resolve(false);
-  const cwd = activeRoot(core.conversation.workspace).path;
-  const listModels = session
-    ? session.listModels && (() => session.listModels!())
-    : adapter.listModels
-      ? () => adapter.listModels!(cwd)
-      : adapter.seedModels && !core.cachedModels(engine).length
-        ? () => adapter.seedModels!(cwd)
-        : undefined;
-  if (!listModels) return Promise.resolve(false);
-  return context.catalogues
-    .refresh(engine, core.store, listModels, force)
-    .then((changed) => {
-      if (changed && core === context.core && !context.stopping) context.push();
-      return changed;
-    });
-}
-
-export function pickerModels<Session extends DesktopSession>(
-  context: HostWindowContext<Session>,
-  core: Session,
-  engine: EngineId,
-  models = core.cachedModels(engine),
-): ModelOption[] {
-  const allowed = core.allowedModels(engine);
-  const selected =
-    engine === core.conversation.engine ? core.conversation.model : undefined;
-  return allowed
-    ? models.filter(
-        (model) => allowed.includes(model.id) || model.id === selected,
-      )
-    : models;
 }

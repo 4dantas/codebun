@@ -1,19 +1,3 @@
-export const pt = {
-  "orchestrator.state.idle": "pronto",
-  "orchestrator.state.queued": "na fila",
-  "orchestrator.state.starting": "iniciando",
-  "orchestrator.state.running": "trabalhando",
-  "orchestrator.state.waiting": "aguardando",
-  "orchestrator.state.cancelling": "interrompendo",
-  "orchestrator.state.completed": "concluída",
-  "orchestrator.state.failed": "falhou",
-  "orchestrator.state.cancelled": "cancelada",
-  "orchestrator.state.unknown": "desconhecido",
-  "orchestrator.principal": "Principal",
-  "orchestrator.detail.folder": "Pasta",
-  "orchestrator.work.plan": "Plano",
-  "orchestrator.native.state.running": "trabalhando",
-  "orchestrator.native.state.completed": "concluído",
-  "orchestrator.native.state.failed": "falhou",
-  "orchestrator.native.state.cancelled": "cancelado",
-};
+import messages from "./orchestrator.pt.json";
+
+export const pt = messages;

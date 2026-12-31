@@ -37,10 +37,7 @@ export function setFocused<Session extends DesktopSession>(
   context.focused = focused;
 }
 
-export function isBusy<Session extends DesktopSession>(
-  context: FocusNotificationsContext<Session>,
-  core: Session,
-): boolean {
+export function isBusy(core: DesktopSession): boolean {
   return !!core.main.busy || activeMainStates.includes(core.main.state);
 }
 
@@ -108,7 +105,7 @@ export function rememberState<Session extends DesktopSession>(
     workStartedAt(context, core);
   }
   context.watched.set(core, {
-    busy: isBusy(context, core),
+    busy: isBusy(core),
     taskSource: core.taskList.changes,
     taskVersion: core.taskList.changes.version,
     tasks: new Map(core.tasks.map((task) => [task.id, task.state])),
@@ -121,6 +118,30 @@ export function checkNotifications<Session extends DesktopSession>(
   core?: Session,
 ): void {
   if (!core || core.closing) return;
+  trackWork(context, core);
+  const previous = context.watched.get(core);
+  if (!previous) {
+    rememberState(context, core);
+    return;
+  }
+  const sink =
+    !context.focused && context.notifications
+      ? context.notificationSink
+      : undefined;
+  notifyTurnDone(context, core, { previous, sink });
+  notifyFinishedTasks(core, { previous, sink });
+  notifyPermissions(core, { previous, sink });
+}
+
+interface NotificationRound {
+  previous: WatchState;
+  sink: NotificationSink | undefined;
+}
+
+function trackWork<Session extends DesktopSession>(
+  context: FocusNotificationsContext<Session>,
+  core: Session,
+) {
   const id = core.conversation.id;
   const wasWorking = context.workingSince.has(id);
   if (activeWork(core)) {
@@ -129,25 +150,25 @@ export function checkNotifications<Session extends DesktopSession>(
   } else if (wasWorking && !core.switching && core === context.core) {
     recordFinished(context, id, false);
   }
-  const previous = context.watched.get(core);
-  if (!previous) {
-    rememberState(context, core);
-    return;
-  }
-  const busy = isBusy(context, core);
-  const canNotify =
-    !context.focused && context.notifications && !!context.notificationSink;
-  const title = core.conversation.title;
+}
 
-  if (previous.busy && !busy && !core.switching && canNotify) {
+function notifyTurnDone<Session extends DesktopSession>(
+  context: FocusNotificationsContext<Session>,
+  core: Session,
+  { previous, sink }: NotificationRound,
+) {
+  const busy = isBusy(core);
+  if (previous.busy && !busy && !core.switching && sink) {
     const body =
       core.notice && !variants("state.idle").includes(core.notice)
         ? core.notice
         : t("host.notifyTurnDone");
-    context.notificationSink!.publish({ title, body });
+    sink.publish({ title: core.conversation.title, body });
   }
   previous.busy = busy;
+}
 
+function readUpdatedTasks(core: DesktopSession, previous: WatchState) {
   const { taskList } = core;
   const taskSource = taskList.changes;
   const changed =
@@ -156,42 +177,52 @@ export function checkNotifications<Session extends DesktopSession>(
       : undefined;
   previous.taskSource = taskSource;
   previous.taskVersion = taskSource.version;
-  const updates = changed
+  return changed
     ? Array.from(changed, (id) => taskList.get(id)!)
     : taskList.all();
-  for (const task of updates) {
+}
+
+type WatchedTask = ReturnType<typeof readUpdatedTasks>[number];
+
+function hasJustFinished(task: WatchedTask, before: TaskState | undefined) {
+  if (before === task.state || !terminalTask.includes(task.state)) return false;
+  return !before || activeTaskStates.includes(before);
+}
+
+function describeFinishedTask(task: WatchedTask) {
+  const summary = task.prompt.trim().split("\n")[0]!.slice(0, 120);
+  const state = t(`state.${task.state}`);
+  const name = agentManifest(task.engine).name;
+  return summary ? `${name} · ${state}: ${summary}` : `${name} · ${state}`;
+}
+
+function notifyFinishedTasks(
+  core: DesktopSession,
+  { previous, sink }: NotificationRound,
+) {
+  for (const task of readUpdatedTasks(core, previous)) {
     const before = previous.tasks.get(task.id);
     previous.tasks.set(task.id, task.state);
-    if (
-      before !== task.state &&
-      (!before || activeTaskStates.includes(before)) &&
-      terminalTask.includes(task.state) &&
-      canNotify
-    ) {
-      const summary = task.prompt.trim().split("\n")[0]!.slice(0, 120);
-      const state = t(`state.${task.state}`);
-      const name = agentManifest(task.engine).name;
-      context.notificationSink!.publish({
-        title,
-        body: summary ? `${name} · ${state}: ${summary}` : `${name} · ${state}`,
-      });
-    }
+    if (hasJustFinished(task, before) && sink)
+      sink.publish({ title: core.conversation.title, body: describeFinishedTask(task) });
   }
+}
 
+function describePermission({ title, detail, questions }: DesktopSession["permissions"][number]) {
+  const question = questions?.[0]?.question;
+  const shown = question && question !== title ? question : detail;
+  return shown ? `${title}: ${shown}` : title;
+}
+
+function notifyPermissions(
+  core: DesktopSession,
+  { previous, sink }: NotificationRound,
+) {
   const permissions = new Set<string>();
   for (const permission of core.permissions) {
     permissions.add(permission.id);
-    if (!previous.permissions.has(permission.id) && canNotify) {
-      const question = permission.questions?.[0]?.question;
-      const detail =
-        question && question !== permission.title
-          ? question
-          : permission.detail;
-      context.notificationSink!.publish({
-        title,
-        body: detail ? `${permission.title}: ${detail}` : permission.title,
-      });
-    }
+    if (!previous.permissions.has(permission.id) && sink)
+      sink.publish({ title: core.conversation.title, body: describePermission(permission) });
   }
   previous.permissions = permissions;
 }

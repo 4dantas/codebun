@@ -39,6 +39,14 @@ export async function extractPdfText(
   return { text: pageTexts.join("\n\n"), pages: document.numPages, truncated };
 }
 
+function* pageFragments(items: readonly ({ str: string; hasEOL?: boolean } | { type: string })[]) {
+  for (const fragment of items) {
+    if ("str" in fragment) {
+      yield fragment.str + (fragment.hasEOL ? "\n" : " ");
+    }
+  }
+}
+
 async function readPdfPageText(
   page: Awaited<ReturnType<PDFDocumentProxy["getPage"]>>,
   remainingCharacters: number,
@@ -51,9 +59,7 @@ async function readPdfPageText(
       signal?.throwIfAborted();
       const { value: pageChunk, done: reachedEnd } = await reader.read();
       if (reachedEnd) break;
-      for (const textItem of pageChunk.items) {
-        if (!("str" in textItem)) continue;
-        const textWithSeparator = textItem.str + (textItem.hasEOL ? "\n" : " ");
+      for (const textWithSeparator of pageFragments(pageChunk.items)) {
         if (text.length + textWithSeparator.length > remainingCharacters) {
           text += textWithSeparator.slice(0, remainingCharacters - text.length);
           await reader.cancel();

@@ -54,6 +54,34 @@ export interface AutomaticExecutorRequest {
   apiKey?: string;
 }
 
+type ExecutorSetupStatus =
+  | "connection"
+  | "missing"
+  | "install"
+  | "installFailed"
+  | "machine"
+  | "conflict"
+  | "unavailable"
+  | "sharedKernel"
+  | "buildFailed"
+  | "testFailed"
+  | "apiKey";
+
+type ExecutorAccessStatus =
+  | "keyFailed"
+  | "loginFailed"
+  | "changed"
+  | "invalid";
+
+type ExecutorResourceStatus =
+  | "podman"
+  | "runtime"
+  | "image"
+  | "network"
+  | "secret"
+  | "permissions"
+  | "ready";
+
 export interface LocalExecutorReport {
   agents?: string[];
   installed?: string[];
@@ -73,29 +101,7 @@ export interface LocalExecutorReport {
   installer?: string;
   ticket?: string;
   revision?: string;
-  status:
-    | "connection"
-    | "missing"
-    | "install"
-    | "installFailed"
-    | "machine"
-    | "conflict"
-    | "unavailable"
-    | "sharedKernel"
-    | "buildFailed"
-    | "testFailed"
-    | "apiKey"
-    | "keyFailed"
-    | "loginFailed"
-    | "changed"
-    | "invalid"
-    | "podman"
-    | "runtime"
-    | "image"
-    | "network"
-    | "secret"
-    | "permissions"
-    | "ready";
+  status: ExecutorSetupStatus | ExecutorAccessStatus | ExecutorResourceStatus;
   images?: string[];
   networks?: string[];
   secrets?: string[];

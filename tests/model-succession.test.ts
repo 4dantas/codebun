@@ -305,10 +305,7 @@ test("a session started with an older model keeps it", async () => {
       harness.store,
       harness.core.conversation.workspace,
       harness.adapters,
-      undefined,
-      undefined,
-      undefined,
-      { engine: "claude", mode: "auto", model: "claude-opus-5-5" },
+      { initialConversation: { engine: "claude", mode: "auto", model: "claude-opus-5-5" } },
     );
     expect(background.requestedModel()).toBe("claude-opus-5-5");
   } finally {

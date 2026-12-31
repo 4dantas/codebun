@@ -1,120 +1,65 @@
 import type { Handlers } from "../api/host";
-import type { Requests, Worktree } from "./shared";
-import { fullHashPattern } from "./guards";
-import { maxOutputLength, patchFormatArgs } from "./commands";
+import type { Branch, Requests } from "./shared";
+import { patchFormatArgs } from "./commands";
 import type { GitSession } from "./session";
+import { changeWorktree } from "./worktree-actions";
 
-export function createBranchHandlers({
-  context,
-  guards,
-  commands,
-  queries,
-  runMutation,
-}: GitSession) {
-  const { fail, requireConfirmation } = guards;
-  const { cwd, exec, git, gitIn } = commands;
-  const {
-    branchName,
-    branches,
-    remoteBranches,
-    worktrees,
-    requireValidBranch,
-    untrackedPatch,
-  } = queries;
+type BranchInput = Requests["branch"]["input"];
 
-  const announceBranch = async (output: string) => {
-    context.emit("branch", { root: cwd(), branch: await branchName() });
-    return output;
-  };
+async function announceBranch({ context, commands, queries }: GitSession, output: string) {
+  context.emit("branch", { root: commands.cwd(), branch: await queries.branchName() });
+  return output;
+}
 
-  const appendUntrackedPatches = async (trackedPatch: string, folder: string) => {
-    const listed = await gitIn(folder, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    let patches = trackedPatch;
-    for (const path of listed.split("\0").filter(Boolean)) {
-      patches += (await untrackedPatch(path, folder)) ?? "";
-      if (patches.length >= maxOutputLength) fail("resultTooLarge");
-    }
-    return patches;
-  };
+async function switchToRemoteBranch(session: GitSession, action: BranchInput["action"], branch: string) {
+  const { commands, guards, queries } = session;
+  if (action === "switch" && (await queries.remoteBranches()).includes(branch))
+    return announceBranch(session, await commands.git(["switch", "--track", branch]));
+  return guards.fail("branchNotFound");
+}
 
-  const compareWithMainWorktree = async (
-    main: Worktree | undefined,
-    tree: Worktree,
-  ) => {
-    if (!main?.head || !fullHashPattern.test(main.head)) fail("noCommit");
-    const tracked = await gitIn(tree.path, ["diff", ...patchFormatArgs, main!.head, "--"]);
-    return appendUntrackedPatches(tracked, tree.path);
-  };
+function deleteBranch(
+  { commands, guards }: GitSession,
+  local: Branch,
+  { confirmed, force }: BranchInput,
+) {
+  guards.requireConfirmation(confirmed);
+  if (local.current) guards.fail("currentBranch");
+  if (!local.merged && force !== true) guards.fail("unmergedBranch");
+  return commands.git(["branch", local.merged ? "-d" : "-D", "--", local.name]);
+}
 
-  const removeWorktree = async ({
-    main,
-    current,
-    locked,
-    task,
-    path,
-  }: Worktree) => {
-    if (main || current || locked || task?.isActive) fail("worktreeInUse");
-    const ignoredFiles = await exec([
-      "git",
-      "-C",
-      path,
-      "ls-files",
-      "--others",
-      "--ignored",
-      "--exclude-standard",
-      "-z",
-    ]);
-    if (ignoredFiles) fail("ignoredFiles");
-    return git(["worktree", "remove", "--", path]);
-  };
+async function changeLocalBranch(session: GitSession, local: Branch, input: BranchInput) {
+  const { git } = session.commands;
+  switch (input.action) {
+    case "compare":
+      return git(["diff", ...patchFormatArgs, `refs/heads/${local.name}`, "HEAD", "--"]);
+    case "switch":
+      return announceBranch(session, await git(["switch", local.name]));
+    case "delete":
+      return deleteBranch(session, local, input);
+    default:
+      return session.guards.fail("invalidAction");
+  }
+}
 
+async function changeBranch(session: GitSession, input: BranchInput) {
+  const { commands, queries } = session;
+  const branch = await queries.requireValidBranch(input.name);
+  if (input.action === "create")
+    return announceBranch(session, await commands.git(["switch", "-c", branch]));
+  const local = (await queries.branches()).find((candidate) => candidate.name === branch);
+  if (!local) return switchToRemoteBranch(session, input.action, branch);
+  return changeLocalBranch(session, local, input);
+}
+
+export function createBranchHandlers(session: GitSession) {
+  const { queries, runMutation } = session;
   return {
-    branches,
-    remoteBranches,
-    branch: ({ action, name, confirmed, force }) =>
-      runMutation(action, async () => {
-        const branch = await requireValidBranch(name);
-        if (action === "create")
-          return announceBranch(await git(["switch", "-c", branch]));
-        const local = (await branches()).find(
-          (candidate) => candidate.name === branch,
-        );
-        if (
-          !local &&
-          action === "switch" &&
-          (await remoteBranches()).includes(branch)
-        )
-          return announceBranch(await git(["switch", "--track", branch]));
-        if (!local) fail("branchNotFound");
-        if (action === "compare")
-          return git([
-            "diff",
-            ...patchFormatArgs,
-            `refs/heads/${branch}`,
-            "HEAD",
-            "--",
-          ]);
-        if (action === "switch")
-          return announceBranch(await git(["switch", branch]));
-        if (action === "delete") {
-          requireConfirmation(confirmed);
-          if (local!.current) fail("currentBranch");
-          if (!local!.merged && force !== true) fail("unmergedBranch");
-          return git(["branch", local!.merged ? "-d" : "-D", "--", branch]);
-        }
-        return fail("invalidAction");
-      }),
-    worktrees,
-    worktree: ({ action, path, confirmed }) =>
-      runMutation(action, async () => {
-        const trees = await worktrees();
-        const tree = trees.find((candidate) => candidate.path === path);
-        if (!tree) fail("worktreeNotFound");
-        if (action === "compare")
-          return compareWithMainWorktree(trees[0], tree!);
-        if (action !== "remove") return fail("invalidAction");
-        requireConfirmation(confirmed);
-        return removeWorktree(tree!);
-      }),
+    branches: queries.branches,
+    remoteBranches: queries.remoteBranches,
+    branch: (input) => runMutation(input.action, () => changeBranch(session, input)),
+    worktrees: queries.worktrees,
+    worktree: (input) => runMutation(input.action, () => changeWorktree(session, input)),
   } satisfies Partial<Handlers<Requests>>;
 }

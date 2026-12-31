@@ -16,9 +16,31 @@ pub(super) struct QuestionAnswer {
     pub(super) options: Vec<String>,
     pub(super) custom: bool,
     pub(super) text: String,
+    pub(super) notes: HashMap<String, String>,
 }
 
 impl QuestionAnswer {
+    pub(super) fn has_picked(&self, option: &str) -> bool {
+        !self.custom && self.options.iter().any(|picked| picked == option)
+    }
+
+    fn describe_notes(&self) -> Option<String> {
+        if self.custom {
+            return None;
+        }
+        let noted: Vec<_> = self
+            .options
+            .iter()
+            .filter_map(|option| Some((option, self.notes.get(option)?.trim())))
+            .filter(|(_, note)| !note.is_empty())
+            .collect();
+        match noted.as_slice() {
+            [] => None,
+            [(_, note)] if self.options.len() == 1 => Some((*note).to_owned()),
+            several => Some(several.iter().map(|(option, note)| format!("{option}: {note}")).collect::<Vec<_>>().join("\n")),
+        }
+    }
+
     pub(super) fn answer_freely(&mut self) {
         self.custom = true;
         self.options.clear();
@@ -34,6 +56,15 @@ impl QuestionAnswer {
             self.options.push(option.to_owned());
         }
     }
+}
+
+pub(super) fn collect_notes(questions: &[Question], answers: &[QuestionAnswer]) -> Option<Value> {
+    let notes: Map<String, Value> = questions
+        .iter()
+        .zip(answers)
+        .filter_map(|(question, answer)| Some((question.question.clone(), Value::String(answer.describe_notes()?))))
+        .collect();
+    (!notes.is_empty()).then(|| Value::Object(notes))
 }
 
 pub(super) fn render_answer_value(question: &Question, answer: &QuestionAnswer) -> Option<String> {
@@ -132,6 +163,9 @@ impl QuestionDraft {
         let mut payload = json!({"allow": !answers.is_empty(), "answers": answers});
         if let Some(text) = typed.filter(|_| self.questions.len() == 1) {
             payload["text"] = Value::String(text);
+        }
+        if let Some(notes) = collect_notes(&self.questions, &self.answers) {
+            payload["notes"] = notes;
         }
         payload
     }

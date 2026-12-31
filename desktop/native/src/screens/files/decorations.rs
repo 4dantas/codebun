@@ -23,7 +23,8 @@ pub fn string_and_comment_ranges(language: &str, text: &str) -> Vec<Range<usize>
     let mut stack: Vec<Node> = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         let kind = node.kind();
-        let is_literal = node.is_named() && (kind.contains("comment") || kind.contains("string") || kind.contains("char_lit") || kind == "rune_literal");
+        let is_literal = node.is_named()
+            && (["comment", "string", "char_lit"].iter().any(|part| kind.contains(part)) || kind == "rune_literal");
         let children = || (0..node.child_count()).filter_map(move |i| node.child(i as u32));
         let holds_code = || children().any(|child| child.kind().contains("substitution") || child.kind().contains("interpolation"));
         if is_literal && !holds_code() {

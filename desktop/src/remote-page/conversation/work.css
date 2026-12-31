@@ -103,15 +103,9 @@
     padding-block: calc(2 * var(--spacing));
   }
 
-  .remote-work-line span:not(.text-error) {
+  .remote-work-line span {
     flex: 1;
     color: var(--color-muted);
-  }
-
-  .remote-delivery summary {
-    cursor: pointer;
-    min-height: var(--touch-target);
-    line-height: var(--touch-target);
   }
 }
 

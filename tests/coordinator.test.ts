@@ -355,7 +355,7 @@ test.each(["auto", "goal", "plan"] as const)(
   async (mode) => {
     const harness = await setup();
     try {
-      await harness.core.switch("claude", mode);
+      await harness.core.switch("claude", { mode });
       const principal = harness.adapters.claude.sessions[0]!;
       harness.adapters.antigravity.hold = true;
       const task = await harness.core.spawn(harness.core.main.id, {
@@ -503,7 +503,7 @@ test("failed target connection retains principal and restart never redispatches 
     harness.store.saveTask({ ...task, state: "running" });
     await until(() => harness.core.tasks.every((t) => t.state === "completed"));
     harness.store.saveTask({ ...task, state: "running" });
-    const restored = createCoordinator(harness.store, harness.workspace, harness.adapters, conversation.id);
+    const restored = createCoordinator(harness.store, harness.workspace, harness.adapters, { resumeId: conversation.id });
     expect(restored.tasks.find((t) => t.id === task.id)?.state).toBe("unknown");
     expect(harness.adapters.codex.sessions.length).toBe(2);
   } finally {
@@ -1024,6 +1024,10 @@ test("queued messages keep their draft and files, and send-now interrupts the ru
       ],
     });
     await harness.core.submitMessage("Terceira");
+    const queuedTurns = new Set<object>();
+    harness.core.on("change", () => {
+      if (harness.core.main.queuedTurn) queuedTurns.add(harness.core.main.queuedTurn);
+    });
     expect(harness.core.queuedMessages[0]).toMatchObject({
       text: "Segunda + referências",
       draft: "Segunda",
@@ -1038,6 +1042,8 @@ test("queued messages keep their draft and files, and send-now interrupts the ru
       prompts.findIndex((prompt) => prompt.includes(text)),
     );
     expect(order).toEqual([0, 1, 2]);
+    expect(queuedTurns.size).toBe(1);
+    expect(harness.core.main.queuedTurn).toBeUndefined();
     await expect(harness.core.sendNow("gone")).rejects.toThrow("já foi enviada");
   } finally {
     await harness.core.shutdown();
@@ -1059,9 +1065,7 @@ test("delegate rows never crowd the principal transcript, and stopping a recover
       harness.store.addMessage(
         harness.core.conversation.id,
         task.id,
-        "activity",
-        JSON.stringify({ title: `step ${index}`, state: "completed" }),
-        "claude",
+        { role: "activity", content: JSON.stringify({ title: `step ${index}`, state: "completed" }), engine: "claude" },
       );
     const shown = harness.core.messages();
     expect(shown.some((m) => m.text === "VISIBLE_PRINCIPAL_MESSAGE")).toBe(
@@ -1073,7 +1077,7 @@ test("delegate rows never crowd the principal transcript, and stopping a recover
     const conversation = harness.core.conversation.id;
     await harness.core.shutdown();
     const store = new Store(join(harness.directory, "state/db"));
-    const core = createCoordinator(store, harness.workspace, harness.adapters, conversation);
+    const core = createCoordinator(store, harness.workspace, harness.adapters, { resumeId: conversation });
     try {
       expect(core.tasks.find((t) => t.id === "stale-task")!.state).toBe(
         "unknown",
@@ -1172,7 +1176,7 @@ test("principal turns checkpoint every distinct repository before edits; Plan an
     );
     await harness.core.send("Next turn");
     expect(await harness.core.listCheckpoints()).toHaveLength(2);
-    await harness.core.switch("codex", "plan");
+    await harness.core.switch("codex", { mode: "plan" });
     await harness.core.send("Read only");
     expect(await harness.core.listCheckpoints()).toHaveLength(2);
     await expect(
@@ -1210,7 +1214,7 @@ test("queued and automatic Goal turns each checkpoint the state at their own sta
   try {
     const { writeFile } = await import("node:fs/promises");
     const { run } = await import("./helpers");
-    await harness.core.switch("codex", "goal");
+    await harness.core.switch("codex", { mode: "goal" });
     const session = harness.adapters.codex.sessions[0]!;
     let turns = 0;
     const turn = spyOn(session.session, "turn").mockImplementation(async () => {
@@ -1352,7 +1356,7 @@ test("an interrupted restore retains every backup and fences future turns across
       new Store(join(harness.directory, "state/db")),
       harness.workspace,
       fakeAdapters(),
-      harness.core.conversation.id,
+      { resumeId: harness.core.conversation.id },
     );
     expect(next.main.state).toBe("unknown");
     await expect(next.restoreCheckpoint(result.backup.ref)).rejects.toThrow();

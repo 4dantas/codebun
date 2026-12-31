@@ -49,7 +49,7 @@ test("native translations cover literal labels and preserve variables and shortc
   const translations = locales.filter((locale) => locale !== "pt" && locale !== "en");
   const labels = translations.map(() => "(" + literal + ")").join(", ");
   const entry = new RegExp(String.raw`^\s*(${literal}) => \(${labels}\),$`, "gm");
-  for (const area of ["execution", "workspace", "screens", "editor"]) {
+  for (const area of ["execution", "workspace", "screens", "editor", "secrets"]) {
     const catalog = readSource(`design/i18n/${area}.rs`);
     const entries = [...catalog.matchAll(entry)];
     expect(entries.length, area).toBe(catalog.match(/^\s*".*" => /gm)?.length ?? 0);

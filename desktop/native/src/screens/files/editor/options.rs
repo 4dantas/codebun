@@ -1,3 +1,4 @@
+use crate::screens::files::IconToggle;
 use super::*;
 use crate::design::{i18n::pick, kit};
 use crate::screens::files::{model::language_label, set_editor_preferences, ui::toggle_icon_button};
@@ -67,24 +68,59 @@ impl FileTab {
 
     pub(super) fn options_button(&self, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let label = pick(locale, "Indentação e ações ao salvar", "Indentation and save actions");
-        toggle_icon_button("editor-options", "SlidersHorizontal", label, self.options_scope.is_some(), theme)
-            .on_click(cx.listener(|tab, _, _, cx| {
-                tab.options_scope = tab.options_scope.is_none().then_some(Scope::Project);
-                cx.notify();
-            }))
+        toggle_icon_button(
+            IconToggle { id: "editor-options", icon_name: "SlidersHorizontal", label, is_selected: self.options_scope.is_some() },
+            theme,
+        )
+        .on_click(cx.listener(|tab, _, _, cx| {
+            tab.options_scope = tab.options_scope.is_none().then_some(Scope::Project);
+            cx.notify();
+        }))
     }
 
     pub(super) fn options_bar(&self, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let scope = self.options_scope.filter(|_| self.mode != Mode::Preview && self.editable())?;
         let options = self.scoped_options(scope, cx);
         let project = pick(locale, "Projeto", "Project");
-        let mut bar = div().flex().flex_wrap().flex_shrink_0().items_center().justify_end().px(px(8.)).gap(px(4.))
-            .bg(theme.surface).border_t_1().border_color(theme.line_subtle).text_size(theme.text_xs.size).text_color(theme.muted)
-            .child(toggle_icon_button("options-project", "Folder", project, scope == Scope::Project, theme)
-                .on_click(cx.listener(|tab, _, _, cx| { tab.options_scope = Some(Scope::Project); cx.notify(); })));
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .justify_end()
+            .px(px(8.))
+            .gap(px(4.))
+            .bg(theme.surface)
+            .border_t_1()
+            .border_color(theme.line_subtle)
+            .text_size(theme.text_xs.size)
+            .text_color(theme.muted)
+            .child(
+                toggle_icon_button(
+                    IconToggle {
+                        id: "options-project",
+                        icon_name: "Folder",
+                        label: project,
+                        is_selected: scope == Scope::Project,
+                    },
+                    theme,
+                )
+                .on_click(cx.listener(|tab, _, _, cx| {
+                    tab.options_scope = Some(Scope::Project);
+                    cx.notify();
+                })),
+            );
         if let Some(label) = language_label(&self.name) {
-            bar = bar.child(toggle_icon_button("options-language", "Code2", label, scope == Scope::Language, theme)
-                .on_click(cx.listener(|tab, _, _, cx| { tab.options_scope = Some(Scope::Language); cx.notify(); })));
+            bar = bar.child(
+                toggle_icon_button(
+                    IconToggle { id: "options-language", icon_name: "Code2", label, is_selected: scope == Scope::Language },
+                    theme,
+                )
+                .on_click(cx.listener(|tab, _, _, cx| {
+                    tab.options_scope = Some(Scope::Language);
+                    cx.notify();
+                })),
+            );
         }
         let caption = if scope == Scope::Project { project } else { language_label(&self.name).unwrap_or(project) };
         let key = self.scope_key(scope);
@@ -99,9 +135,11 @@ impl FileTab {
 
 fn option_controls(options: Options, locale: &'static str, theme: &Theme, cx: &mut Context<FileTab>) -> Vec<AnyElement> {
     let toggle = |id, icon: &str, label, enabled, change: fn(&mut Overrides, bool)| {
-        toggle_icon_button(id, icon, label, enabled, theme).on_click(cx.listener(move |tab, _, _, cx| {
-            tab.change_option(cx, |settings| change(settings, !enabled));
-        })).into_any_element()
+        toggle_icon_button(IconToggle { id, icon_name: icon, label, is_selected: enabled }, theme)
+            .on_click(cx.listener(move |tab, _, _, cx| {
+                tab.change_option(cx, |settings| change(settings, !enabled));
+            }))
+            .into_any_element()
     };
     let width = options.indent.width;
     let tabs = pick(locale, "Usar tabulações", "Indent with tabs");

@@ -1,3 +1,10 @@
+mod speakers;
+#[cfg(test)]
+use speakers::{available_speaker, named_speakers};
+
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::IconButtonLabel;
+use crate::screens::settings::ui::{SegmentSelection, SelectOptions, SettingsRequest, StepperValue};
 use std::collections::HashMap;
 
 use gpui_kit::component::button::Button;
@@ -47,27 +54,6 @@ fn option(value: impl Into<SharedString>, label: impl Into<SharedString>) -> (Sh
     (value.into(), label.into())
 }
 
-fn has_speaker(speaker_id: u64, names: &[&str]) -> bool {
-    names.get(speaker_id as usize).is_some_and(|name| !name.is_empty())
-}
-
-fn available_speaker(saved_speaker: u64, names: &[&str]) -> u64 {
-    if has_speaker(saved_speaker, names) {
-        saved_speaker
-    } else if saved_speaker >= FIRST_MALE_SPEAKER && has_speaker(FIRST_MALE_SPEAKER, names) {
-        FIRST_MALE_SPEAKER
-    } else {
-        FIRST_FEMALE_SPEAKER
-    }
-}
-
-fn named_speakers(names: &[&str]) -> Vec<(SharedString, SharedString)> {
-    names.iter().enumerate()
-        .filter(|(_, name)| !name.is_empty())
-        .map(|(speaker_id, name)| option(speaker_id.to_string(), name.to_string()))
-        .collect()
-}
-
 struct CallAgentSelection {
     label: String,
     engine: Option<String>,
@@ -76,10 +62,14 @@ struct CallAgentSelection {
     is_disabled: bool,
 }
 
+struct ModelSelection<'a> {
+    selected_engine: Option<&'a str>,
+    selected_model: Option<&'a str>,
+    catalogue_model: Option<&'a Value>,
+}
+
 fn call_agent_label(
-    selected_engine: Option<&str>,
-    selected_model: Option<&str>,
-    catalogue_model: Option<&Value>,
+    ModelSelection { selected_engine, selected_model, catalogue_model }: ModelSelection<'_>,
     connected_engines: &[(String, String)],
     locale: &str,
 ) -> String {
@@ -113,11 +103,16 @@ impl Voice {
     }
 
     fn update_voice_settings(&mut self, patch: Value, window: &mut Window, cx: &mut Context<Self>) {
-        ui::request(&self.model, "voiceSettings", patch, window, cx, |this, answer, window, cx| match answer {
-            Ok(settings) if settings.is_object() => this.settings = Some(settings),
-            Ok(_) => {}
-            Err(error) => ui::toast_error(error, window, cx),
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "voiceSettings", input: patch },
+            window,
+            cx,
+            |this, answer, window, cx| match answer {
+                Ok(settings) if settings.is_object() => this.settings = Some(settings),
+                Ok(_) => {}
+                Err(error) => ui::toast_error(error, window, cx),
+            },
+        );
     }
 
     fn load_models_once_per_engine_set(&mut self, engines: &[(String, String)], window: &mut Window, cx: &mut Context<Self>) {
@@ -133,7 +128,7 @@ impl Voice {
 
     fn read_model_catalogue(&mut self, engine: String, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let input = json!({"engine": engine, "refresh": refresh});
-        ui::request(&self.model, "callModels", input, window, cx, move |this, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command: "callModels", input }, window, cx, move |this, answer, window, cx| {
             if let Ok(Value::Array(models)) = answer {
                 if models.is_empty() && !refresh {
                     this.read_model_catalogue(engine, true, window, cx);
@@ -144,14 +139,20 @@ impl Voice {
         });
     }
 
-    fn set_agent(&mut self, engine: Option<&str>, model: Option<&str>, effort: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_agent(
+        &mut self,
+        engine: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         let mut input = serde_json::Map::new();
         for (key, value) in [("engine", engine), ("model", model), ("effort", effort)] {
             if let Some(value) = value {
                 input.insert(key.into(), value.into());
             }
         }
-        ui::run(&self.model, "setCallAgent", Value::Object(input), window, cx);
+        ui::run(&self.model, "setCallAgent", Value::Object(input), WindowScope { window, cx });
     }
 
     fn agent_rows(&self, voice: &Value, connected: &[(String, String)], locale_code: &str, cx: &mut Context<Self>) -> Div {
@@ -164,9 +165,17 @@ impl Voice {
         let catalogue_model = engine.as_deref().and_then(|engine| {
             self.catalogue.get(engine).into_iter().flatten().find(|entry| entry["id"].as_str() == model.as_deref())
         });
-        let agent_label = call_agent_label(engine.as_deref(), model.as_deref(), catalogue_model, connected, locale_code);
-        let efforts: Vec<String> = catalogue_model.and_then(|entry| entry["efforts"].as_array()).into_iter().flatten()
-            .filter_map(|effort| effort.as_str().map(str::to_owned)).collect();
+        let agent_label = call_agent_label(
+            ModelSelection { selected_engine: engine.as_deref(), selected_model: model.as_deref(), catalogue_model },
+            connected,
+            locale_code,
+        );
+        let efforts: Vec<String> = catalogue_model
+            .and_then(|entry| entry["efforts"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|effort| effort.as_str().map(str::to_owned))
+            .collect();
 
         let selection = CallAgentSelection {
             label: agent_label,
@@ -181,10 +190,18 @@ impl Voice {
             let mut options = vec![option("", pick(locale_code, "Automático", "Automatic"))];
             options.extend(efforts.iter().map(|effort| option(effort.clone(), effort_label(effort, locale_code).to_owned())));
             let on_pick = ui::pick_handler(move |this: &mut Self, value: SharedString, window, cx| {
-                this.set_agent(engine.as_deref(), model.as_deref(), (!value.is_empty()).then_some(value.as_ref()), window, cx);
+                this.set_agent(
+                    engine.as_deref(),
+                    model.as_deref(),
+                    (!value.is_empty()).then_some(value.as_ref()),
+                    WindowScope { window, cx },
+                );
             });
-            rows = rows.child(ui::row(pick(locale_code, "Esforço", "Effort"), None, &theme)
-                .child(ui::select("call-effort", options, effort.as_deref().unwrap_or(""), is_disabled, on_pick, cx)));
+            rows = rows.child(ui::row(pick(locale_code, "Esforço", "Effort"), None, &theme).child(ui::select(
+                SelectOptions { id: "call-effort", options, selected_key: effort.as_deref().unwrap_or(""), is_disabled },
+                on_pick,
+                cx,
+            )));
         }
         if is_on_call {
             rows = rows.child(div().px(px(12.)).py(px(8.)).child(ui::note(
@@ -216,7 +233,12 @@ impl Voice {
                     let (weak_view, effort_to_keep) = (weak_view.clone(), selection.effort.clone());
                     PopupMenuItem::new(label).checked(is_selected).on_click(move |_, window, cx| {
                         let _ = weak_view.update(cx, |view, cx| {
-                            view.set_agent(engine.as_deref(), model.as_deref(), effort_to_keep.as_deref(), window, cx);
+                            view.set_agent(
+                                engine.as_deref(),
+                                model.as_deref(),
+                                effort_to_keep.as_deref(),
+                                WindowScope { window, cx },
+                            );
                         });
                     })
                 };
@@ -238,9 +260,14 @@ impl Voice {
     fn setting_rows(&self, settings: &Value, is_voice_ready: bool, locale: &str, cx: &mut Context<Self>) -> Div {
         let theme = Theme::global(cx).clone();
         let detail = ui::segmented(
-            "voice-detail",
-            vec![option("short", pick(locale, "Curta", "Short")), option("normal", pick(locale, "Normal", "Normal"))],
-            settings["detail"].as_str().unwrap_or("normal"),
+            SegmentSelection {
+                id: "voice-detail",
+                options: vec![
+                    option("short", pick(locale, "Curta", "Short")),
+                    option("normal", pick(locale, "Normal", "Normal")),
+                ],
+                selected_key: settings["detail"].as_str().unwrap_or("normal"),
+            },
             Self::choose_text_setting("detail"),
             cx,
         );
@@ -249,8 +276,16 @@ impl Voice {
         let tones = self.tone_controls(settings, locale, &theme, cx);
         let sensitivity = self.sensitivity_picker(settings, locale, cx);
         let silence_seconds = settings["silenceMs"].as_f64().unwrap_or(800.) / 1000.;
-        let pause = div().flex().items_center().gap(px(8.))
-            .child(ui::stepper("voice-silence", silence_seconds, (0.3, 5., 0.1), locale, Self::change_number_setting("silenceMs", 1000.), cx))
+        let pause = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(ui::stepper(
+                StepperValue { id: "voice-silence", current_value: silence_seconds, range: (0.3, 5., 0.1) },
+                locale,
+                Self::change_number_setting("silenceMs", 1000.),
+                cx,
+            ))
             .child(div().text_color(theme.subtle).child("s"));
 
         div().flex().flex_col()
@@ -280,50 +315,19 @@ impl Voice {
         })
     }
 
-    fn speaker_picker(&self, settings: &Value, is_voice_ready: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::global(cx).clone();
-        let saved_speaker = settings["speaker"].as_u64().unwrap_or(FIRST_MALE_SPEAKER);
-        let names: Vec<&str> = self.model.read(cx).store.snapshot.pointer("/voice/kokoro/speakers")
-            .and_then(Value::as_array).into_iter().flatten()
-            .map(|name| name.as_str().unwrap_or_default()).collect();
-        let is_kokoro = names.iter().any(|name| !name.is_empty());
-        let speaker = if is_kokoro { available_speaker(saved_speaker, &names) } else { saved_speaker };
-        let speakers = if is_kokoro {
-            named_speakers(&names)
-        } else {
-            (0..SPEAKER_COUNT).map(|speaker_id| {
-                let label = if speaker_id < FIRST_MALE_SPEAKER {
-                    format!("{} {}", pick(locale, "Feminina", "Female"), speaker_id + 1)
-                } else {
-                    format!("{} {}", pick(locale, "Masculina", "Male"), speaker_id - FIRST_MALE_SPEAKER + 1)
-                };
-                option(speaker_id.to_string(), label)
-            }).collect()
-        };
-        let pick_speaker = ui::pick_handler(|view: &mut Self, selected_speaker: SharedString, window, cx| {
-            view.update_voice_settings(json!({"speaker": selected_speaker.parse::<u64>().unwrap_or(0)}), window, cx);
-        });
-        let sample = ui::icon_action(
-            "voice-sample", "Play", pick(locale, "Ouvir", "Listen"), !is_voice_ready, &theme,
-            cx.listener(move |view, _, window, cx| {
-                ui::run(&view.model, "voiceSample", json!({"speaker": speaker}), window, cx);
-            }),
-        );
-        let controls = div().flex().items_center().gap(px(8.));
-        let controls = if !is_kokoro {
-            controls.child(ui::select("voice-speaker", speakers, &speaker.to_string(), false, pick_speaker, cx))
-        } else if speakers.len() == 1 {
-            controls.child(speakers[0].1.clone())
-        } else {
-            controls.child(ui::segmented("voice-speaker", speakers, &speaker.to_string(), pick_speaker, cx))
-        };
-        controls.child(sample)
-    }
-
     fn spoken_language_picker(&self, settings: &Value, locale: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut languages = vec![option("auto", pick(locale, "Idioma da interface", "Interface language"))];
         languages.extend(SPOKEN_LANGUAGES.iter().map(|(code, name)| option(*code, *name)));
-        ui::select("voice-language", languages, settings["language"].as_str().unwrap_or("auto"), false, Self::choose_text_setting("language"), cx)
+        ui::select(
+            SelectOptions {
+                id: "voice-language",
+                options: languages,
+                selected_key: settings["language"].as_str().unwrap_or("auto"),
+                is_disabled: false,
+            },
+            Self::choose_text_setting("language"),
+            cx,
+        )
     }
 
     fn tone_controls(&self, settings: &Value, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -332,7 +336,7 @@ impl Voice {
         div().flex().items_center().gap(px(12.))
             .when(are_tones_enabled, |controls| controls.child(
                 div().flex().items_center().gap(px(8.))
-                    .child(ui::stepper("voice-tone", volume_percent, (1., 100., 1.), locale, Self::change_number_setting("toneLevel", 0.01), cx))
+                    .child(ui::stepper(StepperValue { id: "voice-tone", current_value: volume_percent, range: (1., 100., 1.) }, locale, Self::change_number_setting("toneLevel", 0.01), cx))
                     .child(div().text_color(theme.subtle).child("%")),
             ))
             .child(Switch::new("voice-tones").checked(are_tones_enabled)
@@ -352,13 +356,15 @@ impl Voice {
         });
         let threshold = settings["sensitivity"].as_f64().unwrap_or(NORMAL_SENSITIVITY_THRESHOLD);
         ui::segmented(
-            "voice-sensitivity",
-            vec![
-                option("low", pick(locale, "Baixa", "Low")),
-                option("normal", pick(locale, "Normal", "Normal")),
-                option("high", pick(locale, "Alta", "High")),
-            ],
-            sensitivity_level_name(threshold),
+            SegmentSelection {
+                id: "voice-sensitivity",
+                options: vec![
+                    option("low", pick(locale, "Baixa", "Low")),
+                    option("normal", pick(locale, "Normal", "Normal")),
+                    option("high", pick(locale, "Alta", "High")),
+                ],
+                selected_key: sensitivity_level_name(threshold),
+            },
             choose_threshold,
             cx,
         )

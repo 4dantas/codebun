@@ -36,16 +36,21 @@ function resetTranscript(scope: TranscriptScope, messages: Message[]): RemoteTra
   };
 }
 
+function isSameScope(first: TranscriptScope, second: TranscriptScope) {
+  return (
+    first.core === second.core &&
+    first.conversationId === second.conversationId &&
+    first.workspaceId === second.workspaceId &&
+    first.rootId === second.rootId
+  );
+}
+
 function updateTranscript(
   scope: TranscriptScope,
   messages: Message[],
   previous: RemoteTranscript | undefined,
 ): RemoteTranscript {
-  if (!previous ||
-      previous.scope.core !== scope.core ||
-      previous.scope.conversationId !== scope.conversationId ||
-      previous.scope.workspaceId !== scope.workspaceId ||
-      previous.scope.rootId !== scope.rootId)
+  if (!previous || !isSameScope(previous.scope, scope))
     return resetTranscript(scope, messages);
 
   const revision = previous.cursor.revision + 1;
@@ -79,27 +84,14 @@ export function readRemoteTranscript(
   const previous = transcripts.get(context);
   const current = updateTranscript(scope, messages, previous);
   transcripts.set(context, current);
-  const canResume = request.conversationId === conversationId &&
-    request.rootId === scope.rootId &&
-    isRemoteTranscriptCursor(suppliedCursor) &&
-    suppliedCursor.generation === current.cursor.generation &&
-    suppliedCursor.revision <= current.cursor.revision;
+  const canResume = isResumableCursor(request, current);
 
-  const rows: Message[] = [];
-  const appends: TranscriptAppend[] = [];
-  if (canResume) {
-    const canAppend = request.acceptsTranscriptAppends && previous?.cursor.revision === suppliedCursor.revision;
-    for (const { message, revision } of current.rows.values()) {
-      if (revision <= suppliedCursor.revision) continue;
-      const base = canAppend ? previous?.rows.get(message.id)?.message : undefined;
-      const append = readTranscriptAppend(base, message);
-      if (append) appends.push(append);
-      else rows.push(message);
-    }
-  }
+  const { rows, appends } = canResume
+    ? changesSince(current, previous, request)
+    : { rows: [], appends: [] };
   return {
     transcriptCursor: current.cursor,
-    ...(canResume ? { transcriptBaseRevision: suppliedCursor.revision } : {}),
+    ...(canResume ? { transcriptBaseRevision: (suppliedCursor as RemoteTranscriptCursor).revision } : {}),
     transcript: {
       conversationId,
       reset: !canResume,
@@ -108,4 +100,36 @@ export function readRemoteTranscript(
       ...(appends.length ? { appends } : {}),
     },
   };
+}
+
+function isResumableCursor(request: RemoteRequest, current: RemoteTranscript) {
+  const cursor = request.transcriptCursor;
+  const isSameView =
+    request.conversationId === current.scope.conversationId &&
+    request.rootId === current.scope.rootId;
+  return (
+    isSameView &&
+    isRemoteTranscriptCursor(cursor) &&
+    cursor.generation === current.cursor.generation &&
+    cursor.revision <= current.cursor.revision
+  );
+}
+
+function changesSince(
+  current: RemoteTranscript,
+  previous: RemoteTranscript | undefined,
+  request: RemoteRequest,
+) {
+  const since = (request.transcriptCursor as RemoteTranscriptCursor).revision;
+  const canAppend = request.acceptsTranscriptAppends && previous?.cursor.revision === since;
+  const rows: Message[] = [];
+  const appends: TranscriptAppend[] = [];
+  for (const { message, revision } of current.rows.values()) {
+    if (revision <= since) continue;
+    const base = canAppend ? previous?.rows.get(message.id)?.message : undefined;
+    const append = readTranscriptAppend(base, message);
+    if (append) appends.push(append);
+    else rows.push(message);
+  }
+  return { rows, appends };
 }

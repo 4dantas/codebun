@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use super::*;
 
 const MAX_GROUP_NAME_CHARS: usize = 60;
@@ -62,7 +63,9 @@ impl GroupCommand {
 }
 
 pub(crate) fn change_group(
-    model: &Entity<Model>, command: GroupCommand, window: &mut Window, cx: &mut App,
+    model: &Entity<Model>,
+    command: GroupCommand,
+    WindowScope { window, cx }: WindowScope<'_, App>,
     complete: impl FnOnce(Value, &mut Window, &mut App) + 'static,
 ) {
     let reply = model.read(cx).call(command.name, command.input, cx);

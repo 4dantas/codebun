@@ -275,13 +275,9 @@ pub fn build_dashboard(snapshot: &DashboardData, engines: &[SharedString]) -> Da
     let models = build_models(metrics, &tokens_by_model_and_effort);
     let tools = build_tools(metrics);
 
+    let has_no_activity = metrics.performance.is_none() && !rtk.has_data && !usage.has_data;
     Dashboard {
-        is_empty: metrics.performance.is_none()
-            && !rtk.has_data
-            && !usage.has_data
-            && !orchestration.has_data
-            && models.rows.is_empty()
-            && tools.rows.is_empty(),
+        is_empty: has_no_activity && !orchestration.has_data && models.rows.is_empty() && tools.rows.is_empty(),
         approximate: metrics.approximate || rtk.approximate,
         rtk,
         usage,
@@ -405,13 +401,9 @@ fn build_orchestration(metrics: &Metrics, engines: &[SharedString]) -> Orchestra
         .collect();
     by_engine.sort_by(|left, right| right.outcomes.total.cmp(&left.outcomes.total));
     let finished_delegations = delegates.completed + delegates.failed + delegates.cancelled;
+    let has_agent_activity = delegates.total > 0 || native.total > 0 || metrics.permissions.asked > 0;
     Orchestration {
-        has_data: delegates.total > 0
-            || native.total > 0
-            || metrics.permissions.asked > 0
-            || metrics.calls.started > 0
-            || metrics.dictations.count > 0
-            || metrics.errors > 0,
+        has_data: has_agent_activity || metrics.calls.started > 0 || metrics.dictations.count > 0 || metrics.errors > 0,
         completion_rate: safe_ratio(delegates.completed as f64, finished_delegations as f64),
         approximate: delegates.approximate || native.approximate || metrics.calls.approximate,
         delegates,

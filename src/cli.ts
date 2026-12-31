@@ -21,34 +21,45 @@ ${t("cli.usage")}: cb doctor [--json]
      cb login <codex|claude|antigravity|cursor|opencode|acp:qwen-code|acp:kimi-code|acp:registry-id>
 
 ${t("cli.desktop")}`;
+const processNames: Record<string, string> = {
+  "mcp-bridge": "codebun-mcp",
+  "mcp-proxy": "codebun-mcp-proxy",
+  "mcp-relay": "codebun-mcp-relay",
+};
+
+const serverCommands: Record<string, (argumentsList: string[]) => Promise<unknown>> = {
+  "mcp-bridge": async ([, mode, target]) => {
+    if (mode === "private" && target) {
+      const { startPrivateRelay } = await import("./adapters/mcp/private-relay");
+      return startPrivateRelay(target);
+    }
+    const { startBridge } = await import("./adapters/mcp/bridge");
+    await startBridge();
+  },
+  "mcp-proxy": async () => {
+    const { startMcpProxy } = await import("./adapters/mcp/proxy");
+    await startMcpProxy();
+  },
+  "mcp-relay": async ([, engine]) => {
+    const { startMcpRelay } = await import("./adapters/mcp/oauth/relay");
+    await startMcpRelay(engine);
+  },
+};
+
 async function main() {
   setCoreLocale(systemLocale(Bun.env));
   const argumentsList = process.argv.slice(2);
-  const [subcommand, engineArgument] = argumentsList;
+  const subcommand = argumentsList[0] ?? "";
   await nameProcess(
-    subcommand === "mcp-bridge"
-      ? "codebun-mcp"
-      : subcommand === "mcp-proxy"
-        ? "codebun-mcp-proxy"
-        : subcommand === "mcp-relay"
-          ? "codebun-mcp-relay"
-          : "codebun-cli",
+    Object.hasOwn(processNames, subcommand) ? processNames[subcommand]! : "codebun-cli",
   );
-  if (subcommand === "mcp-bridge") {
-    const { startBridge } = await import("./adapters/mcp/bridge");
-    await startBridge();
-    return;
-  }
-  if (subcommand === "mcp-proxy") {
-    const { startMcpProxy } = await import("./adapters/mcp/proxy");
-    await startMcpProxy();
-    return;
-  }
-  if (subcommand === "mcp-relay") {
-    const { startMcpRelay } = await import("./adapters/mcp/oauth/relay");
-    await startMcpRelay(engineArgument);
-    return;
-  }
+  if (Object.hasOwn(serverCommands, subcommand))
+    return serverCommands[subcommand]!(argumentsList);
+  return runUserCommand(argumentsList);
+}
+
+async function runUserCommand(argumentsList: string[]) {
+  const [subcommand, engine] = argumentsList;
   if (argumentsList.includes("--version")) {
     console.log(`cb ${VERSION}`);
     return;
@@ -57,22 +68,22 @@ async function main() {
     console.log(usage());
     return;
   }
-  if (subcommand === "login") {
-    const engine = engineArgument;
-    if (!engine || !isEngine(engine))
-      throw new Error(t("cli.loginHelp"));
-    if (isRegistryEngine(engine)) {
-      const registry = new RegistryAgents();
-      if (!isBuiltinEngine(engine) && !registry.installed().some((agent) => agent.engine === engine))
-        throw new Error(t("auth.notInstalled", { name: engine }));
-    }
-    await runNativeLogin(engine);
-    console.log(t("cli.loggedIn", { engine }));
-    return;
-  }
+  if (subcommand === "login") return logIn(engine);
   if (subcommand === "doctor") return diagnoseAgents(argumentsList.includes("--json"));
   console.log(usage());
   if (argumentsList.length) process.exitCode = 1;
+}
+
+async function logIn(engine: string | undefined) {
+  if (!engine || !isEngine(engine))
+    throw new Error(t("cli.loginHelp"));
+  if (isRegistryEngine(engine)) {
+    const registry = new RegistryAgents();
+    if (!isBuiltinEngine(engine) && !registry.installed().some((agent) => agent.engine === engine))
+      throw new Error(t("auth.notInstalled", { name: engine }));
+  }
+  await runNativeLogin(engine);
+  console.log(t("cli.loggedIn", { engine }));
 }
 
 async function diagnoseAgents(asJson: boolean) {

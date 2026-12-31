@@ -1,4 +1,6 @@
+use crate::design::WindowScope;
 use super::*;
+use crate::design::scope_select::select_trigger;
 use crate::shell::screen_requests::ScreenRequest;
 
 const SPACE_ICONS: [&str; 6] = ["Layers", "FolderTree", "AppWindow", "Code2", "Star", "Folder"];
@@ -27,6 +29,10 @@ impl ProjectSpace {
     }
 }
 
+fn all_projects_icon(theme: &Theme) -> Icon {
+    Icon::default().path(kit::icon_path("Globe")).with_size(theme.icon.md).text_color(theme.muted)
+}
+
 impl ProjectSpaces {
     fn shortcut_id(&self, number: usize) -> Option<&str> {
         if number == 0 { return Some(ALL_PROJECTS); }
@@ -52,19 +58,16 @@ impl SessionsView {
         let selected = catalogue.selected();
         let title = selected.map(|space| space.label(&locale))
             .unwrap_or_else(|| pick(&locale, "Todos os projetos", "All projects").into());
-        let icon = selected.map_or("Layers", |space| &space.icon);
+        let icon = selected.map_or("Globe", |space| &space.icon);
         let color = selected.map_or(theme.muted, |space| space_color(&space.color, theme));
         let waiting = selected.is_some() && catalogue.spaces.iter().any(|space| space.waiting && space.id != catalogue.selected_id);
         let view = cx.entity().downgrade();
         let label = pick(&locale, "Alternar espaço", "Switch space");
-        let content = div().flex().items_center().gap(px(8.)).w_full().min_w_0()
+        let content = div().flex_1().min_w_0().flex().items_center().gap(px(8.))
             .child(kit::icon(icon, theme.icon.md, color))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.fg).font_weight(FontWeight::MEDIUM).child(title))
-            .when(waiting, |row| row.child(kit::icon("CircleAlert", theme.icon.sm, theme.warning)))
-            .child(kit::icon("ChevronDown", theme.icon.sm, theme.muted));
-        Button::new("space-switcher").ghost().small().w_full().min_w_0().h(theme.control.md)
-            .rounded(theme.radius_md).disabled(self.is_busy()).accessibility_label(label).tooltip(label)
-            .child(content)
+            .when(waiting, |row| row.child(kit::icon("CircleAlert", theme.icon.sm, theme.warning)));
+        select_trigger("space-switcher", label, content, theme).disabled(self.is_busy())
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
                 SpaceMenu { catalogue: catalogue.clone(), locale: locale.clone(), view: view.clone() }.build(menu, window, cx)
             })
@@ -82,21 +85,20 @@ impl SpaceMenu {
     fn build(&self, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let locale = &self.locale;
         let heading = pick(locale, "Espaços", "Spaces");
-        let mut menu = menu.min_w(px(264.)).max_w(px(360.)).item(PopupMenuItem::label(heading));
+        let mut menu = menu.min_w(px(264.)).max_w(px(360.)).check_side(Side::Right).item(PopupMenuItem::label(heading));
         for (index, space) in self.catalogue.spaces.iter().enumerate() {
             let count = space.workspace_ids.len();
             let detail = if space.waiting { pick(locale, "Aguardando você", "Waiting for you").into() }
                 else if count == 0 { pick(locale, "Adicionar projeto…", "Add project…").into() }
                 else { count.to_string() };
             let label = format!("{}  ·  {detail}", space.label(locale));
-            let entry = self.select_item(index + 1, label);
-            menu = menu.item(if self.catalogue.selected_id == space.id { entry } else { entry.icon(space.menu_icon(Theme::global(cx))) });
+            menu = menu.item(self.select_item(index + 1, label).icon(space.menu_icon(Theme::global(cx))));
         }
         let create = self.clone();
         let manage = self.clone();
         let orchestrator_view = self.view.clone();
         let view = self.view.clone();
-        let menu = menu.item(self.select_item(0, pick(locale, "Todos os projetos", "All projects").into()))
+        let menu = menu.item(self.select_item(0, pick(locale, "Todos os projetos", "All projects").into()).icon(all_projects_icon(Theme::global(cx))))
             .separator()
             .item(PopupMenuItem::new(pick(locale, "Criar espaço…", "Create space…"))
                 .on_click(move |_, window, cx| create.edit(None, window, cx)));
@@ -179,7 +181,7 @@ impl SpaceMenu {
             .replace("{space}", &space.label(locale)).replace("{default}", &default);
         let view = self.view.clone();
         let input = json!({ "id": space.id });
-        dialogs::confirm_space_removal(description, locale, window, cx, move |window, cx| {
+        dialogs::confirm_space_removal(description, locale, WindowScope { window, cx }, move |window, cx| {
             let _ = view.update(cx, |sessions, cx| sessions.run_act("spaceDelete", input.clone(), window, cx));
         });
     }
@@ -197,7 +199,7 @@ impl SpaceMenu {
         };
         let icon = existing.map_or_else(|| SPACE_ICONS[0].into(), |space| space.icon.clone());
         let color = existing.map_or_else(|| SPACE_COLORS[0].into(), |space| space.color.clone());
-        window.defer(cx, move |window, cx| form.open(name, icon, color, window, cx));
+        window.defer(cx, move |window, cx| form.open(name, icon, color, WindowScope { window, cx }));
     }
 }
 
@@ -210,7 +212,7 @@ struct SpaceForm {
 }
 
 impl SpaceForm {
-    fn open(self, name: String, icon: String, color: String, window: &mut Window, cx: &mut App) {
+    fn open(self, name: String, icon: String, color: String, WindowScope { window, cx }: WindowScope<'_, App>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(pick(&self.locale, "Nome", "Name")).default_value(name));
         let style = cx.new(|_| SpaceStyle { icon, color, locale: self.locale.clone(), is_saving: false, error: None });
         window.open_alert_dialog(cx, move |dialog, _, cx| {

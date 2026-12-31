@@ -43,7 +43,7 @@ const reservedNames = new Set(["auto", "local", pairedBrowser]);
 
 export function machineDirectory(target: string, root = configurationRoot) {
   if (target === pairedBrowser) return join(root, pairedBrowser);
-  if (!machineId.test(target) || reservedNames.has(target))
+  if (!isMachineName(target))
     throw new Error("Invalid execution target");
   return join(root, "machines", target);
 }
@@ -104,29 +104,39 @@ export function listMachines(root = configurationRoot) {
   const directory = join(root, "machines");
   if (!existsSync(directory)) return machines;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const id = entry.name;
-    if (!entry.isDirectory() || !machineId.test(id) || reservedNames.has(id))
-      continue;
-    try {
-      const path = join(directory, id);
-      const profile = readMachineProfile(path);
-      const summary = readEnvironmentSummary(path);
-      if (profile) machines.push({ id, ...profile, ...summary });
-      else if (existsSync(join(path, "worker")))
-        machines.push({ id, name: id, ...summary });
-    } catch {
-      continue;
-    }
+    if (!entry.isDirectory() || !isMachineName(entry.name)) continue;
+    const machine = readListedMachine(directory, entry.name);
+    if (machine) machines.push(machine);
   }
-  if (root === configurationRoot) {
-    for (const machine of machines) {
-      const health = machineHealth(machine);
-      if (health) machine.health = health;
-      const agentInventory = readAgentInventory(machine.id);
-      if (agentInventory) machine.agentInventory = agentInventory;
-    }
-  }
+  if (root === configurationRoot) machines.forEach(attachObservedState);
   return machines;
+}
+
+function isMachineName(id: string) {
+  return machineId.test(id) && !reservedNames.has(id);
+}
+
+function readListedMachine(
+  directory: string,
+  id: string,
+): ExecutionSnapshot["machines"][number] | undefined {
+  try {
+    const path = join(directory, id);
+    const profile = readMachineProfile(path);
+    const summary = readEnvironmentSummary(path);
+    if (profile) return { id, ...profile, ...summary };
+    if (existsSync(join(path, "worker")))
+      return { id, name: id, ...summary };
+  } catch {
+    return undefined;
+  }
+}
+
+function attachObservedState(machine: ExecutionSnapshot["machines"][number]) {
+  const health = machineHealth(machine);
+  if (health) machine.health = health;
+  const agentInventory = readAgentInventory(machine.id);
+  if (agentInventory) machine.agentInventory = agentInventory;
 }
 
 export function executionPolicy(core: Pick<Coordinator, "store" | "conversation">) {
@@ -135,7 +145,7 @@ export function executionPolicy(core: Pick<Coordinator, "store" | "conversation"
     store,
     conversation.workspace.id,
     conversation.id,
-    [],
+    { machines: [] },
   ).effective;
 }
 
@@ -153,8 +163,7 @@ export function executionSnapshot(
       store,
       conversation.workspace.id,
       conversation.id,
-      machines,
-      readEnvironmentSummary(configurationRoot),
+      { machines, local: readEnvironmentSummary(configurationRoot) },
     );
     return {
       ...settings,
@@ -172,6 +181,17 @@ export function executionSnapshot(
   }
 }
 
+function isForOpenProject(
+  request: ExecutionUpdate,
+  current: ExecutionSnapshot,
+) {
+  return (
+    request.scope === "project" &&
+    request.conversationId === current.conversationId &&
+    request.projectId === current.projectId
+  );
+}
+
 export function updateExecutionSettings(
   core: DesktopSession,
   request: ExecutionUpdate,
@@ -179,13 +199,8 @@ export function updateExecutionSettings(
   const current = executionSnapshot(core);
   if (!current) throw new Error("Invalid execution configuration");
   if (request.recipeApproval !== undefined) {
-    if (
-      request.scope !== "project" ||
-      request.conversationId !== current.conversationId ||
-      request.projectId !== current.projectId ||
-      core.main.busy ||
-      core.taskList.active.size
-    )
+    const isBusy = core.main.busy || core.taskList.active.size;
+    if (!isForOpenProject(request, current) || isBusy)
       throw new Error(t("execution.targetChanged"));
     approveRecipe(
       core.store,
@@ -202,14 +217,20 @@ export function updateExecutionSettings(
       .catch(() => {});
 }
 
+function canBrowseLive({
+  live,
+  mode,
+  isolateDelegates,
+}: ReturnType<typeof executionPolicy>) {
+  const isolatesWork =
+    mode === "isolated" || (mode === "auto" && isolateDelegates);
+  return live && !isolatesWork;
+}
+
 export function browserPolicyKey(core: DesktopSession) {
   try {
     const settings = executionPolicy(core);
-    return settings.live &&
-      settings.mode !== "isolated" &&
-      !(settings.mode === "auto" && settings.isolateDelegates)
-      ? settings.target
-      : undefined;
+    return canBrowseLive(settings) ? settings.target : undefined;
   } catch {
     return undefined;
   }

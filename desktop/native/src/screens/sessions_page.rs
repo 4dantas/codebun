@@ -1,4 +1,12 @@
+mod workspace;
+mod filters;
+mod listing;
 
+
+use crate::conversation::sessions::{SessionGroups, SessionQuery};
+use crate::design::{ViewStyle, WindowScope};
+use crate::design::art::EmptyState;
+use crate::screens::settings::ui::{SelectOptions, SettingsRequest};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -95,6 +103,39 @@ pub struct SessionsPage {
     _subscriptions: [Subscription; 2],
 }
 
+struct GroupDisplay<'a> {
+    by: SessionGrouping,
+    workspace: &'a str,
+    busy: bool,
+    locale: &'a str,
+}
+
+struct GroupRowState<'a> {
+    position: usize,
+    by: SessionGrouping,
+    workspace: &'a str,
+    busy: bool,
+    locale: &'a str,
+}
+
+struct RecentProject<'a> {
+    index: usize,
+    path: &'a str,
+}
+
+struct SessionEntry<'a> {
+    index: usize,
+    session: &'a ResolvedSession,
+    subproject: Option<String>,
+}
+
+struct SessionGroupingOptions {
+    by: SessionGrouping,
+    workspace: String,
+    busy: bool,
+    locale: String,
+}
+
 impl SessionsPage {
     fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = model.read(cx).store.locale().to_owned();
@@ -173,35 +214,54 @@ impl SessionsPage {
 
     fn load_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let requested = self.loaded.clone();
-        ui::request(&self.model, "workspaces", Value::Null, window, cx, move |this, answer, _, _| {
-            if this.loaded != requested { return; }
-            this.recent = Some(answer.map(|list| {
-                list.as_array().into_iter().flatten().filter_map(|path| path.as_str().map(str::to_owned)).collect()
-            }));
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "workspaces", input: Value::Null },
+            window,
+            cx,
+            move |this, answer, _, _| {
+                if this.loaded != requested {
+                    return;
+                }
+                this.recent = Some(answer.map(|list| {
+                    list.as_array().into_iter().flatten().filter_map(|path| path.as_str().map(str::to_owned)).collect()
+                }));
+            },
+        );
     }
 
     fn load_sessions(&mut self, workspace: String, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        ui::request(&self.model, "sessions", Value::Null, window, cx, move |this, answer, _, cx| match answer {
-            Ok(list) => {
-                let Ok(rows) = serde_json::from_value::<Vec<SessionSummary>>(list) else { return };
-                this.model.update(cx, |model, cx| {
-                    let here = model.store.snapshot.pointer("/conversation/workspace/id").and_then(Value::as_str) == Some(workspace.as_str());
-                    if here && model.store.sessions_here().is_none() {
-                        let ids = rows.iter().map(|session| session.id.clone()).collect();
-                        model.store.apply_sessions(SessionsDelta { workspace_id: workspace, reset: true, ids, rows });
-                        cx.emit(ModelEvent::Changed(Changed { sessions: true, ..Changed::default() }));
-                    }
-                });
-            }
-            Err(error) => this.error = Some(error),
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "sessions", input: Value::Null },
+            window,
+            cx,
+            move |this, answer, _, cx| match answer {
+                Ok(list) => {
+                    let Ok(rows) = serde_json::from_value::<Vec<SessionSummary>>(list) else { return };
+                    this.model.update(cx, |model, cx| {
+                        let here = model.store.snapshot.pointer("/conversation/workspace/id").and_then(Value::as_str)
+                            == Some(workspace.as_str());
+                        if here && model.store.sessions_here().is_none() {
+                            let ids = rows.iter().map(|session| session.id.clone()).collect();
+                            model.store.apply_sessions(SessionsDelta { workspace_id: workspace, reset: true, ids, rows });
+                            cx.emit(ModelEvent::Changed(Changed { sessions: true, ..Changed::default() }));
+                        }
+                    });
+                }
+                Err(error) => this.error = Some(error),
+            },
+        );
     }
 
-    fn act(&mut self, command: &'static str, input: Value, leave: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn act(
+        &mut self,
+        command: &'static str,
+        input: Value,
+        leave: bool,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         self.pending = true;
-        ui::request(&self.model, command, input, window, cx, move |this, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command, input }, window, cx, move |this, answer, window, cx| {
             this.pending = false;
             match answer {
                 Ok(done) if command == "projectRelocate" && done["path"].is_string() => this.load_recent_projects(window, cx),
@@ -237,255 +297,20 @@ impl SessionsPage {
                 Some((group_id, _)) => GroupCommand::rename(group_id, name),
                 None => GroupCommand::create(name),
             };
-            change_group(&model, command, window, cx, |_, _, _| {});
+            change_group(&model, command, WindowScope { window, cx }, |_, _, _| {});
         });
     }
 
-    fn open_area(&self, index: usize, session: &ResolvedSession, subproject: Option<String>, busy: bool, locale: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = Theme::global(cx).clone();
-        let now = chrono::Utc::now().timestamp_millis();
-        let held = session.is_held_locked();
-        let name: SharedString = match session.title.as_str() {
-            "" => pick(locale, "Sem título", "Untitled").into(),
-            title => title.to_owned().into(),
-        };
-        let time = session.display_time_iso();
-        let relative = format_relative(time, locale, now);
-        let snooze = snooze_tooltip(session.snoozed, session.snoozed_until.as_deref(), locale);
-        let (id, current) = (session.id.clone(), session.current);
-        let status = status_badges(index, session.state, session.unseen, session.started_at.as_deref(), now, locale, &theme);
-        div()
-            .id(("session", index))
-            .when_some(snooze, |row, snooze| row.tooltip(crate::shell::tooltip(snooze)))
-            .flex_1()
-            .min_w_0()
-            .min_h(theme.control.md)
-            .px(px(8.))
-            .py(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .when(!held && !busy, |el| {
-                el.tab_index(0).focus_visible(|style| style.bg(theme.active)).on_click(cx.listener(move |this, _, window, cx| {
-                    if current {
-                        this.model.update(cx, |model, cx| model.navigate("agent", cx));
-                    } else {
-                        this.act("sessionOpen", json!({"id": id}), true, window, cx);
-                    }
-                }))
-            })
-            .child(agent_badge(&session.engine, held, &theme))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).when(held, |name| name.text_color(theme.muted)).child(name))
-                    .children(subproject.map(|project| ui::mono(project, &theme).truncate())),
-            )
-            .child(status)
-            .when(held, |el| el.child(kit::icon("Lock", theme.icon.xs, theme.subtle)))
-            .when(!relative.is_empty(), |el| {
-                let full = date_time(time, locale);
-                el.child(div().id(("session-time", index)).child(ui::mono(relative, &theme)).tooltip(crate::design::key_badge::tooltip(full)))
-            })
-    }
-
-    fn row(&self, index: usize, session: &ResolvedSession, subproject: Option<String>, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::global(cx);
-        let (current, hover, chrome, radius) = (session.current, theme.hover, theme.chrome, theme.radius);
-        let marker = current.then(|| kit::selection_marker(theme));
-        let workspace_id = self.model.read(cx).current_workspace_id();
-        let target = SessionMenuTarget::current(&self.model, session, workspace_id, cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .pr(px(4.))
-            .rounded(radius)
-            .relative()
-            .when(current, |el| el.bg(chrome))
-            .hover(move |style| style.bg(hover))
-            .child(self.open_area(index, session, subproject, busy, locale, cx))
-            .child(session_menu_button(("session-menu", index), target, busy, cx))
-            .children(marker)
-    }
-
-    fn group_header(&self, index: usize, group: &SessionGroup<ResolvedSession>, locale: &str, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::global(cx).clone();
-        let label = group_label(&group.key, group.label.as_deref(), locale);
-        let mut header = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .pt(px(6.))
-            .pb(px(2.))
-            .when(group.folder, |header| header.child(kit::icon("Layers", theme.icon.sm, theme.subtle)))
-            .child(
-                div().flex_1().min_w_0().truncate().text_size(theme.text_xs.size).font_weight(FontWeight::MEDIUM).text_color(theme.muted)
-                    .child(label.clone()),
-            )
-            .child(ui::mono(group.sessions.len().to_string(), &theme));
-        if group.folder {
-            let view = cx.entity().downgrade();
-            let (id, name) = (group.key.clone(), label.clone());
-            let (rename, delete) = (pick(locale, "Renomear grupo", "Rename group"), pick(locale, "Apagar grupo", "Delete group"));
-            let title = pick(locale, "Ações do grupo {name}", "Actions for group {name}").replace("{name}", &label);
-            header = header.child(actions_dropdown(("folder-menu", index), title, &theme).dropdown_menu(move |menu: PopupMenu, _, _| {
-                let (rename_view, delete_view) = (view.clone(), view.clone());
-                let (rename_id, name, delete_id) = (id.clone(), name.clone(), id.clone());
-                menu.item(PopupMenuItem::new(rename).on_click(move |_, window, cx| {
-                    let _ = rename_view.update(cx, |this, cx| this.ask_group_name(Some((rename_id.clone(), name.clone())), window, cx));
-                }))
-                .item(PopupMenuItem::new(delete).on_click(move |_, window, cx| {
-                    let _ = delete_view.update(cx, |this, cx| {
-                        change_group(&this.model, GroupCommand::delete(&delete_id), window, cx, |_, _, _| {});
-                    });
-                }))
-            }));
-        }
-        header
-    }
-
-    fn empty_group(locale: &str, cx: &App) -> Div {
-        div().px(px(12.)).py(px(8.)).child(ui::note(pick(locale, "Nenhuma sessão aqui.", "No sessions here."), Theme::global(cx)))
-    }
-
-    fn group(&self, index: usize, group: &SessionGroup<ResolvedSession>, by: SessionGrouping, workspace: &str, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let mut column = div().flex().flex_col().gap(px(2.)).child(self.group_header(index, group, locale, cx));
-        if group.sessions.is_empty() {
-            return column.child(Self::empty_group(locale, cx));
-        }
-        for position in 0..group.sessions.len() {
-            column = column.child(self.group_row(index, group, position, by, workspace, busy, locale, cx));
-        }
-        column
-    }
-
-    fn group_row(&self, index: usize, group: &SessionGroup<ResolvedSession>, position: usize, by: SessionGrouping, workspace: &str, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let session = &group.sessions[position];
-        let subproject = session.project.clone().filter(|project| by != SessionGrouping::Project && project != workspace);
-        self.row(index * 10_000 + position, session, subproject, busy, locale, cx)
-    }
-
-    fn virtual_groups(&mut self, groups: Vec<SessionGroup<ResolvedSession>>, by: SessionGrouping, workspace: String, busy: bool, locale: String, cx: &mut Context<Self>) -> Div {
-        let lines = lines(&groups.iter().map(|group| group.sessions.len()).collect::<Vec<_>>());
-        if self.scroll.item_count() != lines.len() {
-            self.scroll.reset(lines.len());
-        }
-        let groups = Rc::new(groups);
-        let draw = cx.processor(move |this: &mut Self, line_index: usize, _: &mut Window, cx: &mut Context<Self>| {
-            let line = match lines[line_index] {
-                Line::Header(group) => this.group_header(group, &groups[group], &locale, cx),
-                Line::Empty(_) => Self::empty_group(&locale, cx),
-                Line::Row(group, position) => this.group_row(group, &groups[group], position, by, &workspace, busy, &locale, cx),
-            };
-            div().w_full().pb(px(2.)).child(line).into_any_element()
-        });
-        div().h(px(560.)).p(px(6.)).child(list(self.scroll.clone(), draw).size_full())
-    }
-
-    fn current_workspace(&self, slice: &SidebarSnapshot, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::global(cx).clone();
-        let hover = theme.hover;
-        let home = std::env::var("HOME").unwrap_or_default();
-        let source = slice.workspace_source.clone().or_else(|| slice.workspace_folders.first().map(|folder| folder.path.clone()));
-        let mut current = ui::panel(&theme)
-            .flex_1()
-            .min_w_0()
-            .child(ui::panel_header(pick(locale, "Projeto", "Project"), None, &theme))
-            .child(
-                div().px(px(16.)).py(px(8.)).border_b_1().border_color(theme.line_subtle)
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(slice.workspace_name.clone()))
-                    .children(source.as_deref().map(|path| ui::mono(abbreviate_home_under(path, &home), &theme).truncate())),
-            );
-        for (index, folder) in slice.workspace_folders.iter().enumerate() {
-            let active = Some(&folder.id) == slice.workspace_active_root_id.as_ref();
-            let (glyph, color) = if active { ("Check", theme.accent) } else { ("Folder", theme.subtle) };
-            let id = folder.id.clone();
-            let mut row = workspace_line(&theme, glyph, color, folder.name.clone(), abbreviate_home_under(&folder.path, &home))
-                .when(folder.repository.is_some(), |row| row.child(kit::icon("GitBranch", theme.icon.xs, theme.subtle)))
-                .when(active, |row| row.child(ui::badge(pick(locale, "ativa", "active"), theme.accent, &theme)))
-                .when(!folder.available, |row| row.child(ui::badge(pick(locale, "indisponível", "unavailable"), theme.warning, &theme)))
-                .id(("root", index));
-            if !busy && !active && folder.available {
-                row = row.tab_index(0).hover(move |style| style.bg(hover)).on_click(cx.listener(move |this, _, window, cx| {
-                    this.act("rootSelect", json!({"id": id}), false, window, cx)
-                }));
-            }
-            current = current.child(row);
-        }
-
-        current
-    }
-
-    fn recent_workspaces(&self, slice: &SidebarSnapshot, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let theme = Theme::global(cx).clone();
-        let pick_folder = ui::button("workspace-pick", pick(locale, "Abrir projeto…", "Open project…"))
-            .disabled(busy)
-            .on_click(cx.listener(|this, _, window, cx| this.act("workspacePick", Value::Null, false, window, cx)));
-        let mut recent = ui::panel(&theme)
-            .flex_1()
-            .min_w_0()
-            .child(ui::panel_header(pick(locale, "Projetos recentes", "Recent projects"), None, &theme).child(pick_folder));
-        let empty = |text: String| div().p(px(12.)).text_color(theme.muted).child(text);
-        recent = match &self.recent {
-            None => recent.child(div().p(px(12.)).child(ui::skeleton(32., &theme))),
-            Some(Err(error)) => recent.child(empty(format!(
-                "{} {error}",
-                pick(locale, "Não foi possível carregar os projetos recentes.", "Could not load the recent projects.")
-            ))),
-            Some(Ok(paths)) if paths.is_empty() => recent.child(empty(pick(locale, "Nada aberto ainda.", "Nothing opened yet.").into())),
-            Some(Ok(paths)) => recent.children(paths.iter().enumerate().map(|(index, path)| {
-                self.recent_project_row(index, path, slice, busy, cx)
-            })),
-        };
-        recent
-    }
-
-    fn recent_project_row(&self, index: usize, path: &str, slice: &SidebarSnapshot, busy: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = Theme::global(cx);
-        let locale = &slice.locale;
-        let home = std::env::var("HOME").unwrap_or_default();
-        let here = slice.workspace_source.as_deref().or_else(|| slice.workspace_folders.first().map(|folder| folder.path.as_str())) == Some(path);
-        let project = slice.projects.iter().find(|project| project.path == path);
-        let is_missing = project.is_some_and(|project| project.missing);
-        let file = Path::new(path);
-        let name = file.file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned());
-        let parent = file.parent().map(|parent| abbreviate_home_under(&parent.to_string_lossy(), &home)).unwrap_or_default();
-        let glyph = if path.ends_with(".code-workspace") { "Layers" } else { "Folder" };
-        let path = path.to_owned();
-        workspace_line(theme, glyph, theme.subtle, name, parent)
-            .id(("recent", index))
-            .when(is_missing, |row| {
-                row.text_color(theme.muted)
-                    .tooltip(crate::shell::tooltip(missing_project_tooltip(locale)))
-                    .child(missing_project_badge(locale, theme))
-            })
-            .when(here && !is_missing, |row| row.child(ui::badge(pick(locale, "aberto", "open now"), theme.muted, theme)))
-            .when(!busy && (!here || is_missing), |row| {
-                row.tab_index(0).hover(|style| style.bg(theme.hover)).on_click(cx.listener(move |this, _, window, cx| {
-                    let command = if is_missing { "projectRelocate" } else { "workspaceOpen" };
-                    this.act(command, json!({ "path": path }), false, window, cx);
-                }))
-            })
-    }
-
-    fn workspaces(&self, slice: &SidebarSnapshot, busy: bool, locale: &str, cx: &mut Context<Self>) -> Div {
-        let line_color = Theme::global(cx).line_subtle;
-        div()
-            .flex()
-            .items_start()
-            .gap(px(16.))
-            .p(px(12.))
-            .border_t_1()
-            .border_color(line_color)
-            .when(slice.workspace_id != Model::INDEPENDENT_WORKSPACE_ID, |panels| panels.child(self.current_workspace(slice, busy, locale, cx)))
-            .child(self.recent_workspaces(slice, busy, locale, cx))
-    }
 }
 
-fn workspace_line(theme: &Theme, glyph: &str, color: Hsla, name: String, path: String) -> Div {
+struct WorkspaceLabel<'a> {
+    glyph: &'a str,
+    color: Hsla,
+    name: String,
+    path: String,
+}
+
+fn workspace_line(theme: &Theme, WorkspaceLabel { glyph, color, name, path }: WorkspaceLabel<'_>) -> Div {
     div()
         .w_full()
         .px(px(8.))
@@ -534,7 +359,19 @@ fn agent_badge(engine: &str, dimmed: bool, theme: &Theme) -> Div {
         .child(ui::engine(engine, f32::from(theme.icon.md), theme))
 }
 
-fn status_badges(index: usize, state: SessionState, unseen: bool, started_at: Option<&str>, now: i64, locale: &str, theme: &Theme) -> Stateful<Div> {
+struct SessionStatus<'a> {
+    index: usize,
+    state: SessionState,
+    unseen: bool,
+    started_at: Option<&'a str>,
+    now: i64,
+}
+
+fn status_badges(
+    SessionStatus { index, state, unseen, started_at, now }: SessionStatus<'_>,
+    locale: &str,
+    theme: &Theme,
+) -> Stateful<Div> {
     let row = div().id(("session-status", index)).flex().flex_shrink_0().items_center().gap(px(4.));
     match state {
         SessionState::Idle => row,
@@ -569,241 +406,6 @@ fn status_badges(index: usize, state: SessionState, unseen: bool, started_at: Op
     }
 }
 
-impl SessionsPage {
-    fn matching_here(&self, here: Vec<ResolvedSession>, query: &str, workspace_name: &str, agents: &crate::design::agents::Agents) -> Vec<ResolvedSession> {
-        here
-            .into_iter()
-            .filter(|session| matches_session(session, query, self.filter, session.project.as_deref().unwrap_or(workspace_name), agents))
-            .collect()
-    }
-
-    fn matching_elsewhere(&self, elsewhere: Vec<BackgroundSession>, query: &str, agents: &crate::design::agents::Agents) -> Vec<BackgroundSession> {
-        elsewhere
-            .into_iter()
-            .filter(|background| {
-                let state = if background.waiting { SessionState::Waiting } else { SessionState::Running };
-                let session = ResolvedSession {
-                    id: background.id.clone(), title: background.title.clone(), engine: background.engine.clone(), created_at: String::new(),
-                    current: false, held_elsewhere: false, folder: None, project: None, running: true, waiting: background.waiting,
-                    state, started_at: None, updated_at: None, finished_at: None, unseen: false, starred: false, archived: false, snoozed: false, snoozed_until: None, needs_you: false,
-                };
-                matches_session(&session, query, self.filter, &background.workspace, agents)
-            })
-            .collect()
-    }
-
-    fn keep_elapsed_times_fresh(&mut self, running: bool, cx: &mut Context<Self>) {
-        if !running {
-            self.tick = None;
-        } else if self.tick.is_none() {
-            self.tick = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(15)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
-                    }
-                }
-            }));
-        }
-    }
-
-    fn page_header(&self, workspace_name: &str, busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let in_project = !crate::host::store::is_machine_session(&self.model.read(cx).store.snapshot);
-        let new = ui::primary("session-new", pick(locale, "Nova sessão", "New session"))
-            .when(in_project, |button| button.tooltip(pick(locale, "Iniciar uma nova conversa neste projeto.", "Start a new conversation in this project.")))
-            .disabled(busy)
-            .on_click(cx.listener(|this, _, window, cx| this.act("sessionNew", Value::Null, true, window, cx)));
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(kit::page_header(pick(locale, "Sessões", "Sessions"), theme).w_auto().mb_0())
-            .child(new.flex_shrink_0())
-            .when(in_project, |header| header.child(ui::badge(workspace_name.to_owned(), theme.muted, theme).min_w_0().truncate()))
-    }
-
-    fn toolbar(&self, by: SessionGrouping, busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let key = |value: &str, label: &str| (SharedString::from(value.to_owned()), SharedString::from(label.to_owned()));
-        let filter = match self.filter {
-            SessionFilter::All => "all",
-            SessionFilter::Working => "working",
-            SessionFilter::Waiting => "waiting",
-            SessionFilter::Finished => "finished",
-            SessionFilter::Archived => "archived",
-            SessionFilter::Snoozed => "snoozed",
-        };
-        let statuses = vec![
-            key("all", SessionFilter::All.label(locale)),
-            key("working", SessionFilter::Working.label(locale)),
-            key("waiting", SessionFilter::Waiting.label(locale)),
-            key("finished", SessionFilter::Finished.label(locale)),
-            key("archived", SessionFilter::Archived.label(locale)),
-            key("snoozed", SessionFilter::Snoozed.label(locale)),
-        ];
-        let status = ui::select("sessions-status", statuses, filter, false, ui::pick_handler(|this: &mut Self, value: SharedString, _, cx| {
-            this.filter = match value.as_ref() {
-                "working" => SessionFilter::Working,
-                "waiting" => SessionFilter::Waiting,
-                "finished" => SessionFilter::Finished,
-                "archived" => SessionFilter::Archived,
-                "snoozed" => SessionFilter::Snoozed,
-                _ => SessionFilter::All,
-            };
-            cx.notify();
-        }), cx);
-        let groupings = vec![
-            key("folder", pick(locale, "Por grupo", "By group")),
-            key("project", pick(locale, "Por pasta", "By folder")),
-            key("agent", pick(locale, "Por agente", "By agent")),
-            key("date", pick(locale, "Por data", "By date")),
-        ];
-        let by_key = match by {
-            SessionGrouping::Folder => "folder",
-            SessionGrouping::Project => "project",
-            SessionGrouping::Agent => "agent",
-            SessionGrouping::Date => "date",
-        };
-        let grouping = ui::select("sessions-group", groupings, by_key, false, ui::pick_handler(|this: &mut Self, value: SharedString, _, cx| {
-            this.grouping = Some(match value.as_ref() {
-                "folder" => SessionGrouping::Folder,
-                "project" => SessionGrouping::Project,
-                "agent" => SessionGrouping::Agent,
-                _ => SessionGrouping::Date,
-            });
-            cx.notify();
-        }), cx);
-        let add_label = pick(locale, "Novo grupo", "New group");
-        ui::panel(theme)
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .p(px(8.))
-            .child(div().flex_1().min_w_0().child(kit::search_input(&self.search, theme)))
-            .child(status)
-            .child(grouping)
-            .child(
-                kit::disabled_icon_button(
-                    kit::IconButton::new("folder-new", "FolderPlus", add_label, theme),
-                    busy,
-                    cx.listener(|this, _, window, cx| {
-                        this.ask_group_name(None, window, cx)
-                    }),
-                ),
-            )
-    }
-
-    fn clear_filters(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = pick(locale, "Limpar filtros", "Clear filters");
-        kit::icon_button("sessions-clear", "RotateCcw", label, theme)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.filter = SessionFilter::All;
-                this.search.update(cx, |search, cx| search.set_value("", window, cx));
-                cx.notify();
-            }))
-    }
-
-    fn sessions_here(&mut self, listing: SessionPageListing<'_>, cx: &mut Context<Self>) -> Div {
-        let SessionPageListing { sessions, matches, groups, grouping, is_filtered, is_busy, snapshot } = listing;
-        let theme = Theme::global(cx).clone();
-        let theme = &theme;
-        let locale = snapshot.locale.as_str();
-        let count = sessions.map(|_| matches.len());
-        let heading = if snapshot.workspace_id == Model::INDEPENDENT_WORKSPACE_ID {
-            pick(locale, "Sessões", "Sessions")
-        } else {
-            pick(locale, "Neste projeto", "In this project")
-        };
-        let mut here = ui::panel(theme).child(ui::panel_header(heading, count, theme));
-        let message = |text: &str| div().p(px(16.)).text_color(theme.muted).child(text.to_owned());
-        here = match sessions {
-            None => match &self.error {
-                Some(error) => {
-                    let workspace = snapshot.workspace_id.clone();
-                    let retry = ui::button("sessions-retry", pick(locale, "Tentar de novo", "Try again"))
-                        .on_click(cx.listener(move |this, _, window, cx| this.load_sessions(workspace.clone(), window, cx)));
-                    let text = format!("{} {error}", pick(locale, "Não foi possível carregar as sessões.", "Could not load the sessions."));
-                    here.child(div().p(px(12.)).flex().items_center().gap(px(12.)).child(div().flex_1().text_color(theme.error).child(text)).child(retry))
-                }
-                None => here.child(div().p(px(12.)).flex().flex_col().gap(px(8.)).children([0; 3].map(|_| ui::skeleton(28., theme)))),
-            },
-            Some(0) if !is_filtered => {
-                here.child(art::empty_state(Art::Sessions, pick(locale, "Nenhuma sessão", "No sessions"), None, false, theme).h_auto())
-            }
-            Some(_) if matches.is_empty() && !(grouping == SessionGrouping::Folder && !groups.is_empty() && !is_filtered) => here.child(message(
-                pick(locale, "Nenhum resultado", "No results"),
-            )),
-            Some(_) => {
-                let groups = group_sessions(matches, grouping, groups, |engine| theme.agents.name(engine).to_owned(), is_filtered, chrono::Utc::now().timestamp_millis());
-                if matches.len() > VIRTUAL_OVER {
-                    here.child(self.virtual_groups(groups, grouping, snapshot.workspace_name.clone(), is_busy, locale.to_owned(), cx))
-                } else {
-                    let mut body = div().p(px(6.)).flex().flex_col().gap(px(8.));
-                    for (index, group) in groups.iter().enumerate() {
-                        body = body.child(self.group(index, group, grouping, &snapshot.workspace_name, is_busy, locale, cx));
-                    }
-                    here.child(body)
-                }
-            }
-        };
-        here
-    }
-
-    fn sessions_elsewhere(&self, elsewhere: &[BackgroundSession], busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let heading = pick(locale, "Em outros projetos", "In other projects");
-        ui::panel(theme)
-            .child(ui::panel_header(heading, Some(elsewhere.len()), theme))
-            .children(elsewhere.iter().enumerate().map(|(index, session)| {
-                self.background_row(index, session, busy, cx)
-            }))
-    }
-
-    fn background_row(&self, index: usize, session: &BackgroundSession, busy: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = Theme::global(cx);
-        let locale = self.model.read(cx).store.locale();
-        let now = chrono::Utc::now().timestamp_millis();
-        let session_id = session.id.clone();
-        let state = if session.waiting { SessionState::Waiting } else { SessionState::Running };
-        let title = if session.title.is_empty() { pick(locale, "Sem título", "Untitled").to_owned() } else { session.title.clone() };
-        let target = SessionMenuTarget::background(&self.model, session, cx);
-        let tip = target.snooze_tooltip(locale);
-        let open = div().id("open-background-session")
-            .flex().flex_1().min_w_0().min_h(theme.control.md).px(px(8.)).py(px(8.)).items_center().gap(px(8.))
-            .when_some(tip, |row, tip| row.tooltip(crate::shell::tooltip(tip)))
-            .when(!busy, |row| row.tab_index(0).on_click(cx.listener(move |this, _, window, cx| {
-                this.act("sessionOpen", json!({ "id": session_id }), true, window, cx);
-            })))
-            .child(agent_badge(&session.engine, false, theme))
-            .child(div().flex_1().min_w_0()
-                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title))
-                .child(ui::mono(session.workspace.clone(), theme).truncate()))
-            .child(status_badges(index, state, false, session.started_at.as_deref(), now, locale, theme));
-        div().id(("elsewhere", index)).mx(px(6.)).flex().items_center().gap(px(4.)).pr(px(4.))
-            .rounded(theme.radius).hover(|style| style.bg(theme.hover))
-            .child(open)
-            .child(session_menu_button("actions", target, busy, cx))
-    }
-
-    fn manage_workspaces(&self, slice: &SidebarSnapshot, busy: bool, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let open = self.workspaces_open;
-        let hover = theme.hover;
-        let disclosure = div().id("workspaces-toggle").tab_index(0).w_full().px(px(12.)).py(px(8.)).flex().items_center().gap(px(8.)).rounded(theme.radius_xl)
-            .text_color(theme.muted).font_weight(FontWeight::MEDIUM)
-            .hover(move |style| style.bg(hover))
-            .child(kit::icon("Layers", theme.icon.md, theme.subtle))
-            .child(div().flex_1().child(pick(locale, "Gerenciar projetos", "Manage projects")))
-            .child(kit::icon(if open { "ChevronDown" } else { "ChevronRight" }, theme.icon.xs, theme.subtle))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.workspaces_open = !this.workspaces_open;
-                cx.notify();
-            }));
-        let mut manage = ui::panel(theme).child(disclosure);
-        if open {
-            manage = manage.child(self.workspaces(slice, busy, locale, cx));
-        }
-        manage
-    }
-}
-
 impl Render for SessionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::global(cx).clone();
@@ -829,8 +431,9 @@ impl Render for SessionsPage {
         let running = self.loaded.is_some() && (matches.iter().any(|session| session.running) || !elsewhere.is_empty());
         self.keep_elapsed_times_fresh(running, cx);
 
-        let header = self.page_header(&slice.workspace_name, busy, locale, theme, cx);
-        let toolbar = self.toolbar(by, busy, locale, theme, cx)
+        let header = self.page_header(&slice.workspace_name, busy, ViewStyle { locale, theme }, cx);
+        let toolbar = self
+            .toolbar(by, busy, ViewStyle { locale, theme }, cx)
             .when(filtered, |toolbar| toolbar.child(self.clear_filters(locale, theme, cx)));
         let listing = SessionPageListing {
             sessions: sessions.as_ref().map(Vec::len),
@@ -844,9 +447,9 @@ impl Render for SessionsPage {
         let here = self.sessions_here(listing, cx);
         let mut column = div().flex().flex_col().gap(px(16.)).child(header).child(toolbar).child(here);
         if sessions.is_some() && !elsewhere.is_empty() {
-            column = column.child(self.sessions_elsewhere(&elsewhere, busy, locale, theme, cx));
+            column = column.child(self.sessions_elsewhere(&elsewhere, busy, ViewStyle { locale, theme }, cx));
         }
-        let manage = self.manage_workspaces(&slice, busy, locale, theme, cx);
+        let manage = self.manage_workspaces(&slice, busy, ViewStyle { locale, theme }, cx);
         kit::page("sessions-page", kit::WIDE_PAGE_WIDTH, column.child(manage))
     }
 }

@@ -137,6 +137,14 @@ function withListCost(
   return { ...delivery, costUsd };
 }
 
+function isSameOutcome(outcome: TaskOutcome, previous: TaskOutcome | undefined) {
+  if (!previous || outcome.verdict !== previous.verdict || outcome.reason !== previous.reason)
+    return false;
+  const comparedFields = (compared: TaskOutcome) =>
+    JSON.stringify([compared.revision ?? null, compared.hasDecidedFindings ?? null, compared.taint, compared.checks]);
+  return comparedFields(outcome) === comparedFields(previous);
+}
+
 export function evaluateTaskOutcome(
   coordinator: DelegationContext,
   task: Task,
@@ -158,15 +166,7 @@ export function evaluateTaskOutcome(
     retried: coordinator.tasks.some((retry) => retry.retryOf === task.id),
     now: new Date().toISOString(),
   });
-  if (
-    outcome.verdict === task.outcome?.verdict &&
-    outcome.reason === task.outcome?.reason &&
-    outcome.revision === task.outcome.revision &&
-    outcome.hasDecidedFindings === task.outcome.hasDecidedFindings &&
-    JSON.stringify(outcome.taint) === JSON.stringify(task.outcome.taint) &&
-    JSON.stringify(outcome.checks) === JSON.stringify(task.outcome.checks)
-  )
-    return task.outcome;
+  if (isSameOutcome(outcome, task.outcome)) return task.outcome;
   task.outcome = outcome;
   coordinator.verified = undefined;
   if (save) coordinator.saveTask(task);

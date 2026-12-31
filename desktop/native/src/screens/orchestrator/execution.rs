@@ -17,6 +17,8 @@ mod scopes;
 mod recipe;
 mod ssh_access;
 
+use crate::design::WindowScope;
+use crate::screens::settings::ui::SettingsRequest;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,6 +30,7 @@ use crate::design::kit;
 use crate::design::theme::Theme;
 use crate::host::model::Model;
 use crate::screens::settings::ui;
+use crate::shell::scope_choices::space_name;
 
 const GLOBAL: &str = "global";
 const SPACE: &str = "space";
@@ -144,12 +147,17 @@ impl Execution {
 
     fn send_settings(&mut self, input: Value, window: &mut Window, cx: &mut Context<Self>) {
         self.is_saving = true;
-        ui::request(&self.model, "setExecutionSettings", input, window, cx, |view, answer, window, cx| {
-            view.is_saving = false;
-            if let Err(error) = answer {
-                ui::toast_error(error, window, cx);
-            }
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "setExecutionSettings", input },
+            window,
+            cx,
+            |view, answer, window, cx| {
+                view.is_saving = false;
+                if let Err(error) = answer {
+                    ui::toast_error(error, window, cx);
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -160,13 +168,22 @@ impl Execution {
         self.machines.notice = Value::Null;
         self.machines.pending = Some(machine_id.clone());
         self.machines.is_preparing_runtime = prepare_runtime;
-        ui::request(&self.model, "checkMachine", machine_check_request(&machine_id, prepare_runtime), window, cx, move |view, answer, window, cx| {
-            view.machines.pending = None;
-            match answer {
-                Err(error) => ui::toast_error(error, window, cx),
-                Ok(report) => view.machines.record_report(&machine_id, report),
-            }
-        });
+        ui::request(
+            SettingsRequest {
+                model: &self.model,
+                command: "checkMachine",
+                input: machine_check_request(&machine_id, prepare_runtime),
+            },
+            window,
+            cx,
+            move |view, answer, window, cx| {
+                view.machines.pending = None;
+                match answer {
+                    Err(error) => ui::toast_error(error, window, cx),
+                    Ok(report) => view.machines.record_report(&machine_id, report),
+                }
+            },
+        );
         cx.notify();
     }
 
@@ -187,7 +204,12 @@ impl Execution {
     }
 
     fn open_configure_dialog(&mut self, target: cards::EnvironmentTarget, window: &mut Window, cx: &mut Context<Self>) {
-        configure_dialog::ConfigureEnvironmentDialog::open(self.model.clone(), cx.weak_entity(), target, window, cx);
+        configure_dialog::ConfigureEnvironmentDialog::open(
+            self.model.clone(),
+            cx.weak_entity(),
+            target,
+            WindowScope { window, cx },
+        );
     }
 
     fn start_agent_login(&mut self, login: cards::LoginRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,7 +224,7 @@ impl Execution {
             agent_name: login.agent_name,
             failure: None,
         };
-        self.follow_login(active, "loginEnvironment", request, window, cx);
+        self.follow_login(active, "loginEnvironment", request, WindowScope { window, cx });
     }
 
     fn start_host_agent_login(&mut self, login: card_agents::HostAgentLogin, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,17 +235,23 @@ impl Execution {
             agent_name: login.agent_name,
             failure: None,
         };
-        self.follow_login(active, "loginMachineAgent", request, window, cx);
+        self.follow_login(active, "loginMachineAgent", request, WindowScope { window, cx });
     }
 
-    fn follow_login(&mut self, login: cards::ActiveLogin, command: &'static str, request: Value, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_login(
+        &mut self,
+        login: cards::ActiveLogin,
+        command: &'static str,
+        request: Value,
+        WindowScope { window, cx }: WindowScope<'_, Context<'_, Self>>,
+    ) {
         if self.login_target().is_some() {
             return;
         }
         let target = login.target.clone();
         self.active_login = Some(login);
         crate::shell::open_terminal_panel(&self.model, cx);
-        ui::request(&self.model, command, request, window, cx, move |view, answer, window, cx| {
+        ui::request(SettingsRequest { model: &self.model, command, input: request }, window, cx, move |view, answer, window, cx| {
             let matches_current = view.active_login.as_ref().is_some_and(|active| active.target == target);
             if !matches_current {
                 return;
@@ -248,11 +276,16 @@ impl Execution {
     }
 
     fn prepare_machine_agents(&mut self, machine_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        ui::request(&self.model, "prepareMachineAgents", json!({ "id": machine_id }), window, cx, |_, answer, window, cx| {
-            if let Err(error) = answer {
-                ui::toast_error(error, window, cx);
-            }
-        });
+        ui::request(
+            SettingsRequest { model: &self.model, command: "prepareMachineAgents", input: json!({ "id": machine_id }) },
+            window,
+            cx,
+            |_, answer, window, cx| {
+                if let Err(error) = answer {
+                    ui::toast_error(error, window, cx);
+                }
+            },
+        );
     }
 
     fn dismiss_login_notice(&mut self, cx: &mut Context<Self>) {
@@ -282,7 +315,8 @@ impl Render for Execution {
                 &theme,
             ));
         }
-        let space_name = scopes::space_name(&store.snapshot, locale).to_owned();
+        let space_id = settings["spaceId"].as_str().unwrap_or_default();
+        let space_name = space_name(&store.snapshot, space_id, locale).to_owned();
         let chosen = self.chosen_scope.get_or_insert_with(|| scopes::initial_scope(&settings).into());
         let page = ExecutionPage {
             settings: &settings,

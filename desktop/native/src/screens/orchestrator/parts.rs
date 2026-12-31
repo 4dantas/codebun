@@ -1,3 +1,4 @@
+use crate::design::{ViewStyle, WindowScope};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -60,12 +61,16 @@ pub enum Variant {
     Ghost,
 }
 
+pub(crate) struct ButtonSpec<'a, Id, Label> {
+    pub(crate) id: Id,
+    pub(crate) glyph: Option<&'a str>,
+    pub(crate) label: Label,
+    pub(crate) variant: Variant,
+    pub(crate) enabled: bool,
+}
+
 pub fn button(
-    id: impl Into<ElementId>,
-    glyph: Option<&str>,
-    label: impl Into<SharedString>,
-    variant: Variant,
-    enabled: bool,
+    ButtonSpec { id, glyph, label, variant, enabled }: ButtonSpec<'_, impl Into<ElementId>, impl Into<SharedString>>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
     let button = kit::small_button(id, label).flex_shrink_0().disabled(!enabled).on_click(on_click);
@@ -77,7 +82,17 @@ pub fn button(
     button.when_some(glyph, |button, name| button.icon(Icon::default().path(kit::icon_path(name))))
 }
 
-pub fn hint_icon(id: impl Into<ElementId>, glyph: &str, size: impl Into<Pixels>, color: Hsla, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) struct HintIcon<'a, Id, Size, Label> {
+    pub(crate) id: Id,
+    pub(crate) glyph: &'a str,
+    pub(crate) size: Size,
+    pub(crate) color: Hsla,
+    pub(crate) label: Label,
+}
+
+pub fn hint_icon(
+    HintIcon { id, glyph, size, color, label }: HintIcon<'_, impl Into<ElementId>, impl Into<Pixels>, impl Into<SharedString>>,
+) -> Stateful<Div> {
     hinted(id, label).child(kit::icon(glyph, size.into(), color))
 }
 
@@ -87,7 +102,13 @@ pub fn hinted(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
 
 pub fn state_icon(id: impl Into<ElementId>, state: &str, locale: &str, theme: &Theme) -> Stateful<Div> {
     let (kind, label_pt, label_en) = model::state_style(state);
-    hint_icon(id, state_glyph(state), theme.icon.sm, tone(kind, theme), pick(locale, label_pt, label_en))
+    hint_icon(HintIcon {
+        id,
+        glyph: state_glyph(state),
+        size: theme.icon.sm,
+        color: tone(kind, theme),
+        label: pick(locale, label_pt, label_en),
+    })
 }
 
 pub fn state_glyph(state: &str) -> &'static str {
@@ -106,7 +127,7 @@ pub fn state_glyph(state: &str) -> &'static str {
 
 pub fn change_style(status: &str, locale: &str) -> (&'static str, Tone, &'static str) {
     match status {
-        "pending" => ("Clock", Tone::Warning, pick(locale, "pendente", "pending")),
+        "pending" => ("GitCompareArrows", Tone::Warning, pick(locale, "alterações para revisar", "changes to review")),
         "applied" => ("CheckCircle2", Tone::Success, pick(locale, "aplicado", "applied")),
         "conflict" => ("TriangleAlert", Tone::Error, pick(locale, "conflito", "conflict")),
         "discarded" => ("Trash2", Tone::Neutral, pick(locale, "descartado", "discarded")),
@@ -114,11 +135,15 @@ pub fn change_style(status: &str, locale: &str) -> (&'static str, Tone, &'static
     }
 }
 
+pub(crate) struct TintedIcon<'a, Id, Label> {
+    pub(crate) id: Id,
+    pub(crate) glyph: &'a str,
+    pub(crate) label: Label,
+    pub(crate) color: Hsla,
+}
+
 pub fn tinted_icon_button(
-    id: impl Into<ElementId>,
-    glyph: &str,
-    label: impl Into<SharedString>,
-    color: Hsla,
+    TintedIcon { id, glyph, label, color }: TintedIcon<'_, impl Into<ElementId>, impl Into<SharedString>>,
     theme: &Theme,
 ) -> Stateful<Div> {
     let (hover, pressed) = (theme.hover, theme.active);
@@ -137,10 +162,14 @@ pub fn tinted_icon_button(
         .child(kit::icon(glyph, theme.icon.sm, color))
 }
 
+pub(crate) struct DisclosureLabel<'a, Id> {
+    pub(crate) id: Id,
+    pub(crate) open: bool,
+    pub(crate) title: &'a str,
+}
+
 pub fn disclosure(
-    id: impl Into<ElementId>,
-    open: bool,
-    title: &str,
+    DisclosureLabel { id, open, title }: DisclosureLabel<'_, impl Into<ElementId>>,
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -164,10 +193,14 @@ pub fn section_header(title: &'static str, count: Option<usize>, theme: &Theme) 
     section_label(title, count, theme).min_h(theme.control.sm).px(px(4.))
 }
 
+pub(crate) struct HostRequest<'a> {
+    pub(crate) model: &'a Entity<Model>,
+    pub(crate) name: &'a str,
+    pub(crate) input: Value,
+}
+
 pub fn run<V: 'static>(
-    model: &Entity<Model>,
-    name: &str,
-    input: Value,
+    HostRequest { model, name, input }: HostRequest<'_>,
     window: &mut Window,
     cx: &mut Context<V>,
     done: impl FnOnce(&mut V, Result<Value, String>, &mut Window, &mut Context<V>) + 'static,
@@ -190,8 +223,7 @@ pub(crate) use crate::shell::{run_command as fire, toast_error};
 pub fn limit_stepper(
     model: &Entity<Model>,
     limit: &'static str,
-    locale: &str,
-    theme: &Theme,
+    ViewStyle { locale, theme }: ViewStyle<'_, '_>,
     cx: &App,
 ) -> Div {
     let snapshot = &model.read(cx).store.snapshot;
@@ -203,7 +235,7 @@ pub fn limit_stepper(
         let model = model.clone();
         let enabled = next >= min && next <= max;
         kit::disabled_icon_button(kit::IconButton::new((limit, index), glyph, label, theme), !enabled, move |_, window, cx| {
-            fire(&model, "setLimits", json!({ limit: next }), window, cx)
+            fire(&model, "setLimits", json!({ limit: next }), WindowScope { window, cx })
         })
     };
     div()

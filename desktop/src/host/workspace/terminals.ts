@@ -17,6 +17,12 @@ interface RunningTerminal {
   pendingOutput: string;
 }
 
+interface ProcessSetup {
+  cwd: string;
+  size: TerminalSize;
+  environment?: NodeJS.ProcessEnv;
+}
+
 const scrollbackCharacters = 200_000;
 
 export function selectTerminalShell() {
@@ -67,7 +73,7 @@ export class Terminals implements TerminalPort {
     };
     const size = { cols: options.cols ?? 80, rows: options.rows ?? 24 };
     const environment = options.environment ?? (options.kind === "login" && options.engine ? accountEnvironment(options.engine) : undefined);
-    const child = this.spawnProcess(id, options.command, options.cwd, size, environment);
+    const child = this.spawnProcess(id, options.command, { cwd: options.cwd, size, environment });
     this.running.set(id, {
       summary,
       workspaceId: options.workspaceId,
@@ -98,7 +104,7 @@ export class Terminals implements TerminalPort {
     for (let ordinal = 2; taken.has(candidate); ordinal++) candidate = `${title} ${ordinal}`;
     return candidate;
   }
-  private spawnProcess(id: string, command: string[], cwd: string, size: TerminalSize, environment = process.env) {
+  private spawnProcess(id: string, command: string[], { cwd, size, environment = process.env }: ProcessSetup) {
     const decoder = new TextDecoder();
     return Bun.spawn(command, {
       cwd,
@@ -121,7 +127,7 @@ export class Terminals implements TerminalPort {
     const { id, cwd } = terminal.summary;
     if (!cwd) return;
     try {
-      const shell = this.spawnProcess(id, [selectTerminalShell()], cwd, terminal.size);
+      const shell = this.spawnProcess(id, [selectTerminalShell()], { cwd, size: terminal.size });
       terminal.process.terminal?.close();
       terminal.process = shell;
       delete terminal.summary.exitCode;

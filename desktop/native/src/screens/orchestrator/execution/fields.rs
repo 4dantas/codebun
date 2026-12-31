@@ -1,3 +1,4 @@
+use crate::screens::settings::ui::SelectOptions;
 use super::groups::{machine_column, machine_group, setting_label, setting_row, setting_rows, titled_group};
 use super::*;
 
@@ -211,7 +212,7 @@ impl ExecutionPage<'_> {
         let on_pick = ui::pick_handler(move |view: &mut Execution, selection: SharedString, window, cx| {
             view.save_settings(scope, Change::Field(key, field.parse(&selection)), window, cx);
         });
-        ui::select(key, options, &selected, self.is_saving, on_pick, cx)
+        ui::select(SelectOptions { id: key, options, selected_key: &selected, is_disabled: self.is_saving }, on_pick, cx)
     }
 
     fn field_row(&self, field: Field, cx: &mut Context<Execution>) -> Div {

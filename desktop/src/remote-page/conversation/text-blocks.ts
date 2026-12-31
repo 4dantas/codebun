@@ -1,3 +1,6 @@
+import { collectContinuation, readListMarker, LIST_LINE } from "./list-markers";
+import { readFence, collectCode } from "./code-fences";
+
 type ListItem = { checked?: boolean; blocks: TextBlock[] };
 
 export type CodeBlock = {
@@ -16,66 +19,15 @@ export type TextBlock =
   | CodeBlock
   | TableBlock;
 
-type CollectedBlock = { block: TextBlock; end: number };
+export type CollectedBlock = { block: TextBlock; end: number };
 
 const HEADING_LINE = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
-const LIST_LINE = /^( *)([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
 const TASK_ITEM = /^\[([ xX])\](?:[ \t]+|$)(.*)$/;
 const UNESCAPED_PIPE = /(?<!\\)\|/;
 const ESCAPED_PIPE = /\\\|/g;
 const QUOTE_LINE = /^ {0,3}>[ \t]?(.*)$/;
-const FENCE_LINE = /^([ \t]*)(`{3,}|~{3,})(.*)$/;
 const TABLE_SEPARATOR_CELL = /^:?-+:?$/;
 const MAX_CONTAINER_DEPTH = 24;
-
-function readFence(line: string) {
-  const fence = FENCE_LINE.exec(line);
-  if (!fence) return undefined;
-  const [, indent = "", marker = "", info = ""] = fence;
-  if (marker.startsWith("`") && info.includes("`")) return undefined;
-  return { indent: indent.length, marker, info: info.trim() };
-}
-
-function collectCode(
-  lines: string[],
-  start: number,
-  opening: NonNullable<ReturnType<typeof readFence>>,
-): CollectedBlock {
-  const codeLines: string[] = [];
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = lines[end]!;
-    const closing = readFence(line);
-    if (
-      closing &&
-      !closing.info &&
-      closing.marker[0] === opening.marker[0] &&
-      closing.marker.length >= opening.marker.length
-    ) {
-      return {
-        block: {
-          kind: "code",
-          code: codeLines.join("\n"),
-          language: opening.info,
-          closed: true,
-        },
-        end: end + 1,
-      };
-    }
-    const indent = Math.min(opening.indent, /^ */.exec(line)![0].length);
-    codeLines.push(line.slice(indent));
-    end += 1;
-  }
-  return {
-    block: {
-      kind: "code",
-      code: codeLines.join("\n"),
-      language: opening.info,
-      closed: false,
-    },
-    end,
-  };
-}
 
 function splitTableCells(line: string) {
   return line
@@ -86,24 +38,6 @@ function splitTableCells(line: string) {
     .map((cell) => cell.trim().replace(ESCAPED_PIPE, "|"));
 }
 
-const TAB_INDENT = 4;
-
-function expandIndent(line: string) {
-  return line.replace(/^[ \t]+/, (prefix) => prefix.replaceAll("\t", " ".repeat(TAB_INDENT)));
-}
-
-function readListMarker(line: string) {
-  const match = LIST_LINE.exec(expandIndent(line));
-  if (!match) return undefined;
-  const [, indent = "", marker = "", padding = "", text = ""] = match;
-  return {
-    indent: indent.length,
-    contentIndent: indent.length + marker.length + padding.length,
-    number: Number.parseInt(marker, 10),
-    text,
-  };
-}
-
 function collectListItem(
   lines: string[],
   start: number,
@@ -112,27 +46,7 @@ function collectListItem(
 ) {
   const task = TASK_ITEM.exec(marker.text);
   const itemLines = [task ? task[2]! : marker.text];
-  let end = start + 1;
-  while (end < lines.length) {
-    const line = expandIndent(lines[end]!);
-    if (!line.trim()) {
-      let next = end + 1;
-      while (next < lines.length && !lines[next]!.trim()) next += 1;
-      if (
-        next < lines.length &&
-        /^ */.exec(expandIndent(lines[next]!))![0].length < marker.contentIndent
-      )
-        break;
-      while (end < next) {
-        itemLines.push(lines[end]!.slice(marker.contentIndent));
-        end += 1;
-      }
-    } else {
-      if (/^ */.exec(line)![0].length < marker.contentIndent) break;
-      itemLines.push(line.slice(marker.contentIndent));
-      end += 1;
-    }
-  }
+  const end = collectContinuation(lines, start, marker.contentIndent, itemLines);
   const blocks = parseLines(itemLines, depth + 1);
   return {
     item: task ? { checked: task[1] !== " ", blocks } : { blocks },
@@ -252,8 +166,7 @@ function collectBlock(
   if (QUOTE_LINE.test(line)) return collectQuote(lines, index, depth);
   const list = readListMarker(line);
   if (list) return collectList(lines, index, list, depth);
-  if (startsTable(lines, index)) return collectTable(lines, index);
-  return collectParagraph(lines, index);
+  return startsTable(lines, index) ? collectTable(lines, index) : collectParagraph(lines, index);
 }
 
 function parseLines(lines: string[], depth: number): TextBlock[] {

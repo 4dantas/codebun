@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use super::*;
 
 struct SharedFiles(WeakEntity<Files>);
@@ -22,7 +23,7 @@ impl Files {
             return tab.clone();
         }
         let outside = !self.roots.iter().any(|root| is_inside(path, root));
-        let tab = cx.new(|cx| FileTab::new(self.model.clone(), path.to_owned(), outside, window, cx));
+        let tab = cx.new(|cx| FileTab::new(self.model.clone(), path.to_owned(), outside, WindowScope { window, cx }));
         self._subscriptions.push(cx.subscribe_in(&tab, window, Self::on_tab));
         if let Some(items) = self.diagnostics.get(path).cloned() {
             tab.update(cx, |tab, cx| tab.set_diagnostics(&items, cx));

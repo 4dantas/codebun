@@ -7,7 +7,7 @@ import { engineCommands } from "../commands/host-agent-commands";
 import { Host } from "../host";
 import { startNative } from "../native";
 import type { HostOptions } from "../ports/host-ports";
-import { checkUpdates } from "./host-window";
+import { checkUpdates, refreshAgentConnections } from "./host-window";
 import type { NativeWindowPorts } from "./native-window";
 
 const UPDATE = {
@@ -65,6 +65,28 @@ test("a slow update check cannot restore an already installed version", async ()
   earlier.resolve(UPDATE);
   await pending;
   expect(state.appUpdate).toBeUndefined();
+});
+
+test("a late terminal exit cannot start a plugin refresh after shutdown", async () => {
+  const status = mock(async () => []);
+  await refreshAgentConnections({ stopping: true, plugins: { status } } as never);
+  expect(status).not.toHaveBeenCalled();
+});
+
+test("an update check finishing after shutdown skips announcements and agent lookups", async () => {
+  const available = Promise.withResolvers<typeof UPDATE>();
+  const { state, emit } = fakeWindowContext(() => available.promise);
+  const lookup = mock(async () => []);
+  const closing = {
+    ...state, stopping: false, options: { ...state.options, updates: { available: lookup } },
+    plugins: { ...state.plugins, ids: () => [] },
+  };
+  const pending = checkUpdates(closing as never, true);
+  closing.stopping = true;
+  available.resolve(UPDATE);
+  await pending;
+  expect(emit).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
 });
 
 test("ignores an older agent list arriving after another agent finished", async () => {

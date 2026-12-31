@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@heroui/react";
+import { sameMessageAuthor } from "../../../../src/domain/agent-identity";
 import type { Message } from "../../contracts/protocol";
 import { call, useSnapshot, useTranscript } from "../host/store";
 import { useT } from "../i18n";
@@ -26,6 +27,7 @@ import { MessageActions } from "./message-actions";
 import { ThreadSearch, useMessageShortcuts, type useThreadSearch } from "./thread-search";
 
 const FAILURE_REVEAL_TOLERANCE = 2;
+const FOLLOW_END_DISTANCE = 100;
 
 const preferredScrollBehavior = (): ScrollBehavior =>
   matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
@@ -90,27 +92,24 @@ const ChatMessage = memo(function ChatMessage({
   if (message.role === "user")
     return (
       <div className="remote-bubble" data-message={message.id}>
-        {message.sender?.name && (
-          <p className="remote-from">{message.sender.name}</p>
-        )}
-        <Rich text={message.text} />
+        <div className="remote-prompt">
+          {message.sender?.name && <p className="remote-from">{message.sender.name}</p>}
+          <Rich text={message.text} />
+        </div>
         <MessageActions message={message} onQuote={onQuote} />
       </div>
     );
   if (message.role === "system")
     return <p className="remote-system" data-message={message.id}>{message.text}</p>;
   const replyMetrics = readReplyMetrics(message.sender);
-  const continuesPreviousReply =
-    previous?.role === "assistant" &&
-    previous.engine === message.engine &&
-    previous.sender?.name === message.sender?.name;
+  const engine = message.sender?.engine ?? message.engine;
+  const continuesPreviousReply = previous?.role === "assistant" && sameMessageAuthor(previous, message);
   return (
     <article className="remote-reply" data-message={message.id}>
       {!continuesPreviousReply && (
         <p className="remote-from">
-          {message.engine && <EngineMark engine={message.engine} size={14} />}
-          {message.sender?.name ??
-            (message.engine ? agentName(message.engine) : t("remote.agent"))}
+          {engine && <EngineMark engine={engine} size={14} />}
+          <span className="truncate">{message.sender?.name ?? (engine ? agentName(engine) : t("remote.agent"))}</span>
         </p>
       )}
       <Rich text={message.text} />
@@ -195,6 +194,7 @@ function useFollowedThreadEnd(
   const [atEnd, setAtEnd] = useState(true);
   const end = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const viewport = useRef({ width: 0, height: 0 });
   const scrollToEnd = (behavior?: ScrollBehavior) =>
     end.current?.scrollIntoView({ block: "end", behavior });
   useLayoutEffect(() => {
@@ -206,6 +206,7 @@ function useFollowedThreadEnd(
     const thread = end.current?.parentElement;
     if (!thread) return;
     const follow = () => {
+      viewport.current = { width: thread.clientWidth, height: thread.clientHeight };
       if (following.current) thread.scrollTop = thread.scrollHeight;
     };
     follow();
@@ -214,9 +215,11 @@ function useFollowedThreadEnd(
     return () => observer.disconnect();
   }, [conversationId, rows, permissionCount, shown]);
   const trackScroll = (thread: HTMLElement) => {
-    if (!thread.clientHeight) return;
-    following.current =
-      thread.scrollHeight - thread.clientHeight - thread.scrollTop < 100;
+    const { clientHeight, clientWidth, scrollHeight, scrollTop } = thread;
+    if (!clientHeight) return;
+    const isResizing = viewport.current.height !== clientHeight || viewport.current.width !== clientWidth;
+    if (shown && following.current && isResizing) return;
+    following.current = scrollHeight - clientHeight - scrollTop < FOLLOW_END_DISTANCE;
     setAtEnd(following.current);
   };
   return { atEnd, end, trackScroll, scrollToEnd };
@@ -257,12 +260,8 @@ export function ChatThread({
     (item) =>
       item.kind === "activity" && item.steps.some((step) => step.state === "failed"),
   ).length;
-  const isEmpty =
-    !items.length &&
-    !snapshot.goal &&
-    !snapshot.permissions.length &&
-    !plan &&
-    !snapshot.queue.length;
+  const hasPendingWork = snapshot.permissions.length > 0 || !!plan || snapshot.queue.length > 0;
+  const isEmpty = !items.length && !snapshot.goal && !hasPendingWork;
   return (
     <div className="remote-thread-frame">
       {search.isOpen && <ThreadSearch search={search} items={items} end={end} />}

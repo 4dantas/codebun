@@ -76,7 +76,8 @@ impl Composer {
         let window_id = window.window_handle().window_id();
         let keys = cx.observe_keystrokes(move |this: &mut Self, event, window, cx| {
             let modifiers = event.keystroke.modifiers;
-            if !(modifiers.control || modifiers.platform) || modifiers.shift || modifiers.alt || window.window_handle().window_id() != window_id {
+            let has_invalid_modifiers = !(modifiers.control || modifiers.platform) || modifiers.shift || modifiers.alt;
+            if has_invalid_modifiers || window.window_handle().window_id() != window_id {
                 return;
             }
             if window.has_active_dialog(cx) || this.model.read(cx).store.ui.view != "agent" {

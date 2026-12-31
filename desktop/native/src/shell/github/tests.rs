@@ -131,6 +131,22 @@ fn a_repository_follows_the_space_draft_until_it_gets_its_own_account() {
 }
 
 #[test]
+fn a_saved_account_stays_available_when_github_could_not_be_reached() {
+    let account_missing_from = |problem: Value| {
+        let mut replies = answers(account("offline"), Value::Null);
+        replies["githubSettings"]["accounts"] = json!([]);
+        replies["githubSettings"]["problem"] = problem;
+        replies
+    };
+    check_settings(account_missing_from(json!("unreachable")), |settings, _, _| {
+        assert!(!settings.is_unavailable(settings.effective_choice().choice));
+    });
+    check_settings(account_missing_from(Value::Null), |settings, _, _| {
+        assert!(settings.is_unavailable(settings.effective_choice().choice));
+    });
+}
+
+#[test]
 fn picking_an_account_fills_the_author_and_saving_sends_only_what_changed() {
     check_settings(answers(account("work"), Value::Null), |settings, window, cx| {
         assert!(settings.changes(cx).unwrap().is_empty());

@@ -76,16 +76,17 @@ export function readAiSession(
 ): AiSession | undefined {
   try {
     const session = JSON.parse(stored ?? "null") as AiSession | null;
-    if (
-      session &&
-      typeof session.id === "string" &&
-      session.id &&
-      session.root === root &&
-      aiActions.includes(session.action) &&
-      typeof session.requestedAt === "string"
-    )
-      return session;
+    if (session && isSessionOfRepository(session, root)) return session;
   } catch {}
+}
+
+function hasSessionFields({ id, action, requestedAt }: AiSession) {
+  if (typeof id !== "string" || !id) return false;
+  return aiActions.includes(action) && typeof requestedAt === "string";
+}
+
+function isSessionOfRepository(session: AiSession, root: string) {
+  return session.root === root && hasSessionFields(session);
 }
 
 export function aiRequest(action: AiAction, prompt: string, locale: Locale) {

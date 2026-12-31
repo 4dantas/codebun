@@ -43,6 +43,14 @@ interface SshMachine {
   address: SshDestination;
 }
 
+function isSameDestination(current: SshDestination, expected: SshDestination) {
+  if (typeof current !== typeof expected) return false;
+  const usesSamePassword =
+    typeof current === "string" || typeof expected === "string" ||
+    !!current.readPassword === !!expected.readPassword;
+  return usesSamePassword && destinationAddress(current) === destinationAddress(expected);
+}
+
 export function selectedMachine(
   core: DesktopSession,
   target: string,
@@ -53,14 +61,7 @@ export function selectedMachine(
   if (!address) throw new Error("Missing SSH connection");
   const requireSameAddress = () => {
     const current = savedSshDestination(directory);
-    if (
-      !current ||
-      typeof current !== typeof address ||
-      (typeof current !== "string" &&
-        typeof address !== "string" &&
-        !!current.readPassword !== !!address.readPassword) ||
-      destinationAddress(current) !== destinationAddress(address)
-    )
+    if (!current || !isSameDestination(current, address))
       throw new Error(t("execution.targetChanged"));
   };
   const currentContext = () => {
@@ -155,54 +156,73 @@ export async function installSshEnvironment(
   });
 }
 
+interface ProbedResources {
+  prepared?: Awaited<ReturnType<typeof probeSsh>>;
+  asked: { images: string[]; volumes: string[] };
+}
+
+async function configuredResources(directory: string) {
+  const config = await readExecutorConfig(directory).catch(() => undefined);
+  const managed = supportedImageEngines.filter((engine) =>
+    config?.managed?.includes(engine),
+  );
+  return {
+    images: [
+      ...new Set([
+        ...Object.values(config?.images ?? {}),
+        ...(managed.length ? [currentImageTag(managed)] : []),
+      ]),
+    ],
+    volumes: [...new Set(Object.values(config?.accounts ?? {}))],
+  };
+}
+
+async function hasRemoteAccount(address: SshDestination, probed: ProbedResources, name: string) {
+  const { prepared, asked } = probed;
+  return prepared?.volumes && asked.volumes.includes(name)
+    ? prepared.volumes.includes(name)
+    : (await probeSsh(address, "probe", { volume: name })).hasAccount;
+}
+
+async function hasRemoteImage(address: SshDestination, probed: ProbedResources, name: string) {
+  const { prepared, asked } = probed;
+  return prepared?.images && asked.images.includes(name)
+    ? prepared.images.includes(name)
+    : (await probeSsh(address, "probe", { image: name })).hasImage;
+}
+
+async function queryRemoteRuntime(
+  address: SshDestination,
+  probed: ProbedResources,
+  [command, option, name]: string[],
+) {
+  if (command === "--runtime" && probed.prepared)
+    return [
+      String(probed.prepared.runtimes.some((runtime) => runtime === option)),
+    ];
+  if (option !== "exists" || !name) return;
+  if (command === "volume")
+    return (await hasRemoteAccount(address, probed, name)) ? [] : undefined;
+  if (command === "image")
+    return (await hasRemoteImage(address, probed, name)) ? [] : undefined;
+}
+
 export function remoteServices(
   machine: SshMachine,
   action: "probe" | "prepare" = "prepare",
 ): ExecutorServices {
   const { address, directory, target } = machine;
-  let prepared: Awaited<ReturnType<typeof probeSsh>> | undefined;
-  let asked = { images: [] as string[], volumes: [] as string[] };
+  const probed: ProbedResources = { asked: { images: [], volumes: [] } };
   return {
     vault: machineVault(target),
     platform: async () => {
-      const config = await readExecutorConfig(directory).catch(() => undefined);
-      const managed = supportedImageEngines.filter((engine) =>
-        config?.managed?.includes(engine),
-      );
-      asked = {
-        images: [
-          ...new Set([
-            ...Object.values(config?.images ?? {}),
-            ...(managed.length ? [currentImageTag(managed)] : []),
-          ]),
-        ],
-        volumes: [...new Set(Object.values(config?.accounts ?? {}))],
-      };
-      prepared = await probeSsh(address, action, asked);
-      return prepared;
+      probed.asked = await configuredResources(directory);
+      probed.prepared = await probeSsh(address, action, probed.asked);
+      return probed.prepared;
     },
-    query: async ([command, option, name]) => {
-      if (command === "--runtime" && prepared)
-        return [
-          String(prepared.runtimes.some((runtime) => runtime === option)),
-        ];
-      if (command === "volume" && option === "exists" && name) {
-        const isPresent =
-          prepared?.volumes && asked.volumes.includes(name)
-            ? prepared.volumes.includes(name)
-            : (await probeSsh(address, "probe", { volume: name })).hasAccount;
-        return isPresent ? [] : undefined;
-      }
-      if (command === "image" && option === "exists" && name) {
-        const isPresent =
-          prepared?.images && asked.images.includes(name)
-            ? prepared.images.includes(name)
-            : (await probeSsh(address, "probe", { image: name })).hasImage;
-        return isPresent ? [] : undefined;
-      }
-    },
+    query: (parameters) => queryRemoteRuntime(address, probed, parameters),
     image: async (engines) => {
-      asked = { images: [], volumes: [] };
+      probed.asked = { images: [], volumes: [] };
       const reply = await requestMachine(address, { action: "image", engines });
       return z
         .object({ image: z.string().regex(/^sha256:[0-9a-f]{64}$/) })

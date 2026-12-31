@@ -1,3 +1,5 @@
+import { registerAutopilotTools } from "./autopilot";
+import { registerComputerTools } from "./computer-control";
 import { registerProjectTools } from "./project-panel";
 import { CODEBUN_VERSION } from "../../domain/version";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -32,6 +34,10 @@ function isToolShownTo(role: string | undefined, name: string) {
   return name !== "ask_principal" && name !== "ask_delegate" && name !== "end_call";
 }
 
+function screenshotContent(jpeg: string) {
+  return { type: "image" as const, mimeType: "image/jpeg", data: jpeg };
+}
+
 async function forwardToControl(
   name: string,
   args: unknown,
@@ -40,7 +46,11 @@ async function forwardToControl(
   try {
     const response = await controlRequest(name, args, timeoutMs);
     if (name === "live_browser" && typeof response?.jpeg === "string")
-      return { content: [{ type: "image" as const, mimeType: "image/jpeg", data: response.jpeg }] };
+      return { content: [screenshotContent(response.jpeg)] };
+    if ((name === "control_computer" || name === "use_autopilot") && typeof response?.jpeg === "string") {
+      const { jpeg, ...details } = response;
+      return { content: [screenshotContent(jpeg), { type: "text" as const, text: JSON.stringify(details) }] };
+    }
     return { content: [{ type: "text" as const, text: JSON.stringify(response) }] };
   } catch (error) {
     return {
@@ -54,7 +64,13 @@ function failure(message: string) {
   return { isError: true, content: [{ type: "text" as const, text: message }] };
 }
 
-function collectToolsShownTo(role: string | undefined, hasProjectPanel: boolean) {
+interface OptionalBridgeTools {
+  hasProjectPanel?: boolean;
+  hasComputerControl?: boolean;
+  hasAutopilot?: boolean;
+}
+
+function collectToolsShownTo(role: string | undefined, optional: OptionalBridgeTools) {
   const tools: BridgeToolDefinition[] = [];
   const collect: RegisterTool = (name, description, schema, timeoutMs) => {
     if (isToolShownTo(role, name))
@@ -64,7 +80,9 @@ function collectToolsShownTo(role: string | undefined, hasProjectPanel: boolean)
   registerGoalTools(collect);
   registerDelegationTools(collect);
   registerMachineTools(collect);
-  if (hasProjectPanel && !role) registerProjectTools(collect);
+  if (optional.hasProjectPanel && !role) registerProjectTools(collect);
+  if (optional.hasComputerControl && !role) registerComputerTools(collect);
+  if (optional.hasAutopilot && !role) registerAutopilotTools(collect);
   registerConversationTools(collect);
   registerMcpManagementTools(collect);
   return tools;
@@ -73,11 +91,11 @@ function collectToolsShownTo(role: string | undefined, hasProjectPanel: boolean)
 export function listedBridgeTools(
   role: string | undefined,
   engine: string | undefined,
-  hasProjectPanel = false,
+  optional: OptionalBridgeTools = {},
 ) {
   const isProgressive = role === undefined && usesProgressiveTools(engine);
   const { direct, deferred } = splitByExposure(
-    collectToolsShownTo(role, hasProjectPanel),
+    collectToolsShownTo(role, optional),
     isProgressive,
   );
   if (!deferred.length) return { direct, deferred };
@@ -116,7 +134,11 @@ export async function startBridge() {
   const { direct, deferred } = listedBridgeTools(
     process.env.CODEBUN_CONTROL_ROLE,
     process.env.CODEBUN_CONTROL_ENGINE,
-    process.env.CODEBUN_CONTROL_PROJECTS === "1",
+    {
+      hasProjectPanel: process.env.CODEBUN_CONTROL_PROJECTS === "1",
+      hasComputerControl: process.env.CODEBUN_CONTROL_COMPUTER === "1",
+      hasAutopilot: process.env.CODEBUN_CONTROL_AUTOPILOT === "1",
+    },
   );
   for (const tool of direct) {
     if (tool.name === "tool_search" || tool.name === "tool_call") continue;

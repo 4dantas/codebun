@@ -6,7 +6,7 @@ import { createCheckpoint } from "../../src/adapters/workspace/git-checkpoints";
 import { identity } from "../../src/adapters/workspace/load";
 import { git } from "../../src/adapters/process/process";
 import type { Task } from "../../src/domain/types";
-import { setCoreLocale } from "../../src/i18n/core";
+import { setCoreLocale, t } from "../../src/i18n/core";
 import { Store } from "../../src/adapters/storage/store";
 import { fakeAdapters, fixture } from "../../tests/helpers";
 import { Host } from "../src/host/host";
@@ -332,13 +332,13 @@ test("spaces keep legacy projects, restore sessions and scope search, suggestion
   try {
     const { handlers } = host;
     const original = host.core.conversation.id;
-    host.core.store.addMessage(original, "main", "user", "consulta interna");
+    host.core.store.addMessage(original, "main", { role: "user", content: "consulta interna" });
     expect(host.snapshot().projectSpaces?.selectedId).toBe("default");
     expect(projects(host).find((project) => project.path === "/legacy")?.archived).toBe(true);
     const personal = await handlers.spaceSave(personalSpace);
     await handlers.workspaceOpen({ path: manifest });
     const privateSession = host.core.conversation.id;
-    host.core.store.addMessage(privateSession, "main", "user", "consulta pessoal");
+    host.core.store.addMessage(privateSession, "main", { role: "user", content: "consulta pessoal" });
     await handlers.projectMoveToSpace({ path: manifest, spaceId: personal });
     expect(projects(host).map((project) => project.path)).toEqual([manifest]);
     expect(await handlers.workspaces(undefined)).toEqual([manifest]);
@@ -398,7 +398,7 @@ test("suggestions filter before the history limit and keep corrections separate 
   try {
     const { handlers } = host;
     const rootId = host.core.conversation.workspace.activeRootId;
-    host.core.store.addMessage(host.core.conversation.id, "main", "user", "internal prompt");
+    host.core.store.addMessage(host.core.conversation.id, "main", { role: "user", content: "internal prompt" });
     await handlers.recordPromptLearning({ rootId, feedback: [], corrections: [["work", "Work", 3]] });
     const personal = await handlers.spaceSave(personalSpace);
     await handlers.workspaceOpen({ path: manifest });
@@ -408,7 +408,7 @@ test("suggestions filter before the history limit and keep corrections separate 
     const { store, conversation } = host.core;
     store.writeSessionChanges(() => {
       for (let index = 0; index < 501; index++)
-        store.addMessage(conversation.id, "main", "user", "personal prompt");
+        store.addMessage(conversation.id, "main", { role: "user", content: "personal prompt" });
     });
     await handlers.spaceSelect({ id: "default" });
     const prompts = await handlers.promptContext(undefined);
@@ -437,7 +437,7 @@ test("a space whose projects cannot open shows them instead of asking for a fold
     expect(host.snapshot().projectSpaces?.selectedId).toBe(old);
     expect(projects(host).map((project) => [project.path, project.archived])).toEqual([[manifest, true]]);
     expect(host.core.conversation.id).toBe(shownSession);
-    host.core.store.addMessage(shownSession, "main", "user", "consulta fora do espaço");
+    host.core.store.addMessage(shownSession, "main", { role: "user", content: "consulta fora do espaço" });
     expect((await handlers.searchSessions({ query: "consulta" })).total).toBe(0);
     await expect(handlers.spaceSelect({ id: old, newWindow: true })).rejects.toThrow();
     await handlers.spaceSelect({ id: "default" });
@@ -455,9 +455,9 @@ test("a space opens in a new window at its remembered session", async () => {
     await handlers.workspaceOpen({ path: manifest });
     await handlers.projectMoveToSpace({ path: manifest, spaceId: personal });
     const remembered = host.core.conversation.id;
-    host.core.store.addMessage(remembered, "main", "user", "remembered");
+    host.core.store.addMessage(remembered, "main", { role: "user", content: "remembered" });
     await handlers.sessionNew(undefined);
-    host.core.store.addMessage(host.core.conversation.id, "main", "user", "newest");
+    host.core.store.addMessage(host.core.conversation.id, "main", { role: "user", content: "newest" });
     await handlers.sessionOpen({ id: remembered });
     await handlers.workspaceOpen({ path: repo });
     expect(spaceOf(host, personal).canOpen).toBe(true);
@@ -509,11 +509,11 @@ test("deleting a session removes its checkpoints, delegate worktrees and prefere
   try {
     const { handlers } = host;
     const deleted = host.core.conversation.id;
-    host.core.store.addMessage(deleted, "main", "user", "to delete");
+    host.core.store.addMessage(deleted, "main", { role: "user", content: "to delete" });
     await handlers.sessionNew(undefined);
     const kept = host.core.conversation.id;
     const { store } = host.core;
-    store.addMessage(kept, "main", "user", "to keep");
+    store.addMessage(kept, "main", { role: "user", content: "to keep" });
     const refs = async () => (await git(repo, ["for-each-ref", "--format=%(refname)", "refs/codebun"])).toString().split("\n").filter(Boolean);
     await createCheckpoint(repo, deleted);
     await createCheckpoint(repo, kept);
@@ -616,7 +616,7 @@ esac
     expect((await git(repo, ["log", "-1", "--format=%an <%ae> %ce"])).toString().trim())
       .toBe("Work <work@example.org> work@example.org");
     await handlers.githubSave({ changes: [{ scope, choice: { ...choice, login: "mismatch" } }] });
-    await expect(handlers.plugin({ id: "git", name: "prs" })).rejects.toThrow("gh auth login");
+    await expect(handlers.plugin({ id: "git", name: "prs" })).rejects.toThrow(t("github.loginRequired", { login: "mismatch" }));
   } finally {
     process.env.PATH = originalPath;
     await done();

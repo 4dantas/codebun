@@ -285,7 +285,11 @@ impl Emulator {
         let size = self.size();
         let cursor = content.cursor;
         let cursor_row = cursor.point.line.0 + offset;
-        let caret = visible_caret(cursor.shape, focused, cursor.point.column.0, cursor_row, size.rows);
+        let caret = visible_caret(
+            cursor.shape,
+            focused,
+            CursorPosition { cursor_column: cursor.point.column.0, cursor_row, row_count: size.rows },
+        );
         let block = caret.filter(|(_, _, shape)| *shape == Caret::Block).map(|(column, row, _)| (column, row));
         let rows = (0..size.rows)
             .map(|screen_row| {
@@ -300,7 +304,7 @@ impl Emulator {
                         _ if is_selected => (foreground, palette.selection),
                         _ => (foreground, background),
                     };
-                    append_cell(&mut row, cell, column, foreground, background, palette.bg);
+                    append_cell(&mut row, cell, column, CellColors { foreground, background, default_background: palette.bg });
                 }
                 row
             })
@@ -309,8 +313,16 @@ impl Emulator {
     }
 }
 
+struct CursorPosition {
+    cursor_column: usize,
+    cursor_row: i32,
+    row_count: usize,
+}
+
 fn visible_caret(
-    cursor_shape: CursorShape, focused: bool, cursor_column: usize, cursor_row: i32, row_count: usize,
+    cursor_shape: CursorShape,
+    focused: bool,
+    CursorPosition { cursor_column, cursor_row, row_count }: CursorPosition,
 ) -> Option<(usize, usize, Caret)> {
     let shape = match cursor_shape {
         CursorShape::Hidden => None,
@@ -324,7 +336,13 @@ fn visible_caret(
         .map(|shape| (cursor_column, cursor_row as usize, shape))
 }
 
-fn append_cell(row: &mut Row, cell: &Cell, column: usize, foreground: Hsla, background: Hsla, default_background: Hsla) {
+struct CellColors {
+    foreground: Hsla,
+    background: Hsla,
+    default_background: Hsla,
+}
+
+fn append_cell(row: &mut Row, cell: &Cell, column: usize, CellColors { foreground, background, default_background }: CellColors) {
     if background != default_background {
         match row.backgrounds.last_mut() {
             Some((range, color)) if range.end == column && *color == background => range.end += 1,

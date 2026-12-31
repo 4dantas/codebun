@@ -15,7 +15,17 @@ pub enum Tone {
     Ghost,
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: Tone, is_compact: bool, theme: &Theme) -> Button {
+pub(crate) struct ButtonStyle<'a> {
+    pub(crate) tone: Tone,
+    pub(crate) is_compact: bool,
+    pub(crate) theme: &'a Theme,
+}
+
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    ButtonStyle { tone, is_compact, theme }: ButtonStyle<'_>,
+) -> Button {
     let button = kit::small_button(id, label)
         .h(if is_compact { theme.control.xs } else { theme.control.sm })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -27,7 +37,17 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: To
     }
 }
 
-pub fn toggle_icon_button(id: &'static str, icon_name: &str, label: impl Into<SharedString>, is_selected: bool, theme: &Theme) -> Stateful<Div> {
+pub(crate) struct IconToggle<'a, Label> {
+    pub(crate) id: &'static str,
+    pub(crate) icon_name: &'a str,
+    pub(crate) label: Label,
+    pub(crate) is_selected: bool,
+}
+
+pub fn toggle_icon_button(
+    IconToggle { id, icon_name, label, is_selected }: IconToggle<'_, impl Into<SharedString>>,
+    theme: &Theme,
+) -> Stateful<Div> {
     let label = label.into();
     let button = if is_selected {
         let selected_theme = Theme {

@@ -1,5 +1,18 @@
+use crate::design::WindowScope;
+use crate::screens::orchestrator::parts::HintIcon;
 use super::*;
 use repository::Review;
+
+struct ActiveReview<'a> {
+    review_id: &'a str,
+    running: bool,
+}
+
+struct FindingDecision<'a> {
+    review_id: &'a str,
+    finding_id: &'a str,
+    running: bool,
+}
 
 impl GitView {
     pub(super) fn review_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -7,7 +20,7 @@ impl GitView {
         let review = repository::latest_local_review(&self.model.read(cx).store.snapshot, &self.root)?;
         let is_running = review.is_running();
         let findings: Vec<_> = review.findings.iter().enumerate()
-            .map(|(index, finding)| self.finding_card(index, finding, &review.id, is_running, cx))
+            .map(|(index, finding)| self.finding_card(index, finding, ActiveReview { review_id: &review.id, running: is_running }, cx))
             .collect();
         let header = self.review_panel_header(&review, cx);
         let theme = Theme::global(cx);
@@ -46,7 +59,7 @@ impl GitView {
             kit::IconButton::new("git-review-again", "ScanSearch", self.translate("reviewAgain"), Theme::global(cx)),
             is_running,
             cx.listener(move |this, _, window, cx| {
-                fire(&this.model, "reviewStart", json!({"rootId": root}), window, cx);
+                fire(&this.model, "reviewStart", json!({"rootId": root}), WindowScope { window, cx });
             }),
         );
         let theme = Theme::global(cx);
@@ -60,21 +73,35 @@ impl GitView {
             .child(again)
     }
 
-    fn decision_button(&self, action: &'static str, index: usize, review_id: &str, finding_id: &str, running: bool, cx: &mut Context<Self>) -> Button {
+    fn decision_button(
+        &self,
+        action: &'static str,
+        index: usize,
+        FindingDecision { review_id, finding_id, running }: FindingDecision<'_>,
+        cx: &mut Context<Self>,
+    ) -> Button {
         let input = json!({"id": review_id, "finding": finding_id, "action": action});
-        Button::new((action, index)).small().label(self.translate(action)).disabled(running).on_click(cx.listener(move |this, _, window, cx| {
-            fire(&this.model, "decideReviewFinding", input.clone(), window, cx);
-        }))
+        Button::new((action, index)).small().label(self.translate(action)).disabled(running).on_click(cx.listener(
+            move |this, _, window, cx| {
+                fire(&this.model, "decideReviewFinding", input.clone(), WindowScope { window, cx });
+            },
+        ))
     }
 
-    fn finding_card(&self, index: usize, finding: &Finding, review_id: &str, running: bool, cx: &mut Context<Self>) -> Div {
+    fn finding_card(
+        &self,
+        index: usize,
+        finding: &Finding,
+        ActiveReview { review_id, running }: ActiveReview<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let buttons: Vec<_> = if finding.is_settled() {
             Vec::new()
         } else {
             [(finding.state == "open").then_some("fix"), Some("invalidate")]
                 .into_iter()
                 .flatten()
-                .map(|action| self.decision_button(action, index, review_id, &finding.id, running, cx))
+                .map(|action| self.decision_button(action, index, FindingDecision { review_id, finding_id: &finding.id, running }, cx))
                 .collect()
         };
         let theme = Theme::global(cx);
@@ -106,13 +133,25 @@ impl GitView {
             "invalid" => ("X", "invalid", theme.muted),
             _ => ("CircleAlert", "open_", theme.accent),
         };
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(hint_icon(("git-severity", index), severity_glyph, theme.icon.sm, severity_tone, self.translate(&finding.severity)))
-        .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(finding.title.clone()))
-        .child(hint_icon(("git-finding-state", index), state_glyph, theme.icon.sm, state_tone, self.translate(state_key)))
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(hint_icon(HintIcon {
+                id: ("git-severity", index),
+                glyph: severity_glyph,
+                size: theme.icon.sm,
+                color: severity_tone,
+                label: self.translate(&finding.severity),
+            }))
+            .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(finding.title.clone()))
+            .child(hint_icon(HintIcon {
+                id: ("git-finding-state", index),
+                glyph: state_glyph,
+                size: theme.icon.sm,
+                color: state_tone,
+                label: self.translate(state_key),
+            }))
     }
 
     fn finding_location(&self, index: usize, finding: &Finding, theme: &Theme) -> impl IntoElement {

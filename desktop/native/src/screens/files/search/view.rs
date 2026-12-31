@@ -1,3 +1,5 @@
+use crate::design::ViewStyle;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Disableable as _, Selectable as _};
@@ -35,8 +37,8 @@ impl Render for Search {
         let is_capped = files.is_some() && self.result.as_ref().is_some_and(|(_, rows)| rows.as_ref().is_ok_and(|rows| rows.len() >= MAX_MATCHES));
         let is_review_disabled = listed == 0 || has_unsaved_matches || self.busy;
         let locale = ui_locale;
-        let fields = self.search_fields(locale, is_review_disabled, ui_locale, &theme, cx);
-        let list = self.result_list(files.as_ref(), is_capped, ui_locale, &theme, cx);
+        let fields = self.search_fields(locale, is_review_disabled, ViewStyle { locale: ui_locale, theme: &theme }, cx);
+        let list = self.result_list(files.as_ref(), is_capped, ViewStyle { locale: ui_locale, theme: &theme }, cx);
         div()
             .key_context("ProjectSearch")
             .on_action(cx.listener(|this, _: &ToggleRegex, _, cx| this.toggle(true, cx)))
@@ -52,21 +54,46 @@ impl Render for Search {
             .when_some(self.error.clone(), |panel, error| panel.child(search_note(error, theme.error, &theme)))
             .when(is_loading, |panel| panel.child(search_note(text::project_loading(ui_locale).into(), theme.muted, &theme)))
             .when(is_too_short, |panel| panel.child(search_note(text::search_hint(ui_locale).into(), theme.muted, &theme)))
-            .when_some(failure, |panel, error| self.show_search_error(panel, error, locale, ui_locale, &theme, cx))
+            .when_some(failure, |panel, error| self.show_search_error(panel, SearchError { error, locale, ui_locale }, &theme, cx))
             .child(list)
     }
+}
+
+struct SearchError<'a> {
+    error: String,
+    locale: &'a str,
+    ui_locale: &'static str,
+}
+
+struct SearchMatch<'a> {
+    row_id: usize,
+    path: &'a str,
+    found: &'a Match,
+}
+
+struct SearchResultHeading<'a> {
+    index: usize,
+    path: &'a str,
+    match_count: usize,
 }
 
 impl Search {
     fn undo_button(&self, receipt: &Receipt, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_disabled = self.busy || self.has_dirty(receipt.paths.iter().map(String::as_str));
         div().flex().flex_shrink_0().px(px(8.)).py(px(4.)).child(
-            button("search-undo", text::search_undo(ui_locale), Tone::Default, true, theme).disabled(is_disabled)
+            button("search-undo", text::search_undo(ui_locale), ButtonStyle { tone: Tone::Default, is_compact: true, theme })
+                .disabled(is_disabled)
                 .when(!is_disabled, |button| button.on_click(cx.listener(|search, _, window, cx| search.undo(window, cx)))),
         )
     }
 
-    fn show_search_error(&self, panel: Div, error: String, locale: &str, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn show_search_error(
+        &self,
+        panel: Div,
+        SearchError { error, locale, ui_locale }: SearchError<'_>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let is_bad_pattern = self.regex && {
             let lowercase_error = error.to_lowercase();
             lowercase_error.contains("regex") || lowercase_error.contains("regular expression")
@@ -79,13 +106,15 @@ impl Search {
         }
         panel.child(search_note(text::project_error(ui_locale).into(), theme.error, theme))
             .child(search_note(error, theme.error, theme))
-            .child(div().flex().px(px(12.)).child(
-                button("search-retry", text::retry(ui_locale), Tone::Default, true, theme)
-                    .on_click(cx.listener(|search, _, _, cx| {
-                        search.result = None;
-                        search.search(cx);
-                    })),
-            ))
+            .child(
+                div().flex().px(px(12.)).child(
+                    button("search-retry", text::retry(ui_locale), ButtonStyle { tone: Tone::Default, is_compact: true, theme })
+                        .on_click(cx.listener(|search, _, _, cx| {
+                            search.result = None;
+                            search.search(cx);
+                        })),
+                ),
+            )
     }
 
     fn match_toggles(&self, locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -113,7 +142,13 @@ impl Search {
             .child(option("search-regex", ".*", pick(locale, "Expressão regular (Alt+R)", "Regular expression (Alt+R)"), true))
     }
 
-    fn search_fields(&self, locale: &'static str, is_review_disabled: bool, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn search_fields(
+        &self,
+        locale: &'static str,
+        is_review_disabled: bool,
+        ViewStyle { locale: ui_locale, theme }: ViewStyle<'static, '_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .flex_col()
@@ -145,12 +180,23 @@ impl Search {
                 this.child(div().text_size(theme.text_xs.size).line_height(theme.text_xs.line).text_color(theme.subtle).child(help))
             })
             .child(
-                button("search-review", text::search_review(ui_locale), Tone::Default, true, theme).disabled(is_review_disabled)
-                    .when(!is_review_disabled, |this| this.on_click(cx.listener(|this, _, window, cx| this.preview(window, cx)))),
+                button(
+                    "search-review",
+                    text::search_review(ui_locale),
+                    ButtonStyle { tone: Tone::Default, is_compact: true, theme },
+                )
+                .disabled(is_review_disabled)
+                .when(!is_review_disabled, |this| this.on_click(cx.listener(|this, _, window, cx| this.preview(window, cx)))),
             )
     }
 
-    fn result_list(&self, files: Option<&Vec<(String, Vec<Match>)>>, is_capped: bool, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn result_list(
+        &self,
+        files: Option<&Vec<(String, Vec<Match>)>>,
+        is_capped: bool,
+        ViewStyle { locale: ui_locale, theme }: ViewStyle<'static, '_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let highlight_pattern = highlighter(&self.typed(cx), self.regex, self.match_case);
         let note = |message: String| search_note(message, theme.subtle, theme);
         let root_path = self.root.as_ref().map(|root| root.path.clone()).unwrap_or_default();
@@ -160,10 +206,16 @@ impl Search {
         }
         let mut row_id = 0usize;
         for (index, (path, rows)) in files.into_iter().flatten().enumerate() {
-            list = list.child(self.result_heading(index, path, rows.len(), ui_locale, theme, cx));
+            list = list.child(self.result_heading(
+                SearchResultHeading { index, path, match_count: rows.len() },
+                ui_locale,
+                theme,
+                cx,
+            ));
             for found in rows {
                 row_id += 1;
-                list = list.child(self.result_line(row_id, path, found, &root_path, highlight_pattern.as_ref(), cx));
+                list =
+                    list.child(self.result_line(SearchMatch { row_id, path, found }, &root_path, highlight_pattern.as_ref(), cx));
             }
         }
         if is_capped {
@@ -172,7 +224,13 @@ impl Search {
         list
     }
 
-    fn result_heading(&self, index: usize, path: &str, match_count: usize, ui_locale: &'static str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn result_heading(
+        &self,
+        SearchResultHeading { index, path, match_count }: SearchResultHeading<'_>,
+        ui_locale: &'static str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let dismissed_path = path.to_owned();
         let dismiss_label = fill(text::replace_dismiss(ui_locale), &[("name", basename(path))]);
         div()
@@ -203,7 +261,13 @@ impl Search {
             )
     }
 
-    fn result_line(&self, row_id: usize, path: &str, found: &Match, root_path: &str, highlight_pattern: Option<&Regex>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn result_line(
+        &self,
+        SearchMatch { row_id, path, found }: SearchMatch<'_>,
+        root_path: &str,
+        highlight_pattern: Option<&Regex>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = Theme::global(cx).clone();
         let line = found.text.trim_end().to_owned();
         let highlight = highlight_pattern

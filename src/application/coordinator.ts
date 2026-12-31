@@ -1,10 +1,10 @@
 import type { ProjectPanel } from "../ports/project-panel";
-import { suggestedEditors } from "./delegation-capacity";
+import type { Autopilot } from "../ports/autopilot";
+import type { ComputerControl } from "../ports/computer-control";
 import type { TaskBrowsers } from "../ports/live-browser";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { t } from "../i18n/core";
-import { modelFamily } from "../domain/models/family";
 import { modelProfiles } from "./model-profiles";
 import { selectRoute, type RouteCandidate } from "../domain/models/select";
 import {
@@ -13,13 +13,12 @@ import {
 } from "../domain/models/types";
 import type { DelegationRequest } from "./delegation-routing";
 import type { Actor } from "./actor";
-import { readAgentAccounts } from "./agent-accounts";
 import { AgentUsageBoard } from "./agent-usage-board";
 import * as approvals from "./approvals";
-import { availabilityKey, sessionAvailabilityWithoutAccount, checkAvailability, workspaceAvailability, permittedEngines, spaceAvailability, saveSpaceAvailability } from "./availability";
+import { workspaceAvailability, permittedEngines, spaceAvailability } from "./availability";
 import {
   actorEventsContext,
-  type CoordinatorInfrastructure,
+  type CoordinatorSetup,
   approvalsContext,
   delegationContext,
   goalTurnsContext,
@@ -29,12 +28,9 @@ import {
   workspaceIntegrationContext,
 } from "./coordinator-contexts";
 import { checkLimits, initialLimit, limitKeys, savedLimits, type Limits } from "./limits";
-import { orchestrationGuide } from "./orchestration-guide";
-import { normalizeQuestions } from "../domain/questions";
 import type { EditorAccess } from "../ports/editor-access";
 import type { MachineInventory } from "../ports/machine-inventory";
 import { readOnlyTurn } from "./read-only-turn";
-import { cachedChoice, canRunWith, catalogueValidator, supportsUltracode } from "./run-settings";
 import { SavedCatalogues } from "./saved-catalogues";
 import { NativeAgentConversations } from "./native-agent-conversations";
 import * as actorEvents from "./actor-events";
@@ -51,16 +47,14 @@ import type {
   CheckpointRestore,
 } from "../ports/change-integration";
 import * as delegation from "./delegation";
-import { pauseGoal as pausedGoal } from "../domain/goal";
 import * as goalTurns from "./goal-turns";
-import { automaticModelKey, modelsKey, newestModel } from "./models";
-import { exactModelKey, hasNewerVersion, rememberedModelSettings, succeedingModel, withKnownModels, withSucceedingModels } from "./model-succession";
+import { modelsKey } from "./models";
+import { withSucceedingModels } from "./model-succession";
 import { OrderedWrites } from "./ordered-writes";
 import type { CoordinatorStore, PrincipalSwitchRecord } from "../ports/persistence";
 import * as principalSwitching from "./principal-switching";
 import * as sessionOpening from "./session-opening";
 import { TaskList } from "./task-list";
-import { withTimeout } from "./timeout";
 import type {
   AgentUsage,
   Availability,
@@ -93,20 +87,24 @@ import type {
   Workspace,
 } from "../domain/types";
 import {
-  isEngine,
-  providerEngine,
-  settledStates,
   type AccountEngineId,
 } from "../domain/types";
 import * as voiceHandoffs from "./voice-handoffs";
 import { activeRoot } from "../domain/workspace";
 import * as workspaceIntegration from "./workspace-integration";
+import { setAvailability, followPermittedSameAgentEngine, type AvailabilityScope } from "./availability-changes";
+import { claimSavedConversation, leaveRemovedAccount, loadPreferences, newConversation, restoreConversation } from "./conversation-startup";
+import { shutdown } from "./coordinator-shutdown";
+import { completeLogin, dismissLogin, requestLogin } from "./login-requests";
+import { cachedModels, familyModel, modelOptions, olderChoice, rememberSettings, rememberedSettings, requestedModel, selectedModel, succeedingPrincipalModel } from "./model-selection";
+import { describeOrchestration, refreshDelegationUsage } from "./orchestration-options";
+import { configure } from "./run-configuration";
+import { askUser, requestSecret } from "./user-requests";
+type PrincipalSwitchOptions = Omit<principalSwitching.SwitchRequest, "engine">;
+
 export type { Actor } from "./actor";
 export const principalTranscriptRowLimit = 400;
-const delegationUsageMaxAgeMs = 5 * 60 * 1000;
 const readOnlyTurnTimeoutMs = 3 * 60_000;
-const sameAgentEngine = (engines: EngineId[], engine: EngineId) =>
-  engines.find(candidate => providerEngine(candidate) === providerEngine(engine));
 
 export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends EventEmitter {
   static shutdownActorMs = 20000;
@@ -141,12 +139,12 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   usage = new Map<string, Usage>();
   readonly usageChanges = new ChangedKeys();
   usageStreams: actorEvents.ActorEventsContext["usageStreams"] = new Map();
-  private readonly usageBoard: AgentUsageBoard;
+  readonly usageBoard: AgentUsageBoard;
   get usageReports() { return this.usageBoard.reports; }
   set usageReports(reports: AgentUsage[]) { this.usageBoard.reports = reports; }
   get usageLoading() { return this.usageBoard.loading; }
-  private modelRefresh?: Promise<ModelOption[]>;
-  private savedCatalogues = new SavedCatalogues((engine) => this.store.preference(modelsKey(engine)));
+  modelRefresh?: Promise<ModelOption[]>;
+  readonly savedCatalogues = new SavedCatalogues((engine) => this.store.preference(modelsKey(engine)));
   tools = new Map<string, ToolStep>();
   activity = new Map<string, ToolStep & { at: number }>();
   nativeAgents: NativeAgent[] = [];
@@ -176,6 +174,8 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   engineEnabled?: (engine: EngineId) => boolean;
   canRememberPrincipalDefaults?: () => boolean;
   taskBrowsers?: TaskBrowsers;
+  computerControl?: ComputerControl;
+  autopilot?: Autopilot;
   canStartTask?: (task: Task) => boolean;
   supportsRemote?: (engine: EngineId, machineId?: string) => boolean;
   delegateTarget?: (task: Task) => string | undefined;
@@ -188,206 +188,44 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     readonly store: S,
     workspace: Workspace,
     readonly adapters: Record<EngineId, EngineAdapter>,
-    readonly infrastructure: CoordinatorInfrastructure,
-    resumeId?: string,
-    maxActors?: number,
-    maxDepth?: number,
-    initial?: Pick<Conversation, "engine" | "mode" | "model" | "effort" | "ultracode">,
+    readonly infrastructure: CoordinatorSetup,
   ) {
     super();
-    this.changes = infrastructure.changes;
+    const { changes, resumeId, maxActors, maxDepth, initialConversation } = infrastructure;
+    this.changes = changes;
     this.usageBoard = new AgentUsageBoard(adapters, {
       principal: () => this.main,
       workspacePath: () => activeRoot(this.conversation.workspace).path,
       notify: () => this.notify(),
     });
     const chosenLimits = savedLimits(store);
-    this.maxActors = initialLimit("maxActors", maxActors, chosenLimits, "CODEBUN_MAX_AGENTS", 4);
-    this.maxDepth = initialLimit("maxDepth", maxDepth, chosenLimits, "CODEBUN_MAX_DEPTH", 2);
-    this.loadPreferences();
+    this.maxActors = initialLimit("maxActors", { requested: maxActors, saved: chosenLimits, environmentVariable: "CODEBUN_MAX_AGENTS", fallback: 4 });
+    this.maxDepth = initialLimit("maxDepth", { requested: maxDepth, saved: chosenLimits, environmentVariable: "CODEBUN_MAX_DEPTH", fallback: 2 });
+    loadPreferences(this);
     this.conversation = resumeId
-      ? this.claimSavedConversation(resumeId, workspace)
-      : this.newConversation(workspace, initial);
+      ? claimSavedConversation(this, resumeId, workspace)
+      : newConversation(this, workspace, initialConversation);
     if (!resumeId) store.claim(this.conversation.id);
     try {
-      this.restoreConversation();
+      restoreConversation(this, this.delegationContext);
     } catch (error) {
       store.release(this.conversation.id);
       throw error;
     }
   }
-  private claimSavedConversation(conversationId: string, workspace: Workspace): Conversation {
-    this.store.claim(conversationId);
-    try {
-      const saved = this.store.conversation(conversationId);
-      if (!saved) throw new Error(t("core.conversationNotFound"));
-      if (saved.workspace.id !== workspace.id)
-        throw new Error(t("core.conversationOtherWorkspace"));
-      return { ...saved, workspace };
-    } catch (error) {
-      this.store.release(conversationId);
-      throw error;
-    }
-  }
-  private loadPreferences() {
-    const delegation = this.store.preference("delegation");
-    if (delegation && isEngine(delegation)) this.delegation = delegation;
-    this.autoDelegate = this.store.preference("autoDelegate") !== "0";
-    this.reviewDeliveries = this.store.preference("reviewDeliveries") !== "0";
-    const learning = this.store.preference("routingLearning") as LearningMode;
-    if (learningModes.includes(learning)) this.routingLearning = learning;
-    this.autoEscalate = this.store.preference("autoEscalate") !== "0";
-  }
-  private newConversation(
-    workspace: Workspace,
-    initial?: Pick<Conversation, "engine" | "mode" | "model" | "effort" | "ultracode">,
-  ): Conversation {
-    const preferred = this.store.preference("engine");
-    const last =
-      preferred && isEngine(preferred) && Object.hasOwn(this.adapters, preferred)
-        ? preferred
-        : "codex";
-    const offered = permittedEngines(this.store, workspace.id, this.enabledEngines());
-    const engine = offered.includes(last) ? last : sameAgentEngine(offered, last) ?? offered[0] ?? last;
-    const mode = this.store.preference("mode");
-    const id = randomUUID();
-    const remembered = rememberedModelSettings(this.store, engine);
-    const exactModel = initial ? this.olderChoice(initial.engine, initial.model) : remembered.exactModel;
-    if (exactModel) this.store.setPreference(exactModelKey(id), exactModel);
-    return {
-      id,
-      workspace,
-      title: t("core.newConversation"),
-      engine,
-      mode: mode === "goal" || mode === "plan" ? mode : "auto",
-      ...remembered.settings,
-      ...initial,
-      generation: 0,
-      createdAt: new Date().toISOString(),
-    };
-  }
-  private restoreConversation() {
-    const { id } = this.conversation;
-    if (this.conversation.mode === "code") this.conversation.mode = "auto";
-    if (this.conversation.goal)
-      this.conversation.goal = pausedGoal(this.conversation.goal);
-    const { tasks, rewritten } = this.store.recover(id);
-    this.taskList = new TaskList(tasks, rewritten);
-    delegation.reevaluateReviewedTasks(this.delegationContext);
-    const isPrincipalRunning = this.store.operation(`principal:${id}`)?.status === "running";
-    const replacement = isPrincipalRunning ? undefined : this.permittedSameAgentEngine();
-    const previousEngine = this.conversation.engine;
-    if (replacement)
-      this.conversation = { ...this.conversation, engine: replacement, generation: this.conversation.generation + 1 };
-    this.main = this.newMain(this.conversation.engine, this.conversation.generation);
-    this.actors.set(this.main.id, this.main);
-    if (replacement) this.recordEngineReplacement(previousEngine);
-    this.restoreSavedUsage();
-    this.mcpSources = JSON.parse(this.store.preference(`conversation-mcp-sources:${id}`) || "[]");
-    this.plan = this.store.preference(`plan:${id}`) || "";
-    this.queuedMessages = JSON.parse(this.store.preference(`queue:${id}`) || "[]");
-    this.queuePaused = this.queuedMessages.length > 0;
-    if (isPrincipalRunning) {
-      this.main.state = "unknown";
-      this.notice = t("core.previousTurnInterrupted");
-    }
-    this.store.saveConversation(this.conversation);
-    for (const task of this.tasks)
-      if (task.awaitingAuthentication && !task.dispatched)
-        this.requestLogin(task.engine);
-  }
-  private recordEngineReplacement(previousEngine: EngineId) {
-    this.store.saveConversationSettings(this.conversation, {}, {
-      actorId: this.main.id,
-      event: { from: previousEngine, to: this.conversation.engine, generation: this.conversation.generation },
-    });
-  }
-  async leaveRemovedAccount(account: AccountEngineId) {
-    const { availability } = this.conversation;
-    if (availability)
-      this.conversation = {
-        ...this.conversation,
-        availability: sessionAvailabilityWithoutAccount(
-          availability,
-          workspaceAvailability(this.store, this.conversation.workspace.id),
-          account,
-        ),
-      };
-    if (this.delegation === account) this.delegation = providerEngine(account);
-    if (this.conversation.engine !== account) return;
-    const previous = this.main;
-    await principalSwitching.closePrincipalSession(this.principalSwitchingContext, previous);
-    this.actors.delete(previous.id);
-    this.conversation = {
-      ...this.conversation,
-      engine: providerEngine(account),
-      generation: this.conversation.generation + 1,
-    };
-    this.main = this.newMain(this.conversation.engine, this.conversation.generation);
-    this.main.inbox.push(...previous.inbox);
-    this.main.pendingReports = previous.pendingReports;
-    this.actors.set(this.main.id, this.main);
-    this.recordEngineReplacement(account);
-    this.notify();
-  }
-  private restoreSavedUsage() {
-    const { id, workspace } = this.conversation;
-    const activeSession = this.store.native(id, `principal:${workspace.activeRootId}`, this.main.engine);
-    const restored = actorEvents.restoreUsage(this.store.latestUsageRecords(id), this.main, activeSession?.id);
-    this.usageStreams = restored.usageStreams;
-    for (const [actorId, usage] of restored.usageByActor) {
-      this.usage.set(actorId, usage);
-      this.usageChanges.mark(actorId);
-    }
+  leaveRemovedAccount(account: AccountEngineId) {
+    return leaveRemovedAccount(this, account);
   }
   requestLogin(engine: EngineId, connection?: LoginConnection) {
-    const existing = this.loginRequests.find(
-      (request) => request.engine === engine,
-    );
-    if (existing) {
-      if (connection) existing.connection = connection;
-    } else
-      this.loginRequests.push({
-        engine,
-        message: t("core.loginRequest", { engine }),
-        connection,
-      });
-    this.notify();
+    requestLogin(this, engine, connection);
   }
   dismissLogin(engine: EngineId) {
-    this.loginRequests = this.loginRequests.filter(
-      (request) => request.engine !== engine,
-    );
-    this.notify();
+    dismissLogin(this, engine);
   }
-  async completeLogin(engine: EngineId): Promise<LoginConnection | undefined> {
-    const request = this.loginRequests.find(
-      (request) => request.engine === engine,
-    );
-    const blocked = this.tasks.filter(
-      (task) =>
-        task.engine === engine &&
-        task.awaitingAuthentication &&
-        !task.dispatched,
-    );
-    await Promise.all(blocked.map((task) => this.actors.get(task.id)?.busy));
-    this.dismissLogin(engine);
-    for (const task of this.tasks.filter(
-      (task) =>
-        task.engine === engine &&
-        task.awaitingAuthentication &&
-        !task.dispatched,
-    )) {
-      task.awaitingAuthentication = false;
-      task.error = undefined;
-      task.state = "queued";
-      this.actors.delete(task.id);
-      this.saveTask(task);
-    }
-    void this.startQueuedTasks();
-    return request?.connection;
+  completeLogin(engine: EngineId): Promise<LoginConnection | undefined> {
+    return completeLogin(this, engine);
   }
-  private newMain(engine: EngineId, generation: number): Actor {
+  newMain(engine: EngineId, generation: number): Actor {
     return {
       id: `principal:${generation}:${randomUUID()}`,
       name: t("core.principalName"),
@@ -455,16 +293,16 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     text: string,
     role: "system" | "user" | "tool" | "assistant" = "system",
     engine: EngineId = actor.engine,
-    sender?: Message["sender"],
   ) {
     this.store.addMessage(
       this.conversation.id,
       actor.id,
-      role,
-      text,
-      engine,
-      sender ?? (role === "assistant" ? this.identity(actor) : undefined),
+      { role, content: text, engine, sender: role === "assistant" ? this.identity(actor) : undefined },
     );
+    this.notify();
+  }
+  logAuthored(actor: Actor, text: string, sender: NonNullable<Message["sender"]>) {
+    this.store.addMessage(this.conversation.id, actor.id, { role: "assistant", content: text, engine: sender.engine, sender });
     this.notify();
   }
   identity(actor: Actor): NonNullable<Message["sender"]> {
@@ -510,41 +348,17 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   resetTurn(actor: Actor): void {
     return actorEvents.resetTurn(this.actorEventsContext, actor);
   }
-  private remembered(engine: EngineId): sessionOpening.SessionSettings & { model?: string } {
-    const { settings, exactModel } = rememberedModelSettings(this.store, engine);
-    const successor = exactModel ? undefined : this.successorOf(engine, settings);
-    return { ...settings, exactModel, ...(successor && { model: successor, succeeds: settings.model }) };
-  }
   requestedModel() {
-    const model = this.conversation.model;
-    if (model === this.store.preference(automaticModelKey(this.conversation.id))) return undefined;
-    return this.succeedingModel() ?? model;
+    return requestedModel(this);
   }
   succeedingModel(): string | undefined {
-    const { id, engine, model } = this.conversation;
-    return model === this.store.preference(exactModelKey(id)) ? undefined : this.successorOf(engine, this.conversation);
-  }
-  private successorOf(engine: EngineId, { model, effort, ultracode }: Pick<Conversation, "model" | "effort" | "ultracode">) {
-    const successor = model && succeedingModel(this.store, this.offeredModels(engine), model);
-    const allowed = this.allowedModels(engine);
-    return successor && canRunWith(successor, effort, ultracode) && (!allowed || allowed.includes(successor.id))
-      ? successor.id
-      : undefined;
+    return succeedingPrincipalModel(this);
   }
   olderChoice(engine: EngineId, model: string | undefined) {
-    return model && hasNewerVersion(this.offeredModels(engine), model) ? model : undefined;
+    return olderChoice(this, engine, model);
   }
   remember(automatic: boolean, conversation = this.conversation, principalSwitch?: PrincipalSwitchRecord) {
-    const { id, engine, mode, model, effort, ultracode } = conversation;
-    const preferences = { [automaticModelKey(id)]: automatic ? model || "" : "" };
-    if (this.canRememberPrincipalDefaults?.() !== false) {
-      preferences.engine = engine;
-      preferences.mode = mode;
-      preferences[`engine-model-settings:${engine}`] = JSON.stringify({
-        model, effort, ultracode, automatic, exact: !!model && model === this.store.preference(exactModelKey(id)),
-      });
-    }
-    this.store.saveConversationSettings(conversation, preferences, principalSwitch);
+    rememberSettings(this, { automatic, conversation, principalSwitch });
   }
   setDelegation(value: Delegation) {
     this.delegation = value;
@@ -592,7 +406,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
       ? "auto"
       : this.delegation;
   }
-  private enabledEngines() {
+  enabledEngines() {
     return (Object.keys(this.adapters) as EngineId[]).filter(
       (engine) => this.engineEnabled?.(engine) ?? true,
     );
@@ -610,36 +424,11 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   spaceAvailability() {
     return spaceAvailability(this.store, this.conversation.workspace.id, Object.keys(this.adapters) as EngineId[]);
   }
-  setAvailability(scope: "workspace" | "session" | "space", value?: Availability) {
-    const chosen = value === undefined
-      ? undefined
-      : withKnownModels(checkAvailability(value), (engine) => this.offeredModels(engine));
-    if (scope === "space")
-      saveSpaceAvailability(this.store, this.conversation.workspace.id, Object.keys(this.adapters) as EngineId[], chosen);
-    else if (scope === "workspace")
-      this.store.setPreference(
-        availabilityKey(this.conversation.workspace.id),
-        chosen ? JSON.stringify(chosen) : "",
-      );
-    else {
-      const { availability: _, ...rest } = this.conversation;
-      this.conversation = chosen ? { ...rest, availability: chosen } : rest;
-      this.store.saveConversation(this.conversation);
-    }
-    this.notify();
-    this.followPermittedSameAgentEngine();
-  }
-  private permittedSameAgentEngine() {
-    const available = this.availableEngines();
-    if (available.includes(this.conversation.engine)) return undefined;
-    return sameAgentEngine(available, this.conversation.engine);
+  setAvailability(scope: AvailabilityScope, value?: Availability) {
+    setAvailability(this, scope, value);
   }
   followPermittedSameAgentEngine() {
-    const replacement = this.permittedSameAgentEngine();
-    if (!replacement || this.main.busy || this.switching || this.main.state === "unknown") return;
-    const { effort, ultracode } = this.conversation;
-    void this.switch(replacement, undefined, this.requestedModel(), undefined, { effort, ultracode }, "on-send")
-      .catch(() => undefined);
+    followPermittedSameAgentEngine(this);
   }
   refusal(engine: EngineId) {
     const name = this.infrastructure.engineProfile(engine).name;
@@ -653,15 +442,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     return this.availability().models?.[engine];
   }
   refreshDelegationUsage() {
-    if (
-      this.autoDelegate &&
-      this.delegationDefault() === "auto" &&
-      this.maxActors > 1 &&
-      this.maxDepth > 0 &&
-      this.availableEngines().length > 1 &&
-      this.usageBoard.isOlderThan(delegationUsageMaxAgeMs)
-    )
-      void this.refreshUsage(true).catch(() => {});
+    refreshDelegationUsage(this);
   }
   routeCandidates(preferred: EngineId): RouteCandidate[] {
     this.usageBoard.rememberReportedCapacity();
@@ -678,30 +459,10 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     });
   }
   familyModel(engine: EngineId, model: string) {
-    const allowed = this.allowedModels(engine);
-    const models = this.offeredModels(engine).filter((option) => !allowed || allowed.includes(option.id));
-    if (models.some((option) => option.id === model)) return model;
-    return modelProfiles(this.store, engine, models).find((profiled) => profiled.newest && modelFamily(profiled.model.id) === model.toLowerCase())?.model.id ?? model;
+    return familyModel(this, engine, model);
   }
   orchestration(mode = this.conversation.mode) {
-    const accounts = readAgentAccounts(this.store);
-    return orchestrationGuide(mode, {
-      suggestedEditors: suggestedEditors(this.maxActors - 1, this.tasks, this.usage, this.conversation.goal),
-      accountTag: engine => accounts.find(account => account.id === engine)?.tag,
-      maxActors: this.maxActors,
-      maxDepth: this.maxDepth,
-      autoDelegate: this.autoDelegate,
-      autoEscalate: this.autoEscalate,
-      remoteMachines: this.machines?.list().filter(machine=>machine.enabled).slice(0,12).map(({id,health,freeSlots,directAllowed,assignment})=>({
-        id,status:health?.status??"unknown",engines:health?.engines,freeSlots,directAllowed,assignment,
-      })),
-      preferred: this.delegationDefault(),
-      outcomeSummary: () => this.outcomeSummary(),
-      routeCandidates: (preferred) =>
-        this.routeCandidates(preferred === "auto" ? this.main.engine : preferred),
-      capacityLabel: (engine) => this.usageBoard.capacity.get(engine)?.label,
-      allowedModels: (engine) => this.allowedModels(engine),
-    });
+    return describeOrchestration(this, mode, () => this.outcomeSummary());
   }
   private requestApproval(
     actor: Actor,
@@ -709,44 +470,19 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   ): Promise<PermissionAnswer> {
     return approvals.requestApproval(approvalsContext(this), actor, request);
   }
-  async askUser(
+  askUser(
     actorId: string,
     input: { title?: string; detail?: string; questions: Question[] },
   ) {
-    const actor = this.requireActor(actorId);
-    const questions = normalizeQuestions(input?.questions);
-    const title =
-      (typeof input.title === "string" && input.title.trim()) ||
-      questions[0]!.header ||
-      questions[0]!.question.slice(0, 80);
-    const detail = typeof input.detail === "string" ? input.detail.trim() : "";
-    if (actor === this.main) this.turnHadSignal = true;
-    const answer = await this.requestApproval(actor, {
-      id: randomUUID(),
-      title,
-      detail,
-      questions,
-    });
-    return {
-      answered: answer.allow,
-      answers: answer.answers ?? {},
-      ...(answer.text ? { text: answer.text } : {}),
-    };
+    return askUser(this, actorId, input);
   }
-  async requestSecret(actorId: string, request: { label: string; purpose?: string }) {
+  requestSecret(actorId: string, request: { label: string; purpose?: string }) {
+    return requestSecret(this, actorId, request);
+  }
+  requestPermission(actorId: string, request: Omit<Permission, "actorId">): Promise<PermissionAnswer> {
     const actor = this.requireActor(actorId);
     if (actor === this.main) this.turnHadSignal = true;
-    const answer = await this.requestApproval(actor, {
-      id: randomUUID(),
-      kind: "secret",
-      title: t("mcp.secretRequestTitle"),
-      detail: request.purpose ?? "",
-      questions: [{ question: request.label }],
-    });
-    if (!answer.allow) throw new Error(t("mcp.secretCancelled"));
-    if (typeof answer.secret !== "string" || !answer.secret.trim() || /[\r\n]/.test(answer.secret))
-      throw new Error(t("mcp.secretRequired"));
-    return answer.secret;
+    return this.requestApproval(actor, request);
   }
   sink(actor: Actor): EventSink {
     return {
@@ -770,128 +506,31 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   open(
     actor: Actor,
     mode: Mode,
-    model?: string,
-    rootId = this.conversation.workspace.activeRootId,
-    settings: sessionOpening.SessionSettings = actor.task
-      ? { effort: actor.task.effort }
-      : this.conversation,
+    target: sessionOpening.SessionTarget = {},
   ): Promise<SessionOptions> {
-    return sessionOpening.open(this.sessionOpeningContext, actor, mode, model, rootId, settings);
+    return sessionOpening.open(this.sessionOpeningContext, actor, mode, target);
   }
   recordSession(actor: Actor, id: string, probe?: EventData["session"]["probe"]): void {
     return sessionOpening.recordSession(this.sessionOpeningContext, actor, id, probe);
   }
   context(actor: Actor, after = 0, exclude?: number, options: sessionOpening.ContextOptions = false): string {
-    return sessionOpening.conversationContext(this.sessionOpeningContext, actor, after, exclude, options);
+    return sessionOpening.conversationContext(this.sessionOpeningContext, actor, { after, exclude, options });
   }
   selectedModel(): ModelOption | undefined {
-    const capabilities = this.main.session?.capabilities;
-    const id = capabilities?.selectedModel || this.conversation.model;
-    const models = capabilities ? sessionOpening.catalogueOf(capabilities) : [];
-    return (
-      models.find((model) => model.id === id) ||
-      (!id ? models.find((model) => model.isDefault) || models[0] : undefined)
-    );
+    return selectedModel(this);
   }
   offeredModels(engine: EngineId): ModelOption[] {
     const saved = this.savedCatalogues.read(engine);
     return saved.length ? saved : this.cachedModels(engine);
   }
   cachedModels(engine: EngineId): ModelOption[] {
-    const principal = this.main?.engine === engine ? this.main.session?.capabilities.modelOptions : undefined;
-    if (principal?.length) return principal;
-    const live = [...this.actors.values()].find((actor) => actor.engine === engine && actor.session)
-      ?.session?.capabilities.modelOptions;
-    if (live?.length) return live;
-    return this.savedCatalogues.read(engine);
+    return cachedModels(this, engine);
   }
   modelOptions(): Promise<ModelOption[]> {
-    const catalogue = () => sessionOpening.catalogueOf(this.main.session!.capabilities);
-    if (this.main.session) return Promise.resolve(catalogue());
-    if (this.modelRefresh) return this.modelRefresh;
-    const request = (async () => {
-      const actor = this.main;
-      while (
-        actor === this.main &&
-        actor.busy &&
-        !actor.session &&
-        !this.closing
-      )
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      if (this.closing) throw new Error(t("core.sessionClosing"));
-      if (!this.main.session) await this.switch(this.conversation.engine);
-      return catalogue();
-    })().finally(() => {
-      this.modelRefresh = undefined;
-    });
-    this.modelRefresh = request;
-    return request;
+    return modelOptions(this);
   }
-  async configure(settings: RunSettings & { model?: string; mode?: Mode }) {
-    const mode =
-      settings.mode === "code"
-        ? "auto"
-        : settings.mode || this.conversation.mode;
-    if (!["goal", "plan", "auto", "code"].includes(mode))
-      throw new Error(t("core.chooseMode"));
-    if (
-      settings.mode !== undefined &&
-      Object.keys(settings).every((key) => key === "mode")
-    ) {
-      if (mode === this.conversation.mode) return;
-      await this.switch(
-        this.conversation.engine,
-        mode,
-        undefined,
-        undefined,
-        undefined,
-        "on-send",
-      );
-      return;
-    }
-    const requestedModel = () => Object.hasOwn(settings, "model") ? settings.model : this.requestedModel();
-    const requestedEffort = (model: string | undefined) => Object.hasOwn(settings, "effort")
-      ? settings.effort
-      : !Object.hasOwn(settings, "model") || model === this.conversation.model
-        ? this.conversation.effort : undefined;
-    const cached = !this.main.session && !this.main.busy && !this.modelRefresh
-      ? this.cachedModels(this.main.engine)
-      : [];
-    const cachedModelId = requestedModel();
-    const cachedModel = cachedChoice(cached, cachedModelId);
-    const useCache = !!cachedModel &&
-      canRunWith(cachedModel, requestedEffort(cachedModelId), settings.ultracode);
-    const models = useCache ? cached : await this.modelOptions();
-    const model = requestedModel();
-    const selected =
-      models.find((option) => option.id === model) ||
-      (!model ? this.selectedModel() ?? (useCache ? cachedModel : undefined) : undefined);
-    if (model && !selected)
-      throw new Error(t("core.modelNotAnnounced"));
-    const allowed = this.allowedModels(this.conversation.engine);
-    if (model && allowed && model !== this.conversation.model && !allowed.includes(model))
-      throw new Error(t("core.modelUnavailable", { model, models: allowed.join(", ") }));
-    const effort = requestedEffort(model);
-    if (effort && !selected?.efforts.includes(effort))
-      throw new Error(t("core.effortUnsupported"));
-    let ultracode = settings.ultracode ?? this.conversation.ultracode ?? false;
-    if (ultracode && !supportsUltracode(selected)) {
-      if (settings.ultracode === true)
-        throw new Error(t("core.ultracodeUnavailable"));
-      ultracode = false;
-    }
-    const { engine, model: previousModel, workspace } = this.conversation;
-    const choice = Object.hasOwn(settings, "model")
-      ? { exactModel: this.olderChoice(engine, model) }
-      : { succeeds: model && model !== previousModel ? previousModel : undefined };
-    await this.switch(engine, mode, model, workspace.activeRootId, {
-      effort,
-      ultracode,
-      ...choice,
-      validateCatalogue: useCache
-        ? catalogueValidator(model, effort, ultracode)
-        : undefined,
-    });
+  configure(settings: RunSettings & { model?: string; mode?: Mode }) {
+    return configure(this, settings);
   }
   refreshUsage(quiet = false): Promise<AgentUsage[]> {
     return this.usageBoard.refresh(quiet);
@@ -969,7 +608,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   }
   private readonly principalSwitchingContext = principalSwitchingContext(this, {
     createMainActor: (engine, generation) => this.newMain(engine, generation),
-    readRememberedSettings: (engine) => this.remembered(engine),
+    readRememberedSettings: (engine) => rememberedSettings(this, engine),
     listEnabledEngines: () => this.enabledEngines(),
   });
   stopMain(options?: { keepTasks?: boolean }): Promise<void> {
@@ -980,15 +619,9 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   }
   switch(
     engine: EngineId,
-    mode: Mode | undefined = undefined,
-    model?: string,
-    rootId?: string,
-    settings?: sessionOpening.SessionSettings,
-    connection?: "eager" | "on-send",
+    options: PrincipalSwitchOptions = {},
   ): Promise<void> {
-    return principalSwitching.switchPrincipal(this.principalSwitchingContext, {
-      engine, mode, model, rootId, settings, connection,
-    });
+    return principalSwitching.switchPrincipal(this.principalSwitchingContext, { ...options, engine });
   }
   requireActor(actorId: string): Actor {
     return delegation.requireActor(this.delegationContext, actorId);
@@ -1026,7 +659,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     return delegation.waitTask(this.delegationContext, actorId, id, timeoutMs);
   }
   message(actorId: string, targetId: string, text: string, origin: "agent" | "user" = "agent"): { queued: boolean; } {
-    return delegation.message(this.delegationContext, actorId, targetId, text, origin);
+    return delegation.message(this.delegationContext, { from: actorId, to: targetId, text, origin });
   }
   engineName(engine: EngineId): string {
     return this.infrastructure.engineProfile(engine).name;
@@ -1048,7 +681,7 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
     return voiceHandoffs.tellCall(this.voiceHandoffsContext, text);
   }
   settleAsk(id: string, state: string, outcome = "", who = "The main session"): void {
-    return voiceHandoffs.settleAsk(this.voiceHandoffsContext, id, state, outcome, who);
+    return voiceHandoffs.settleAsk(this.voiceHandoffsContext, { id, state, outcome, respondent: who });
   }
   askPrincipal(actorId: string, message: string): { state: string; note: string; } {
     return voiceHandoffs.askPrincipal(this.voiceHandoffsContext, actorId, message);
@@ -1140,46 +773,8 @@ export class Coordinator<S extends CoordinatorStore = CoordinatorStore> extends 
   acknowledgeReconciliation(): Promise<void> {
     return workspaceIntegration.acknowledgeReconciliation(this.workspaceIntegrationContext);
   }
-  async shutdown() {
-    if (this.closing) return;
-    this.closing = true;
-    this.integrationCancellation.abort();
-    this.disposeExecution?.();
-    await this.closeCall();
-    if (this.conversation.goal) {
-      this.conversation.goal = pausedGoal(this.conversation.goal);
-      this.store.saveConversation(this.conversation);
-    }
-    for (const permission of [...this.permissions]) this.answer(permission.id, { allow: false });
-    await Promise.allSettled(
-      [...this.actors.values()].map((actor) =>
-        withTimeout(
-          (async () => {
-            if (actor.busy && actor.session)
-              await actor.session.interrupt().catch(() => {});
-            await actor.session?.close();
-            await actor.busy;
-          })(),
-          Coordinator.shutdownActorMs,
-        ).finally(() => {
-          this.endToolActivities(actor);
-          this.endNativeAgents(actor, true);
-        }),
-      ),
-    );
-    while (this.switching) await new Promise((resolve) => setTimeout(resolve, 50));
-    await Promise.allSettled(this.applying);
-    await this.flush();
-    for (const task of this.tasks.filter(
-      (task) =>
-        !settledStates.includes(task.state) &&
-        !(task.awaitingAuthentication && !task.dispatched),
-    )) {
-      task.state = "unknown";
-      this.saveTask(task);
-    }
-    this.store.release(this.conversation.id);
-    this.store.close();
+  shutdown() {
+    return shutdown(this, Coordinator.shutdownActorMs);
   }
   actor(id: string) {
     return this.requireActor(id);

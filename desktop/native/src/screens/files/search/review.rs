@@ -1,3 +1,5 @@
+use crate::design::ViewStyle;
+use crate::screens::files::ui::ButtonStyle;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -49,7 +51,7 @@ impl Search {
             let is_stale = *choices != this.plan_choices_key(cx);
             let busy = this.busy;
             let is_apply_disabled = busy || is_stale || plan.files.is_empty() || this.has_dirty(plan.files.iter().map(|file| file.path.as_str()));
-            let footer = review_footer(search.clone(), busy, is_apply_disabled, ui_locale, &theme);
+            let footer = review_footer(search.clone(), busy, is_apply_disabled, ViewStyle { locale: ui_locale, theme: &theme });
             let scope = scope_text(plan.files.len(), ui_locale);
             let counts = fill(text::search_counts(ui_locale), &[("count", &plan.replaced.to_string()), ("files", &plan.files.len().to_string())]);
             frame(dialog, text::search_title(ui_locale), 760., &theme)
@@ -71,16 +73,21 @@ impl Search {
     }
 }
 
-fn review_footer(search: Entity<Search>, busy: bool, is_apply_disabled: bool, ui_locale: &'static str, theme: &Theme) -> Div {
+fn review_footer(
+    search: Entity<Search>,
+    busy: bool,
+    is_apply_disabled: bool,
+    ViewStyle { locale: ui_locale, theme }: ViewStyle<'static, '_>,
+) -> Div {
     div()
         .flex()
         .justify_end()
         .gap(px(8.))
-        .child(button("replace-cancel", text::cancel(ui_locale), Tone::Ghost, false, theme).disabled(busy).when(!busy, |this| {
+        .child(button("replace-cancel", text::cancel(ui_locale), ButtonStyle { tone: Tone::Ghost, is_compact: false, theme }).disabled(busy).when(!busy, |this| {
             this.on_click(|_, window, cx| window.close_dialog(cx))
         }))
         .child(
-            button("replace-apply", text::search_apply(ui_locale), Tone::Primary, false, theme).disabled(is_apply_disabled)
+            button("replace-apply", text::search_apply(ui_locale), ButtonStyle { tone: Tone::Primary, is_compact: false, theme }).disabled(is_apply_disabled)
                 .when(!is_apply_disabled, |this| this.on_click(move |_, window, cx| search.update(cx, |this, cx| this.apply(window, cx)))),
         )
 }

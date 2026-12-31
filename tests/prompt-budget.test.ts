@@ -63,7 +63,7 @@ test("handoff and goal reach each native session once", async () => {
     await send(adapters.claude, "After the switch", undefined);
     const first = adapters.claude.sessions.at(-1)!;
     await core.shutdown();
-    core = createCoordinator(new Store(path), workspace, adapters, id);
+    core = createCoordinator(new Store(path), workspace, adapters, { resumeId: id });
     await send(adapters.claude, "After reopening", undefined);
     const resumed = adapters.claude.sessions.at(-1)!;
 
@@ -117,7 +117,7 @@ test("an engine that could not resume gets the whole handoff, also after a nativ
     const open = adapters.codex.open.bind(adapters.codex);
     adapters.codex.open = (options, sink) =>
       open({ ...options, resume: undefined }, sink);
-    core = createCoordinator(new Store(path), workspace, adapters, id);
+    core = createCoordinator(new Store(path), workspace, adapters, { resumeId: id });
     await core.send("/status", true);
     await core.send("Next request");
     await core.send("One more");

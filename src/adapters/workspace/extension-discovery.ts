@@ -7,9 +7,8 @@ import * as toml from "@iarna/toml";
 import type { EngineId, RootFolder, Workspace } from "../../domain/types";
 import { agentManifests, agentManifest } from "../engines/manifest";
 import type { Extension } from "./extensions";
-import { parseFrontmatter } from "../mcp/skills";
 
-type ExtensionSource = Pick<Extension, "path" | "origin">;
+import { scanExtensionDirectories, type ExtensionSource } from "./extension-directories";
 
 export async function scanNativeExtensions(
   result: Extension[],
@@ -53,54 +52,6 @@ function extensionSources(
       origin: `user ${engine}`,
     })),
   ];
-}
-
-async function scanExtensionDirectories(
-  result: Extension[],
-  source: ExtensionSource,
-) {
-  for (const [subdirectory, kind] of [
-    ["skills", "skill"],
-    ["agents", "agent"],
-    ["plugins", "plugin"],
-  ] as const) {
-    const extensionDirectory = join(source.path, subdirectory);
-    for (const candidate of await readdir(extensionDirectory, {
-      withFileTypes: true,
-    }).catch(() => [])) {
-      if (
-        candidate.name.startsWith(".") ||
-        ["cache", "marketplaces", "repos"].includes(candidate.name)
-      )
-        continue;
-      const path = join(extensionDirectory, candidate.name);
-      if (
-        kind === "skill" &&
-        !(await stat(join(path, "SKILL.md")).catch(() => null))
-      )
-        continue;
-      const isDirectory =
-        candidate.isDirectory() ||
-        (candidate.isSymbolicLink() &&
-          !!(await stat(path).catch(() => null))?.isDirectory());
-      if (isDirectory || candidate.name.endsWith(".md"))
-        result.push({
-          kind,
-          name: candidate.name.replace(/\.md$/, ""),
-          path,
-          origin: source.origin,
-          status: t("ext.discovered"),
-          ...(kind === "skill" && {
-            description: await readSkillDescription(path),
-          }),
-        });
-    }
-  }
-}
-
-async function readSkillDescription(skillDirectory: string) {
-  const markdown = await readFile(join(skillDirectory, "SKILL.md"), "utf8").catch(() => "");
-  return parseFrontmatter(markdown).description;
 }
 
 async function scanNativeMcpConfigs(

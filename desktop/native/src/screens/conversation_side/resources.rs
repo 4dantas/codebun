@@ -34,6 +34,12 @@ pub(super) struct ResourceLibrary {
     error: Option<String>,
 }
 
+struct ResourceGroup<'a> {
+    group: &'static str,
+    label: &'static str,
+    files: &'a [ConversationResource],
+}
+
 impl ChatSide {
     pub(super) fn refresh_resources(&mut self, cx: &mut Context<Self>) {
         if self.conversation.is_empty() {
@@ -66,9 +72,28 @@ impl ChatSide {
 
     pub(super) fn resource_home(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let groups = &self.resources.groups;
-        let library = div().flex().flex_col().gap(px(16.))
-            .children(self.resource_group("outputs", pick(locale, "Saídas do agente", "Agent outputs"), &groups.outputs, theme, cx))
-            .children(self.resource_group("attachments", pick(locale, "Enviados nesta conversa", "Sent in this conversation"), &groups.attachments, theme, cx));
+        let library = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .children(self.resource_group(
+                ResourceGroup {
+                    group: "outputs",
+                    label: pick(locale, "Saídas do agente", "Agent outputs"),
+                    files: &groups.outputs,
+                },
+                theme,
+                cx,
+            ))
+            .children(self.resource_group(
+                ResourceGroup {
+                    group: "attachments",
+                    label: pick(locale, "Enviados nesta conversa", "Sent in this conversation"),
+                    files: &groups.attachments,
+                },
+                theme,
+                cx,
+            ));
         let status = match &self.resources.error {
             Some(error) => Some(error.clone()),
             None if !self.resources.loaded && self.resources.request.is_some() => Some(pick(locale, "Carregando…", "Loading…").into()),
@@ -88,7 +113,12 @@ impl ChatSide {
                 .child(self.resource_tools(locale, theme, cx)))
     }
 
-    fn resource_group(&self, group: &'static str, label: &'static str, files: &[ConversationResource], theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    fn resource_group(
+        &self,
+        ResourceGroup { group, label, files }: ResourceGroup<'_>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if files.is_empty() {
             return None;
         }
@@ -156,7 +186,7 @@ impl ChatSide {
                 pick(locale, "Crie um design para ", "Create a design for ")),
         ];
         let tiles = requests.into_iter().map(|(id, glyph, tint, label, prompt)| {
-            tool_tile(id, glyph, label, tint, theme)
+            tool_tile(ToolTile { id, glyph, label, tint }, theme)
                 .tooltip(crate::design::key_badge::plain_tooltip(pick(locale, "Preparar pedido no chat", "Draft a request in chat")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     crate::conversation::agent::signal(&this.model, "draft", json!({
@@ -167,18 +197,41 @@ impl ChatSide {
         div().flex().flex_col().gap(px(6.))
             .child(section_heading(pick(locale, "Criar com o chat", "Create with chat"), theme))
             .child(div().grid().grid_cols(2).gap(px(6.)).children(tiles)
-                .when(has_board, |tools| tools.child(tool_tile("open-board", "PenTool", pick(locale, "Quadro branco", "Whiteboard"), theme.accent, theme)
+                .when(has_board, |tools| tools.child(tool_tile(ToolTile { id: "open-board", glyph: "PenTool", label: pick(locale, "Quadro branco", "Whiteboard"), tint: theme.accent }, theme)
                     .on_click(cx.listener(|this, _, _, cx| whiteboard::open_dock(&this.model, cx))))))
     }
 
     fn resource_tools(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_col().gap(px(6.))
-            .child(section_heading(pick(locale, "Ferramentas", "Tools"), theme))
-            .child(div().grid().grid_cols(2).gap(px(6.))
-                .child(tool_tile("open-browser", "Globe", pick(locale, "Navegador", "Browser"), theme.teal, theme)
-                    .on_click(cx.listener(|this, _, window, cx| this.browse(None, window, cx))))
-                .child(tool_tile("open-changes", "GitCompareArrows", pick(locale, "Alterações", "Changes"), theme.warning, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)))))
+        div().flex().flex_col().gap(px(6.)).child(section_heading(pick(locale, "Ferramentas", "Tools"), theme)).child(
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap(px(6.))
+                .child(
+                    tool_tile(
+                        ToolTile {
+                            id: "open-browser",
+                            glyph: "Globe",
+                            label: pick(locale, "Navegador", "Browser"),
+                            tint: theme.teal,
+                        },
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.browse(None, window, cx))),
+                )
+                .child(
+                    tool_tile(
+                        ToolTile {
+                            id: "open-changes",
+                            glyph: "GitCompareArrows",
+                            label: pick(locale, "Alterações", "Changes"),
+                            tint: theme.warning,
+                        },
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx))),
+                ),
+        )
     }
 }
 
@@ -195,7 +248,14 @@ fn resource_button(id: ElementId, label: impl Into<SharedString>, theme: &Theme)
         .hover(move |button| button.bg(hover)).focus_visible(move |button| button.border_color(focus))
 }
 
-fn tool_tile(id: &'static str, glyph: &str, label: &'static str, tint: Hsla, theme: &Theme) -> Stateful<Div> {
+struct ToolTile<'a> {
+    id: &'static str,
+    glyph: &'a str,
+    label: &'static str,
+    tint: Hsla,
+}
+
+fn tool_tile(ToolTile { id, glyph, label, tint }: ToolTile<'_>, theme: &Theme) -> Stateful<Div> {
     resource_button(id.into(), label, theme).min_w_0().min_h(theme.control.lg)
         .child(div().size(theme.control.sm).flex_shrink_0().flex().items_center().justify_center()
             .rounded(theme.radius_md).bg(tint.opacity(0.12)).child(kit::icon(glyph, theme.icon.sm, tint)))

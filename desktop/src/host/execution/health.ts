@@ -3,14 +3,12 @@ import type {
   MachineHealth,
 } from "../../../../src/domain/execution-settings";
 import type { MachineReport } from "../../contracts/machines";
-import { inspectClient, probeSsh } from "../machines/probe";
-import { readExecutorConfig } from "./podman";
-import { savedSshDestination } from "../machines/profiles";
-import { executionPolicy, listMachines, machineDirectory } from "./preferences";
+import { executionPolicy, listMachines } from "./preferences";
 import type { HostOptions } from "../ports/host-ports";
 import type { DesktopSession } from "../ports/session-port";
+import { inspectMachine } from "./machine-inspection";
 
-type Machine = ExecutionSnapshot["machines"][number];
+export type Machine = ExecutionSnapshot["machines"][number];
 const ACTIVE_INTERVAL_MS = 15_000;
 const PANEL_INTERVAL_MS = 30_000;
 const IDLE_INTERVAL_MS = 120_000;
@@ -41,49 +39,6 @@ export function isExecutionPanelOpen(window: HostOptions) {
 
 function delayAfter(intervalMs: number, consecutiveFailures: number) {
   return Math.min(MAX_BACKOFF_MS, intervalMs * 2 ** consecutiveFailures);
-}
-
-async function inspectMachine(machine: Machine): Promise<MachineHealth> {
-  const directory = machineDirectory(machine.id);
-  const start = Date.now();
-  const timing = () => ({
-    checkedAt: Date.now(),
-    latencyMs: Date.now() - start,
-  });
-  try {
-    const address = savedSshDestination(directory);
-    if (!address) {
-      const remote = await inspectClient(directory);
-      return {
-        ...remote,
-        ...timing(),
-        status: remote.executor ? "online" : "setup",
-      };
-    }
-    const config = await readExecutorConfig(directory).catch(() => undefined);
-    const { images, volumes, ...report } = await probeSsh(address, "probe", {
-      images: [...new Set(Object.values(config?.images ?? {}))],
-      volumes: [...new Set(Object.values(config?.accounts ?? {}))],
-    });
-    const available = Object.entries(config?.images ?? {})
-      .filter(([engine, image]) => {
-        const volume = config!.accounts?.[engine];
-        return (
-          report.runtimes.includes(config!.runtime) &&
-          images?.includes(image) &&
-          (volume ? volumes?.includes(volume) : !!config!.secrets[engine])
-        );
-      })
-      .map(([engine]) => engine);
-    return {
-      ...report,
-      ...timing(),
-      engines: available,
-      status: available.length ? "online" : "setup",
-    };
-  } catch {
-    return { ...timing(), status: "offline" };
-  }
 }
 
 function healthKey(machine: Machine) {

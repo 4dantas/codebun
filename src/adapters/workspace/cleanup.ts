@@ -1,14 +1,14 @@
-import { readdir, lstat, readFile, realpath, rm, rmdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { readdir, lstat, readFile, realpath, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { terminalStates, type Task } from "../../domain/types";
-import { isProcessAlive } from "../storage/store";
 import { git, run } from "../process/process";
+import { DAY_MS, listSubdirectories } from "./subdirectories";
+
+export { CACHE_RETENTION_DAYS, cleanStateFiles } from "./state-cleanup";
 
 export const WORKTREE_MAX_AGE_DAYS = 7;
 export const WORKTREE_SWEEP_MS = 6 * 3_600_000;
 
-const DAY_MS = 86_400_000;
 const CACHE_DIRECTORY_TAG = "CACHEDIR.TAG";
 const CACHE_DIRECTORY_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 
@@ -31,12 +31,6 @@ interface WorktreeEntry {
   path: string;
   task?: ReturnType<WorktreeOwners["worktreeTasks"]>[number];
   lastActivityMs: number;
-}
-
-async function listSubdirectories(directory: string) {
-  return (await readdir(directory, { withFileTypes: true }).catch(() => []))
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name);
 }
 
 async function readWorktreeEntries(
@@ -160,94 +154,5 @@ export async function removeBuildCaches(directory: string): Promise<void> {
     const path = join(directory, entry.name);
     if (await isTaggedCacheDirectory(path)) await rm(path, { recursive: true, force: true }).catch(() => {});
     else await removeBuildCaches(path);
-  }
-}
-
-export const CACHE_RETENTION_DAYS = 7;
-
-async function isLocalDirectory(path: string) {
-  const pathStat = await lstat(path).catch(() => undefined);
-  return (
-    pathStat?.isDirectory() &&
-    (await realpath(path).catch(() => undefined)) === resolve(path)
-  );
-}
-
-const withoutEscapes = (text: string) => text.replace(/\\+[nrt]/g, " ").replaceAll("\\", "");
-
-const continuesFileName = /^(?:[\p{L}\p{N}_~-]|\.[\p{L}\p{N}])/u;
-const precedesWholePath = /(?:^|:\/\/|[^\p{L}\p{N}_.~/-])$/u;
-const URL_SCHEME_SEPARATOR_LENGTH = 3;
-
-function isPathCited(citedText: string, path: string) {
-  for (let at = citedText.indexOf(path); at >= 0; at = citedText.indexOf(path, at + 1))
-    if (
-      precedesWholePath.test(citedText.slice(Math.max(0, at - URL_SCHEME_SEPARATOR_LENGTH), at)) &&
-      !continuesFileName.test(citedText.slice(at + path.length, at + path.length + 2))
-    ) return true;
-  return false;
-}
-
-export async function cleanStateFiles(directory: string, now = Date.now(), citations: string[] = []) {
-  directory = resolve(directory);
-  if (!(await isLocalDirectory(directory))) return;
-  const cutoff = now - CACHE_RETENTION_DAYS * DAY_MS;
-  const isExpired = async (path: string) => {
-    const stat = await lstat(path).catch(() => undefined);
-    return !!stat && stat.mtimeMs < cutoff;
-  };
-  const removeExpiredFiles = async (dir: string, isKept: (name: string) => boolean = () => false) => {
-    if (!(await isLocalDirectory(dir))) return;
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if ((entry.isFile() || entry.isSymbolicLink()) && !isKept(entry.name) && (await isExpired(path)))
-        await rm(path, { force: true });
-    }
-  };
-  const citedText = withoutEscapes(citations.join("\n").replaceAll("~/", `${homedir()}/`));
-  const attachments = join(directory, "clipboard");
-  await removeExpiredFiles(attachments, (name) =>
-    isPathCited(citedText, withoutEscapes(join(attachments, name))),
-  );
-  const processes = join(directory, "processes");
-  await removeExpiredFiles(processes);
-  if (await isLocalDirectory(processes)) {
-    for (const name of await listSubdirectories(processes)) {
-      if (!/^[a-f0-9]{12}$/.test(name)) continue;
-      const path = join(processes, name);
-      await removeExpiredFiles(path);
-      await rmdir(path).catch(() => {});
-    }
-  }
-  for (const category of ["codegraph", "lightpanda"])
-    await removeExpiredToolBundles(join(directory, category), isExpired);
-}
-
-async function removeExpiredToolBundles(
-  root: string,
-  isExpired: (path: string) => Promise<boolean>,
-) {
-  const versions = join(root, "versions");
-  if (!(await isLocalDirectory(versions))) return;
-  for (const name of await listSubdirectories(versions)) {
-    const bundle = join(versions, name);
-    if (!(await isExpired(bundle))) continue;
-    if (
-      (await readdir(bundle)).some((marker) => {
-        const pid = Number(/^\.codebun-session-(\d+)$/.exec(marker)?.[1]);
-        return (
-          Number.isInteger(pid) &&
-          pid > 0 &&
-          pid <= 2_147_483_647 &&
-          isProcessAlive(pid)
-        );
-      })
-    )
-      continue;
-    const current = await realpath(join(root, "current")).catch(
-      () => undefined,
-    );
-    if (current === bundle || current?.startsWith(bundle + sep)) continue;
-    await rm(bundle, { recursive: true, force: true });
   }
 }

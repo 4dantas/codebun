@@ -155,12 +155,16 @@ impl Composer {
             .tooltip(tip(pick(locale, "Modelo e esforço", "Model and effort")))
             .child(truncated(model_name).max_w(MODEL_NAME_MAX_WIDTH));
         if view.ultracode {
-            model_chip = model_chip.child(
-                render_model_badge("Zap", "Ultra Code", theme.accent, theme.accent.opacity(0.15), theme),
-            );
+            model_chip = model_chip.child(render_model_badge(
+                ModelBadge { glyph: "Zap", label: "Ultra Code", color: theme.accent, background: theme.accent.opacity(0.15) },
+                theme,
+            ));
         } else if let Some(effort) = view.effort.as_deref().filter(|_| !view.efforts.is_empty()) {
             let label = effort_label(effort, locale);
-            model_chip = model_chip.child(render_model_badge("Gauge", label, theme.subtle, theme.raised, theme));
+            model_chip = model_chip.child(render_model_badge(
+                ModelBadge { glyph: "Gauge", label, color: theme.subtle, background: theme.raised },
+                theme,
+            ));
         }
         model_chip.child(chevrons(theme))
     }
@@ -343,9 +347,9 @@ impl Composer {
             return bar.children(stop);
         }
         let draft = self.input.read(cx).value();
-        let enabled = self.extras.pending.is_empty()
-            && (outgoing_command(view, &draft, &self.attachments).is_some()
-                || (view.connected && !view.is_principal_connected && !view.switching));
+        let can_reconnect = view.connected && !view.is_principal_connected && !view.switching;
+        let enabled =
+            self.extras.pending.is_empty() && (outgoing_command(view, &draft, &self.attachments).is_some() || (can_reconnect));
         let primary = !view.has_pending_card && view.connected;
         let (background, foreground) = if primary {
             (theme.accent, theme.on_accent)
@@ -353,15 +357,7 @@ impl Composer {
             (theme.hover, theme.fg)
         };
         let queue = queues_draft(view, &draft, &self.attachments);
-        let label = if view.switching {
-            pick(locale, "Preparando o agente…", "Preparing the agent…")
-        } else if view.connected && !view.is_principal_connected {
-            pick(locale, "O agente está desconectado", "The agent is disconnected")
-        } else if queue {
-            pick(locale, "Enfileirar (Enter)", "Queue (Enter)")
-        } else {
-            pick(locale, "Enviar (Enter)", "Send (Enter)")
-        };
+        let label = send_label(view, queue);
         bar.children(self.send_options(&draft, &theme, cx)).child(
             pill("composer-send", theme.control.sm, &theme)
                 .role(Role::Button)
@@ -390,7 +386,14 @@ fn mode_label(mode: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn render_model_badge(glyph: &str, label: &str, color: Hsla, background: Hsla, theme: &Theme) -> Div {
+struct ModelBadge<'a> {
+    glyph: &'a str,
+    label: &'a str,
+    color: Hsla,
+    background: Hsla,
+}
+
+fn render_model_badge(ModelBadge { glyph, label, color, background }: ModelBadge<'_>, theme: &Theme) -> Div {
     div()
         .flex()
         .items_center()
@@ -486,5 +489,18 @@ impl RenderOnce for Chip {
         let Self { base, open, hover, fg } = self;
         base.when(open, |this| this.bg(hover).text_color(fg))
             .hover(move |style| style.bg(hover).text_color(fg))
+    }
+}
+
+fn send_label(view: &ComposerSnapshot, queue: bool) -> &'static str {
+    let locale = view.locale.as_str();
+    if view.switching {
+        pick(locale, "Preparando o agente…", "Preparing the agent…")
+    } else if view.connected && !view.is_principal_connected {
+        pick(locale, "O agente está desconectado", "The agent is disconnected")
+    } else if queue {
+        pick(locale, "Enfileirar (Enter)", "Queue (Enter)")
+    } else {
+        pick(locale, "Enviar (Enter)", "Send (Enter)")
     }
 }

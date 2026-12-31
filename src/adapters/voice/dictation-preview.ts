@@ -18,9 +18,8 @@ const revisionSeconds = 2;
 const timestampToleranceSeconds = 0.4;
 
 function wordOffsets({ tokens, timestamps, text }: SpeechPreview) {
+  if (!Array.isArray(tokens) || !Array.isArray(timestamps)) return;
   if (
-    !Array.isArray(tokens) ||
-    !Array.isArray(timestamps) ||
     tokens.length !== timestamps.length ||
     !timestamps.every(Number.isFinite) ||
     tokens.join("").trim() !== text

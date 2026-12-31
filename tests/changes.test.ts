@@ -411,11 +411,7 @@ test("checkpoint restore is journalled and undoable, preserving the staged index
     await symlink("elsewhere", join(sandbox.repo, "link"));
     await writeFile(join(sandbox.repo, "later.txt"), "later addition");
     const restored = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      checkpoint.ref,
-      store,
-      "restore",
+      { repository: sandbox.repo, conversationId: "conversation", ref: checkpoint.ref, store, operationId: "restore" },
     );
     expect(restored.status).toBe("applied");
     expect(await readFile(join(sandbox.repo, "main.txt"), "utf8")).toBe(
@@ -432,11 +428,7 @@ test("checkpoint restore is journalled and undoable, preserving the staged index
     expect(
       (
         await restoreCheckpoint(
-          sandbox.repo,
-          "conversation",
-          checkpoint.ref,
-          store,
-          "restore",
+          { repository: sandbox.repo, conversationId: "conversation", ref: checkpoint.ref, store, operationId: "restore" },
         )
       ).backup,
     ).toEqual(restored.backup);
@@ -444,11 +436,7 @@ test("checkpoint restore is journalled and undoable, preserving the staged index
     expect(
       (
         await restoreCheckpoint(
-          sandbox.repo,
-          "conversation",
-          restored.backup.ref,
-          store,
-          "undo",
+          { repository: sandbox.repo, conversationId: "conversation", ref: restored.backup.ref, store, operationId: "undo" },
         )
       ).status,
     ).toBe("applied");
@@ -485,7 +473,13 @@ test("checkpoint retention keeps the newest 50 per conversation and validates re
       "refs/codebun/checkpoints/conversation/1",
     ])
       await expect(
-        restoreCheckpoint(sandbox.repo, "conversation", ref, store, `invalid:${ref}`),
+        restoreCheckpoint({
+          repository: sandbox.repo,
+          conversationId: "conversation",
+          ref,
+          store,
+          operationId: `invalid:${ref}`,
+        }),
       ).rejects.toThrow();
     await expect(createCheckpoint(sandbox.repo, "../escape")).rejects.toThrow();
     expect(await listCheckpoints(sandbox.repo, "conversation")).toHaveLength(50);
@@ -514,11 +508,7 @@ test("checkpoint restore refuses ignored collisions before writing any files", a
     await writeFile(join(sandbox.repo, "ignored.txt"), "private");
     await writeFile(join(sandbox.repo, "main.txt"), "keep current\n");
     const restoration = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      checkpoint.ref,
-      store,
-      "ignored",
+      { repository: sandbox.repo, conversationId: "conversation", ref: checkpoint.ref, store, operationId: "ignored" },
     );
     expect(restoration.status).toBe("conflict");
     expect(restoration.error).toContain("ignored.txt");
@@ -569,22 +559,14 @@ test("restoring file/directory/symlink transitions is reversible and never follo
     await writeFile(join(sandbox.repo, "shape/nested/inside.txt"), "nested content");
     const directory = await createCheckpoint(sandbox.repo, "conversation");
     const fileRestoration = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      file.ref,
-      store,
-      "to-file",
+      { repository: sandbox.repo, conversationId: "conversation", ref: file.ref, store, operationId: "to-file" },
     );
     expect(fileRestoration.status).toBe("applied");
     expect(await readFile(join(sandbox.repo, "shape"), "utf8")).toBe("original file");
     expect(
       (
         await restoreCheckpoint(
-          sandbox.repo,
-          "conversation",
-          directory.ref,
-          store,
-          "to-directory",
+          { repository: sandbox.repo, conversationId: "conversation", ref: directory.ref, store, operationId: "to-directory" },
         )
       ).status,
     ).toBe("applied");
@@ -592,11 +574,7 @@ test("restoring file/directory/symlink transitions is reversible and never follo
       await readFile(join(sandbox.repo, "shape/nested/inside.txt"), "utf8"),
     ).toBe("nested content");
     await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      file.ref,
-      store,
-      "file-again",
+      { repository: sandbox.repo, conversationId: "conversation", ref: file.ref, store, operationId: "file-again" },
     );
     await unlink(join(sandbox.repo, "shape"));
     await symlink(outside, join(sandbox.repo, "shape"));
@@ -604,11 +582,13 @@ test("restoring file/directory/symlink transitions is reversible and never follo
     expect(
       (
         await restoreCheckpoint(
-          sandbox.repo,
-          "conversation",
-          directory.ref,
-          store,
-          "link-to-directory",
+          {
+            repository: sandbox.repo,
+            conversationId: "conversation",
+            ref: directory.ref,
+            store,
+            operationId: "link-to-directory",
+          },
         )
       ).status,
     ).toBe("applied");
@@ -618,11 +598,7 @@ test("restoring file/directory/symlink transitions is reversible and never follo
     expect(
       (
         await restoreCheckpoint(
-          sandbox.repo,
-          "conversation",
-          link.ref,
-          store,
-          "directory-to-link",
+          { repository: sandbox.repo, conversationId: "conversation", ref: link.ref, store, operationId: "directory-to-link" },
         )
       ).status,
     ).toBe("applied");
@@ -650,11 +626,13 @@ test("restore protects ignored descendants when replacing a directory with a fil
     await writeFile(join(sandbox.repo, "shape/current.txt"), "keep tracked content");
     await writeFile(join(sandbox.repo, "shape/ignored.txt"), "keep private content");
     const restoration = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      checkpoint.ref,
-      store,
-      "directory-collision",
+      {
+        repository: sandbox.repo,
+        conversationId: "conversation",
+        ref: checkpoint.ref,
+        store,
+        operationId: "directory-collision",
+      },
     );
     expect(restoration.status).toBe("conflict");
     expect(restoration.error).toContain("shape/ignored.txt");
@@ -721,11 +699,7 @@ test("restore and incorporation write files through Git's checkout conversions w
     await writeFile(join(sandbox.repo, "shout.txt"), "QUIET\n");
     await run(["git", "rm", "-q", ".gitattributes"], sandbox.repo);
     const restored = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      checkpoint.ref,
-      store,
-      "restore",
+      { repository: sandbox.repo, conversationId: "conversation", ref: checkpoint.ref, store, operationId: "restore" },
     );
     expect(restored.status).toBe("applied");
     expect(await readFile(join(sandbox.repo, "encoded.txt"))).toEqual(
@@ -763,11 +737,7 @@ test("restore leaves submodule pointers alone instead of failing on them", async
     await run(["git", "commit", "-qam", "inner"], join(sandbox.repo, "sub"));
     const submoduleHead = await run(["git", "rev-parse", "HEAD"], join(sandbox.repo, "sub"));
     const restored = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      checkpoint.ref,
-      store,
-      "restore",
+      { repository: sandbox.repo, conversationId: "conversation", ref: checkpoint.ref, store, operationId: "restore" },
     );
     expect(restored.status).toBe("applied");
     expect(await readFile(join(sandbox.repo, "main.txt"), "utf8")).toBe(
@@ -802,11 +772,7 @@ test("restore never touches paths a sparse checkout keeps out of the working tre
     await run(["git", "sparse-checkout", "set", "keep"], sandbox.repo);
     await writeFile(join(sandbox.repo, "keep", "a.txt"), "a2\n");
     const restored = await restoreCheckpoint(
-      sandbox.repo,
-      "conversation",
-      checkpoint.ref,
-      store,
-      "restore",
+      { repository: sandbox.repo, conversationId: "conversation", ref: checkpoint.ref, store, operationId: "restore" },
     );
     expect(restored.status).toBe("applied");
     expect(await readFile(join(sandbox.repo, "keep", "a.txt"), "utf8")).toBe("a\n");

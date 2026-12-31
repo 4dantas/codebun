@@ -10,7 +10,6 @@ import { pt } from "../src/remote-page/i18n/dictionary.pt";
 
 const pageRoot = join(import.meta.dir, "../src/remote-page");
 const keysBuiltByTemplate: Record<string, string[]> = {
-  "`remote.${id}`": ["sessions", "agent", "orchestrator", "usage"].map((view) => `remote.${view}`),
   "`chat.goal.${goal.status}`": ["active", "paused", "complete", "blocked"].map((status) => `chat.goal.${status}`),
   "`orchestrator.state.${": [
     "idle",

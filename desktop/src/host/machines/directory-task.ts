@@ -26,29 +26,7 @@ export async function dispatchDirectoryTask(
 
 export function directoryResult(reply: unknown) {
   if (reply && typeof reply === "object") {
-    if ("problem" in reply && reply.problem === "directory")
-      throw new Error(t("execution.sshDirectory"));
-    if ("problem" in reply && reply.problem === "agent")
-      throw new Error(t("execution.sshAgent"));
-    if ("problem" in reply) {
-      if (reply.problem === "timeout")
-        throw new OutcomeUnknownError(t("execution.sshTimeout"));
-      if (reply.problem === "output")
-        throw new OutcomeUnknownError(t("execution.sshOutput"));
-      if (reply.problem === "command") {
-        const exit =
-          "exitCode" in reply && Number.isInteger(reply.exitCode)
-            ? " (" + reply.exitCode + ")"
-            : "";
-        const detail =
-          "detail" in reply && typeof reply.detail === "string"
-            ? toolFailureDetail(reply.detail)
-            : undefined;
-        throw new Error(
-          [t("execution.sshCommand") + exit, detail].filter(Boolean).join("\n"),
-        );
-      }
-    }
+    if ("problem" in reply) throwDirectoryProblem(reply.problem, reply);
     if (
       "text" in reply &&
       typeof reply.text === "string" &&
@@ -57,4 +35,30 @@ export function directoryResult(reply: unknown) {
       return { status: "completed" as const, text: reply.text };
   }
   throw new OutcomeUnknownError(t("execution.invalidReply"));
+}
+
+function throwDirectoryProblem(problem: unknown, reply: object) {
+  if (problem === "directory")
+    throw new Error(t("execution.sshDirectory"));
+  if (problem === "agent")
+    throw new Error(t("execution.sshAgent"));
+  if (problem === "timeout")
+    throw new OutcomeUnknownError(t("execution.sshTimeout"));
+  if (problem === "output")
+    throw new OutcomeUnknownError(t("execution.sshOutput"));
+  if (problem === "command") throw commandFailure(reply);
+}
+
+function commandFailure(reply: object) {
+  const exit =
+    "exitCode" in reply && Number.isInteger(reply.exitCode)
+      ? " (" + reply.exitCode + ")"
+      : "";
+  const detail =
+    "detail" in reply && typeof reply.detail === "string"
+      ? toolFailureDetail(reply.detail)
+      : undefined;
+  return new Error(
+    [t("execution.sshCommand") + exit, detail].filter(Boolean).join("\n"),
+  );
 }

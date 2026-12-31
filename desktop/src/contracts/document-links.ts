@@ -1,3 +1,5 @@
+export { locateFile } from "./file-lookup";
+
 export interface ChatFileLink {
   path: string;
   line?: number;
@@ -11,21 +13,26 @@ const urlScheme = /^[a-z][a-z\d+.-]*:/i;
 export const absoluteFilePath = (path: string) =>
   path.startsWith("/") || windowsDrivePrefix.test(path);
 
-export function filePath(path: string): string | undefined {
+function hasValidPathSyntax(path: string) {
   if (
     !path ||
     path !== path.trim() ||
     controlCharacters.test(path) ||
     /[<>"|?*]/.test(path)
   )
-    return;
+    return false;
   if (
     /^[\\/]{2}|^\\|^~|^#/.test(path) ||
     (urlScheme.test(path) && !windowsDrivePrefix.test(path))
   )
-    return;
-  if (path.includes(":") && !windowsDrivePrefix.test(path)) return;
-  if (windowsDrivePrefix.test(path) && path.slice(2).includes(":")) return;
+    return false;
+  if (path.includes(":") && !windowsDrivePrefix.test(path)) return false;
+  if (windowsDrivePrefix.test(path) && path.slice(2).includes(":")) return false;
+  return true;
+}
+
+export function filePath(path: string): string | undefined {
+  if (!hasValidPathSyntax(path)) return;
   if (["", ".", ".."].includes(path.replace(/[\\/]+$/, ""))) return;
   if (!absoluteFilePath(path) && !/[\\/]/.test(path) && !/\.[^ .]+$/.test(path))
     return;
@@ -43,6 +50,15 @@ function stripLocalFileScheme(href: string): string | undefined {
 
 function isPositiveFilePosition(position: number) {
   return Number.isSafeInteger(position) && position >= 1;
+}
+
+function decodePath(encodedPath: string) {
+  if (/[?#]/.test(encodedPath)) return;
+  try {
+    return filePath(decodeURIComponent(encodedPath));
+  } catch {
+    return;
+  }
 }
 
 export function parseFileLink(href: string): ChatFileLink | undefined {
@@ -67,13 +83,7 @@ export function parseFileLink(href: string): ChatFileLink | undefined {
       return;
     encodedPath = encodedPath.slice(0, locationSuffix.index);
   }
-  if (/[?#]/.test(encodedPath)) return;
-  try {
-    encodedPath = decodeURIComponent(encodedPath);
-  } catch {
-    return;
-  }
-  const path = filePath(encodedPath);
+  const path = decodePath(encodedPath);
   return path ? fileLinkWithLocation(path, line, column) : undefined;
 }
 
@@ -88,48 +98,26 @@ function fileLinkWithLocation(
 const fileLinkFragmentPrefix = "#codebun-file=";
 export const fileLinkHref = (link: ChatFileLink) =>
   fileLinkFragmentPrefix + encodeURIComponent(JSON.stringify(link));
+function validatedFileLink(decodedLink: unknown) {
+  if (!decodedLink || typeof decodedLink !== "object") return;
+  const { path, line, column } = decodedLink as ChatFileLink;
+  if (typeof path !== "string" || !filePath(path)) return;
+  if (line !== undefined && !isPositiveFilePosition(line)) return;
+  if (column !== undefined && (!isPositiveFilePosition(column) || !line))
+    return;
+  return fileLinkWithLocation(path, line, column);
+}
+
 export function fileLinkFromHref(href: string): ChatFileLink | undefined {
   if (!href.startsWith(fileLinkFragmentPrefix) || href.length > 32768) return;
   try {
     const decodedLink: unknown = JSON.parse(
       decodeURIComponent(href.slice(fileLinkFragmentPrefix.length)),
     );
-    if (!decodedLink || typeof decodedLink !== "object") return;
-    const { path, line, column } = decodedLink as ChatFileLink;
-    if (typeof path !== "string" || !filePath(path)) return;
-    if (line !== undefined && !isPositiveFilePosition(line)) return;
-    if (column !== undefined && (!isPositiveFilePosition(column) || !line))
-      return;
-    return fileLinkWithLocation(path, line, column);
+    return validatedFileLink(decodedLink);
   } catch {
     return;
   }
-}
-
-export function locateFile(
-  query: string,
-  knownPaths: readonly string[],
-): string | undefined {
-  const relativePath = query.replace(/^(?:\.\/)+/, "");
-  if (!relativePath) return undefined;
-  const lowercasePath = relativePath.toLowerCase();
-  const suffix = `/${relativePath}`;
-  const lowercasePathSuffix = `/${lowercasePath}`;
-  let caseInsensitiveExact: string | undefined;
-  let exactSuffix: string | undefined;
-  let caseInsensitiveSuffix: string | undefined;
-
-  for (const path of knownPaths) {
-    if (path === relativePath) return path;
-    const lowerPath = path.toLowerCase();
-    if (!caseInsensitiveExact && lowerPath === lowercasePath)
-      caseInsensitiveExact = path;
-    if (!exactSuffix && path.endsWith(suffix)) exactSuffix = path;
-    if (!caseInsensitiveSuffix && lowerPath.endsWith(lowercasePathSuffix))
-      caseInsensitiveSuffix = path;
-  }
-
-  return caseInsensitiveExact ?? exactSuffix ?? caseInsensitiveSuffix;
 }
 
 export function resolveFileLink(

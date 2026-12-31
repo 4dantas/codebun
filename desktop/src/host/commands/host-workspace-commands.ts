@@ -82,14 +82,51 @@ function emptySessionOfToday<Session extends DesktopSession>(
     .sessionList(sessionWorkspaceId(store, source))
     .find(
       (session) =>
-        !session.running &&
-        !session.heldElsewhere &&
-        !session.archived &&
+        isIdleSession(session) &&
         new Date(session.createdAt).toDateString() === today &&
-        !store.preference(`draft:${session.id}`) &&
-        (store.preference(`attachments:${session.id}`) ?? "[]") === "[]" &&
-        store.isConversationUndispatched(session.id),
+        isUntouchedSession(store, session.id),
     )?.id;
+}
+
+function isIdleSession(session: { running?: boolean; heldElsewhere?: boolean; archived?: boolean }) {
+  return !session.running && !session.heldElsewhere && !session.archived;
+}
+
+function isUntouchedSession(store: DesktopSession["store"], sessionId: string) {
+  return (
+    !store.preference(`draft:${sessionId}`) &&
+    (store.preference(`attachments:${sessionId}`) ?? "[]") === "[]" &&
+    store.isConversationUndispatched(sessionId)
+  );
+}
+
+function isAwaitingAttention<Summary extends ReturnType<HostCommandsContext<DesktopSession>["sessionList"]>[number]>(
+  session: Summary,
+  pending: ReadonlySet<string>,
+) {
+  if (session.current || session.archived || session.snoozed) return false;
+  return session.waiting || session.state === "failed" || session.needsYou || pending.has(session.id);
+}
+
+function listPendingSessions<Session extends DesktopSession>(
+  context: HostCommandsContext<Session>,
+) {
+  const {store, conversation} = context.core;
+  const pending = store.pendingSessionIds();
+  const projects = projectSummaries(store,conversation.workspace.id)
+    .filter(project => !project.archived && !project.missing);
+  const names = new Map(projects.map(project => [project.workspaceId,project.name]));
+  names.set(conversation.workspace.id,conversation.workspace.name);
+  for (const {core} of context.parked.values()) {
+    const workspace = core.conversation.workspace;
+    names.set(workspace.id, workspace.name);
+  }
+  return [...names].flatMap(([workspaceId, name]) =>
+    context
+      .sessionList(workspaceId)
+      .filter((session) => isAwaitingAttention(session, pending))
+      .map((session) => ({ ...session, project: name })),
+  );
 }
 
 export function sessionCommands<Session extends DesktopSession>(
@@ -98,22 +135,7 @@ export function sessionCommands<Session extends DesktopSession>(
   let pendingSessionNew: Promise<void> | undefined;
   return {
     sessions: () => context.sessionList(),
-    pendingSessions: () => {
-      const {store, conversation} = context.core;
-      const pending = store.pendingSessionIds();
-      const projects = projectSummaries(store,conversation.workspace.id)
-        .filter(project => !project.archived && !project.missing);
-      const names = new Map(projects.map(project => [project.workspaceId,project.name]));
-      names.set(conversation.workspace.id,conversation.workspace.name);
-      for (const {core} of context.parked.values()) {
-        const workspace = core.conversation.workspace;
-        names.set(workspace.id, workspace.name);
-      }
-      return [...names].flatMap(([workspaceId, name]) => context.sessionList(workspaceId)
-        .filter(session => !session.current && !session.archived && !session.snoozed &&
-          (session.waiting || session.state === "failed" || session.needsYou || pending.has(session.id)))
-        .map(session => ({...session,project:name})));
-    },
+    pendingSessions: () => listPendingSessions(context),
     sessionOpen: ({ id }) => {
       const { store } = context.core;
       store.setSessionArchived(id, false);
@@ -198,76 +220,23 @@ export function workspaceCommands<Session extends DesktopSession>(
         }
         return context.core.switch(
           conversation.engine,
-          conversation.mode,
-          undefined,
-          id,
+          { mode: conversation.mode, rootId: id },
         );
       }),
   } satisfies Partial<Handlers>;
 }
 
+type ProjectCommandContext<Session extends DesktopSession> = Pick<
+  HostCommandsContext<Session>,
+  "core" | "locale" | "terminals" | "containers"
+>;
+
 export function projectCommandHandlers<Session extends DesktopSession>(
-  context: Pick<HostCommandsContext<Session>, "core" | "locale" | "terminals" | "containers">,
+  context: ProjectCommandContext<Session>,
 ) {
   return {
-    projectCommands: async () => {
-      const systemProcesses = await processes();
-      const ownTerminals = context.terminals
-        .list(terminalScope(context.core.conversation.workspace))
-        .filter((terminal) => terminal.commandExitCode === undefined && terminal.exitCode === undefined);
-      return Promise.all(
-        context.core.conversation.workspace.folders.map(async (root) => {
-          const project = markRunning(
-            await discoverCommands(root, context.locale),
-            systemProcesses,
-          );
-          for (const command of project.commands)
-            if (
-              ownTerminals.some(
-                (terminal) =>
-                  terminal.cwd === root.path &&
-                  terminal.commandId === command.id,
-              )
-            )
-              delete command.pid;
-          return project;
-        }),
-      );
-    },
-    projectCommandRun: async ({ rootId, id }) => {
-      const core = context.core;
-      const root = core.conversation.workspace.folders.find((folder) => folder.id === rootId);
-      if (!root?.available) throw new Error(t("workspace.activeUnavailable"));
-      const project = await discoverCommands(root, context.locale);
-      if (core !== context.core || core.closing || !core.conversation.workspace.folders.includes(root))
-        throw new Error(t("workspace.activeUnavailable"));
-      const command = project.commands.find((candidate) => candidate.id === id);
-      if (!command) throw new Error(t("project.commands.unavailable"));
-      const workspaceId = terminalScope(core.conversation.workspace);
-      const matchingTerminals = context.terminals
-        .list(workspaceId)
-        .filter(
-          (terminal) => terminal.cwd === root.path && terminal.commandId === id,
-        );
-      const runningTerminal = matchingTerminals.find(
-        (terminal) => terminal.commandExitCode === undefined && terminal.exitCode === undefined,
-      );
-      if (runningTerminal) return runningTerminal;
-      const { terminal } = context.terminals.open({
-        command: command.command,
-        cwd: root.path,
-        title: `${root.name} · ${command.name}`,
-        rootId,
-        workspaceId,
-        commandId: id,
-        kind: "command",
-        hidden: true,
-      });
-      for (const previousTerminal of matchingTerminals)
-        if (previousTerminal.hidden)
-          context.terminals.close(previousTerminal.id, workspaceId);
-      return terminal;
-    },
+    projectCommands: () => listProjectCommands(context),
+    projectCommandRun: (input) => runProjectCommand(context, input),
     containers: () =>
       context.containers.list(context.core.conversation.workspace.folders),
     containerAction: (input) =>
@@ -276,6 +245,86 @@ export function projectCommandHandlers<Session extends DesktopSession>(
         input,
       ),
   } satisfies Partial<Handlers>;
+}
+
+function hideOwnTerminalProcesses(
+  project: Awaited<ReturnType<typeof discoverCommands>>,
+  root: RootFolder,
+  ownTerminals: { cwd?: string; commandId?: string }[],
+) {
+  for (const command of project.commands)
+    if (
+      ownTerminals.some(
+        (terminal) => terminal.cwd === root.path && terminal.commandId === command.id,
+      )
+    )
+      delete command.pid;
+}
+
+async function listProjectCommands<Session extends DesktopSession>(
+  context: ProjectCommandContext<Session>,
+) {
+  const systemProcesses = await processes();
+  const ownTerminals = context.terminals
+    .list(terminalScope(context.core.conversation.workspace))
+    .filter((terminal) => terminal.commandExitCode === undefined && terminal.exitCode === undefined);
+  return Promise.all(
+    context.core.conversation.workspace.folders.map(async (root) => {
+      const project = markRunning(
+        await discoverCommands(root, context.locale),
+        systemProcesses,
+      );
+      hideOwnTerminalProcesses(project, root, ownTerminals);
+      return project;
+    }),
+  );
+}
+
+async function findProjectCommand<Session extends DesktopSession>(
+  context: ProjectCommandContext<Session>,
+  { rootId, id }: Parameters<Handlers["projectCommandRun"]>[0],
+) {
+  const core = context.core;
+  const root = core.conversation.workspace.folders.find((folder) => folder.id === rootId);
+  if (!root?.available) throw new Error(t("workspace.activeUnavailable"));
+  const project = await discoverCommands(root, context.locale);
+  if (core !== context.core || core.closing || !core.conversation.workspace.folders.includes(root))
+    throw new Error(t("workspace.activeUnavailable"));
+  const command = project.commands.find((candidate) => candidate.id === id);
+  if (!command) throw new Error(t("project.commands.unavailable"));
+  return { core, root, command };
+}
+
+async function runProjectCommand<Session extends DesktopSession>(
+  context: ProjectCommandContext<Session>,
+  input: Parameters<Handlers["projectCommandRun"]>[0],
+) {
+  const { core, root, command } = await findProjectCommand(context, input);
+  const { rootId, id } = input;
+  const workspaceId = terminalScope(core.conversation.workspace);
+  const matchingTerminals = context.terminals
+    .list(workspaceId)
+    .filter(
+      (terminal) => terminal.cwd === root.path && terminal.commandId === id,
+    );
+  const runningTerminal = matchingTerminals.find(
+    (terminal) => terminal.commandExitCode === undefined && terminal.exitCode === undefined,
+  );
+  if (runningTerminal) return runningTerminal;
+  const { terminal } = context.terminals.open({
+    command: command.command,
+    cwd: root.path,
+    title: `${root.name} · ${command.name}`,
+    rootId,
+    workspaceId,
+    commandId: id,
+    kind: "command",
+    hidden: true,
+  });
+  for (const previousTerminal of matchingTerminals)
+    if (previousTerminal.hidden)
+      context.terminals.close(previousTerminal.id, workspaceId);
+  return terminal;
 }
 
 async function rootCheckpoints(core: DesktopSession, root: RootFolder) {

@@ -44,6 +44,10 @@ export type BrowserFrame =
     };
 
 export interface TaskBrowsers {
+  preparePrivateField?(taskId: string, origin: string, selector: string): Promise<{
+    execute(secret: string): Promise<{filled: true}>;
+    dispose(): Promise<unknown>;
+  }>;
   isLive(taskId: string): boolean;
   watchIsolated?(taskId: string, target: string): { id: string; close(): void } | undefined;
   perform(taskId: string, action: BrowserAction): Promise<{ jpeg: string } | { closed: true }>;

@@ -135,6 +135,58 @@ function scheduleSpeechUnload(
   speechWorker.idleTimer.unref();
 }
 
+function startSpeechEngine(workers: AudioWorkers, kokoroRoot?: string) {
+  const libraryPath = sherpaLibrary();
+  if (!libraryPath || (!kokoroRoot && !supertonicInstalled())) return;
+  const modelFiles = kokoroRoot
+    ? kokoroModelFiles
+    : Object.values(supertonicModelFiles);
+  const directory = kokoroRoot ?? join(voiceDirectory(), "tts");
+  const child = spawnVoiceProcess(
+    process.execPath,
+    [
+      "-e",
+      speechEngineScript,
+      libraryPath,
+      String(voiceWorkerThreads),
+      kokoroRoot ?? "",
+      ...modelFiles.map((file) => join(directory, file)),
+    ],
+    {
+      stdio: ["pipe", "pipe", "ignore"],
+      argv0: "codebun-tts",
+      env: voiceWorkerEnvironment(),
+    },
+  );
+  const speechWorker: NonNullable<AudioWorkers["speech"]> = (workers.speech =
+    { child, kokoroRoot, pendingReplies: [] });
+  const finishPendingSpeechRequests = () => {
+    if (workers.speech === speechWorker) workers.speech = undefined;
+    clearTimeout(speechWorker.idleTimer);
+    for (const reply of speechWorker.pendingReplies.splice(0))
+      reply.resolve("");
+  };
+  child.on("error", finishPendingSpeechRequests);
+  child.on("close", finishPendingSpeechRequests);
+  child.stdin!.on("error", () => {});
+  const output = child.stdout! as NodeJS.ReadableStream & {
+    ref?: () => void;
+    unref?: () => void;
+  };
+  createInterface({ input: output, crlfDelay: Infinity }).on(
+    "line",
+    (line) => {
+      speechWorker.pendingReplies.shift()?.resolve(line);
+      if (!speechWorker.pendingReplies.length) output.unref?.();
+      scheduleSpeechUnload(speechWorker, workers);
+    },
+  );
+  child.unref();
+  (child.stdin as { unref?: () => void }).unref?.();
+  output.unref?.();
+  return speechWorker;
+}
+
 export function warmSpeech(
   hold = false,
   workers = defaultWorkers,
@@ -144,58 +196,10 @@ export function warmSpeech(
     hold ||= !!workers.speech.isHeld;
     stopSpeechEngine(workers);
   }
-  if (!workers.speech) {
-    const libraryPath = sherpaLibrary();
-    if (!libraryPath || (!kokoroRoot && !supertonicInstalled())) return;
-    const modelFiles = kokoroRoot
-      ? kokoroModelFiles
-      : Object.values(supertonicModelFiles);
-    const directory = kokoroRoot ?? join(voiceDirectory(), "tts");
-    const child = spawnVoiceProcess(
-      process.execPath,
-      [
-        "-e",
-        speechEngineScript,
-        libraryPath,
-        String(voiceWorkerThreads),
-        kokoroRoot ?? "",
-        ...modelFiles.map((file) => join(directory, file)),
-      ],
-      {
-        stdio: ["pipe", "pipe", "ignore"],
-        argv0: "codebun-tts",
-        env: voiceWorkerEnvironment(),
-      },
-    );
-    const speechWorker: NonNullable<AudioWorkers["speech"]> = (workers.speech =
-      { child, kokoroRoot, pendingReplies: [] });
-    const finishPendingSpeechRequests = () => {
-      if (workers.speech === speechWorker) workers.speech = undefined;
-      clearTimeout(speechWorker.idleTimer);
-      for (const reply of speechWorker.pendingReplies.splice(0))
-        reply.resolve("");
-    };
-    child.on("error", finishPendingSpeechRequests);
-    child.on("close", finishPendingSpeechRequests);
-    child.stdin!.on("error", () => {});
-    const output = child.stdout! as NodeJS.ReadableStream & {
-      ref?: () => void;
-      unref?: () => void;
-    };
-    createInterface({ input: output, crlfDelay: Infinity }).on(
-      "line",
-      (line) => {
-        speechWorker.pendingReplies.shift()?.resolve(line);
-        if (!speechWorker.pendingReplies.length) output.unref?.();
-        scheduleSpeechUnload(speechWorker, workers);
-      },
-    );
-    child.unref();
-    (child.stdin as { unref?: () => void }).unref?.();
-    output.unref?.();
-  }
-  if (hold) workers.speech.isHeld = true;
-  scheduleSpeechUnload(workers.speech, workers);
+  const speechWorker = workers.speech ?? startSpeechEngine(workers, kokoroRoot);
+  if (!speechWorker) return;
+  if (hold) speechWorker.isHeld = true;
+  scheduleSpeechUnload(speechWorker, workers);
 }
 
 export function stopSpeechEngine(workers = defaultWorkers) {
@@ -227,6 +231,15 @@ export function synthesizeKokoro(
   return synthesizeWarm({ ...request, sid, steps: 0 }, workers, directory);
 }
 
+function isSendableSpeechRequest({ text, out, sid, speed }: SpeechRequest) {
+  return (
+    !/[\r\n\0]/.test(text) &&
+    !/[\r\n]/.test(out) &&
+    Number.isInteger(sid) &&
+    Number.isFinite(speed)
+  );
+}
+
 export async function synthesizeWarm(
   request: SpeechRequest,
   workers: AudioWorkers,
@@ -236,10 +249,7 @@ export async function synthesizeWarm(
   if (
     !speechWorker ||
     speechWorker.kokoroRoot !== kokoroRoot ||
-    /[\r\n\0]/.test(request.text) ||
-    /[\r\n]/.test(request.out) ||
-    !Number.isInteger(request.sid) ||
-    !Number.isFinite(request.speed)
+    !isSendableSpeechRequest(request)
   )
     return undefined;
   const reply = Promise.withResolvers<string>();

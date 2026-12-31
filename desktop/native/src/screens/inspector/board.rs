@@ -1,3 +1,4 @@
+use crate::screens::orchestrator::parts::{ButtonSpec, DisclosureLabel, HintIcon, TintedIcon};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -42,14 +43,24 @@ fn state_text(agent: &AgentView, locale: &str) -> &'static str {
 }
 
 fn state_mark(agent: &AgentView, locale: &str, theme: &Theme) -> Stateful<Div> {
+    let id = SharedString::from(format!("state-{}", agent.id));
+    if agent.role == Role::Principal {
+        let status = match agent.state.as_str() {
+            "completed" => Some((pick(locale, "Concluído", "Completed"), Tone::Success)),
+            "finished" => Some((pick(locale, "Encerrado", "Finished"), Tone::Neutral)),
+            _ => None,
+        };
+        if let Some((label, tone)) = status {
+            return parts::hinted(id, label).child(parts::badge(label, tone, theme));
+        }
+    }
     let (tone, _, _) = model::state_style(&agent.state);
     let color = parts::tone(tone, theme);
-    let id = SharedString::from(format!("state-{}", agent.id));
     let text = state_text(agent, locale);
     match agent.state.as_str() {
         "starting" | "cancelling" => parts::hinted(id, text).child(Spinner::new().xsmall().color(color)),
         "idle" | "running" => parts::hinted(id, text).w(theme.icon.sm).justify_center().child(parts::dot(color)),
-        state => parts::hint_icon(id, parts::state_glyph(state), theme.icon.sm, color, text),
+        state => parts::hint_icon(HintIcon { id, glyph: parts::state_glyph(state), size: theme.icon.sm, color, label: text }),
     }
 }
 
@@ -91,7 +102,13 @@ fn changes_hint(agent: &str, status: &str, locale: &str, theme: &Theme) -> State
         true => pick(locale, "conflito", "conflict"),
         false => pick(locale, "alterações para revisar", "changes to review"),
     };
-    parts::hint_icon(SharedString::from(format!("changes-{agent}")), "GitCompareArrows", theme.icon.xs, color, text)
+    parts::hint_icon(HintIcon {
+        id: SharedString::from(format!("changes-{agent}")),
+        glyph: "GitCompareArrows",
+        size: theme.icon.xs,
+        color,
+        label: text,
+    })
 }
 
 fn time_label(agent: &AgentView, now: i64, theme: &Theme) -> Option<Div> {
@@ -111,7 +128,10 @@ fn delivery_status(member: Member<'_>, agent: &AgentView, context: &CardContext<
     {
         let (icon, tone, label) = parts::change_style(&change.status, locale);
         let key = SharedString::from(format!("changes-{}", agent.id));
-        return Some(parts::hint_icon(key, icon, theme.icon.xs, parts::tone(tone, theme), label).into_any_element());
+        return Some(
+            parts::hint_icon(HintIcon { id: key, glyph: icon, size: theme.icon.xs, color: parts::tone(tone, theme), label })
+                .into_any_element(),
+        );
     }
     agent.error.as_ref().map(|error| {
         mono_xs(theme)
@@ -133,7 +153,7 @@ fn compact_card(
     let mark = match reason {
         Some(label) if agent.state == "completed" => {
             let key = SharedString::from(format!("pending-{}", agent.id));
-            parts::hint_icon(key, "CircleAlert", theme.icon.sm, theme.warning, label)
+            parts::hint_icon(HintIcon { id: key, glyph: "CircleAlert", size: theme.icon.sm, color: theme.warning, label })
         }
         _ => state_mark(agent, locale, theme),
     };
@@ -244,7 +264,13 @@ fn agent_activity_details(agent: &AgentView, locale: &str, theme: &Theme) -> Div
         .children(agent.cost_usd.filter(|cost| *cost > 0.).map(|cost| crate::design::format::usd_without_grouping(cost, locale)))
         .when(agent.editing, |activity| {
             let editing_hint_id = SharedString::from(format!("editing-{}", agent.id));
-            activity.child(parts::hint_icon(editing_hint_id, "Pencil", theme.icon.xs, theme.subtle, pick(locale, "Editando arquivos", "Editing files")))
+            activity.child(parts::hint_icon(HintIcon {
+                id: editing_hint_id,
+                glyph: "Pencil",
+                size: theme.icon.xs,
+                color: theme.subtle,
+                label: pick(locale, "Editando arquivos", "Editing files"),
+            }))
         })
         .child(div().flex_1())
         .children(agent.changes.as_ref().map(|status| changes_hint(&agent.id, status, locale, theme)))
@@ -256,6 +282,12 @@ fn principal_view(snapshot: &serde_json::Value) -> AgentView {
         main_session[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned)
     };
     let is_busy = main_session["busy"] == true;
+    let state = main_session["state"].as_str().unwrap_or_default();
+    let state = match snapshot["sessionState"].as_str() {
+        Some("idle" | "finished") if !is_busy && state == "idle" && snapshot["goal"]["status"] == "complete" => "completed",
+        Some("finished") if !is_busy && state == "idle" => "finished",
+        _ => state,
+    };
     let session_id = read_session_text("id").unwrap_or_default();
     let session_usage = model::usage_of(snapshot, &session_id);
     AgentView {
@@ -265,7 +297,7 @@ fn principal_view(snapshot: &serde_json::Value) -> AgentView {
         engine: read_session_text("engine").unwrap_or_default(),
         model: read_session_text("model"),
         effort: read_session_text("effort"),
-        state: read_session_text("state").unwrap_or_default(),
+        state: state.into(),
         step: model::step_of(snapshot, &session_id).filter(|_| is_busy),
         since: main_session["startedAt"].as_i64().filter(|_| is_busy),
         tokens: model::tokens(session_usage),
@@ -328,15 +360,16 @@ impl Inspector {
             .when(can_monitor && self.pending_filter.is_none(), |header| header.child(self.monitor_toggle(locale, cx)))
             .child(self.pending_button(rows.pending_count(), locale, cx));
         let context = CardContext { palette: &self.palette, now: content.now, locale, theme };
+        let screens = self.screen_rows(&content.snapshot, locale, theme);
         let agents = if let Some(sessions) = &self.pending_filter {
             self.pending_agents(&rows, &content.snapshot, &context, cx)
                 .child(self.other_sessions(sessions, locale, theme, cx))
-        } else if content.is_idle() {
+        } else if content.is_idle() && screens.is_empty() {
             self.nothing_running(locale, theme)
         } else {
             self.agent_board(&rows, &content.snapshot, &context, cx)
         };
-        col().gap(px(6.)).child(header).child(agents)
+        col().gap(px(6.)).child(header).children(screens).child(agents)
     }
 
     fn pending_agents(
@@ -396,9 +429,16 @@ impl Inspector {
             });
             let body = match member {
                 Member::Task(task) if task.machine_name.is_some() => body.child(
-                    row().text_color(theme.muted)
-                        .child(parts::hint_icon(("agent-machine",index),"Server",theme.icon.xs,theme.subtle,pick(locale,"Destino","Target")))
-                        .child(text_xs(theme).truncate().child(task.machine_name.clone().unwrap_or_default()))
+                    row()
+                        .text_color(theme.muted)
+                        .child(parts::hint_icon(HintIcon {
+                            id: ("agent-machine", index),
+                            glyph: "Server",
+                            size: theme.icon.xs,
+                            color: theme.subtle,
+                            label: pick(locale, "Destino", "Target"),
+                        }))
+                        .child(text_xs(theme).truncate().child(task.machine_name.clone().unwrap_or_default())),
                 ),
                 _ => body,
             };
@@ -429,14 +469,14 @@ impl Inspector {
                 model.update(cx, |model, cx| model.navigate("agent", cx));
             };
             if self.pending_filter.is_some() {
-                return div().child(parts::button(("answer", index), None, label, parts::Variant::Secondary, true, answer));
+                return div().child(parts::button(
+                    ButtonSpec { id: ("answer", index), glyph: None, label, variant: parts::Variant::Secondary, enabled: true },
+                    answer,
+                ));
             }
             div().flex().pt(px(4.)).child(
                 parts::tinted_icon_button(
-                    ("answer", index),
-                    "MessageCircleQuestion",
-                    label,
-                    theme.accent,
+                    TintedIcon { id: ("answer", index), glyph: "MessageCircleQuestion", label, color: theme.accent },
                     theme,
                 )
                 .on_click(answer),
@@ -472,9 +512,7 @@ impl Inspector {
             row()
                 .gap(px(6.))
                 .child(parts::disclosure(
-                    "finished",
-                    is_open,
-                    pick(locale, "Encerrados", "Finished"),
+                    DisclosureLabel { id: "finished", open: is_open, title: pick(locale, "Encerrados", "Finished") },
                     theme,
                     cx.listener(|this, _, _, cx| {
                         this.finished_open = !this.finished_open;
@@ -490,5 +528,45 @@ impl Inspector {
             index += 1;
         }
         fold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parts, principal_view};
+    use serde_json::json;
+
+    #[test]
+    fn finished_session_shows_completion_only_after_the_final_reply() {
+        let mut snapshot = json!({
+            "goal": {"status": "complete"},
+            "sessionState": "running",
+            "principal": {"id":"main", "state":"running", "busy":true, "startedAt":10},
+            "activity": {"main":{"title":"Test","state":"running"}}
+        });
+        assert_eq!(principal_view(&snapshot).state, "running");
+        snapshot["principal"]["state"] = json!("idle");
+        assert_ne!(principal_view(&snapshot).state, "completed");
+        snapshot["principal"]["busy"] = json!(false);
+        assert_ne!(principal_view(&snapshot).state, "completed");
+        snapshot["sessionState"] = json!("idle");
+        let finished = principal_view(&snapshot);
+        assert_eq!(finished.state, "completed");
+        assert!(finished.since.is_none() && finished.step.is_none());
+        snapshot["sessionState"] = json!("failed");
+        assert_ne!(principal_view(&snapshot).state, "completed");
+        snapshot["sessionState"] = json!("finished");
+        assert_eq!(principal_view(&snapshot).state, "completed");
+        snapshot["goal"] = json!(null);
+        assert_eq!(principal_view(&snapshot).state, "finished");
+        snapshot["goal"] = json!({"status":"blocked"});
+        assert_eq!(principal_view(&snapshot).state, "finished");
+    }
+
+    #[test]
+    fn finished_session_distinguishes_changes_for_review_from_queued_work() {
+        let (icon, _, label) = parts::change_style("pending", "pt");
+        assert_ne!(icon, parts::state_glyph("queued"));
+        assert_eq!(label, "alterações para revisar");
     }
 }

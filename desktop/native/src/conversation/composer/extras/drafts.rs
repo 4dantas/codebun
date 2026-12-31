@@ -1,3 +1,4 @@
+use crate::conversation::draft_preview::{render_draft_guidance, render_draft_preview};
 use super::*;
 
 impl Composer {
@@ -38,25 +39,12 @@ impl Composer {
                 dialog
                     .w(px(460.))
                     .title(pick(locale, "Já existe um rascunho", "You already have a draft"))
-                    .child(div().text_size(theme.text_sm.size).line_height(theme.text_sm.line).text_color(theme.muted).child(pick(
+                    .child(render_draft_guidance(pick(
                         locale,
                         "Você pode acrescentar a mensagem ao rascunho atual ou substituí-lo. Nada será enviado automaticamente.",
                         "You can append the message to your current draft or replace it. Nothing will be sent automatically.",
-                    )))
-                    .child(
-                        div()
-                            .id("conflict-text")
-                            .mt(px(12.))
-                            .max_h(px(192.))
-                            .overflow_y_scroll()
-                            .rounded(theme.radius)
-                            .bg(theme.surface)
-                            .p(px(12.))
-                            .font_family(theme.mono.clone())
-                            .text_size(theme.text_code.size)
-                            .line_height(theme.text_code.line)
-                            .child(field(&draft, "text").to_owned()),
-                    )
+                    ), theme))
+                    .child(render_draft_preview("conflict-text", field(&draft, "text").to_owned().into(), px(192.), theme))
                     .child(
                         div()
                             .mt(px(16.))

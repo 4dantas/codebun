@@ -42,13 +42,9 @@ export function registerProjectTools(tool: RegisterTool) {
 }
 
 export function canUseProjectPanel(core: Coordinator, actorId: string) {
-  return (
-    !!core.projectPanel &&
-    !core.closing &&
-    core.main.id === actorId &&
-    core.conversation.mode !== "plan" &&
-    core.executionMode?.("principal") !== "isolated"
-  );
+  if (!core.projectPanel || core.closing) return false;
+  if (core.main.id !== actorId || core.conversation.mode === "plan") return false;
+  return core.executionMode?.("principal") !== "isolated";
 }
 
 export async function runProjectOperation(

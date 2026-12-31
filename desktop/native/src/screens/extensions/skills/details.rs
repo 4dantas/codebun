@@ -1,3 +1,4 @@
+use crate::screens::extensions::ui::{ButtonStyle, IconButtonLabel, IconButtonStyle, SegmentSelection};
 use super::super::registry_controls::enabled_for_project;
 use super::*;
 use crate::design::{format::compact, kit, theme::Theme};
@@ -150,11 +151,7 @@ impl ExtensionsScreen {
             let label = if content["status"] == "update" { pick(locale, "Atualizar", "Update") } else { pick(locale, "Instalar", "Install") };
             actions = actions.child(ui::button_icon(
                 "install-skill",
-                "Download",
-                label,
-                Variant::Primary,
-                busy,
-                theme,
+                IconButtonStyle { glyph: "Download", label, variant: Variant::Primary, is_disabled: busy, theme },
                 cx.listener(move |screen, _, window, cx| screen.confirm_skill(&content, window, cx)),
             ));
         } else if let Some(reference) = catalog_ref(&source) {
@@ -167,10 +164,7 @@ impl ExtensionsScreen {
             actions = actions.child(ui::button(
                 "review-skill",
                 label,
-                Variant::Primary,
-                true,
-                busy,
-                theme,
+                ButtonStyle { variant: Variant::Primary, is_small: true, is_disabled: busy, theme },
                 cx.listener(move |screen, _, _, cx| screen.request_skill_preview(target.clone(), reference.clone(), cx)),
             ));
         }
@@ -182,10 +176,7 @@ impl ExtensionsScreen {
             actions = actions.child(ui::button(
                 "cancel-import",
                 pick(locale, "Cancelar", "Cancel"),
-                Variant::Secondary,
-                true,
-                busy,
-                theme,
+                ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: busy, theme },
                 cx.listener(|screen, _, _, cx| screen.select("", cx)),
             ));
         }
@@ -197,11 +188,13 @@ impl ExtensionsScreen {
         if source.starts_with(CATALOG_PREFIX) {
             actions = actions.child(ui::button_icon(
                 "open-skill",
-                "ExternalLink",
-                pick(locale, "Detalhes e auditorias no skills.sh", "Details and audits on skills.sh"),
-                Variant::Secondary,
-                false,
-                theme,
+                IconButtonStyle {
+                    glyph: "ExternalLink",
+                    label: pick(locale, "Detalhes e auditorias no skills.sh", "Details and audits on skills.sh"),
+                    variant: Variant::Secondary,
+                    is_disabled: false,
+                    theme,
+                },
                 move |_, _, cx| cx.open_url(&source),
             ));
         }
@@ -219,24 +212,27 @@ impl ExtensionsScreen {
             .child(ui::button(
                 "read-skill",
                 "SKILL.md",
-                Variant::Secondary,
-                true,
-                busy,
-                theme,
+                ButtonStyle { variant: Variant::Secondary, is_small: true, is_disabled: busy, theme },
                 cx.listener(move |screen, _, _, cx| screen.request_skill_preview(key.clone(), json!({"name":name}), cx)),
             ))
-            .child(ui::icon_button("open-skill-folder", "FolderOpen", pick(locale, "Abrir pasta", "Open folder"), false, theme, move |_, _, cx| {
-                if let Some(folder) = std::path::Path::new(&path).parent() {
-                    cx.open_with_system(folder);
-                }
-            }))
+            .child(ui::icon_button(
+                "open-skill-folder",
+                IconButtonLabel {
+                    name: "FolderOpen",
+                    label: pick(locale, "Abrir pasta", "Open folder"),
+                    is_disabled: false,
+                    theme,
+                },
+                move |_, _, cx| {
+                    if let Some(folder) = std::path::Path::new(&path).parent() {
+                        cx.open_with_system(folder);
+                    }
+                },
+            ))
             .child(ui::button(
                 "remove-skill",
                 pick(locale, "Remover", "Remove"),
-                Variant::Danger,
-                true,
-                busy,
-                theme,
+                ButtonStyle { variant: Variant::Danger, is_small: true, is_disabled: busy, theme },
                 cx.listener(move |screen, _, window, cx| screen.confirm_skill(&record, window, cx)),
             ))
     }
@@ -289,9 +285,11 @@ impl ExtensionsScreen {
         let content = &preview.content;
         let screen = cx.weak_entity();
         let tabs = ui::segmented(
-            "skill-tabs",
-            &[pick(locale, "Sobre", "About"), "SKILL.md", pick(locale, "Arquivos", "Files")],
-            preview.tab,
+            SegmentSelection {
+                id: "skill-tabs",
+                labels: &[pick(locale, "Sobre", "About"), "SKILL.md", pick(locale, "Arquivos", "Files")],
+                selected: preview.tab,
+            },
             theme,
             move |index, _, cx| {
                 let _ = screen.update(cx, |screen, cx| {

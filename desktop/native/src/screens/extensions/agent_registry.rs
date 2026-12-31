@@ -1,5 +1,10 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::ButtonStyle;
 use std::collections::{HashMap, HashSet};
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -93,13 +98,7 @@ impl ExtensionsScreen {
             });
             registry.reload_agents(cx);
         });
-        dialog(
-            pick(locale, "Registro ACP", "ACP registry").into(),
-            620.,
-            registry.clone().into(),
-            window,
-            cx,
-        );
+        dialog(pick(locale, "Registro ACP", "ACP registry").into(), 620., registry.clone().into(), WindowScope { window, cx });
     }
 }
 
@@ -190,6 +189,32 @@ impl AgentRegistry {
         cx.notify();
     }
 
+    fn confirm_removal(&self, agent_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale.as_str();
+        let name = self.agents.iter().find(|agent| agent["id"] == agent_id.as_str()).map_or_else(|| agent_id.clone(), |agent| text(agent, "name").to_string());
+        let title = pick(locale, "Remover {name}?", "Remove {name}?").replace("{name}", &name);
+        let description = pick(
+            locale,
+            "O agente sai do CodeBun e os arquivos baixados são apagados. Você pode instalar de novo depois.",
+            "The agent leaves CodeBun and its downloaded files are deleted. You can install it again later.",
+        );
+        let (cancel, remove) = (pick(locale, "Cancelar", "Cancel"), pick(locale, "Remover", "Remove"));
+        let registry = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (registry, agent_id) = (registry.clone(), agent_id.clone());
+            let buttons = DialogButtonProps::default()
+                .show_cancel(true)
+                .cancel_text(cancel)
+                .ok_text(remove)
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = registry.update(cx, |registry, cx| registry.apply_action(agent_id.clone(), AgentAction::Remove, cx));
+                    true
+                });
+            dialog.width(px(380.)).title(title.clone()).description(description).button_props(buttons)
+        });
+    }
+
     fn finish_action(&mut self, agent_id: String, action: AgentAction, reply: Result<Value, String>, cx: &mut Context<Self>) {
         let was_cancelled = match action {
             AgentAction::Install | AgentAction::Update => self.installs.remove(&agent_id) == Some(InstallStatus::CancelRequested),
@@ -218,11 +243,11 @@ impl AgentRegistry {
         let button = ui::button(
             SharedString::from(format!("{action:?}-{agent_id}")),
             action.label(&self.locale),
-            ui::Variant::Secondary,
-            true,
-            is_disabled,
-            theme,
-            cx.listener(move |registry, _, _, cx| registry.apply_action(agent_id.clone(), action, cx)),
+            ButtonStyle { variant: ui::Variant::Secondary, is_small: true, is_disabled, theme },
+            cx.listener(move |registry, _, window, cx| match action {
+                AgentAction::Remove => registry.confirm_removal(agent_id.clone(), window, cx),
+                _ => registry.apply_action(agent_id.clone(), action, cx),
+            }),
         );
         if action == AgentAction::Unavailable {
             button.tooltip(pick(

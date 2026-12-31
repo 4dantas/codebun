@@ -3,8 +3,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::design::i18n::pick;
 use crate::design::kit;
-use crate::host::model::{DeliveryTab, Model, ModelEvent};
-use crate::host::delegation::{NativeAgent, Task as DelegateTask, is_active, latest_review, read_snapshot_list};
+use crate::host::model::{Model, ModelEvent};
+use crate::host::store::Store;
+use crate::host::delegation::{NativeAgent, Task as DelegateTask, is_active, read_snapshot_list};
 use crate::design::theme::Theme;
 
 const ACTIVITY_BADGE_TINT: f32 = 0.14;
@@ -15,11 +16,26 @@ const ROW_GROUP: &str = "background-work";
 
 pub struct BackgroundWork {
     model: Entity<Model>,
-    work: Vec<WorkRow>,
+    work: WorkSnapshot,
     expanded: bool,
-    conversation: Option<String>,
     _theme: Subscription,
     _changes: Subscription,
+}
+
+#[derive(PartialEq)]
+struct WorkSnapshot {
+    conversation_id: Option<String>,
+    rows: Vec<WorkRow>,
+}
+
+impl WorkSnapshot {
+    fn from_store(store: &Store) -> Self {
+        Self { conversation_id: store.conversation_id().map(str::to_owned), rows: work_rows(&store.snapshot, store.locale()) }
+    }
+
+    fn should_collapse(&self, previous: &Self) -> bool {
+        self.rows.is_empty() || self.conversation_id != previous.conversation_id
+    }
 }
 
 #[derive(PartialEq)]
@@ -27,39 +43,10 @@ struct WorkRow {
     task_id: Option<String>,
     name: String,
     activity: String,
-    delivery: Option<Delivery>,
-}
-
-#[derive(PartialEq)]
-struct Delivery {
-    findings: usize,
-    conflict: bool,
-    files: Option<u64>,
 }
 
 fn task_name(task: &DelegateTask) -> String {
     task.name.clone().unwrap_or_else(|| task.prompt.trim().lines().next().unwrap_or_default().to_owned())
-}
-
-fn pending_delivery(task: &DelegateTask, tasks: &[DelegateTask]) -> Option<WorkRow> {
-    let changes = task.change_set.as_ref()?;
-    let conflict = changes.status == "conflict";
-    if !conflict && (task.state != "completed" || changes.status != "pending" || changes.files_changed == Some(0)) {
-        return None;
-    }
-    let findings = latest_review(tasks, &task.id, None)
-        .and_then(|reviewer| reviewer.review.as_ref())
-        .map_or(0, |review| review.findings.iter().filter(|finding| !finding.settled()).count());
-    let activity = match (changes.lines_added, changes.lines_removed) {
-        (Some(added), Some(removed)) => format!("+{added}  −{removed}"),
-        _ => String::new(),
-    };
-    Some(WorkRow {
-        task_id: Some(task.id.clone()),
-        name: task_name(task),
-        activity,
-        delivery: Some(Delivery { findings, conflict, files: changes.files_changed }),
-    })
 }
 
 fn task_activity(task: &DelegateTask, activity: &serde_json::Value, locale: &str) -> String {
@@ -80,68 +67,47 @@ fn work_rows(snapshot: &serde_json::Value, locale: &str) -> Vec<WorkRow> {
     let tasks: Vec<DelegateTask> = read_snapshot_list(snapshot, "/tasks");
     let natives: Vec<NativeAgent> = read_snapshot_list(snapshot, "/nativeAgents");
     let mut work = Vec::new();
-    for task in tasks.iter().filter(|task| !task.discarded) {
-        if is_active(task) {
-            work.push(WorkRow {
-                task_id: Some(task.id.clone()),
-                name: task_name(task),
-                activity: task_activity(task, &snapshot["activity"][&task.id], locale),
-                delivery: None,
-            });
-        } else if let Some(delivery) = pending_delivery(task, &tasks) {
-            work.push(delivery);
-        }
+    for task in tasks.iter().filter(|task| !task.discarded && is_active(task)) {
+        work.push(WorkRow {
+            task_id: Some(task.id.clone()),
+            name: task_name(task),
+            activity: task_activity(task, &snapshot["activity"][&task.id], locale),
+        });
     }
     work.extend(natives.into_iter().filter(|agent| agent.state == "running").map(|agent| WorkRow {
         task_id: None,
         name: agent.name.unwrap_or(agent.title),
         activity: agent.detail.unwrap_or_default(),
-        delivery: None,
     }));
-    work.sort_by_key(|entry| entry.delivery.is_none());
     work
 }
 
 impl BackgroundWork {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let _theme = cx.observe_global::<Theme>(|_, cx| cx.notify());
-        let store = &model.read(cx).store;
-        let work = work_rows(&store.snapshot, store.locale());
-        let conversation = store.conversation_id().map(str::to_owned);
+        let work = WorkSnapshot::from_store(&model.read(cx).store);
         let _changes = cx.subscribe(&model, |this, model, event: &ModelEvent, cx| {
             if let ModelEvent::Changed(changed) = event
                 && changed.snapshot
             {
-                let store = &model.read(cx).store;
-                let work = work_rows(&store.snapshot, store.locale());
-                let conversation = store.conversation_id().map(str::to_owned);
-                if conversation != this.conversation || work.is_empty() {
-                    this.expanded = false;
-                }
-                if conversation == this.conversation && this.work == work {
+                let work = WorkSnapshot::from_store(&model.read(cx).store);
+                if work == this.work {
                     return;
                 }
-                this.conversation = conversation;
+                if work.should_collapse(&this.work) {
+                    this.expanded = false;
+                }
                 this.work = work;
                 cx.notify();
             }
         });
-        Self { model, work, conversation, expanded: false, _theme, _changes }
+        Self { model, work, expanded: false, _theme, _changes }
     }
+}
 
+impl WorkSnapshot {
     fn heading(&self, locale: &str) -> String {
-        let active = self.work.iter().filter(|entry| entry.delivery.is_none()).count();
-        let pending = self.work.len() - active;
-        if pending > 0 {
-            let label = pick(locale, "Alterações pendentes", "Pending changes");
-            let findings: usize = self.work.iter().filter_map(|entry| entry.delivery.as_ref()).map(|delivery| delivery.findings).sum();
-            if findings > 0 {
-                let review = pick(locale, "Revisão", "Review");
-                return format!("{label} · {pending}   {review} · {findings}");
-            }
-            return format!("{label} · {pending}");
-        }
-        match (active, locale) {
+        match (self.rows.len(), locale) {
             (1, "pt") => "1 agente trabalhando".to_owned(),
             (1, "es") => "1 agente trabajando".to_owned(),
             (1, "fr") => "1 agent actif".to_owned(),
@@ -155,16 +121,12 @@ impl BackgroundWork {
         }
     }
 
-    fn listed_titles(&self, locale: &str) -> String {
-        let active = self.work.iter().filter(|entry| entry.delivery.is_none()).count();
-        if active > 0 && active < self.work.len() {
-            return format!("{} · {active}", pick(locale, "Agentes", "Agents"));
-        }
-        if let [entry] = self.work.as_slice() && !entry.activity.is_empty() {
+    fn listed_titles(&self) -> String {
+        if let [entry] = self.rows.as_slice() && !entry.activity.is_empty() {
             return format!("{} · {}", entry.name, entry.activity);
         }
-        let shown: Vec<&str> = self.work.iter().take(MAX_LISTED_TITLES).map(|entry| entry.name.as_str()).filter(|title| !title.is_empty()).collect();
-        let hidden = self.work.len().saturating_sub(MAX_LISTED_TITLES);
+        let shown: Vec<&str> = self.rows.iter().take(MAX_LISTED_TITLES).map(|entry| entry.name.as_str()).filter(|title| !title.is_empty()).collect();
+        let hidden = self.rows.len().saturating_sub(MAX_LISTED_TITLES);
         let mut listed = shown.join(" · ");
         if hidden > 0 {
             listed += &format!(" · +{hidden}");
@@ -173,19 +135,7 @@ impl BackgroundWork {
     }
 }
 
-fn open_work(model: &Entity<Model>, task_id: Option<String>, tab: Option<DeliveryTab>, cx: &mut App) {
-    if let (Some(task_id), Some(tab)) = (&task_id, tab) {
-        model.update(cx, |model, cx| {
-            model.pending_delivery = Some((task_id.clone(), tab));
-            if model.store.ui.task_id.as_ref() == Some(task_id) && model.store.ui.inspector {
-                cx.emit(ModelEvent::Changed(crate::host::store::Changed { ui: true, ..Default::default() }));
-            }
-        });
-    }
-    crate::shell::open_agent(model, task_id, cx);
-}
-
-fn agent_badge(theme: &Theme) -> Div {
+fn work_badge(theme: &Theme) -> Div {
     div()
         .size(theme.control.xs)
         .flex_shrink_0()
@@ -219,38 +169,19 @@ fn orchestrator_action(label: &'static str, theme: &Theme) -> Div {
 
 impl WorkRow {
     fn render(&self, model: &Entity<Model>, locale: &str, theme: &Theme) -> Div {
-        let mut line = div().flex().items_center().gap(px(8.)).px(px(8.)).min_h(theme.control.md)
-            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(self.name.clone()))
-            .child(div().min_w_0().flex_1().truncate().text_color(theme.muted).child(self.activity.clone()));
-        if let Some(delivery) = &self.delivery {
-            if delivery.conflict {
-                line = line.child(kit::badge(pick(locale, "conflito", "conflict"), theme.error, theme));
-            }
-            if delivery.findings > 0 {
-                let label = format!("{} · {}", pick(locale, "Revisão", "Review"), delivery.findings);
-                line = line.child(self.action(model, label, Some(DeliveryTab::Review), theme));
-            }
-            let changes = pick(locale, "Alterações", "Changes");
-            let label = delivery.files.map_or_else(|| changes.to_owned(), |count| {
-                let files = pick(locale, "Arquivos", "Files");
-                format!("{files} · {count}")
-            });
-            line.child(self.action(model, label, Some(DeliveryTab::Changes), theme))
-        } else {
-            line.child(self.action(model, pick(locale, "Atividade", "Activity").to_owned(), None, theme))
-        }
-    }
-
-    fn action(&self, model: &Entity<Model>, label: String, tab: Option<DeliveryTab>, theme: &Theme) -> Stateful<Div> {
+        let label = pick(locale, "Atividade", "Activity");
         let task = self.task_id.clone();
         let model = model.clone();
-        let id = if matches!(tab, Some(DeliveryTab::Review)) { "review" } else { "inspect" };
-        div().id(id).role(Role::Button).tab_index(0).cursor_pointer()
+        let activity = div().id("inspect").role(Role::Button).tab_index(0).cursor_pointer()
             .aria_label(format!("{label} · {}", self.name))
             .rounded(theme.radius_md).px(px(6.)).py(px(3.))
-            .text_color(if matches!(tab, Some(DeliveryTab::Review)) { theme.warning } else { theme.accent })
+            .text_color(theme.accent)
             .hover(|style| style.bg(theme.hover)).focus_visible(|style| style.shadow(kit::focus_ring(theme)))
-            .child(label).on_click(move |_, _, cx| open_work(&model, task.clone(), tab, cx))
+            .child(label).on_click(move |_, _, cx| crate::shell::open_agent(&model, task.clone(), cx));
+        div().flex().items_center().gap(px(8.)).px(px(8.)).min_h(theme.control.md)
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(self.name.clone()))
+            .child(div().min_w_0().flex_1().truncate().text_color(theme.muted).child(self.activity.clone()))
+            .child(activity)
     }
 }
 
@@ -258,12 +189,12 @@ impl BackgroundWork {
     fn summary(&self, locale: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let model = self.model.clone();
         let action = pick(locale, "Ver no Orquestrador", "Show in Orchestrator");
-        let heading = self.heading(locale);
-        let titles = self.listed_titles(locale);
+        let heading = self.work.heading(locale);
+        let titles = self.work.listed_titles();
         let toggle = kit::focusable_choice(div().id("toggle-work"), format!("{heading} · {titles}"), self.expanded, theme)
             .flex().flex_1().min_w_0().items_center().gap(px(8.)).h_full().rounded(theme.radius_md)
             .cursor_pointer().hover(|style| style.bg(theme.hover))
-            .child(agent_badge(theme))
+            .child(work_badge(theme))
             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(heading))
             .child(div().flex_1().min_w_0().truncate().text_color(theme.muted).child(titles))
             .child(kit::icon(if self.expanded { "ChevronUp" } else { "ChevronDown" }, theme.icon.xs, theme.muted))
@@ -283,7 +214,7 @@ impl BackgroundWork {
 
 impl Render for BackgroundWork {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.work.is_empty() {
+        if self.work.rows.is_empty() {
             return div();
         }
         let theme = Theme::global(cx).clone();
@@ -295,7 +226,7 @@ impl Render for BackgroundWork {
             .when(self.expanded, |panel| {
                 let rows = div().id("agent-list").max_h(theme.control.md * 4.).overflow_y_scroll()
                     .border_t_1().border_color(theme.line_subtle)
-                    .children(self.work.iter().enumerate().map(|(index, entry)| {
+                    .children(self.work.rows.iter().enumerate().map(|(index, entry)| {
                         div().id(("work", index)).child(entry.render(&self.model, locale, &theme))
                     }));
                 panel.child(crate::conversation::motion::reveal(div().child(rows), "work-expanded", cx))
@@ -306,8 +237,40 @@ impl Render for BackgroundWork {
 
 #[cfg(test)]
 mod tests {
-    use super::work_rows;
+    use super::{BackgroundWork, Model, ModelEvent, work_rows};
+    use crate::host::bridge::Bridge;
+    use gpui_kit::{App, AppContext as _, platform};
     use serde_json::json;
+
+    #[test]
+    fn panel_folds_once_every_agent_stops_and_lists_no_delivery() {
+        platform::headless().run(|cx| {
+            let (bridge, _) = Bridge::record_requests();
+            let (_, inbound) = futures::channel::mpsc::unbounded();
+            let model = cx.new(|cx| Model::new(bridge, inbound, cx));
+            let panel = cx.new(|cx| BackgroundWork::new(model.clone(), cx));
+            let update = move |cx: &mut App, state: &str| {
+                model.update(cx, |model, cx| {
+                    let changes = model.store.event("snapshot", json!({"version":"1","conversation":{"id":"session"},"tasks":[
+                        {"id":"edit","state":"completed","changeSet":{"status":"pending","filesChanged":2}},
+                        {"id":"review","state":state,"review":{"reviewTarget":"edit","findings":[{"state":"open"}]}}
+                    ]})).unwrap();
+                    cx.emit(ModelEvent::Changed(changes));
+                });
+            };
+            cx.spawn(async move |cx| {
+                cx.update(|cx| update(cx, "running"));
+                cx.update(|cx| panel.update(cx, |panel, _| panel.expanded = true));
+                cx.update(|cx| assert_eq!(panel.read(cx).work.heading("pt"), "1 agente trabalhando"));
+                cx.update(|cx| update(cx, "completed"));
+                cx.update(|cx| {
+                    assert!(panel.read(cx).work.rows.is_empty());
+                    assert!(!panel.read(cx).expanded);
+                    cx.quit();
+                });
+            }).detach();
+        });
+    }
 
     #[test]
     fn counts_running_native_agents_and_active_delegates_only() {
@@ -334,20 +297,5 @@ mod tests {
         let rows = work_rows(&snapshot, "pt");
         assert_eq!(rows[0].activity, "Lendo cart.ts");
         assert_eq!(rows[1].activity, "aguardando");
-    }
-
-    #[test]
-    fn only_outstanding_deliveries_show_the_latest_unresolved_findings() {
-        let snapshot = json!({"tasks":[
-            {"id":"edit","state":"completed","changeSet":{"status":"pending","linesAdded":4,"linesRemoved":2}},
-            {"id":"old","createdAt":"1","review":{"reviewTarget":"edit","findings":[]}},
-            {"id":"new","createdAt":"2","review":{"reviewTarget":"edit","findings":[{"state":"fixed"},{"state":"open"}]}},
-            {"id":"done","state":"completed","changeSet":{"status":"applied"}},
-            {"id":"discarded","discarded":true,"state":"completed","changeSet":{"status":"pending"}}
-        ]});
-        let rows = work_rows(&snapshot, "pt");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].activity, "+4  −2");
-        assert_eq!(rows[0].delivery.as_ref().unwrap().findings, 1);
     }
 }

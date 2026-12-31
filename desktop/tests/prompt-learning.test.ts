@@ -27,11 +27,11 @@ test("context distinguishes session, project and personal history, without assis
     for (const chat of [current, conversation("other", "app"), conversation("third", "web")])
       store.saveConversation(chat);
     const commands = promptCommands(() => ({ conversation: current, store }));
-    store.addMessage("third", "main", "user", "global");
-    store.addMessage("other", "main", "user", "same project");
-    store.addMessage("active", "main", "user", 'current\n\nReferenced files:\n- "/home/file.rs"');
-    store.addMessage("active", "main", "assistant", "reply");
-    store.addMessage("active", "call:1", "user", "phone");
+    store.addMessage("third", "main", { role: "user", content: "global" });
+    store.addMessage("other", "main", { role: "user", content: "same project" });
+    store.addMessage("active", "main", { role: "user", content: 'current\n\nReferenced files:\n- "/home/file.rs"' });
+    store.addMessage("active", "main", { role: "assistant", content: "reply" });
+    store.addMessage("active", "call:1", { role: "user", content: "phone" });
     store.setPreference("draft:active", "unsent");
     expect(commands.promptContext().history).toEqual([
       { text: "current", scope: "session" },

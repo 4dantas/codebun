@@ -13,87 +13,89 @@ const incrementSessionWorkspaceRevisionSql = (
   conversationIdExpression: string,
 ) =>
   `INSERT INTO session_revisions(workspace_id,revision) SELECT workspace_id,1 FROM conversations WHERE id=${conversationIdExpression} ON CONFLICT(workspace_id) DO UPDATE SET revision=revision+1;`;
-const revisionTriggerSql = (
-  name: string,
-  event: string,
-  table: string,
-  body: string,
-  when = "",
-) =>
+interface RevisionTrigger {
+  name: string;
+  event: string;
+  table: string;
+  body: string;
+  when?: string;
+}
+
+const revisionTriggerSql = ({ name, event, table, body, when = "" }: RevisionTrigger) =>
   `CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON ${table} ${when ? `WHEN ${when} ` : ""}BEGIN ${body} END;`;
 const sessionRevisionSchema = [
   "CREATE TABLE IF NOT EXISTS session_revisions(workspace_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);",
-  revisionTriggerSql(
-    "session_rev_conversation_insert",
-    "INSERT",
-    "conversations",
-    incrementWorkspaceRevisionSql("NEW.workspace_id"),
-  ),
-  revisionTriggerSql(
-    "session_rev_conversation_update",
-    "UPDATE",
-    "conversations",
-    incrementWorkspaceRevisionSql("NEW.workspace_id"),
-  ),
-  revisionTriggerSql(
-    "session_rev_conversation_move",
-    "UPDATE OF workspace_id",
-    "conversations",
-    incrementWorkspaceRevisionSql("OLD.workspace_id"),
-    "OLD.workspace_id <> NEW.workspace_id",
-  ),
-  revisionTriggerSql(
-    "session_rev_conversation_delete",
-    "DELETE",
-    "conversations",
-    incrementWorkspaceRevisionSql("OLD.workspace_id"),
-  ),
+  revisionTriggerSql({
+    name: "session_rev_conversation_insert",
+    event: "INSERT",
+    table: "conversations",
+    body: incrementWorkspaceRevisionSql("NEW.workspace_id"),
+  }),
+  revisionTriggerSql({
+    name: "session_rev_conversation_update",
+    event: "UPDATE",
+    table: "conversations",
+    body: incrementWorkspaceRevisionSql("NEW.workspace_id"),
+  }),
+  revisionTriggerSql({
+    name: "session_rev_conversation_move",
+    event: "UPDATE OF workspace_id",
+    table: "conversations",
+    body: incrementWorkspaceRevisionSql("OLD.workspace_id"),
+    when: "OLD.workspace_id <> NEW.workspace_id",
+  }),
+  revisionTriggerSql({
+    name: "session_rev_conversation_delete",
+    event: "DELETE",
+    table: "conversations",
+    body: incrementWorkspaceRevisionSql("OLD.workspace_id"),
+  }),
   ...["session_stars", "session_folder_items", "session_archive", "session_snooze"].flatMap(
     (table) => [
-      revisionTriggerSql(
-        `session_rev_${table}_insert`,
-        "INSERT",
-        table,
-        incrementSessionWorkspaceRevisionSql("NEW.conversation_id"),
-      ),
-      revisionTriggerSql(
-        `session_rev_${table}_delete`,
-        "DELETE",
-        table,
-        incrementSessionWorkspaceRevisionSql("OLD.conversation_id"),
-      ),
+      revisionTriggerSql({
+        name: `session_rev_${table}_insert`,
+        event: "INSERT",
+        table: table,
+        body: incrementSessionWorkspaceRevisionSql("NEW.conversation_id"),
+      }),
+      revisionTriggerSql({
+        name: `session_rev_${table}_delete`,
+        event: "DELETE",
+        table: table,
+        body: incrementSessionWorkspaceRevisionSql("OLD.conversation_id"),
+      }),
     ],
   ),
-  revisionTriggerSql(
-    "session_rev_lease_insert",
-    "INSERT",
-    "preferences",
-    incrementSessionWorkspaceRevisionSql("substr(NEW.key,7)"),
-    "NEW.key LIKE 'lease:%'",
-  ),
-  revisionTriggerSql(
-    "session_rev_lease_update",
-    "UPDATE",
-    "preferences",
-    incrementSessionWorkspaceRevisionSql("substr(NEW.key,7)"),
-    "NEW.key LIKE 'lease:%'",
-  ),
+  revisionTriggerSql({
+    name: "session_rev_lease_insert",
+    event: "INSERT",
+    table: "preferences",
+    body: incrementSessionWorkspaceRevisionSql("substr(NEW.key,7)"),
+    when: "NEW.key LIKE 'lease:%'",
+  }),
+  revisionTriggerSql({
+    name: "session_rev_lease_update",
+    event: "UPDATE",
+    table: "preferences",
+    body: incrementSessionWorkspaceRevisionSql("substr(NEW.key,7)"),
+    when: "NEW.key LIKE 'lease:%'",
+  }),
   "CREATE TABLE IF NOT EXISTS session_activity(conversation_id TEXT PRIMARY KEY, last_user_message_at TEXT NOT NULL);",
   "INSERT OR IGNORE INTO session_activity SELECT conversation_id, MAX(recorded_at) FROM messages WHERE role='user' GROUP BY conversation_id;",
-  revisionTriggerSql(
-    "session_rev_user_message",
-    "INSERT",
-    "messages",
-    `INSERT OR REPLACE INTO session_activity VALUES(NEW.conversation_id, NEW.recorded_at); ${incrementSessionWorkspaceRevisionSql("NEW.conversation_id")}`,
-    "NEW.role='user'",
-  ),
-  revisionTriggerSql(
-    "session_rev_lease_delete",
-    "DELETE",
-    "preferences",
-    incrementSessionWorkspaceRevisionSql("substr(OLD.key,7)"),
-    "OLD.key LIKE 'lease:%'",
-  ),
+  revisionTriggerSql({
+    name: "session_rev_user_message",
+    event: "INSERT",
+    table: "messages",
+    body: `INSERT OR REPLACE INTO session_activity VALUES(NEW.conversation_id, NEW.recorded_at); ${incrementSessionWorkspaceRevisionSql("NEW.conversation_id")}`,
+    when: "NEW.role='user'",
+  }),
+  revisionTriggerSql({
+    name: "session_rev_lease_delete",
+    event: "DELETE",
+    table: "preferences",
+    body: incrementSessionWorkspaceRevisionSql("substr(OLD.key,7)"),
+    when: "OLD.key LIKE 'lease:%'",
+  }),
 ].join("\n");
 
 const additiveSessionSchema = `CREATE TABLE IF NOT EXISTS session_folders(id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL);

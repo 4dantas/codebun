@@ -27,6 +27,13 @@ pub(super) struct GitHubAccount {
     pub(super) share_token: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum AccountsProblem {
+    Outdated,
+    Unreachable,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Permission {
     Https,

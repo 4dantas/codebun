@@ -1,5 +1,5 @@
 import { exactModelKey, successionNote } from "./model-succession";
-import { pauseGoal as pausedGoal } from "../domain/goal";
+import { pauseGoalAndCancelChecks } from "./goal-verification";
 import {
   errorMessage,
   OutcomeUnknownError,
@@ -16,12 +16,12 @@ import type { EngineProfileLookup } from "../ports/engine-profiles";
 import type { CoordinatorStore, PrincipalSwitchRecord } from "../ports/persistence";
 import type { Actor } from "./actor";
 import { requiresAuthentication, type LoginConnection } from "./authentication";
-import type { SessionSettings } from "./session-opening";
+import type { SessionSettings, SessionTarget } from "./session-opening";
 
 type ModelSettings = Pick<SessionOptions, "model" | "effort" | "ultracode">;
 type SwitchConnection = "eager" | "on-send";
 
-interface SwitchRequest {
+export interface SwitchRequest {
   engine: EngineId;
   mode?: Mode;
   model?: string;
@@ -75,9 +75,7 @@ export interface PrincipalSwitchingContext {
   open: (
     actor: Actor,
     mode: Mode,
-    model: string | undefined,
-    rootId: string,
-    settings: SessionSettings,
+    target: SessionTarget,
   ) => Promise<SessionOptions>;
   requestLogin: (engine: EngineId, connection: LoginConnection) => void;
   remember: (automatic: boolean, conversation: Conversation, principalSwitch: PrincipalSwitchRecord) => void;
@@ -91,7 +89,7 @@ export async function stopMain(
   coordinator.notify();
   const actor = coordinator.main;
   if (coordinator.conversation.goal?.status === "active") {
-    coordinator.conversation.goal = pausedGoal(coordinator.conversation.goal);
+    coordinator.conversation.goal = pauseGoalAndCancelChecks(coordinator.conversation.goal);
     coordinator.store.saveConversation(coordinator.conversation);
     coordinator.notify();
   }
@@ -224,7 +222,7 @@ export async function switchPrincipal(
       if (coordinator.closing) throw new Error(t("core.sessionClosing"));
       coordinator.notice = t("core.connectingNew");
       coordinator.notify();
-      used = await coordinator.open(candidate, mode, model, rootId, settings);
+      used = await coordinator.open(candidate, mode, { model, rootId, settings });
     }
     if (coordinator.closing) throw new Error(t("core.sessionClosing"));
     await coordinator.closePrincipalSession(previous);
@@ -258,7 +256,7 @@ function promoteCandidate(
     effort: used.effort,
     ultracode: used.ultracode ?? false,
     ...(mode !== "goal" && coordinator.conversation.goal
-      ? { goal: pausedGoal(coordinator.conversation.goal) }
+      ? { goal: pauseGoalAndCancelChecks(coordinator.conversation.goal) }
       : {}),
     generation: candidate.generation,
     workspace: { ...coordinator.conversation.workspace, activeRootId: rootId },

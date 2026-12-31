@@ -22,8 +22,15 @@ export interface WhiteboardHost {
     ): Promise<string>;
   };
   sessionContext(): string;
+  preferences(): {
+    preference(key: string): string | undefined;
+    setPreference(key: string, value: string): void;
+    deletePreference(key: string): void;
+  };
   emitRequest(payload: WhiteboardRequest): void;
 }
+
+const drawingKey = (conversationId: string) => `whiteboard:${conversationId}`;
 
 export function createWhiteboardService(host: WhiteboardHost) {
   return {
@@ -37,6 +44,12 @@ export function createWhiteboardService(host: WhiteboardHost) {
           { canReadWorkspace: true },
         );
         return parseDrawingReply(reply, host.invalidDrawingMessage);
+      },
+      readWhiteboardDrawing: ({ conversationId }: { conversationId: string }) =>
+        host.preferences().preference(drawingKey(conversationId)) ?? null,
+      saveWhiteboardDrawing: ({ conversationId, drawing }: { conversationId: string; drawing: string | null }) => {
+        if (drawing === null) host.preferences().deletePreference(drawingKey(conversationId));
+        else host.preferences().setPreference(drawingKey(conversationId), drawing);
       },
     },
     interceptDrawingCommand: (message: string) => {

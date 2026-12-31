@@ -14,6 +14,33 @@ const maxPerFile = 20;
 const maxRevisions = 1000;
 const maxBytes = 32 * 1024 * 1024;
 
+type AllowedPath = (real: string) => boolean;
+
+interface HistoryFile {
+  workspace: string;
+  path: string;
+}
+
+interface FileEdit {
+  text: string;
+  mtimeMs: number;
+  expectedText?: string;
+  format?: TextFormat;
+}
+
+async function readBeforeSave(path: string, { mtimeMs, expectedText }: FileEdit, allowed: AllowedPath) {
+  const guarded = expectedText !== undefined;
+  const ignoreUnlessGuarded = (error: unknown) => {
+    if (guarded) throw error;
+    return undefined;
+  };
+  const target = await historyTarget(path, allowed).catch(ignoreUnlessGuarded);
+  const saved = target ? await savedText(target, mtimeMs).catch(ignoreUnlessGuarded) : undefined;
+  if (guarded && (saved?.text !== expectedText || !target || await realpath(path) !== target))
+    throw fileChangedOnDisk();
+  return { target, saved };
+}
+
 export class FileHistory {
   private static writes = new Map<string, Promise<unknown>>();
 
@@ -80,23 +107,13 @@ export class FileHistory {
     }).immediate());
   }
 
-  save(workspace: string, path: string, text: string, mtimeMs: number, allowed: (real: string) => boolean, { expectedText, format }: { expectedText?: string; format?: TextFormat } = {}) {
+  save({ workspace, path }: HistoryFile, edit: FileEdit, allowed: AllowedPath) {
     return this.serialize(path, async () => {
-      const guarded = expectedText !== undefined;
-      const target = await historyTarget(path, allowed).catch((error) => {
-        if (guarded) throw error;
-        return undefined;
-      });
-      const before = target ? await savedText(target, mtimeMs).catch((error) => {
-        if (guarded) throw error;
-        return undefined;
-      }) : undefined;
-      if (guarded && (before?.text !== expectedText ||
-        !target || await realpath(path) !== target)) throw fileChangedOnDisk();
-      const savedAt = await saveFile(path, text, mtimeMs, format ?? before?.format);
-      if (target && await historyTarget(path, allowed).catch(() => undefined) === target) {
-        const versions = [{ text, savedAt }];
-        if (before !== undefined) versions.unshift({ text: before.text, savedAt: mtimeMs });
+      const before = await readBeforeSave(path, edit, allowed);
+      const savedAt = await saveFile(path, edit.text, edit.mtimeMs, edit.format ?? before.saved?.format);
+      if (before.target && await historyTarget(path, allowed).catch(() => undefined) === before.target) {
+        const versions = [{ text: edit.text, savedAt }];
+        if (before.saved !== undefined) versions.unshift({ text: before.saved.text, savedAt: edit.mtimeMs });
         try { this.record(workspace, path, versions); } catch {}
       }
       return savedAt;
@@ -135,18 +152,25 @@ export async function historyTarget(path: string, allowed: (real: string) => boo
   if (allowed(target) && (await lstat(target)).isFile()) return target;
 }
 
+type OpenFile = Awaited<ReturnType<typeof open>>;
+type OpenFileStats = Awaited<ReturnType<OpenFile["stat"]>>;
+
 async function savedText(path: string, mtimeMs: number) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat();
     if (!before.isFile() || before.mtimeMs !== mtimeMs || before.size > maxText) return;
-    const bytes = Buffer.alloc(before.size);
-    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-    const after = await file.stat();
-    if (bytesRead !== bytes.length || after.ctimeMs !== before.ctimeMs ||
-      after.mtimeMs !== mtimeMs || after.size !== bytes.length || bytes.includes(0)) return;
-    return decodeFileText(bytes);
+    const bytes = await readUnchangedBytes(file, before);
+    return bytes && decodeFileText(bytes);
   } finally {
     await file.close();
   }
+}
+
+async function readUnchangedBytes(file: OpenFile, before: OpenFileStats) {
+  const bytes = Buffer.alloc(Number(before.size));
+  const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+  const after = await file.stat();
+  const isUnchanged = after.ctimeMs === before.ctimeMs && after.mtimeMs === before.mtimeMs && after.size === before.size;
+  if (bytesRead === bytes.length && isUnchanged && !bytes.includes(0)) return bytes;
 }

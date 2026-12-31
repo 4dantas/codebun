@@ -45,7 +45,8 @@ fn parse_arguments(text: &str) -> Result<Vec<String>, McpFormError> {
             }
             (None, whitespace) if whitespace.is_whitespace() => arguments.extend(argument.take()),
             (open_quote, '\\') if open_quote != Some('\'') && characters.peek().is_some_and(|next| {
-                matches!(next, '\\' | '"') || (open_quote.is_none() && (*next == '\'' || next.is_whitespace()))
+                let starts_argument = *next == '\'' || next.is_whitespace();
+                matches!(next, '\\' | '"') || (open_quote.is_none() && starts_argument)
             }) => argument.get_or_insert_with(String::new).push(characters.next().unwrap()),
             _ => argument.get_or_insert_with(String::new).push(character),
         }

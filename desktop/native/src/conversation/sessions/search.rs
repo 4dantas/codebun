@@ -189,6 +189,11 @@ fn is_content_query(query: &str) -> bool {
     query.trim().chars().count() >= MIN_CONTENT_QUERY_CHARS
 }
 
+struct SearchPosition {
+    row_index: usize,
+    selected: bool,
+}
+
 impl SessionsView {
     pub(super) fn handle_search_input_event(&mut self, input: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
@@ -398,8 +403,8 @@ impl SessionsView {
             SearchRow::Heading(title) => search_note(title, &theme).font_weight(FontWeight::MEDIUM).into_any_element(),
             SearchRow::Loading => search_note(pick(&self.sidebar_snapshot.locale, "Buscando…", "Searching…").into(), &theme).into_any_element(),
             SearchRow::Failed(error) => search_note(error, &theme).text_color(theme.error).into_any_element(),
-            SearchRow::Result(result) => self.render_content_result(result, row_index, selected, &theme, cx).into_any_element(),
-            SearchRow::Recent(query) => self.render_recent_search(query, row_index, selected, &theme, cx).into_any_element(),
+            SearchRow::Result(result) => self.render_content_result(result, SearchPosition { row_index, selected }, &theme, cx).into_any_element(),
+            SearchRow::Recent(query) => self.render_recent_search(query, SearchPosition { row_index, selected }, &theme, cx).into_any_element(),
             SearchRow::LoadMore => {
                 let label = pick(&self.sidebar_snapshot.locale, "Carregar mais", "Load more");
                 search_option(("sessions-search-more", row_index), selected, &theme)
@@ -420,7 +425,13 @@ impl SessionsView {
         }
     }
 
-    fn render_recent_search(&self, query: String, row_index: usize, selected: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_recent_search(
+        &self,
+        query: String,
+        SearchPosition { row_index, selected }: SearchPosition,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let target = SearchTarget::UseQuery(query.clone());
         search_option(("sessions-search-recent", row_index), selected, theme)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.activate_search_target(target.clone(), window, cx)))
@@ -428,7 +439,13 @@ impl SessionsView {
             .child(div().flex_1().min_w_0().truncate().text_color(theme.fg).child(query))
     }
 
-    fn render_content_result(&self, result: ContentResult, row_index: usize, selected: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_content_result(
+        &self,
+        result: ContentResult,
+        SearchPosition { row_index, selected }: SearchPosition,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let target = SearchTarget::OpenSession(result.id.clone());
         let mark = HighlightStyle { color: Some(theme.accent), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
         let snippet = result.snippet.map(|snippet| {

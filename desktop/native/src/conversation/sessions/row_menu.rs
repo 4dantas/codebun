@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use super::rows::session_status_tooltip;
 use super::*;
 
@@ -120,8 +121,16 @@ pub(super) fn session_star_glyph(is_starred: bool) -> &'static str {
     if is_starred { "Star.active" } else { "Star" }
 }
 
+pub(crate) struct SessionTime<'a> {
+    pub(crate) relative_time: &'a str,
+    pub(crate) locale: &'a str,
+    pub(crate) now_ms: i64,
+}
+
 pub(super) fn session_row_tooltip(
-    session: &ResolvedSession, names: (&str, &str), relative_time: &str, locale: &str, now_ms: i64,
+    session: &ResolvedSession,
+    names: (&str, &str),
+    SessionTime { relative_time, locale, now_ms }: SessionTime<'_>,
 ) -> String {
     let mut parts = vec![names.0.to_owned(), names.1.to_owned()];
     parts.extend(session_status_tooltip(session, locale, now_ms));
@@ -206,15 +215,13 @@ fn rename_item(target: &SessionMenuTarget, locale: &str, theme: &Theme) -> Popup
 
 fn delete_item(target: &SessionMenuTarget, locale: &str, theme: &Theme) -> PopupMenuItem {
     let target = target.clone();
-    PopupMenuItem::new(pick(locale, "Excluir", "Delete"))
-        .icon(menu_icon("Trash2", theme))
-        .on_click(move |_, window, cx| {
-            let locale = target.model.read(cx).store.locale().to_owned();
-            let deletion = target.clone();
-            confirm_delete(&target.title, &locale, window, cx, move |window, cx| {
-                deletion.execute(SessionCommand::new("sessionDelete", json!({})), window, cx);
-            });
-        })
+    PopupMenuItem::new(pick(locale, "Excluir", "Delete")).icon(menu_icon("Trash2", theme)).on_click(move |_, window, cx| {
+        let locale = target.model.read(cx).store.locale().to_owned();
+        let deletion = target.clone();
+        confirm_delete(&target.title, &locale, WindowScope { window, cx }, move |window, cx| {
+            deletion.execute(SessionCommand::new("sessionDelete", json!({})), window, cx);
+        });
+    })
 }
 
 fn append_group_menu(menu: PopupMenu, target: &SessionMenuTarget, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -372,7 +379,7 @@ impl SessionMenuTarget {
             }
             let target = target.clone();
             let model = target.model.clone();
-            change_group(&model, GroupCommand::create(name), window, cx, move |answer, window, cx| {
+            change_group(&model, GroupCommand::create(name), WindowScope { window, cx }, move |answer, window, cx| {
                 if let Some(group_id) = answer["id"].as_str() {
                     target.execute(SessionCommand::new("sessionMove", json!({ "folder": group_id })), window, cx);
                 }

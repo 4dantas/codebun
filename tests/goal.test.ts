@@ -356,7 +356,7 @@ test("restart retains the Goal and pauses an active persisted record without aut
       store,
       harness.workspace,
       harness.adapters,
-      conversation,
+      { resumeId: conversation },
     );
     expect(restored.goalStatus()?.objective).toBe(
       "An objective that survives process restart",
@@ -405,7 +405,7 @@ test.each(["Resume", "Continue"])("Claude %s reuses the saved session once after
     const conversationId = harness.core.conversation.id;
     await harness.core.shutdown();
     restoreBridge();
-    restored = createCoordinator(new Store(harness.path), harness.workspace, harness.adapters, conversationId);
+    restored = createCoordinator(new Store(harness.path), harness.workspace, harness.adapters, { resumeId: conversationId });
     expect(harness.turns).toHaveLength(1);
     harness.handlers.claude = () => {
       restored!.updateGoal(restored!.main.id, "complete", "Verified after explicit resume");
@@ -659,6 +659,8 @@ test("ask_user pauses actor in waiting state until answered and returns structur
           header: "Storage",
           options: ["SQLite", "Postgres"],
           descriptions: ["Embedded local database", "External server"],
+          previews: [{ kind: "markdown", content: "One file" }, { kind: "list" }],
+          previewItems: [{ title: "Provision the server" }],
         },
       ],
     });
@@ -669,14 +671,20 @@ test("ask_user pauses actor in waiting state until answered and returns structur
       "Embedded local database",
       "External server",
     ]);
+    expect(pending.questions?.[0]).toMatchObject({
+      previews: [{ kind: "markdown", content: "One file" }, { kind: "list" }],
+      previewItems: [{ title: "Provision the server" }],
+    });
     harness.core.answer(pending.id, {
       allow: true,
       answers: { "Which storage layer?": "SQLite" },
+      notes: { "Which storage layer?": "Encrypt the file" },
     });
     const reply = await asked;
     expect(reply).toEqual({
       answered: true,
       answers: { "Which storage layer?": "SQLite" },
+      notes: { "Which storage layer?": "Encrypt the file" },
     });
     harness.adapters.codex.sessions
       .at(-1)!

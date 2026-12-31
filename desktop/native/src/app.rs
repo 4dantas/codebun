@@ -11,6 +11,7 @@ use crate::host::model::{Model, ModelEvent};
 use crate::root::Root;
 use crate::design::assets::Assets;
 use crate::design::theme::Theme;
+use crate::screens::computer_control::process::PANEL_FLAG;
 
 fn assets_dir() -> PathBuf {
     std::env::var_os("CODEBUN_UI_ASSETS")
@@ -52,11 +53,16 @@ struct LaunchConfiguration {
     bridge: Bridge,
     inbound: futures::channel::mpsc::UnboundedReceiver<Inbound>,
     benchmark_directory: Option<PathBuf>,
+    is_control_panel: bool,
 }
 
 fn launch() -> anyhow::Result<LaunchConfiguration> {
     use std::io::IsTerminal as _;
     let mut arguments = std::env::args().skip(1);
+    if std::env::args().nth(1).is_some_and(|argument| argument == PANEL_FLAG) {
+        let (bridge, inbound) = Bridge::stdio();
+        return Ok(LaunchConfiguration { bridge, inbound, benchmark_directory: None, is_control_panel: true });
+    }
     let (mut state_path, mut scenario_path, mut replay_delay_ms, mut benchmark_directory) = (None, None, 0u64, None);
     while let Some(flag) = arguments.next() {
         let mut flag_value = || arguments.next().ok_or_else(|| anyhow::anyhow!("{flag} needs a value"));
@@ -76,7 +82,7 @@ fn launch() -> anyhow::Result<LaunchConfiguration> {
     }
     let Some(state_path) = state_path else {
         let (bridge, inbound) = Bridge::stdio();
-        return Ok(LaunchConfiguration { bridge, inbound, benchmark_directory });
+        return Ok(LaunchConfiguration { bridge, inbound, benchmark_directory, is_control_panel: false });
     };
     let read = |path: &PathBuf| {
         std::fs::read_to_string(path).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
@@ -87,7 +93,7 @@ fn launch() -> anyhow::Result<LaunchConfiguration> {
     };
     let (bridge, inbound) =
         Bridge::replay(serde_json::from_str(&read(&state_path)?)?, timed, std::time::Duration::from_millis(replay_delay_ms));
-    Ok(LaunchConfiguration { bridge, inbound, benchmark_directory })
+    Ok(LaunchConfiguration { bridge, inbound, benchmark_directory, is_control_panel: false })
 }
 
 #[cfg(target_os = "linux")]
@@ -251,11 +257,13 @@ pub fn run() {
         .with_assets(assets.clone())
         .run(move |cx| {
             gpui_kit::init(cx);
+            crate::design::kit::bind_dialog_control_keys(cx);
+            crate::screens::autopilot::bind_screen_keys(cx);
             assets.install_icon_resolver(cx);
             smooth_text(cx);
             load_fonts(&asset_directory, cx);
             Theme::load(&asset_directory).install(cx);
-            let LaunchConfiguration { bridge, inbound, benchmark_directory } = launch;
+            let LaunchConfiguration { bridge, inbound, benchmark_directory, is_control_panel } = launch;
             let model = cx.new(|cx| Model::new(bridge, inbound, cx));
 
             crate::screens::settings::restore_appearance(&model, cx);
@@ -267,8 +275,12 @@ pub fn run() {
             })
             .detach();
 
-            open_main_window(model, benchmark_directory, cx);
-            cx.activate(true);
+            if is_control_panel {
+                crate::screens::computer_control::panel::open_when_controlled(model, cx);
+            } else {
+                open_main_window(model, benchmark_directory, cx);
+                cx.activate(true);
+            }
         });
 }
 

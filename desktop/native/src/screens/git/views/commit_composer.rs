@@ -46,15 +46,19 @@ impl GitView {
     fn commit_toolbar(&self, status: &Status, cx: &mut Context<Self>) -> Div {
         let generate = self.generate_message_button(cx);
         let is_amending = self.repository.is_amending;
+        let has_no_committable_head = status.head.is_none() || status.operation.is_some();
         let amend = compact_icon_button("git-amend", "History", self.translate("amend"), Theme::global(cx))
             .toggled(is_amending)
             .selected(is_amending)
             .disabled(
-                status.head.is_none() || status.operation.is_some() || self.repository.is_busy || self.scope.switching || self.repository.commit_message_task.is_some(),
+                has_no_committable_head
+                    || self.repository.is_busy
+                    || self.scope.switching
+                    || self.repository.commit_message_task.is_some(),
             )
             .on_click(cx.listener(|view, _, window, cx| view.toggle_amend(window, cx)));
         let commit = self.commit_button(status, cx);
-        div().flex().items_center().gap(px(4.)).px(px(6.)).pb(px(6.)).child(generate).child(amend).child(div().flex_1()).child(commit)
+        div().flex().flex_wrap().items_center().gap(px(4.)).px(px(6.)).pb(px(6.)).child(generate).child(amend).child(commit.ml_auto())
     }
 
     pub(in crate::screens::git) fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {

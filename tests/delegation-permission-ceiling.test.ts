@@ -14,10 +14,7 @@ async function setup(mode: "auto" | "plan") {
     new Store(join(sandbox.directory, "state/db")),
     await loadWorkspace(sandbox.repo),
     adapters,
-    undefined,
-    undefined,
-    undefined,
-    { engine: "claude", mode },
+    { initialConversation: { engine: "claude", mode } },
   );
   const finish = async () => {
     for (const adapter of Object.values(adapters))

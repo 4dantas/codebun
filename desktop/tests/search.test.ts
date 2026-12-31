@@ -165,7 +165,7 @@ test("searchSessions finds this workspace's conversations by title and by messag
         workspace: { id: workspace },
         createdAt: `2026-01-0${id}`,
       } as Conversation);
-      for (const text of texts) store.addMessage(id, "main", "assistant", text);
+      for (const text of texts) store.addMessage(id, "main", { role: "assistant", content: text });
     };
     save(
       "1",
@@ -242,8 +242,10 @@ test("One storage query returns the same session matches as scanning individual 
           store.addMessage(
             id,
             "main",
-            pick(["user", "assistant", "reasoning", "activity"]),
-            `${"pad ".repeat(messageIndex * 20)}${pick(words)} ${messageIndex}`,
+            {
+              role: pick(["user", "assistant", "reasoning", "activity"]),
+              content: `${"pad ".repeat(messageIndex * 20)}${pick(words)} ${messageIndex}`,
+            },
           );
       }
     });
@@ -339,7 +341,7 @@ test("session search pages through older messages with title matches first", asy
           workspace: { id: "shop" },
           createdAt: id,
         } as Conversation);
-        store.addMessage(id, "main", "user", index === 0 ? "cupom antigo" : "cupom");
+        store.addMessage(id, "main", { role: "user", content: index === 0 ? "cupom antigo" : "cupom" });
       }
     });
     expect(searchSessions(store, "shop", "antigo")).toMatchObject({

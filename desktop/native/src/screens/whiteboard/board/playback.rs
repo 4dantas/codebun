@@ -176,25 +176,60 @@ impl Board {
         let previous_stroke_opacity = step.previous_stroke_opacity as f32;
         let (tip_x, tip_y) = self.to_screen(step.tip.0, step.tip.1);
         let tint = theme.info;
-        let trace = canvas(|_, _, _| (), move |bounds, _, window, _| {
-            for (points, opacity) in [(&previous_stroke, previous_stroke_opacity), (&stroke, 1.)] {
-                if points.len() < 2 || opacity <= 0. { continue; }
-                let mut path = PathBuilder::stroke(TRACE_WIDTH);
-                for (index, &(x, y)) in points.iter().enumerate() {
-                    let position = bounds.origin + point(px(x), px(y));
-                    if index == 0 { path.move_to(position); } else { path.line_to(position); }
+        let trace = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                for (points, opacity) in [(&previous_stroke, previous_stroke_opacity), (&stroke, 1.)] {
+                    if points.len() < 2 || opacity <= 0. {
+                        continue;
+                    }
+                    Self::paint_trace(points, bounds.origin, tint.opacity(TRACE_OPACITY * opacity), window);
                 }
-                if let Ok(path) = path.build() { window.paint_path(path, tint.opacity(TRACE_OPACITY * opacity)); }
+            },
+        )
+        .absolute()
+        .size_full();
+        let ink_dot = div()
+            .absolute()
+            .size(INK_DOT_SIZE)
+            .rounded_full()
+            .bg(tint.opacity(INK_DOT_OPACITY))
+            .left(px(tip_x) - INK_DOT_SIZE / 2.)
+            .top(px(tip_y) - INK_DOT_SIZE / 2.);
+        Some(
+            div().absolute().size_full().child(trace).child(
+                div().absolute().size_full().opacity(step.cursor_opacity as f32).child(ink_dot).child(
+                    div()
+                        .absolute()
+                        .left(px(tip_x - CURSOR_TIP_INSET))
+                        .top(px(tip_y - CURSOR_TIP_INSET))
+                        .flex()
+                        .items_start()
+                        .child(kit::icon("MousePointer2", theme.icon.lg, tint))
+                        .child(
+                            kit::badge_pill(theme.surface, tint, theme)
+                                .mt(CURSOR_LABEL_DROP)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(pick(&self.locale, "IA", "AI")),
+                        ),
+                ),
+            ),
+        )
+    }
+
+    fn paint_trace(points: &[(f32, f32)], origin: Point<Pixels>, color: Hsla, window: &mut Window) {
+        let mut path = PathBuilder::stroke(TRACE_WIDTH);
+        for (index, &(x, y)) in points.iter().enumerate() {
+            let position = origin + point(px(x), px(y));
+            if index == 0 {
+                path.move_to(position);
+            } else {
+                path.line_to(position);
             }
-        }).absolute().size_full();
-        let ink_dot = div().absolute().size(INK_DOT_SIZE).rounded_full().bg(tint.opacity(INK_DOT_OPACITY))
-            .left(px(tip_x) - INK_DOT_SIZE / 2.).top(px(tip_y) - INK_DOT_SIZE / 2.);
-        Some(div().absolute().size_full().child(trace).child(
-            div().absolute().size_full().opacity(step.cursor_opacity as f32).child(ink_dot).child(
-                div().absolute().left(px(tip_x - CURSOR_TIP_INSET)).top(px(tip_y - CURSOR_TIP_INSET)).flex().items_start()
-                    .child(kit::icon("MousePointer2", theme.icon.lg, tint))
-                    .child(kit::badge_pill(theme.surface, tint, theme).mt(CURSOR_LABEL_DROP).font_weight(FontWeight::SEMIBOLD)
-                        .child(pick(&self.locale, "IA", "AI"))))))
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
     }
 }
 

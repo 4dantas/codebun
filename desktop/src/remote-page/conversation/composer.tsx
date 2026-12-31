@@ -1,3 +1,4 @@
+import type { Snapshot } from "../../contracts/protocol";
 import { useId, useLayoutEffect, type Ref, type RefObject } from "react";
 import { maxRemoteTextLength } from "../../contracts/remote";
 import { Description, TextArea } from "@heroui/react";
@@ -126,7 +127,44 @@ function useAutoGrowingField(field: RefObject<HTMLTextAreaElement | null>, text:
   }, [field, shown]);
 }
 
+function useInterruptedReply(snapshot: Snapshot) {
+  const { principal } = snapshot;
+  const rows = useTranscript();
+  const latest = rows.findLast((row) => row.actorId === principal.id &&
+    (row.role === "user" || (row.role === "assistant" && row.sender?.id === principal.id)));
+  return !principal.busy && (snapshot.sessionState === "failed" ||
+    readReplyMetrics(latest?.sender)?.interrupted === true ||
+    readReplyMetrics(latest?.sender)?.failed === true);
+}
+
+interface ComposerActions {
+  snapshot: Snapshot;
+  draft: string;
+  disabled: boolean;
+  busy: boolean;
+  run: RunAction;
+  submit: (steer: boolean) => Promise<void>;
+}
+
+function handleComposerKey(
+  event: React.KeyboardEvent<HTMLTextAreaElement>,
+  { snapshot, draft, disabled, busy, run, submit }: ComposerActions,
+) {
+  if (event.key !== "Enter") return;
+  const desktopKeyboard = matchMedia("(pointer: fine)").matches && !!event.currentTarget.closest("[data-desktop]");
+  const shortcut = composerShortcut(event.nativeEvent, desktopKeyboard);
+  if (!shortcut) return;
+  event.preventDefault();
+  if (shortcut === "prioritize" && !draft.trim()) {
+    const queued = firstQueuedRequest(snapshot);
+    if (queued && !disabled && !busy) void run(() => call("queueSendNow", queued));
+    return;
+  }
+  void submit(shortcut === "prioritize");
+}
+
 export function Composer({
+  isPhone,
   disabled,
   shown,
   busy,
@@ -136,6 +174,7 @@ export function Composer({
   onShowTasks,
 }: {
   disabled: boolean;
+  isPhone: boolean;
   shown: boolean;
   busy: boolean;
   error: string;
@@ -146,20 +185,17 @@ export function Composer({
   const t = useT();
   const snapshot = useSnapshot();
   const { principal } = snapshot;
-  const rows = useTranscript();
-  const latest = rows.findLast((row) => row.actorId === principal.id &&
-    (row.role === "user" || (row.role === "assistant" && row.sender?.id === principal.id)));
-  const interrupted = !principal.busy && (snapshot.sessionState === "failed" ||
-    readReplyMetrics(latest?.sender)?.interrupted === true ||
-    readReplyMetrics(latest?.sender)?.failed === true);
+  const interrupted = useInterruptedReply(snapshot);
   const { draft, setDraft, clearIfUnchanged, field } = useConversationDraft(snapshot.conversation.id, quoteMessage);
   useAutoGrowingField(field, draft, shown);
   const limitId = useId();
   const isTooLong = draft.length > maxRemoteTextLength;
   const showsCounter =
     draft.length >= maxRemoteTextLength * COUNTER_VISIBLE_RATIO;
-  const canSend = !disabled && !busy && !snapshot.welcome && !isTooLong && !!draft.trim();
-  const canSteer = principal.busy && principal.state === "running" && principal.startedAt !== undefined &&
+  const isReady = !disabled && !busy && !snapshot.welcome;
+  const canSend = isReady && !isTooLong && !!draft.trim();
+  const isRunning = principal.busy && principal.state === "running" && principal.startedAt !== undefined;
+  const canSteer = isRunning &&
     /^(codex|claude)(@|$)/.test(principal.engine) && !draft.trimStart().startsWith("/");
   const submit = async (steer = false) => {
     if (!canSend) return;
@@ -170,6 +206,11 @@ export function Composer({
       : await run(() => call("submit", { text: sent }));
     if (accepted) clearIfUnchanged(sent);
   };
+  const steer = canSteer && canSend && (
+    <Button type="button" className="remote-steer" size="sm" onClick={() => void submit(true)}>
+      {t("remote.steer")}
+    </Button>
+  );
   return (
     <form
       className="remote-composer"
@@ -178,7 +219,8 @@ export function Composer({
         void submit();
       }}
     >
-      <LiveStatus key={snapshot.conversation.id} disabled={disabled} busy={busy} run={run} onShowTasks={onShowTasks} />
+      <LiveStatus key={snapshot.conversation.id} disabled={disabled} busy={busy} run={run}
+        onShowTasks={onShowTasks} steer={isPhone && steer} />
       <Problem text={error} />
       {interrupted && !draft && (
         <Button type="button" size="sm" disabled={disabled} onClick={() => {
@@ -197,19 +239,7 @@ export function Composer({
           aria-keyshortcuts="Control+Enter Meta+Enter"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter") return;
-            const desktopKeyboard = matchMedia("(pointer: fine)").matches && !!event.currentTarget.closest("[data-desktop]");
-            const shortcut = composerShortcut(event.nativeEvent, desktopKeyboard);
-            if (!shortcut) return;
-            event.preventDefault();
-            if (shortcut === "prioritize" && !draft.trim()) {
-              const queued = firstQueuedRequest(snapshot);
-              if (queued && !disabled && !busy) void run(() => call("queueSendNow", queued));
-              return;
-            }
-            void submit(shortcut === "prioritize");
-          }}
+          onKeyDown={(event) => handleComposerKey(event, { snapshot, draft, disabled, busy, run, submit })}
         />
         {showsCounter && (
           <Description id={limitId} className="px-2 text-right text-sm">
@@ -224,11 +254,7 @@ export function Composer({
         <ContextUsage />
         <div className="remote-field-row">
           <ConversationSettings disabled={disabled || busy || snapshot.welcome} run={run} />
-          {canSteer && canSend && (
-            <Button type="button" className="remote-steer" size="sm" onClick={() => void submit(true)}>
-              {t("remote.steer")}
-            </Button>
-          )}
+          {!isPhone && steer}
           <Button
             type="submit"
             variant="primary"

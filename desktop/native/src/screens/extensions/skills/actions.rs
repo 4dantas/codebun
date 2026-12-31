@@ -1,3 +1,5 @@
+use crate::design::WindowScope;
+use crate::screens::extensions::ui::ButtonStyle;
 use super::super::{dialog, footer, run_host_command};
 use super::*;
 use crate::design::theme::Theme;
@@ -57,7 +59,7 @@ impl ExtensionsScreen {
             is_update: record["status"] == "update",
         };
         let title = format!("{} {}?", confirmation.action_label(), confirmation.name);
-        dialog(title.into(), 460., cx.new(|_| confirmation).into(), window, cx);
+        dialog(title.into(), 460., cx.new(|_| confirmation).into(), WindowScope { window, cx });
     }
 
     pub(super) fn change_skill(&mut self, command: &'static str, input: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -65,7 +67,7 @@ impl ExtensionsScreen {
             return;
         }
         self.pending = Some(command.into());
-        let reply = run_host_command(&self.model, command, input, window, cx);
+        let reply = run_host_command(&self.model, command, input, WindowScope { window, cx });
         let window = window.window_handle();
         cx.spawn(async move |screen, cx| {
             let response = reply.await;
@@ -132,19 +134,18 @@ impl Render for ConfirmSkill {
                 .child(ui::button(
                     "cancel-skill",
                     pick(&self.locale, "Cancelar", "Cancel"),
-                    Variant::Secondary,
-                    false,
-                    false,
-                    &theme,
+                    ButtonStyle { variant: Variant::Secondary, is_small: false, is_disabled: false, theme: &theme },
                     |_, window, cx| window.close_dialog(cx),
                 ))
                 .child(ui::button(
                     "confirm-skill",
                     self.action_label(),
-                    if self.token.is_none() { Variant::Danger } else { Variant::Primary },
-                    false,
-                    false,
-                    &theme,
+                    ButtonStyle {
+                        variant: if self.token.is_none() { Variant::Danger } else { Variant::Primary },
+                        is_small: false,
+                        is_disabled: false,
+                        theme: &theme,
+                    },
                     cx.listener(|confirm, _, window, cx| {
                         window.close_dialog(cx);
                         let _ = confirm.screen.update(cx, |screen, cx| match &confirm.token {

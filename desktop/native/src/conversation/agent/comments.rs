@@ -34,6 +34,11 @@ pub struct LineComments {
 
 const DRAFT: &str = "line-comment-draft";
 
+pub(crate) struct AnnotatedDiff {
+    pub(crate) diff: Diff,
+    pub(crate) extra: Vec<DiffAnnotation>,
+}
+
 impl LineComments {
     pub fn new(model: Entity<Model>, state: Entity<DiffState>, target: Target, cx: &mut App) -> Entity<Self> {
         cx.new(|_| Self { model, state, target, draft: None })
@@ -49,8 +54,7 @@ impl LineComments {
 
     pub fn wire(
         this: &Entity<Self>,
-        diff: Diff,
-        extra: Vec<DiffAnnotation>,
+        AnnotatedDiff { diff, extra }: AnnotatedDiff,
         render: impl Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &App,
     ) -> Diff {
@@ -107,13 +111,19 @@ impl LineComments {
         let locale = self.locale(cx);
         match &self.target {
             Target::Composer { origin } => {
-                let (name, text) = chip_name_and_agent_text(locale, &draft.range, &draft.code, &comment, origin.as_deref());
+                let (name, text) = chip_name_and_agent_text(
+                    locale,
+                    LineComment { range: &draft.range, code: &draft.code, comment: &comment, origin: origin.as_deref() },
+                );
                 let draft = json!({ "text": "", "attachments": [text_attachment(&name, &text)] });
                 self.model.update(cx, |_, cx| cx.emit(ModelEvent::Other("restoreDraft".into(), draft)));
                 window.push_notification(Notification::info(pick(locale, "Comentário adicionado à mensagem.", "Comment added to the message.")), cx);
             }
             Target::Field(field) => {
-                let (_, text) = chip_name_and_agent_text(locale, &draft.range, &draft.code, &comment, None);
+                let (_, text) = chip_name_and_agent_text(
+                    locale,
+                    LineComment { range: &draft.range, code: &draft.code, comment: &comment, origin: None },
+                );
                 let _ = field.update(cx, |field, cx| {
                     let typed = field.value().trim_end().to_owned();
                     let next = if typed.is_empty() { text } else { format!("{typed}\n\n{text}") };
@@ -174,7 +184,14 @@ impl LineComments {
     }
 }
 
-fn chip_name_and_agent_text(l: &str, range: &DiffLineRange, code: &str, comment: &str, origin: Option<&str>) -> (String, String) {
+struct LineComment<'a> {
+    range: &'a DiffLineRange,
+    code: &'a str,
+    comment: &'a str,
+    origin: Option<&'a str>,
+}
+
+fn chip_name_and_agent_text(l: &str, LineComment { range, code, comment, origin }: LineComment<'_>) -> (String, String) {
     let path = range.path().as_ref();
     let lines = if range.start() == range.end() { range.start().to_string() } else { format!("{}–{}", range.start(), range.end()) };
     let side = match (range.side(), range.end_side()) {
@@ -203,12 +220,23 @@ mod tests {
     #[test]
     fn a_comment_names_its_file_lines_and_side_and_quotes_the_code() {
         let range = DiffLineRange::new("src/cart/totals.ts", DiffSide::Modified, 12, 14);
-        let (name, text) = chip_name_and_agent_text("en", &range, "a\nb\n", "Clamp this.", None);
+        let (name, text) = chip_name_and_agent_text(
+            "en",
+            super::LineComment { range: &range, code: "a\nb\n", comment: "Clamp this.", origin: None },
+        );
         assert_eq!(name, "Comment · totals.ts:12–14");
         assert_eq!(text, "Review comment on `src/cart/totals.ts`, lines 12–14:\n\n```\na\nb\n```\n\nClamp this.");
         let old = DiffLineRange::new("x.rs", DiffSide::Original, 3, 3);
-        let agent_text = chip_name_and_agent_text("en", &old, "x", "?", Some("Bento (task t1)")).1;
+        let agent_text = chip_name_and_agent_text(
+            "en",
+            super::LineComment { range: &old, code: "x", comment: "?", origin: Some("Bento (task t1)") },
+        )
+        .1;
         assert!(agent_text.starts_with("Review comment on `x.rs`, lines 3 (old version), in the changes of Bento (task t1):"));
-        assert!(chip_name_and_agent_text("pt", &old, "```x```", "?", None).1.contains("linhas 3 (versão anterior):\n\n````\n```x```\n````"));
+        assert!(
+            chip_name_and_agent_text("pt", super::LineComment { range: &old, code: "```x```", comment: "?", origin: None })
+                .1
+                .contains("linhas 3 (versão anterior):\n\n````\n```x```\n````")
+        );
     }
 }

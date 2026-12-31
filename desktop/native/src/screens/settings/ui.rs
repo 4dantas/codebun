@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Icon};
@@ -76,10 +77,14 @@ pub(crate) fn pick_handler<V: 'static>(on_pick: impl Fn(&mut V, SharedString, &m
     std::rc::Rc::new(on_pick)
 }
 
+pub(crate) struct SegmentSelection<'a> {
+    pub(crate) id: &'static str,
+    pub(crate) options: Vec<(SharedString, SharedString)>,
+    pub(crate) selected_key: &'a str,
+}
+
 pub(crate) fn segmented<V: 'static>(
-    id: &'static str,
-    options: Vec<(SharedString, SharedString)>,
-    selected_key: &str,
+    SegmentSelection { id, options, selected_key }: SegmentSelection<'_>,
     on_pick: Pick<V>,
     cx: &mut Context<V>,
 ) -> Div {
@@ -111,16 +116,20 @@ pub(crate) fn language_picker<V: 'static>(model: &Entity<Model>, locale: &str, c
         .map(|(code, name)| (code.into(), name.into()))
         .collect();
     let on_pick = pick_handler(move |_, language, window, cx| {
-        run(&model, "setLocale", serde_json::json!({"locale": language.as_ref()}), window, cx);
+        run(&model, "setLocale", serde_json::json!({"locale": language.as_ref()}), WindowScope { window, cx });
     });
-    select("language", languages, locale, false, on_pick, cx)
+    select(SelectOptions { id: "language", options: languages, selected_key: locale, is_disabled: false }, on_pick, cx)
+}
+
+pub(crate) struct SelectOptions<'a> {
+    pub(crate) id: &'static str,
+    pub(crate) options: Vec<(SharedString, SharedString)>,
+    pub(crate) selected_key: &'a str,
+    pub(crate) is_disabled: bool,
 }
 
 pub(crate) fn select<V: 'static>(
-    id: &'static str,
-    options: Vec<(SharedString, SharedString)>,
-    selected_key: &str,
-    is_disabled: bool,
+    SelectOptions { id, options, selected_key, is_disabled }: SelectOptions<'_>,
     on_pick: Pick<V>,
     cx: &mut Context<V>,
 ) -> impl IntoElement + use<V> {
@@ -149,10 +158,14 @@ pub(crate) fn select<V: 'static>(
 
 pub(crate) type Change<V> = std::rc::Rc<dyn Fn(&mut V, f64, &mut Window, &mut Context<V>)>;
 
+pub(crate) struct StepperValue {
+    pub(crate) id: &'static str,
+    pub(crate) current_value: f64,
+    pub(crate) range: (f64, f64, f64),
+}
+
 pub(crate) fn stepper<V: 'static>(
-    id: &'static str,
-    current_value: f64,
-    (minimum, maximum, step): (f64, f64, f64),
+    StepperValue { id, current_value, range: (minimum, maximum, step) }: StepperValue,
     locale: &str,
     on_change: Change<V>,
     cx: &mut Context<V>,
@@ -208,10 +221,14 @@ fn format_stepper_value(number: f64, locale: &str) -> String {
 
 pub(crate) use crate::shell::toast_error;
 
+pub(crate) struct SettingsRequest<'a> {
+    pub(crate) model: &'a Entity<Model>,
+    pub(crate) command: &'a str,
+    pub(crate) input: Value,
+}
+
 pub(crate) fn request<V: 'static>(
-    model: &Entity<Model>,
-    command: &str,
-    input: Value,
+    SettingsRequest { model, command, input }: SettingsRequest<'_>,
     window: &mut Window,
     cx: &mut Context<V>,
     on_complete: impl FnOnce(&mut V, Result<Value, String>, &mut Window, &mut Context<V>) + 'static,
@@ -227,8 +244,13 @@ pub(crate) fn request<V: 'static>(
     .detach();
 }
 
-pub(crate) fn run<V: 'static>(model: &Entity<Model>, command: &str, input: Value, window: &mut Window, cx: &mut Context<V>) {
-    request(model, command, input, window, cx, |_, response, window, cx| {
+pub(crate) fn run<V: 'static>(
+    model: &Entity<Model>,
+    command: &str,
+    input: Value,
+    WindowScope { window, cx }: WindowScope<'_, Context<'_, V>>,
+) {
+    request(SettingsRequest { model, command, input }, window, cx, |_, response, window, cx| {
         if let Err(error) = response {
             toast_error(error, window, cx);
         }

@@ -12,6 +12,37 @@ import type {
 import type { ReplyMeasurement } from "../domain/reply-metrics";
 import type { StoredDelivery } from "../domain/models/outcomes";
 
+export interface MessageInput {
+  role: Message["role"];
+  content: string | SentPrompt;
+  engine?: EngineId;
+  sender?: Message["sender"];
+}
+
+export interface MessageFilter {
+  before?: number;
+  actorId?: string;
+  excludeCalls?: boolean;
+}
+
+export interface UsageSource {
+  engine: string;
+  nativeId: string;
+  origin: string;
+}
+
+export interface NativeSessionLocation {
+  engine: EngineId;
+  nativeId: string;
+  cwd: string;
+  cursor?: number;
+}
+
+export interface PreferenceUpdate {
+  related: Readonly<Record<string, string>>;
+  enabledKey: string;
+}
+
 export interface Preferences {
   preference(key: string): string | undefined;
   setPreference(key: string, value: string): void;
@@ -39,10 +70,7 @@ export interface ConversationStore {
   addMessage(
     conversationId: string,
     actorId: string,
-    role: Message["role"],
-    content: string | SentPrompt,
-    engine?: EngineId,
-    sender?: Message["sender"],
+    messageInput: MessageInput,
   ): number;
   updateMessage(id: number, text: string): void;
   recordReplyMetrics(measurement: ReplyMeasurement): void;
@@ -54,9 +82,7 @@ export interface ConversationStore {
   messages(
     conversationId: string,
     limit?: number,
-    before?: number,
-    actorId?: string,
-    excludeCalls?: boolean,
+    messageFilter?: MessageFilter,
   ): Message[];
   transcript(conversationId: string, limit?: number): Message[];
   search(
@@ -74,9 +100,7 @@ export interface ConversationStore {
   usageBaseline(
     conversationId: string,
     actorId: string,
-    engine: string,
-    nativeId: string,
-    origin: string,
+    usageSource: UsageSource,
   ):
     | Pick<UsageRecord, "sessionTotal" | "modelTotals" | "approximate">
     | undefined;
@@ -94,10 +118,7 @@ export interface ConversationStore {
   saveNative(
     conversationId: string,
     actorId: string,
-    engine: EngineId,
-    id: string,
-    cwd: string,
-    cursor?: number,
+    nativeSessionLocation: NativeSessionLocation,
   ): void;
   pending(conversationId: string, permission: Permission): void;
   clearPending(id: string): void;

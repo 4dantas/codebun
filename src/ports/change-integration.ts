@@ -26,7 +26,7 @@ export interface ChangeIntegration {
     change: ChangeSet,
     expectedRevision: string,
     operationId: string,
-    policy?: { verifyEligibility(): void; remotePrincipal: boolean; signal?: AbortSignal },
+    policy?: { verifyEligibility(): void | Promise<void>; remotePrincipal: boolean; signal?: AbortSignal },
   ): Promise<ChangeSet>;
   reviewChanges?(repository: string, base?: string, previous?: string): Promise<{diff: string; revision: string; delta?: string}>;
   workingDiff(repository: string, base?: string): Promise<string>;

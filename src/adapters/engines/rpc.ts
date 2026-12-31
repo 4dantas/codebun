@@ -5,6 +5,12 @@ import { EventEmitter } from "node:events";
 import { OutcomeUnknownError } from "../../domain/types";
 import { run } from "../process/process";
 import { releaseScopeWhenGone, scopeAgentCommand } from "../process/agent-scope";
+import {
+  forgetGroupLeader,
+  killGroupOnExit,
+  signalProcessGroup,
+  terminateProcessGroup,
+} from "./rpc-process-group";
 export { OutcomeUnknownError } from "../../domain/types";
 export class NativeRpcError extends Error {
   constructor(
@@ -19,15 +25,6 @@ const detailOf = (errorData: unknown) =>
   typeof errorData === "string" ? errorData.trim() : undefined;
 const discardStderrThatMayHoldSecrets = () => {};
 const ignoreWriteRacingChildExit = () => {};
-
-const runningGroupLeaders = new Set<number>();
-process.on("exit", () => {
-  for (const pid of runningGroupLeaders) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {}
-  }
-});
 
 export class RpcProcess extends EventEmitter {
   readonly process: ChildProcessWithoutNullStreams;
@@ -74,12 +71,10 @@ export class RpcProcess extends EventEmitter {
     this.process.stderr.on("data", discardStderrThatMayHoldSecrets);
     this.process.stdin.on("error", ignoreWriteRacingChildExit);
     this.process.on("error", (error) => this.fail(error));
-    if (this.process.pid !== undefined && process.platform !== "win32")
-      runningGroupLeaders.add(this.process.pid);
+    killGroupOnExit(this.process);
     this.process.on("exit", (code) => {
-      if (this.process.pid !== undefined)
-        runningGroupLeaders.delete(this.process.pid);
-      this.reaping ??= this.terminateProcessGroup();
+      forgetGroupLeader(this.process);
+      this.reaping ??= terminateProcessGroup(this.process);
       this.fail(
         new OutcomeUnknownError(
           t("rpc.processExited", { code: code ?? t("rpc.signal") }),
@@ -164,27 +159,6 @@ export class RpcProcess extends EventEmitter {
       this.closing = undefined;
     }));
   }
-  private signalProcessGroup(signal: NodeJS.Signals | 0) {
-    const pid = this.process.pid;
-    if (pid === undefined) return false;
-    try {
-      if (process.platform === "win32") this.process.kill(signal || 0);
-      else process.kill(-pid, signal);
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ESRCH" && code !== "EPERM") throw error;
-      return false;
-    }
-  }
-
-  private async terminateProcessGroup() {
-    if (!this.signalProcessGroup("SIGTERM")) return;
-    for (let check = 0; check < 20 && this.signalProcessGroup(0); check++)
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    this.signalProcessGroup("SIGKILL");
-  }
-
   private async stop() {
     this.process.stdin.end();
     const exited = () =>
@@ -205,10 +179,10 @@ export class RpcProcess extends EventEmitter {
       if (exited()) return;
       await wait(1000);
       if (exited()) return;
-      this.signalProcessGroup("SIGTERM");
+      signalProcessGroup(this.process, "SIGTERM");
       await wait(2000);
       if (exited()) return;
-      this.signalProcessGroup("SIGKILL");
+      signalProcessGroup(this.process, "SIGKILL");
       await wait(1000);
       if (!exited()) {
         const error = new OutcomeUnknownError(t("rpc.closeUnconfirmed"));

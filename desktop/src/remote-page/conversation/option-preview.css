@@ -1,0 +1,87 @@
+@layer components {
+  .remote-client .remote-sample-item {
+    display: block;
+    width: 100%;
+    min-height: var(--touch-target);
+    padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
+    border: var(--border-width) solid var(--color-line-subtle);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    text-align: left;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  @media (hover: hover) {
+    .remote-client button.remote-sample-item:hover {
+      background: var(--color-hover);
+    }
+  }
+  .remote-client button.remote-sample-item:active {
+    background: var(--color-active);
+  }
+  .remote-sample-face {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 1);
+    min-width: 0;
+  }
+  .remote-sample-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .remote-sample-rows {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 2);
+  }
+  .remote-sample-board {
+    display: grid;
+    grid-auto-columns: minmax(11rem, 1fr);
+    grid-auto-flow: column;
+    gap: calc(var(--spacing) * 3);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    padding-bottom: calc(var(--spacing) * 1);
+  }
+  .remote-sample-column {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--spacing) * 2);
+    min-width: 0;
+  }
+  .remote-sample-heading {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--spacing) * 2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+  .remote-sample-track {
+    display: block;
+    border-radius: var(--radius-sm);
+    background: var(--color-raised);
+  }
+  .remote-sample-track > span {
+    display: block;
+    height: calc(var(--spacing) * 2);
+    min-width: calc(var(--spacing) * 1);
+    border-radius: var(--radius-sm);
+    background: var(--color-subtle);
+  }
+  .remote-sample-track > [data-tone="warning"] {
+    background: var(--color-warning);
+  }
+  .remote-sample-track > [data-tone="success"] {
+    background: var(--color-success);
+  }
+  .remote-preview-page {
+    width: 100%;
+    height: 40dvh;
+    border: var(--border-width) solid var(--color-line-subtle);
+    border-radius: var(--radius-md);
+    background: white;
+  }
+  .remote-preview-page[data-tall] {
+    height: 75dvh;
+  }
+}

@@ -21,44 +21,40 @@ fn setup_issue(row: &Message) -> Option<SetupIssue> {
         return None;
     }
     let text = row.text.strip_prefix(DELEGATE_FAILURE).unwrap_or(&row.text);
+    let is_network_unavailable =
+        text == "Execução isolada: conexão protegida indisponível" || text.starts_with("Recurso Podman indisponível (network ");
     if text.starts_with("Execução isolada não configurada: ")
         || text.split_once(" inválido: ").is_some_and(|(path, _)| path.ends_with("/executor.json") || path.ends_with("\\executor.json"))
     {
-        return Some(SetupIssue::Configuration);
-    }
-    if text.starts_with("Execução isolada: nenhuma imagem confiável configurada") {
-        return Some(SetupIssue::Image);
-    }
-    if text == "Execução isolada: credenciais negadas; o provedor recusou a chave" {
-        return Some(SetupIssue::ProviderKey);
-    }
-    if text == "Execução isolada: selecione um modelo opencode/<modelo>" {
-        return Some(SetupIssue::OpenCodeModel);
-    }
-    if text.starts_with("Execução isolada: credenciais negadas") || text.starts_with("Recurso Podman indisponível (secret ") {
-        return Some(SetupIssue::Credentials);
-    }
-    if text == "Execução isolada: conexão protegida indisponível"
-        || text.starts_with("Recurso Podman indisponível (network ")
+        Some(SetupIssue::Configuration)
+    } else if text.starts_with("Execução isolada: nenhuma imagem confiável configurada") {
+        Some(SetupIssue::Image)
+    } else if text == "Execução isolada: credenciais negadas; o provedor recusou a chave" {
+        Some(SetupIssue::ProviderKey)
+    } else if text == "Execução isolada: selecione um modelo opencode/<modelo>" {
+        Some(SetupIssue::OpenCodeModel)
+    } else if text.starts_with("Execução isolada: credenciais negadas")
+        || text.starts_with("Recurso Podman indisponível (secret ")
+    {
+        Some(SetupIssue::Credentials)
+    } else if is_network_unavailable
         || text.starts_with("Execução isolada: internet negada;")
         || text.starts_with("Execução isolada: LAN negada;")
         || text.starts_with("Execução isolada: internet e LAN negadas;")
     {
-        return Some(SetupIssue::Network);
-    }
-    if text == "Execução isolada: Podman indisponível"
+        Some(SetupIssue::Network)
+    } else if text == "Execução isolada: Podman indisponível"
         || text.starts_with("Execução isolada falhou (krun, código 125).")
         || text.starts_with("Execução isolada falhou (crun, código 125).")
     {
-        return Some(SetupIssue::Podman);
+        Some(SetupIssue::Podman)
+    } else if text == "Execução isolada: máquina indisponível" {
+        Some(SetupIssue::Unreachable)
+    } else if text == "Remote isolated execution failed (HTTP 404)" {
+        Some(SetupIssue::Remote)
+    } else {
+        None
     }
-    if text == "Execução isolada: máquina indisponível" {
-        return Some(SetupIssue::Unreachable);
-    }
-    if text == "Remote isolated execution failed (HTTP 404)" {
-        return Some(SetupIssue::Remote);
-    }
-    None
 }
 
 impl SetupIssue {

@@ -1,3 +1,4 @@
+use crate::design::WindowScope;
 use gpui_kit::component::input::{EditorState, RopeExt as _};
 use gpui_kit::*;
 
@@ -181,7 +182,7 @@ pub fn crumbs(path: &[Symbol], theme: &Theme, cx: &mut Context<FileTab>) -> Vec<
                     .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(move |tab, _, window, cx| {
                         let ui_locale = tab.ui_locale(cx);
-                        symbols::go_to_symbol_at(cx.entity(), Some(line), ui_locale, window, cx);
+                        symbols::go_to_symbol_at(cx.entity(), Some(line), ui_locale, WindowScope { window, cx });
                     }))
                     .child(kit::icon(icon, theme.icon.xs, theme.subtle))
                     .child(symbol.name.clone())
